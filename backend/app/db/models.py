@@ -304,7 +304,10 @@ class Transaction(Base):
 
 class TrialBalanceSnapshot(Base):
     """
-    Represents a trial balance snapshot for a specific period for continuity checks.
+    Materialized effective-period trial balance for a ready accounting dataset.
+
+    GL snapshots are derived from canonical journal lines plus the signed
+    BalanceCheckpoint baseline; the checkpoint remains the source audit trail.
     """
     __tablename__ = "trial_balance_snapshots"
     __table_args__ = (UniqueConstraint("import_batch_id", "ledger_account_id", name="uq_snapshot_batch_account"),)

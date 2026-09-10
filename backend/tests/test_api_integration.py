@@ -1577,6 +1577,29 @@ def test_tally_and_gl_complete_parity_has_equal_scrutiny_inputs_and_findings():
         gl_baseline_id,
     ])
 
+    with TestingSessionLocal() as session:
+        gl_snapshots = session.execute(
+            select(TrialBalanceSnapshot, LedgerAccount.external_code).join(
+                LedgerAccount, LedgerAccount.id == TrialBalanceSnapshot.ledger_account_id
+            ).where(
+                TrialBalanceSnapshot.entity_id == gl_entity["id"],
+                TrialBalanceSnapshot.period_start == period_start,
+                TrialBalanceSnapshot.period_end == period_end,
+            )
+        ).all()
+    assert {
+        code: (
+            snapshot.opening_balance,
+            snapshot.total_debits,
+            snapshot.total_credits,
+            snapshot.closing_balance,
+        )
+        for snapshot, code in gl_snapshots
+    } == {
+        "1000": (Decimal("50"), Decimal("100"), Decimal("0"), Decimal("150")),
+        "2000": (Decimal("-50"), Decimal("0"), Decimal("100"), Decimal("-150")),
+    }
+
     tally_run = client.post(
         f"/entities/{tally_entity['id']}/scrutiny-run",
         params={"period_start": period_start.isoformat(), "period_end": period_end.isoformat()},

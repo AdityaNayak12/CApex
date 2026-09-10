@@ -14,6 +14,7 @@ from app.db.base import Base
 from app.db.models import Entity, ImportBatch, JournalEntry, JournalLine, LedgerAccount, Organization
 from app.ingestion.batches import stage_import_batch
 from app.ingestion.xlsx_normalizer import normalize_gl_xlsx, normalize_xlsx_confirm, parse_gl_xlsx
+from app.rules.account_groups import get_normal_balance
 import app.ingestion.limits as limits
 from conftest import TestingSessionLocal
 
@@ -724,6 +725,68 @@ def test_fixed_gl_confirm_activates_after_normalization_and_rolls_back_invalid_r
         assert {reason["row"] for reason in failed_batch.validation_report["reject_reasons"]} == {2, 3}
         assert failed_batch.validation_report["errors"]
         assert failed_batch.validation_report["reject_reasons"]
+
+
+def test_fixed_gl_confirm_creates_classified_accounts_for_blank_entity(auth_headers, test_entity):
+    source_accounts = {
+        "1000": {"name": "Cash", "group_name": "Cash-in-hand"},
+        "2000": {"name": "Sales", "group_name": "Sales Accounts"},
+    }
+    contents = _xlsx_bytes(
+        [
+            "Document Number", "G/L Account", "Posting Date", "Amount in local currency",
+            "Account Name", "Group Name",
+        ],
+        [
+            ["DOC-1", "1000", date(2025, 4, 1), 100, "Cash", "Cash-in-hand"],
+            ["DOC-1", "2000", date(2025, 4, 1), -100, "Sales", "Sales Accounts"],
+        ],
+    )
+
+    with TestingSessionLocal() as session:
+        assert session.scalar(
+            select(func.count()).select_from(LedgerAccount).where(LedgerAccount.entity_id == test_entity)
+        ) == 0
+
+    confirm_res = client.post(
+        f"/entities/{test_entity}/upload-xlsx/confirm",
+        data={
+            "column_mapping": "{}",
+            "target_period_start": "2025-04-01",
+            "target_period_end": "2026-03-31",
+        },
+        files={
+            "file": (
+                "blank_entity_accounts.xlsx",
+                io.BytesIO(contents),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+        headers=auth_headers,
+    )
+
+    assert confirm_res.status_code == 200, confirm_res.text
+    with TestingSessionLocal() as session:
+        accounts = session.scalars(
+            select(LedgerAccount)
+            .where(LedgerAccount.entity_id == test_entity)
+            .order_by(LedgerAccount.external_code)
+        ).all()
+        assert len(accounts) == len(source_accounts)
+        assert session.scalar(select(func.count()).select_from(LedgerAccount)) == len(source_accounts)
+        assert {
+            account.external_code: (account.name, account.group_name, account.normal_balance)
+            for account in accounts
+        } == {
+            code: (
+                values["name"],
+                values["group_name"],
+                get_normal_balance(values["group_name"]),
+            )
+            for code, values in source_accounts.items()
+        }
+        assert all(account.entity_id == test_entity for account in accounts)
+        assert all(account.entity_id is not None for account in accounts)
 
 
 def test_xlsx_confirm_persists_fixed_canonical_fixture(auth_headers, test_entity):

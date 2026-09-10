@@ -26,7 +26,12 @@ from app.ingestion.schema import GL_REQUIRED_HEADERS, SourceFamily
 from app.ingestion.tally_parser import parse_tally_xml
 from app.ingestion.tally_http import TallyConnectorError, fetch_trial_balance
 from app.ingestion.tally_normalizer import normalize_tally_data
-from app.ingestion.xlsx_normalizer import normalize_xlsx_confirm, safe_xlsx_error, validate_gl_xlsx_replay
+from app.ingestion.xlsx_normalizer import (
+    materialize_trial_balance_snapshots,
+    normalize_xlsx_confirm,
+    safe_xlsx_error,
+    validate_gl_xlsx_replay,
+)
 from app.rules.engine import rule_set_version, run_scrutiny
 from app.auth.security import get_current_user
 
@@ -1119,6 +1124,11 @@ async def upload_xlsx_confirm(
                 raise ingestion_error from error
             else:
                 savepoint.commit()
+        materialize_trial_balance_snapshots(
+            db,
+            entity.id,
+            target_period_start.year if target_period_start.month >= 4 else target_period_start.year - 1,
+        )
         db.commit()
         return _ingestion_response(db, entity, batch, message="XLSX ingestion successful")
     except UploadTooLargeError as error:
@@ -1316,6 +1326,11 @@ async def upload_xlsx_baseline(
                 raise ingestion_error from error
             else:
                 savepoint.commit()
+        materialize_trial_balance_snapshots(
+            db,
+            entity.id,
+            target_period_start.year if target_period_start.month >= 4 else target_period_start.year - 1,
+        )
         db.commit()
         return _ingestion_response(db, entity, batch, message="Opening baseline ingestion successful")
     except UploadTooLargeError as error:

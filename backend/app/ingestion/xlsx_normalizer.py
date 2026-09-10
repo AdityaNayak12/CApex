@@ -9,7 +9,7 @@ from hashlib import sha256
 from typing import Any, Dict, Mapping, Optional
 
 import openpyxl
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -18,6 +18,7 @@ from app.db.models import (
     JournalEntry,
     JournalLine,
     LedgerAccount,
+    TrialBalanceSnapshot,
 )
 from app.ingestion.batches import fail_import_batch
 from app.ingestion.limits import validate_xlsx_zip
@@ -31,9 +32,12 @@ from app.ingestion.schema import (
     JournalLineSide,
     SourceFamily,
 )
+from app.rules.account_groups import get_normal_balance
 
 
 _OPTIONAL_ALIASES = {
+    "account_name": ("Account Name", "G/L Account Name", "Ledger Name"),
+    "group_name": ("Group Name", "Account Group"),
     "document_type": ("Document Type",),
     "document_date": ("Document Date",),
     "posting_key": ("Posting Key",),
@@ -535,6 +539,8 @@ def _parse_fixed_gl_xlsx(
                 ledger_account_code=account_code,
                 amount=amount,
                 side=side,
+                account_name=optional_text("account_name"),
+                group_name=optional_text("group_name"),
                 posting_key=optional_text("posting_key"),
                 quantity=quantity,
                 currency=optional_text("currency"),
@@ -940,18 +946,34 @@ def normalize_gl_xlsx(
         for line in entry.lines:
             code = line.ledger_account_code
             account = account_by_code.get(code) or accounts_by_code.get(code)
+            account_name = line.account_name or code
+            group_name = line.group_name
+            normal_balance = get_normal_balance(group_name) if group_name else None
             if account is None:
-                account_name = code
                 if account_name in account_names:
                     account_name = f"G/L {code}"
                     suffix = 2
                     while account_name in account_names:
                         account_name = f"G/L {code} ({suffix})"
                         suffix += 1
-                account = LedgerAccount(entity_id=entity.id, external_code=code, name=account_name)
+                account = LedgerAccount(
+                    entity_id=entity.id,
+                    external_code=code,
+                    name=account_name,
+                    group_name=group_name,
+                    normal_balance=normal_balance,
+                )
                 session.add(account)
                 session.flush()
                 account_names.add(account_name)
+            elif group_name is not None:
+                if account.group_name not in (None, group_name):
+                    raise ValueError(
+                        f"Account {code}: source group '{group_name}' conflicts with "
+                        f"existing group '{account.group_name}'."
+                    )
+                account.group_name = group_name
+                account.normal_balance = normal_balance
             account_by_code[code] = account
             if account.group_name is None or account.normal_balance is None:
                 unclassified_codes.add(code)
@@ -1060,3 +1082,61 @@ def normalize_xlsx_confirm(
         import_batch_id=import_batch_id,
     )
     return entity
+
+
+def materialize_trial_balance_snapshots(
+    session: Session,
+    entity_id: int,
+    financial_year: int,
+) -> int:
+    """Persist the effective GL period snapshot once journal and baseline are ready."""
+    from app.ingestion.datasets import resolve_active_dataset
+
+    dataset = resolve_active_dataset(session, entity_id, financial_year=financial_year)
+    if (
+        dataset["source_family"] != SourceFamily.GL_UPLOAD.value
+        or dataset["readiness"] not in {"READY", "READY_WITH_WARNINGS"}
+        or not dataset["active_batch_ids"]
+        or not dataset["baseline_batch_ids"]
+    ):
+        return 0
+
+    period_start = date(financial_year, 4, 1)
+    period_end = date(financial_year + 1, 3, 31)
+    snapshot_batch_id = dataset["active_batch_ids"][0]
+    accounts = session.scalars(
+        select(LedgerAccount).where(LedgerAccount.entity_id == entity_id)
+    ).all()
+    accounts_by_code = {
+        str(account.external_code or account.name): account
+        for account in accounts
+    }
+    session.execute(delete(TrialBalanceSnapshot).where(
+        TrialBalanceSnapshot.entity_id == entity_id,
+        TrialBalanceSnapshot.import_batch_id == snapshot_batch_id,
+        TrialBalanceSnapshot.period_start == period_start,
+        TrialBalanceSnapshot.period_end == period_end,
+    ))
+
+    count = 0
+    for code, opening_text in dataset["opening_balances"].items():
+        account = accounts_by_code.get(str(code))
+        closing_text = dataset["closing_balances"].get(code)
+        if account is None or closing_text is None:
+            continue
+        opening = Decimal(str(opening_text))
+        movement = Decimal(str(dataset["account_movements"].get(code, "0")))
+        session.add(TrialBalanceSnapshot(
+            import_batch_id=snapshot_batch_id,
+            entity_id=entity_id,
+            ledger_account_id=account.id,
+            period_start=period_start,
+            period_end=period_end,
+            opening_balance=opening,
+            total_debits=max(movement, Decimal("0")),
+            total_credits=max(-movement, Decimal("0")),
+            closing_balance=Decimal(str(closing_text)),
+        ))
+        count += 1
+    session.flush()
+    return count

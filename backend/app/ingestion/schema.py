@@ -51,6 +51,8 @@ class JournalLineRecord:
     ledger_account_code: str
     amount: Decimal
     side: JournalLineSide
+    account_name: str | None = None
+    group_name: str | None = None
     posting_key: str | None = None
     quantity: Decimal | None = None
     currency: str | None = None
