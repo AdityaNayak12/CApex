@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from "react";
-import { MOCK_GL_INGESTION_RESULT } from "../mockData";
 
 interface IngestionResult {
   status?: string;
@@ -23,13 +22,12 @@ interface XlsxUploadModalProps {
   baseUrl: string;
   authFetch: (url: string, init?: RequestInit) => Promise<Response>;
   onSuccess: (periodStart: string, periodEnd: string, result: IngestionResult) => void;
-  isMock: boolean;
   initialPeriodStart?: string;
   initialPeriodEnd?: string;
   opener?: HTMLElement | null;
 }
 
-export default function XlsxUploadModal({ isOpen, onClose, entityId, entityName, baseUrl, authFetch, onSuccess, isMock, initialPeriodStart, initialPeriodEnd, opener }: XlsxUploadModalProps) {
+export default function XlsxUploadModal({ isOpen, onClose, entityId, entityName, baseUrl, authFetch, onSuccess, initialPeriodStart, initialPeriodEnd, opener }: XlsxUploadModalProps) {
   const [file, setFile] = useState<File | null>(null);
   const [baselineFile, setBaselineFile] = useState<File | null>(null);
   const [signedPdfFile, setSignedPdfFile] = useState<File | null>(null);
@@ -124,18 +122,6 @@ export default function XlsxUploadModal({ isOpen, onClose, entityId, entityName,
     setError(null);
     setResult(null);
     const isCurrentRequest = () => requestIdRef.current === requestId && modalGenerationRef.current === modalGeneration && isOpenRef.current;
-    if (isMock) {
-      setTimeout(() => {
-        if (!isCurrentRequest()) return;
-        const mockResult: IngestionResult = MOCK_GL_INGESTION_RESULT;
-        setSubmitting(false);
-        submittingRef.current = false;
-        setResult(mockResult);
-        onSuccess(periodStart, periodEnd, mockResult);
-        onCloseRef.current();
-      }, 300);
-      return;
-    }
     try {
       const journalFormData = new FormData();
       journalFormData.append("file", file);
@@ -238,18 +224,18 @@ export default function XlsxUploadModal({ isOpen, onClose, entityId, entityName,
           })()}
           <div>
             <label className="block text-xs font-semibold text-slate-300 mb-1">Excel file (.xlsx)</label>
-            <input type="file" accept=".xlsx,.XLSX" required onChange={(event) => { const selected = event.target.files?.[0]; if (selected && !/\.xlsx$/i.test(selected.name)) { setFile(null); setError("Please select an XLSX spreadsheet (.xlsx)."); event.currentTarget.value = ""; } else { setFile(selected || null); setError(null); } }} className="block w-full text-xs text-slate-300" />
+            <input type="file" accept=".xlsx,.XLSX" required onChange={(event) => { const selected = event.target.files?.[0]; if (selected && !/\.xlsx$/i.test(selected.name)) { setFile(null); setError("Please select an XLSX spreadsheet (.xlsx)."); event.currentTarget.value = ""; } else { setFile(selected || null); setError(null); } }} className="file-picker" />
             {file && <p className="mt-2 text-xs text-slate-400">{file.name}</p>}
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-300 mb-1">Opening baseline Excel (.xlsx, optional)</label>
-            <input type="file" accept=".xlsx,.XLSX" onChange={(event) => { const selected = event.target.files?.[0]; if (selected && !/\.xlsx$/i.test(selected.name)) { setBaselineFile(null); setError("Please select an opening baseline XLSX spreadsheet (.xlsx)."); event.currentTarget.value = ""; } else { setBaselineFile(selected || null); setError(null); } }} className="block w-full text-xs text-slate-300" />
+            <input type="file" accept=".xlsx,.XLSX" onChange={(event) => { const selected = event.target.files?.[0]; if (selected && !/\.xlsx$/i.test(selected.name)) { setBaselineFile(null); setError("Please select an opening baseline XLSX spreadsheet (.xlsx)."); event.currentTarget.value = ""; } else { setBaselineFile(selected || null); setError(null); } }} className="file-picker" />
             {baselineFile && <p className="mt-2 text-xs text-slate-400">{baselineFile.name}</p>}
             <p className="mt-1 text-xxs text-slate-500">Account-level signed prior-year closing balances are required before scrutiny.</p>
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-300 mb-1">Signed PDF evidence (optional)</label>
-            <input type="file" accept=".pdf,application/pdf" onChange={(event) => { const selected = event.target.files?.[0]; if (selected && !/\.pdf$/i.test(selected.name)) { setSignedPdfFile(null); setError("Please select signed PDF evidence (.pdf)."); event.currentTarget.value = ""; } else { setSignedPdfFile(selected || null); setError(null); } }} className="block w-full text-xs text-slate-300" />
+            <input type="file" accept=".pdf,application/pdf" onChange={(event) => { const selected = event.target.files?.[0]; if (selected && !/\.pdf$/i.test(selected.name)) { setSignedPdfFile(null); setError("Please select signed PDF evidence (.pdf)."); event.currentTarget.value = ""; } else { setSignedPdfFile(selected || null); setError(null); } }} className="file-picker" />
             {signedPdfFile && <p className="mt-2 text-xs text-slate-400">{signedPdfFile.name}</p>}
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4"><label className="text-xxs font-bold uppercase tracking-wider text-slate-400">Period start<input type="date" value={periodStart} onChange={(event) => setPeriodStart(event.target.value)} disabled={!!initialPeriodStart} required className="mt-1 w-full bg-slate-900 border border-slate-700 text-slate-200 text-xs rounded-xl px-3 py-2" /></label><label className="text-xxs font-bold uppercase tracking-wider text-slate-400">Period end<input type="date" value={periodEnd} onChange={(event) => setPeriodEnd(event.target.value)} disabled={!!initialPeriodEnd} required className="mt-1 w-full bg-slate-900 border border-slate-700 text-slate-200 text-xs rounded-xl px-3 py-2" /></label></div>

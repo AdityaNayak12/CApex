@@ -270,28 +270,6 @@ def test_error_responses_include_local_cors_headers():
     assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
 
 
-def test_demo_gst_profile_selects_manufacturing_pack(monkeypatch):
-    headers = get_auth_headers()
-    monkeypatch.setenv("GST_LOOKUP_MODE", "demo")
-
-    lookup = client.post("/gst-profile/lookup", json={"gstin": "27DEMOX0000D1Z0"}, headers=headers)
-    assert lookup.status_code == 200
-    profile = lookup.json()
-    assert profile["simulated"] is True
-    assert profile["core_business_activity"] == "Manufacturer"
-    assert profile["suggested_rule_pack"] == "manufacturing_v1"
-
-    created = client.post("/entities", json={
-        "name": profile["legal_name"],
-        "materiality_threshold": "100000.00",
-        "gstin": profile["gstin"],
-        "sector": profile["suggested_sector"],
-        "rule_pack": profile["suggested_rule_pack"],
-    }, headers=headers)
-    assert created.status_code == 201
-    assert created.json()["rule_pack"] == "manufacturing_v1"
-
-
 @pytest.mark.parametrize("pack, sector, expected", [
     ("compliance_v1", None, 201),
     (None, None, 201),
@@ -309,65 +287,6 @@ def test_entity_rule_pack_contract(pack, sector, expected):
         assert response.json()["rule_pack"] == pack
 
 
-def test_manufacturing_pitch_files_produce_five_expected_findings(monkeypatch):
-    headers = get_auth_headers()
-    monkeypatch.setenv("GST_LOOKUP_MODE", "demo")
-    entity = client.post("/entities", json={
-        "name": "Meridian Components Private Limited — Fictional Demo",
-        "materiality_threshold": "100000.00",
-        "gstin": "27DEMOX0000D1Z0",
-        "sector": "manufacturing",
-        "rule_pack": "manufacturing_v1",
-    }, headers=headers).json()
-    fixture_dir = Path(__file__).parents[2] / "sample_data" / "pitch_manufacturing_demo"
-
-    for filename, start, end in (
-        ("meridian_fy2024_25.xml", "2024-04-01", "2025-03-31"),
-        ("meridian_fy2025_26.xml", "2025-04-01", "2026-03-31"),
-    ):
-        contents = _canonical_tally_xml((fixture_dir / filename).read_bytes(), add_voucher_if_missing=True)
-        response = client.post(
-            f"/entities/{entity['id']}/upload",
-            params={"clear_only_period": "true", "target_period_start": start, "target_period_end": end},
-            files={"file": (filename, contents, "text/xml")},
-            headers=headers,
-        )
-        assert response.status_code == 200, response.text
-
-    run = client.post(
-        f"/entities/{entity['id']}/scrutiny-run",
-        params={"period_start": "2025-04-01", "period_end": "2026-03-31"},
-        headers=headers,
-    )
-    assert run.status_code == 200, run.text
-    assert run.json()["exceptions_count"] == 8
-    with TestingSessionLocal() as session:
-        stored_run = session.get(ScrutinyRun, run.json()["scrutiny_run_id"])
-        assert stored_run.rule_set_version == "core-v1+compliance-v1+manufacturing-v1"
-        stored_findings = session.scalars(select(AuditException).where(
-            AuditException.scrutiny_run_id == stored_run.id)).all()
-        assert all(finding.rule_version == stored_run.rule_set_version
-                   for finding in stored_findings)
-
-    findings = client.get(
-        f"/entities/{entity['id']}/exceptions",
-        params={"period_start": "2025-04-01", "period_end": "2026-03-31"},
-        headers=headers,
-    ).json()
-    assert {finding["rule_name"] for finding in findings} == {
-        "current_account_credit_balance",
-        "opening_balance_continuity",
-        "suspense_account_nonzero",
-        "manufacturing_low_inventory_movement",
-        "manufacturing_gross_margin_shift", "tds_liability_check", "creditor_debit_balance", "debtor_credit_balance",
-    }
-    margin = next(finding for finding in findings if finding["rule_name"] == "manufacturing_gross_margin_shift")
-    assert "27.5%" in margin["message"]
-    assert "10.2%" in margin["message"]
-    inventory = next(finding for finding in findings if finding["rule_name"] == "manufacturing_low_inventory_movement")
-    assert "1% of COGS" in inventory["message"]
-
-
 def test_compliance_versions_and_review_survive_rerun():
     headers = get_auth_headers()
     created = client.post("/entities", headers=headers, json={
@@ -376,9 +295,8 @@ def test_compliance_versions_and_review_survive_rerun():
     })
     assert created.status_code == 201, created.text
     entity_id = created.json()["id"]
-    fixture = (Path(__file__).parents[2] / "sample_data" /
-               "pitch_manufacturing_demo" / "meridian_fy2025_26.xml")
-    contents = _canonical_tally_xml(fixture.read_bytes(), add_voucher_if_missing=True)
+    fixture = Path(__file__).parent / "fixtures" / "golden_tally.xml"
+    contents = fixture.read_bytes()
     upload = client.post(f"/entities/{entity_id}/upload", headers=headers,
                          files={"file": ("ready.xml",
                                 contents,

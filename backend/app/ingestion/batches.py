@@ -325,6 +325,58 @@ def create_import_batch(
     return batch
 
 
+def retry_failed_import_batch(
+    session: Session,
+    batch_or_id: ImportBatch | int,
+    *,
+    period_start: Any,
+    period_end: Any,
+    source: str,
+    coverage_start: date | None = None,
+    coverage_end: date | None = None,
+    validation_report: dict | None = None,
+) -> ImportBatch:
+    """Reuse a failed raw upload for a new validation attempt."""
+    batch = _get_batch(session, batch_or_id)
+    if batch.status != BatchStatus.FAILED.value:
+        raise BatchLifecycleError(f"Cannot retry batch {batch.id} from status {batch.status}.")
+
+    period_start_date = _as_date(period_start)
+    period_end_date = _as_date(period_end)
+    if period_start_date is None or period_end_date is None or period_start_date > period_end_date:
+        raise BatchLifecycleError("Import batch period_start must be on or before period_end.")
+    coverage_start_date = _as_date(coverage_start) if coverage_start is not None else period_start_date
+    coverage_end_date = _as_date(coverage_end) if coverage_end is not None else period_end_date
+    if coverage_start_date > coverage_end_date:
+        raise BatchLifecycleError("Import batch coverage_start must be on or before coverage_end.")
+
+    period = session.execute(
+        select(FinancialPeriod).where(
+            FinancialPeriod.entity_id == batch.entity_id,
+            FinancialPeriod.period_start == period_start_date,
+            FinancialPeriod.period_end == period_end_date,
+        ).order_by(FinancialPeriod.id.desc())
+    ).scalars().first()
+    if period is None:
+        period = FinancialPeriod(
+            entity_id=batch.entity_id,
+            period_start=period_start_date,
+            period_end=period_end_date,
+            source=source,
+        )
+        session.add(period)
+        session.flush()
+
+    batch.financial_period = period
+    batch.coverage_start = coverage_start_date
+    batch.coverage_end = coverage_end_date
+    batch.status = BatchStatus.STAGED.value
+    batch.validation_report = dict(validation_report or {})
+    batch.journal_entries.clear()
+    session.flush()
+    return batch
+
+
 def _mark_failed(session: Session, batch: ImportBatch, message: str) -> None:
     report = dict(batch.validation_report or {})
     errors = list(report.get("errors", []))

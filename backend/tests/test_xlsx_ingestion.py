@@ -727,6 +727,52 @@ def test_fixed_gl_confirm_activates_after_normalization_and_rolls_back_invalid_r
         assert failed_batch.validation_report["reject_reasons"]
 
 
+def test_fixed_gl_confirm_retries_failed_exact_duplicate_with_new_period(auth_headers, test_entity):
+    contents = _xlsx_bytes(
+        ["Document Number", "G/L Account", "Posting Date", "Amount in local currency"],
+        [["DOC-1", "1000", date(2025, 4, 1), 100],
+         ["DOC-1", "2000", date(2025, 4, 1), -100]],
+    )
+    with TestingSessionLocal() as session:
+        failed_batch = stage_import_batch(
+            session,
+            entity_id=test_entity,
+            period_start=date(2025, 4, 1),
+            period_end=date(2026, 3, 31),
+            source="xlsx_gl",
+            source_family="gl_upload",
+            original_filename="failed_gl.xlsx",
+            contents=contents,
+            uploaded_by_user_id=None,
+            coverage_start=date(2025, 4, 1),
+            coverage_end=date(2026, 3, 31),
+        )
+        failed_batch.status = "FAILED"
+        session.commit()
+        failed_batch_id = failed_batch.id
+
+    retry = client.post(
+        f"/entities/{test_entity}/upload-xlsx/confirm",
+        data={
+            "column_mapping": "{}",
+            "target_period_start": "2025-04-01",
+            "target_period_end": "2025-06-30",
+        },
+        files={"file": ("retry.xlsx", io.BytesIO(contents),
+                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        headers=auth_headers,
+    )
+
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["import_batch_id"] == failed_batch_id
+    with TestingSessionLocal() as session:
+        batch = session.get(ImportBatch, failed_batch_id)
+        assert batch.status == "ACTIVE"
+        assert (batch.financial_period.period_start, batch.financial_period.period_end) == (
+            date(2025, 4, 1), date(2025, 6, 30)
+        )
+
+
 def test_fixed_gl_confirm_creates_classified_accounts_for_blank_entity(auth_headers, test_entity):
     source_accounts = {
         "1000": {"name": "Cash", "group_name": "Cash-in-hand"},

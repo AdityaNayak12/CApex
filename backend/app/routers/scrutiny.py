@@ -1,7 +1,6 @@
 import re
 import json
 import hashlib
-import os
 from typing import Any, Optional, List
 from decimal import Decimal
 from datetime import datetime, date, timezone
@@ -13,7 +12,13 @@ from pydantic import BaseModel, ConfigDict
 
 from app.db.session import get_db
 from app.db.models import AuditException, Entity, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount, ReviewAction, ScrutinyRun, TrialBalanceSnapshot, User
-from app.ingestion.batches import activate_import_batch, create_import_batch, fail_import_batch, is_duplicate_import_batch
+from app.ingestion.batches import (
+    activate_import_batch,
+    create_import_batch,
+    fail_import_batch,
+    is_duplicate_import_batch,
+    retry_failed_import_batch,
+)
 from app.ingestion.baseline import _retain_pdf_evidence, normalize_balance_checkpoint_xlsx
 from app.ingestion.datasets import resolve_active_dataset
 from app.ingestion.limits import (
@@ -117,24 +122,6 @@ class ScrutinyRunSummary(BaseModel):
     status: str
     exceptions_count: int
     scrutiny_run_id: Optional[int] = None
-
-
-class GSTProfileLookupRequest(BaseModel):
-    gstin: str
-
-
-class GSTProfileResponse(BaseModel):
-    gstin: str
-    legal_name: str
-    trade_name: str
-    registration_status: str
-    constitution: str
-    nature_of_business: List[str]
-    core_business_activity: str
-    suggested_sector: str
-    suggested_rule_pack: str
-    source: str
-    simulated: bool
 
 
 def finding_fingerprint(exception: AuditException) -> str:
@@ -565,40 +552,6 @@ def _canonical_period_snapshots(
 
 
 # --- Entity management endpoints ---
-
-DEMO_GSTIN = "27DEMOX0000D1Z0"
-
-
-@router.post("/gst-profile/lookup", response_model=GSTProfileResponse)
-def lookup_gst_profile(
-    request: GSTProfileLookupRequest,
-    current_user: User = Depends(get_current_user),
-):
-    """Return the explicit fictional GST profile used by the pitch environment."""
-    del current_user
-    if os.getenv("GST_LOOKUP_MODE", "").lower() != "demo":
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="GST lookup provider is not configured. Set GST_LOOKUP_MODE=demo only for the fictional pitch profile.",
-        )
-    if request.gstin.strip().upper() != DEMO_GSTIN:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Demo GST lookup only supports the fictional identifier {DEMO_GSTIN}.",
-        )
-    return GSTProfileResponse(
-        gstin=DEMO_GSTIN,
-        legal_name="Meridian Components Private Limited — Fictional Demo",
-        trade_name="Meridian Components",
-        registration_status="ACTIVE (SIMULATED)",
-        constitution="Private Limited Company",
-        nature_of_business=["Factory / Manufacturing", "Wholesale Business"],
-        core_business_activity="Manufacturer",
-        suggested_sector="manufacturing",
-        suggested_rule_pack="manufacturing_v1",
-        source="FICTIONAL_DEMO_REGISTRY",
-        simulated=True,
-    )
 
 @router.get("/entities", response_model=List[EntityResponse])
 def list_entities(
@@ -1037,26 +990,38 @@ async def upload_xlsx_confirm(
     try:
         contents = await read_upload_limited(file, MAX_UPLOAD_BYTES)
         existing = _existing_import_batch(db, entity.id, contents)
-        if existing is not None and existing.status != "ACTIVE":
+        if existing is not None and existing.status == "FAILED":
+            batch = retry_failed_import_batch(
+                db,
+                existing,
+                period_start=target_period_start,
+                period_end=target_period_end,
+                source="xlsx_gl",
+                coverage_start=target_period_start,
+                coverage_end=target_period_end,
+                validation_report={"parser": "xlsx_gl", "sign_convention": sign_convention},
+            )
+        elif existing is not None and existing.status != "ACTIVE":
             raise _BatchIngestionError(
                 existing,
                 f"Exact duplicate batch {existing.id} is {existing.status}; no active import exists.",
             )
-        batch = create_import_batch(
-            db,
-            entity_id=entity.id,
-            period_start=target_period_start,
-            period_end=target_period_end,
-            source="xlsx_gl",
-            source_family=SourceFamily.GL_UPLOAD.value,
-            coverage_start=target_period_start,
-            coverage_end=target_period_end,
-            original_filename=file.filename,
-            contents=contents,
-            uploaded_by_user_id=current_user.id,
-            validation_report={"parser": "xlsx_gl", "sign_convention": sign_convention},
-            activate=False,
-        )
+        else:
+            batch = create_import_batch(
+                db,
+                entity_id=entity.id,
+                period_start=target_period_start,
+                period_end=target_period_end,
+                source="xlsx_gl",
+                source_family=SourceFamily.GL_UPLOAD.value,
+                coverage_start=target_period_start,
+                coverage_end=target_period_end,
+                original_filename=file.filename,
+                contents=contents,
+                uploaded_by_user_id=current_user.id,
+                validation_report={"parser": "xlsx_gl", "sign_convention": sign_convention},
+                activate=False,
+            )
         if is_duplicate_import_batch(batch):
             try:
                 validate_gl_xlsx_replay(

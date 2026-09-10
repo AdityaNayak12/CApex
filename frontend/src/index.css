@@ -27,6 +27,50 @@ textarea {
   font: inherit;
 }
 
+.file-picker {
+  display: block;
+  width: 100%;
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.file-picker::file-selector-button {
+  margin-right: 0.75rem;
+  border: 1px solid #365579;
+  border-radius: 0.5rem;
+  background: #1c3153;
+  color: #eef4ff;
+  padding: 0.65rem 0.875rem;
+  font: inherit;
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.file-picker:hover::file-selector-button {
+  border-color: #5c83ad;
+  background: #26466f;
+}
+
+.file-picker:focus-visible {
+  outline: 2px solid #83b9e8;
+  outline-offset: 2px;
+  border-radius: 0.5rem;
+}
+
+.file-picker:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.file-picker:disabled::file-selector-button {
+  cursor: not-allowed;
+}
+
 .app-shell {
   width: 100%;
   min-height: 100vh;
