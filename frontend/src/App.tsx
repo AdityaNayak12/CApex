@@ -115,7 +115,6 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const fetchEntities = useCallback(async () => {
-    setErrorMsg(null);
     setIsLoadingEntities(true);
     try {
       const res = await authFetch(BASE_URL + "/entities");
@@ -142,7 +141,6 @@ export default function App() {
 
   const handleCreateEntity = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMsg(null);
 
     const payload = {
       name: newEntity.name.trim(),
@@ -196,7 +194,6 @@ export default function App() {
   const handleReuploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || selectedEntityId === null || !selectedPeriod) return;
-    setErrorMsg(null);
     setIsUploading(true);
 
     const formData = new FormData();
@@ -225,7 +222,6 @@ export default function App() {
 
   const handleAddPeriodSubmit = async (file: File) => {
     if (selectedEntityId === null) return;
-    setErrorMsg(null);
     setIsUploading(true);
 
     const formData = new FormData();
@@ -257,7 +253,6 @@ export default function App() {
 
   const handleXlsxSuccess = async (periodStart: string, periodEnd: string, result: IngestionResult) => {
     if (selectedEntityId === null) return;
-    setErrorMsg(null);
     setIngestionResult(result);
     const refreshedPeriods = await fetchPeriods(selectedEntityId);
     const refreshedPeriod = refreshedPeriods.find((period: Period) => period.period_start === periodStart && period.period_end === periodEnd);
@@ -271,7 +266,6 @@ export default function App() {
 
   const handleTriggerScrutiny = async () => {
     if (selectedEntityId === null || !selectedPeriod) return;
-    setErrorMsg(null);
     setIsScrutinizing(true);
 
     try {
