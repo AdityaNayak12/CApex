@@ -186,3 +186,24 @@ work remains deferred; this closure task adds no GST behavior or integration.
 The closure commit contains documentation only and is separate from any code
 or deployment change. Review must confirm that it contains no secret, raw XML,
 or invented environment fact.
+
+## Execution record — 2026-09-14
+
+Phase 2 closure work ran in isolated branch `codex/phase-2-operational-closure`.
+
+| Gate | Status | Evidence |
+| --- | --- | --- |
+| Resource limits | **PASS locally; deployment UNVERIFIED** | Task 2 focused tests: 46 passed, 3 existing warnings; commits `2d587b4`, `6fcd9bf`. |
+| Endpoint policy | **PASS locally; network path UNVERIFIED** | Task 3: `tests/test_tally_http.py`, 34 passed, 3 existing warnings; all HTTP calls mocked. |
+| Live Tally pilot | **UNVERIFIED** | Requires exact approved hostname/port, backend network, managed route, network owner approval, company, and pilot period. |
+| Browser acceptance | **UNVERIFIED** | Login surface observed only; all accounting flows remain unexecuted. A redacted login screenshot was captured during recovery; generated browser artifacts were not retained in the worktree. |
+
+Final verification on this branch: backend full suite **273 passed, 4 existing
+warnings**; frontend `npm run lint && npm run build` **passed**; `git diff
+--check` **passed**. Review scope covers raw artifact retention, hash/idempotence,
+failed replacement atomicity, source-family and tenant isolation, resource
+limits, and unrelated changes.
+
+Phase 2 is **not operationally closed**. Network owner must supply topology
+facts and approve the pilot before live Tally or full browser gates can be
+verified.
