@@ -4,6 +4,7 @@ import AddPeriodModal from "./components/AddPeriodModal";
 import AppHeader from "./components/AppHeader";
 import AuthScreen from "./components/AuthScreen";
 import EntitySidebar from "./components/EntitySidebar";
+import ErrorNotice from "./components/ErrorNotice";
 import ExceptionDrawer from "./components/ExceptionDrawer";
 import ScrutinyWorkspace from "./components/ScrutinyWorkspace";
 import XlsxUploadModal from "./components/XlsxUploadModal";
@@ -452,20 +453,7 @@ export default function App() {
     <div className="app-shell min-h-screen bg-slate-900 text-slate-100 flex flex-col font-sans">
       <AppHeader isAuthenticated={isAuthenticated} user={user} onLogout={handleLogout} />
 
-      {/* ERROR ALERT */}
-      {errorMsg && (
-        <div className="bg-rose-950/80 border-b border-rose-800 text-rose-200 px-6 py-3 text-sm flex justify-between items-center animate-pulse">
-          <div className="flex items-center gap-2">
-            <svg className="w-5 h-5 text-rose-400 flex-shrink-0" fill="none" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-            </svg>
-            <span>{errorMsg}</span>
-          </div>
-          <button onClick={() => setErrorMsg(null)} className="text-rose-400 hover:text-rose-200 font-bold focus:outline-none text-lg">
-            &times;
-          </button>
-        </div>
-      )}
+      <ErrorNotice message={errorMsg} onDismiss={() => setErrorMsg(null)} />
 
       {/* MAIN CONTAINER WORKSPACE */}
       <main className="flex-1 flex overflow-hidden">
