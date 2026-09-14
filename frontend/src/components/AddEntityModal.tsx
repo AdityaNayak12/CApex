@@ -1,5 +1,5 @@
 import React from "react";
-import { NewEntityForm } from "../types";
+import type { NewEntityForm } from "../types";
 
 interface AddEntityModalProps {
   isOpen: boolean;

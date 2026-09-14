@@ -1,5 +1,4 @@
-import React from "react";
-import { PeriodDates, UploadSource } from "../types";
+import type { PeriodDates, UploadSource } from "../types";
 
 interface AddPeriodModalProps {
   isOpen: boolean;

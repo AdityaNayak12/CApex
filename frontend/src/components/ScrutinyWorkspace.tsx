@@ -1,5 +1,5 @@
 import React from "react";
-import { Entity, Exception, IngestionResult, Period } from "../types";
+import type { Entity, Exception, IngestionResult, Period } from "../types";
 import { formatPeriodLabel, formatSeverity, ruleLabel } from "../utils";
 
 interface ScrutinyWorkspaceProps {
@@ -13,6 +13,7 @@ interface ScrutinyWorkspaceProps {
   processedExceptions: Exception[];
   exceptionCount: number;
   criticalFindings: number;
+  reviewedFindings: number;
   reviewProgress: number;
   hasRunScrutiny: boolean;
   severityFilter: string;
@@ -42,6 +43,7 @@ export default function ScrutinyWorkspace({
   processedExceptions,
   exceptionCount,
   criticalFindings,
+  reviewedFindings,
   reviewProgress,
   hasRunScrutiny,
   severityFilter,
@@ -64,7 +66,7 @@ export default function ScrutinyWorkspace({
       {!selectedEntity ? (
         <div className="flex-1 flex flex-col items-center justify-center text-center text-slate-500 max-w-lg mx-auto">
           <div className="bg-indigo-950/30 border border-indigo-900/40 p-6 rounded-3xl mb-4 shadow-xl">
-            <svg className="w-16 h-16 text-indigo-400 mx-auto" fill="none" viewBox="0 0 24 24">
+            <svg className="w-16 h-16 text-indigo-400 mx-auto" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
             </svg>
           </div>
@@ -102,7 +104,7 @@ export default function ScrutinyWorkspace({
                 onClick={onDeleteEntity}
                 className="px-3.5 py-2 text-xs font-semibold text-rose-400 hover:text-rose-200 bg-rose-950/40 hover:bg-rose-900/60 border border-rose-800/60 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-sm"
               >
-                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24">
+                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                 </svg>
                 Delete Workspace
@@ -144,7 +146,7 @@ export default function ScrutinyWorkspace({
                 onClick={onAddPeriod}
                 className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 bg-indigo-950/40 hover:bg-indigo-900/60 border border-indigo-800/50 px-2.5 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1"
               >
-                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24">
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
                 </svg>
                 Add Period
@@ -159,17 +161,17 @@ export default function ScrutinyWorkspace({
                       onClick={onReuploadXlsx}
                       className="bg-slate-800 hover:bg-slate-700 text-slate-200 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer border border-slate-700/60 flex items-center gap-1.5"
                     >
-                      <svg className="w-3.5 h-3.5 text-emerald-400" fill="none" viewBox="0 0 24 24">
+                      <svg className="w-3.5 h-3.5 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
                       </svg>
                       Re-upload Excel ({formatPeriodLabel(selectedPeriod)})
                     </button>
                   ) : (
                     <label className="bg-slate-800 hover:bg-slate-700 text-slate-200 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer border border-slate-700/60 flex items-center gap-1.5">
-                      <svg className="w-3.5 h-3.5 text-indigo-400" fill="none" viewBox="0 0 24 24">
+                      <svg className="w-3.5 h-3.5 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
                       </svg>
-                      {isUploading ? "Uploading..." : `Re-upload XML (formatPeriodLabel(selectedPeriod))`}
+                      {isUploading ? "Uploading..." : `Re-upload XML (${formatPeriodLabel(selectedPeriod)})`}
                       <input
                         type="file"
                         accept=".xml"
@@ -193,7 +195,7 @@ export default function ScrutinyWorkspace({
                       </>
                     ) : (
                       <>
-                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24">
+                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
@@ -218,8 +220,8 @@ export default function ScrutinyWorkspace({
                   <span className={`font-bold uppercase tracking-wider ${ready ? "text-emerald-300" : "text-amber-300"}`}>Readiness: {readiness}</span>
                 </div>
                 <div className="text-slate-300">{String(report.accepted_rows ?? report.accepted ?? 0)} accepted rows · {String(report.document_count ?? 0)} documents · {ingestionResult.warnings?.length || 0} warnings · {ingestionResult.errors?.length || 0} errors</div>
-                <div className="text-slate-400">Baseline: {baseline?.complete ? "complete" : baseline?.present ? "present but incomplete" : "required and not present"}{baseline?.account_count !== undefined ? ` · {baseline.account_count} accounts` : ""}</div>
-                {ingestionResult.gaps && ingestionResult.gaps.length > 0 && <div className="text-amber-200">Coverage gaps: {ingestionResult.gaps.map((gap) => `{gap.start || "?"}–{gap.end || "?"}`).join(", ")}</div>}
+                <div className="text-slate-400">Baseline: {baseline?.complete ? "complete" : baseline?.present ? "present but incomplete" : "required and not present"}{baseline?.account_count !== undefined ? ` · ${baseline.account_count} accounts` : ""}</div>
+                {ingestionResult.gaps && ingestionResult.gaps.length > 0 && <div className="text-amber-200">Coverage gaps: {ingestionResult.gaps.map((gap) => `${gap.start || "?"}–${gap.end || "?"}`).join(", ")}</div>}
                 {ingestionResult.errors && ingestionResult.errors.length > 0 && <div className="text-rose-200">Validation errors: {ingestionResult.errors.slice(0, 2).map(String).join("; ")}</div>}
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-xxs text-slate-500 font-mono break-all">
                   {ingestionResult.dataset_fingerprint && <span>Fingerprint: {ingestionResult.dataset_fingerprint}</span>}
@@ -257,8 +259,8 @@ export default function ScrutinyWorkspace({
                   {[
                     ["1", "Data imported", true],
                     ["2", "Scrutiny complete", hasRunScrutiny],
-                    ["3", "Auditor review", reviewProgress > 0],
-                    ["4", "Ready to finalise", exceptionCount > 0 && reviewProgress === 100],
+                    ["3", "Auditor review", reviewedFindings > 0],
+                    ["4", "Ready to finalise", exceptionCount > 0 && reviewedFindings === exceptionCount],
                   ].map(([number, label, complete], index) => (
                     <React.Fragment key={String(label)}>
                       <div className={`flex flex-col items-center gap-2 text-center ${complete ? "text-emerald-300" : "text-slate-500"}`}>
@@ -355,7 +357,7 @@ export default function ScrutinyWorkspace({
                 </div>
               ) : processedExceptions.length === 0 ? (
                 <div className="h-48 flex flex-col items-center justify-center text-slate-500 text-center border-2 border-dashed border-slate-850 rounded-2xl p-6">
-                  <svg className="w-10 h-10 text-slate-700 mb-2" fill="none" viewBox="0 0 24 24">
+                  <svg className="w-10 h-10 text-slate-700 mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
                   <p className="text-sm font-semibold text-slate-400 m-0">No Audit Exceptions Found</p>
