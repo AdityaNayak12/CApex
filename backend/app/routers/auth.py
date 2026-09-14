@@ -114,20 +114,45 @@ def auth_google(req: GoogleAuthRequest, db: Session = Depends(get_db)):
             google_requests.Request(),
             google_client_id
         )
-    except Exception:
+    except ValueError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid Google token"
         )
 
     email = id_info.get("email")
-    if not email:
+    if not email or not id_info.get("email_verified"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid Google token: email not found"
+            detail="Invalid Google token: email not verified"
         )
 
-    user = db.query(User).filter(User.email == email).first()
+    google_sub = id_info.get("sub")
+    if not google_sub:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Google token: subject not found"
+        )
+
+    user = db.query(User).filter(User.google_sub == google_sub).first()
+
+    if user is None:
+        user = db.query(User).filter(User.email == email).first()
+
+        if user:
+            if user.google_sub and user.google_sub != google_sub:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Google account does not match existing user"
+                )
+
+            user.google_sub = google_sub
+            if not user.email_verified:
+                # Password registration has no email-verification flow yet.
+                user.hashed_password = None
+            user.email_verified = True
+            db.commit()
+            db.refresh(user)
 
     if user:
         org = db.query(Organization).filter(Organization.id == user.organization_id).first()
@@ -154,7 +179,9 @@ def auth_google(req: GoogleAuthRequest, db: Session = Depends(get_db)):
     user = User(
         organization_id=org.id,
         email=email,
-        hashed_password=None
+        hashed_password=None,
+        google_sub=google_sub,
+        email_verified=True,
     )
     db.add(user)
     db.commit()

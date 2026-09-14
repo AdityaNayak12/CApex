@@ -177,7 +177,11 @@ def test_auth_login_google_account_password_attempt_rejected():
     
     # 1. Register a Google account via /auth/google
     with patch("google.oauth2.id_token.verify_oauth2_token") as mock_verify:
-        mock_verify.return_value = {"email": "google_user@gmail.com"}
+        mock_verify.return_value = {
+            "email": "google_user@gmail.com",
+            "email_verified": True,
+            "sub": "google-sub-password-test",
+        }
         
         reg_res = client.post("/auth/google", json={
             "id_token": "valid-mock-id-token",
@@ -199,7 +203,11 @@ def test_auth_google_account_linking_and_new_org_flow():
     from unittest.mock import patch
 
     with patch("google.oauth2.id_token.verify_oauth2_token") as mock_verify:
-        mock_verify.return_value = {"email": "new_google_auditor@gmail.com"}
+        mock_verify.return_value = {
+            "email": "new_google_auditor@gmail.com",
+            "email_verified": True,
+            "sub": "google-sub-new-account",
+        }
 
         # 1. First attempt: new account without organization_name -> 422 Unprocessable Entity
         res_no_org = client.post("/auth/google", json={"id_token": "mock-token-1"})
@@ -225,3 +233,75 @@ def test_auth_google_account_linking_and_new_org_flow():
         assert res_relogin.status_code == 200
         assert res_relogin.json()["email"] == "new_google_auditor@gmail.com"
         assert res_relogin.json()["organization_name"] == "New Google Firm Ltd"
+
+
+def test_auth_google_rejects_unverified_email():
+    from unittest.mock import patch
+
+    with patch("google.oauth2.id_token.verify_oauth2_token") as mock_verify:
+        mock_verify.return_value = {
+            "email": "unverified@gmail.com",
+            "email_verified": False,
+            "sub": "google-sub-unverified",
+        }
+        response = client.post("/auth/google", json={"id_token": "token"})
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid Google token: email not verified"
+
+
+def test_auth_google_takes_over_an_unverified_password_account_safely():
+    from unittest.mock import patch
+
+    email = "target@example.com"
+    client.post("/auth/register", json={
+        "organization_name": "Password Firm",
+        "email": email,
+        "password": "AttackerPassword123!",
+    })
+
+    with patch("google.oauth2.id_token.verify_oauth2_token") as mock_verify:
+        mock_verify.return_value = {
+            "email": email,
+            "email_verified": True,
+            "sub": "google-sub-real-owner",
+        }
+        response = client.post("/auth/google", json={"id_token": "token"})
+
+    assert response.status_code == 200
+    password_response = client.post("/auth/login", json={
+        "email": email,
+        "password": "AttackerPassword123!",
+    })
+    assert password_response.status_code == 401
+
+
+def test_auth_google_uses_stable_sub_and_rejects_conflicting_sub():
+    from unittest.mock import patch
+
+    with patch("google.oauth2.id_token.verify_oauth2_token") as mock_verify:
+        mock_verify.return_value = {
+            "email": "original@example.com",
+            "email_verified": True,
+            "sub": "google-sub-stable",
+        }
+        assert client.post("/auth/google", json={
+            "id_token": "first-token",
+            "organization_name": "Stable Firm",
+        }).status_code == 200
+
+        mock_verify.return_value = {
+            "email": "renamed@example.com",
+            "email_verified": True,
+            "sub": "google-sub-stable",
+        }
+        assert client.post("/auth/google", json={"id_token": "renamed-token"}).status_code == 200
+
+        mock_verify.return_value = {
+            "email": "original@example.com",
+            "email_verified": True,
+            "sub": "google-sub-different",
+        }
+        conflicting = client.post("/auth/google", json={"id_token": "conflicting-token"})
+
+    assert conflicting.status_code == 401

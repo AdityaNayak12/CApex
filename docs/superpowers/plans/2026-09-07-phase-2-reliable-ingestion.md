@@ -163,3 +163,16 @@ Roadmap 2.1 maps to Tasks 2.2 and 2.4. Roadmap 2.2 maps to Tasks 2.3 and 2.4 wit
 Graph verification used project `Users-adinayak18-Desktop-ledger-scrutiny`, generation `2026-09-06T18:25:28Z`, Tier 2. Connector and XLSX caller traces were fully returned at depth 1; relevant router snippets were inspected. Coverage checks reported no recorded gaps for inspected ingestion/router/test paths; this is best-effort evidence, not exhaustive proof. The Phase 1 plan had changed metadata and was read directly. Candidate files listed for execution are not claims that all their internals have already been reviewed.
 
 No application code or tests were changed or run while preparing this approval draft. Implementation starts only after the user's approval and resolution of affected decisions.
+
+## Operational closure execution record — 2026-09-14
+
+Closure work is recorded in `docs/phase-2-closure-runbook.md`. Resource-bound
+implementation and regression coverage are present and reviewed; local
+endpoint-policy tests pass. Topology, live Tally compatibility, and full
+browser acceptance remain **UNVERIFIED** because approved deployment facts,
+network-owner approval, authenticated pilot access, and safe pilot data were
+not available. Phase 2 must not be declared operationally closed until those
+gates have separate redacted evidence. Final backend command was
+`cd backend && PYTHONPATH=. /Users/adinayak18/Desktop/ledger-scrutiny/.venv/bin/pytest -q`
+(`273 passed, 4 warnings`); frontend `npm run lint && npm run build` and
+`git diff --check` passed.
