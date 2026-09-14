@@ -203,6 +203,21 @@ def test_public_upload_limits_reject_before_batch_staging(monkeypatch):
         json={"name": "PDF Upload Limit Entity", "materiality_threshold": "0.00"},
         headers=pdf_headers,
     ).json()
+    baseline_response = client.post(
+        f"/entities/{pdf_entity['id']}/upload-xlsx/baseline",
+        data={
+            "target_period_start": "2025-04-01",
+            "target_period_end": "2026-03-31",
+            "expected_currency": "INR",
+            "expected_balance_date": "2025-03-31",
+        },
+        files={
+            "file": ("baseline.xlsx", b"12345", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        },
+        headers=dict(pdf_headers),
+    )
+    assert baseline_response.status_code == 413
+
     pdf_response = client.post(
         f"/entities/{pdf_entity['id']}/upload-xlsx/baseline",
         data={
@@ -226,6 +241,13 @@ def test_public_upload_limits_reject_before_batch_staging(monkeypatch):
         assert session.scalar(
             select(func.count()).select_from(ImportBatch).where(ImportBatch.entity_id == pdf_entity["id"])
         ) == 0
+        for entity_id in (entity["id"], pdf_entity["id"]):
+            assert session.scalar(
+                select(func.count()).select_from(ImportBatch).where(
+                    ImportBatch.entity_id == entity_id,
+                    ImportBatch.raw_source_bytes.is_not(None),
+                )
+            ) == 0
 
 
 def _model_snapshot(session, model, *criteria):
