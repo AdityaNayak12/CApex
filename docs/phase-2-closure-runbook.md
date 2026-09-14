@@ -193,7 +193,7 @@ Phase 2 closure work ran in isolated branch `codex/phase-2-operational-closure`.
 
 | Gate | Status | Evidence |
 | --- | --- | --- |
-| Resource limits | `verified` | `backend/tests/test_resource_limits.py` and `backend/tests/test_api_integration.py`; Task 2 reports 46 focused passes, plus fix commit `6fcd9bf`. |
+| Resource limits | `unverified` | Local evidence: `backend/tests/test_resource_limits.py` and `backend/tests/test_api_integration.py`; Task 2 reports 46 focused passes, plus fix commit `6fcd9bf`. Deployment configuration evidence is absent, so deployment enforcement remains unverified. |
 | Tally endpoint policy | `verified` | `backend/tests/test_tally_http.py`; Task 3 reports 34 local mocked passes. Deployment path is tracked separately. |
 | Tally topology | `unverified` | Environment fact table in this runbook and `docs/tally-connector.md`; exact host, route, owner, and approval absent. |
 | Live Tally pilot | `unverified` | Requires approved hostname/port, backend network, managed route, network-owner approval, company, and pilot period. |
