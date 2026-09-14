@@ -31,6 +31,9 @@ declare global {
   }
 }
 
+let googleGisInitialized = false;
+let googleCredentialResponse: ((response: any) => void) | null = null;
+
 const BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
 
 const RULE_LABELS: Record<string, string> = {
@@ -163,11 +166,13 @@ function AuthScreen({
     }
   }, [baseUrl, onSuccess]);
 
-  const googleCredentialResponseRef = useRef(handleGoogleCredentialResponse);
-  const googleInitializedRef = useRef(false);
-
   useEffect(() => {
-    googleCredentialResponseRef.current = handleGoogleCredentialResponse;
+    googleCredentialResponse = handleGoogleCredentialResponse;
+    return () => {
+      if (googleCredentialResponse === handleGoogleCredentialResponse) {
+        googleCredentialResponse = null;
+      }
+    };
   }, [handleGoogleCredentialResponse]);
 
   const handleGoogleOrgSubmit = async (e: React.FormEvent) => {
@@ -206,14 +211,14 @@ function AuthScreen({
 
   useEffect(() => {
     const initializeGoogle = () => {
-      if (!googleClientId || googleInitializedRef.current || !window.google?.accounts?.id) return;
+      if (!googleClientId || googleGisInitialized || !window.google?.accounts?.id) return;
 
       try {
         window.google.accounts.id.initialize({
           client_id: googleClientId,
-          callback: (response: any) => googleCredentialResponseRef.current(response),
+          callback: (response: any) => googleCredentialResponse?.(response),
         });
-        googleInitializedRef.current = true;
+        googleGisInitialized = true;
       } catch (e) {
         console.error("GIS initialization error:", e);
       }
@@ -231,7 +236,7 @@ function AuthScreen({
 
   useEffect(() => {
     const renderGoogleButton = () => {
-      if (!googleClientId || pendingGoogleToken || !googleInitializedRef.current || !window.google?.accounts?.id) return;
+      if (!googleClientId || pendingGoogleToken || !googleGisInitialized || !window.google?.accounts?.id) return;
 
       const btnContainer = document.getElementById("google-signin-btn");
       if (btnContainer) {
