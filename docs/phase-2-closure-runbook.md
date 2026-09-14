@@ -9,10 +9,10 @@ verified.
 
 | Gate | Status | Evidence required before it can be marked verified |
 | --- | --- | --- |
-| Resource limits | Locked defaults; runtime evidence UNVERIFIED | Focused limit tests and deployment configuration |
-| Tally topology | UNVERIFIED | Redacted backend/network and listener evidence |
-| Live Tally pilot | UNVERIFIED | One approved company/period smoke run and safe failure run |
-| Browser acceptance | UNVERIFIED | Redacted notes or screenshots for the required workflows |
+| Resource limits | `unverified` | Defaults are locked; focused local limit tests pass, but deployment configuration evidence is absent. |
+| Tally topology | `unverified` | Redacted backend/network and listener evidence |
+| Live Tally pilot | `unverified` | One approved company/period smoke run and safe failure run |
+| Browser acceptance | `unverified` | Redacted notes or screenshots for the required workflows |
 
 No secret, credential, request body, raw XML, or full uploaded artifact belongs
 in this repository or in the closure evidence.
@@ -26,9 +26,9 @@ with corresponding focused tests.
 
 | Input or boundary | Initial limit | Enforcement contract |
 | --- | ---: | --- |
-| Uploaded XML, per file | 32 MiB | Reject before materializing or staging bytes beyond the limit |
-| Uploaded XLSX, per file | 32 MiB | Reject before parsing or staging bytes beyond the limit |
-| Signed PDF, per file | 16 MiB | Reject before parsing or staging bytes beyond the limit |
+| Uploaded XML, per file | 32 MiB | Read at most a `limit + 1` sentinel byte, then reject; no excess bytes are retained or staged |
+| Uploaded XLSX, per file | 32 MiB | Read at most a `limit + 1` sentinel byte, then reject before parsing; no excess bytes are retained or staged |
+| Signed PDF, per file | 16 MiB | Read at most a `limit + 1` sentinel byte, then reject before parsing; no excess bytes are retained or staged |
 | Tally HTTP response | 32 MiB | Reject a declared or streamed response over the limit without retaining it |
 | XLSX ZIP uncompressed contents | 128 MiB maximum | Reject before `openpyxl` reads workbook rows |
 | XLSX ZIP expansion ratio | 10× compressed-to-uncompressed maximum | Reject a member or archive over the ratio |
@@ -199,16 +199,17 @@ Phase 2 closure work ran in isolated branch `codex/phase-2-operational-closure`.
 | Live Tally pilot | `unverified` | Requires approved hostname/port, backend network, managed route, network-owner approval, company, and pilot period. |
 | Browser acceptance | `unverified` | Task 5 report: login surface only; all accounting flows remain unexecuted. |
 
-Final verification commands and results:
+Final verification commands and results (run from the repository root, with the
+project Python environment available on `PATH`):
 
 ```text
-cd backend && PYTHONPATH=. /Users/adinayak18/Desktop/ledger-scrutiny/.venv/bin/pytest -q
+(cd backend && PYTHONPATH=. python -m pytest -q)
 273 passed, 4 warnings
 
-cd frontend && npm run lint && npm run build
+(cd frontend && npm run lint && npm run build)
 passed
 
-cd .. && git diff --check
+git diff --check
 passed
 ```
 
