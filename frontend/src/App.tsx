@@ -31,6 +31,9 @@ declare global {
   }
 }
 
+let googleGisInitialized = false;
+let googleCredentialResponse: ((response: any) => void) | null = null;
+
 const BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
 
 const RULE_LABELS: Record<string, string> = {
@@ -163,6 +166,15 @@ function AuthScreen({
     }
   }, [baseUrl, onSuccess]);
 
+  useEffect(() => {
+    googleCredentialResponse = handleGoogleCredentialResponse;
+    return () => {
+      if (googleCredentialResponse === handleGoogleCredentialResponse) {
+        googleCredentialResponse = null;
+      }
+    };
+  }, [handleGoogleCredentialResponse]);
+
   const handleGoogleOrgSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pendingGoogleToken || !googleOrgNamePrompt.trim()) return;
@@ -198,29 +210,56 @@ function AuthScreen({
   };
 
   useEffect(() => {
-    if (googleClientId && window.google?.accounts?.id && !pendingGoogleToken) {
+    const initializeGoogle = () => {
+      if (!googleClientId || googleGisInitialized || !window.google?.accounts?.id) return;
+
       try {
         window.google.accounts.id.initialize({
           client_id: googleClientId,
-          callback: handleGoogleCredentialResponse,
+          callback: (response: any) => googleCredentialResponse?.(response),
         });
-
-        const btnContainer = document.getElementById("google-signin-btn");
-        if (btnContainer) {
-          btnContainer.innerHTML = "";
-          window.google.accounts.id.renderButton(btnContainer, {
-            theme: "outline",
-            size: "large",
-            width: 380,
-            text: mode === "login" ? "signin_with" : "signup_with",
-            shape: "rectangular",
-          });
-        }
+        googleGisInitialized = true;
       } catch (e) {
         console.error("GIS initialization error:", e);
       }
-    }
-  }, [googleClientId, mode, pendingGoogleToken, handleGoogleCredentialResponse]);
+    };
+
+    const googleScript = document.querySelector<HTMLScriptElement>('script[src="https://accounts.google.com/gsi/client"]');
+    initializeGoogle();
+    googleScript?.addEventListener("load", initializeGoogle);
+    window.addEventListener("load", initializeGoogle);
+    return () => {
+      googleScript?.removeEventListener("load", initializeGoogle);
+      window.removeEventListener("load", initializeGoogle);
+    };
+  }, [googleClientId]);
+
+  useEffect(() => {
+    const renderGoogleButton = () => {
+      if (!googleClientId || pendingGoogleToken || !googleGisInitialized || !window.google?.accounts?.id) return;
+
+      const btnContainer = document.getElementById("google-signin-btn");
+      if (btnContainer) {
+        btnContainer.innerHTML = "";
+        window.google.accounts.id.renderButton(btnContainer, {
+          theme: "outline",
+          size: "large",
+          width: 380,
+          text: mode === "login" ? "signin_with" : "signup_with",
+          shape: "rectangular",
+        });
+      }
+    };
+
+    const googleScript = document.querySelector<HTMLScriptElement>('script[src="https://accounts.google.com/gsi/client"]');
+    renderGoogleButton();
+    googleScript?.addEventListener("load", renderGoogleButton);
+    window.addEventListener("load", renderGoogleButton);
+    return () => {
+      googleScript?.removeEventListener("load", renderGoogleButton);
+      window.removeEventListener("load", renderGoogleButton);
+    };
+  }, [googleClientId, mode, pendingGoogleToken]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
