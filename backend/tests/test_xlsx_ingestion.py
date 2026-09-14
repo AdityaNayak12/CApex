@@ -49,6 +49,33 @@ def test_fixed_gl_parser_rejects_xlsx_zip_expansion_before_openpyxl(monkeypatch)
         parse_gl_xlsx(output.getvalue(), date(2025, 4, 1), date(2025, 4, 30))
 
 
+def test_fixed_gl_normalizer_does_not_reopen_zip_rejected_input(canonical_session, monkeypatch):
+    session, entity_id = canonical_session
+    monkeypatch.setattr(limits, "MAX_XLSX_UNCOMPRESSED_BYTES", 100)
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("xl/workbook.xml", b"x" * 101)
+    contents = output.getvalue()
+    batch = _stage_gl_batch(session, entity_id, contents)
+
+    import app.ingestion.xlsx_normalizer as normalizer
+    load_calls = []
+
+    def record_load_workbook(*args, **kwargs):
+        load_calls.append((args, kwargs))
+        raise AssertionError("ZIP-rejected input must not be reopened by the failure report")
+
+    monkeypatch.setattr(normalizer.openpyxl, "load_workbook", record_load_workbook)
+
+    with pytest.raises(ValueError, match="maximum allowed uncompressed size"):
+        normalize_gl_xlsx(
+            contents, date(2025, 4, 1), date(2025, 4, 30), entity_id, session,
+            import_batch_id=batch.id,
+        )
+
+    assert load_calls == []
+
+
 @pytest.fixture
 def canonical_session():
     engine = create_engine("sqlite:///:memory:")

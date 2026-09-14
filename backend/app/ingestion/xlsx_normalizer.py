@@ -338,7 +338,7 @@ def _failure_reconciliation_report(file_bytes: bytes, error: ValueError) -> dict
     skipped_rows = getattr(error, "skipped_rows", 0)
     skip_reasons = list(getattr(error, "skip_reasons", ()))
     header_row = getattr(error, "header_row", 0)
-    if not input_rows or not header_row:
+    if (not input_rows or not header_row) and not str(error).startswith("XLSX ZIP "):
         try:
             workbook = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
             try:
