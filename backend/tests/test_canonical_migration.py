@@ -235,3 +235,104 @@ def test_migration_adds_entity_scoped_import_hash_constraint(tmp_path: Path):
         connection.close()
 
     assert ["entity_id", "content_sha256"] in unique_columns
+
+
+def test_migration_adds_google_identity_columns(tmp_path: Path):
+    db_path = tmp_path / "google-auth-hardening.db"
+    _create_legacy_schema(db_path)
+
+    result = _run_upgrade(db_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    connection = sqlite3.connect(db_path)
+    try:
+        user_columns = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
+        google_indexes = [
+            row
+            for row in connection.execute("PRAGMA index_list(users)")
+            if row[1] == "ix_users_google_sub"
+        ]
+        google_index_columns = [
+            row[2] for row in connection.execute("PRAGMA index_info('ix_users_google_sub')")
+        ]
+    finally:
+        connection.close()
+
+    assert {"google_sub", "email_verified"} <= user_columns
+    assert google_indexes and google_indexes[0][2] == 1
+    assert google_index_columns == ["google_sub"]
+
+
+def test_migration_preserves_duplicate_import_hashes_and_skips_constraint(tmp_path: Path):
+    db_path = tmp_path / "duplicate-import-hashes.db"
+    _create_legacy_schema(db_path)
+
+    legacy_import_batch_columns = (
+        "id",
+        "entity_id",
+        "financial_period_id",
+        "uploaded_by_user_id",
+        "source",
+        "original_filename",
+        "content_sha256",
+        "parser_version",
+        "status",
+        "validation_report",
+        "created_at",
+    )
+    legacy_import_batch_query = (
+        f"SELECT {', '.join(legacy_import_batch_columns)} FROM import_batches ORDER BY id"
+    )
+
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute(
+            """
+            INSERT INTO import_batches (
+                id, entity_id, financial_period_id, uploaded_by_user_id, source,
+                original_filename, content_sha256, parser_version, status,
+                validation_report, created_at
+            )
+            SELECT 2, entity_id, financial_period_id, uploaded_by_user_id, source,
+                   original_filename, content_sha256, parser_version, 'SUPERSEDED',
+                   validation_report, created_at
+            FROM import_batches
+            WHERE id = 1
+            """
+        )
+        connection.commit()
+        legacy_import_batch_rows = connection.execute(legacy_import_batch_query).fetchall()
+    finally:
+        connection.close()
+
+    result = _run_upgrade(db_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    connection = sqlite3.connect(db_path)
+    try:
+        import_batch_columns = {row[1] for row in connection.execute("PRAGMA table_info(import_batches)")}
+        scrutiny_run_columns = {row[1] for row in connection.execute("PRAGMA table_info(scrutiny_runs)")}
+        import_batch_rows = connection.execute(legacy_import_batch_query).fetchall()
+        unique_indexes = [
+            row[1]
+            for row in connection.execute("PRAGMA index_list(import_batches)")
+            if row[2]
+        ]
+        unique_columns = [
+            [column[2] for column in connection.execute(f"PRAGMA index_info('{index_name}')")]
+            for index_name in unique_indexes
+        ]
+    finally:
+        connection.close()
+
+    assert {
+        "kind",
+        "raw_source_bytes",
+        "coverage_start",
+        "coverage_end",
+        "source_family",
+        "source_metadata",
+    } <= import_batch_columns
+    assert {"dataset_fingerprint", "source_batch_ids"} <= scrutiny_run_columns
+    assert import_batch_rows == legacy_import_batch_rows
+    assert ["entity_id", "content_sha256"] not in unique_columns

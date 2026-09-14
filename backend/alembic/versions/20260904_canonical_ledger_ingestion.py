@@ -128,11 +128,12 @@ def _add_import_batch_columns() -> None:
             "source_metadata": sa.Column("source_metadata", sa.JSON(), nullable=False, server_default="{}"),
         },
     )
-    _ensure_unique(
-        "import_batches",
-        "uq_import_batch_entity_content_sha256",
-        ["entity_id", "content_sha256"],
-    )
+    if not _has_duplicate_import_hashes():
+        _ensure_unique(
+            "import_batches",
+            "uq_import_batch_entity_content_sha256",
+            ["entity_id", "content_sha256"],
+        )
 
 
 def _create_journal_entries() -> None:
@@ -365,6 +366,22 @@ def _upgrade_scrutiny_runs() -> None:
             "dataset_fingerprint": sa.Column("dataset_fingerprint", sa.String(64), nullable=True),
             "source_batch_ids": sa.Column("source_batch_ids", sa.JSON(), nullable=True),
         },
+    )
+
+
+def _has_duplicate_import_hashes() -> bool:
+    # ponytail: preserve dirty legacy rows; reconcile duplicates before enforcing uniqueness.
+    return (
+        op.get_bind()
+        .execute(
+            sa.text(
+                "SELECT 1 FROM import_batches "
+                "GROUP BY entity_id, content_sha256 "
+                "HAVING COUNT(*) > 1 LIMIT 1"
+            )
+        )
+        .first()
+        is not None
     )
 
 
