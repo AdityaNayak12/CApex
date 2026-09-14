@@ -147,6 +147,35 @@ full uploaded artifacts.
 - [ ] File-picker, loading, duplicate, and retry states behave as expected.
 - [ ] Mark browser acceptance **UNVERIFIED** until the redacted evidence exists.
 
+## Local-browser recovery evidence
+
+**Evidence status:** partial; browser acceptance remains **UNVERIFIED**.
+
+Recovery inspection on 2026-09-14 found the following safe, local evidence:
+
+- `output/playwright/task-5/01-login.png` shows the CApex **Sign In to Firm
+  Workspace** page. It is a UI-only capture; no credentials, request bodies,
+  raw XML, or uploaded artifacts are recorded here.
+- The saved accessibility snapshots show the initial sign-in surface and a
+  later **Register Your CA Firm** surface. Registration was not submitted.
+- The Codex in-app browser inventory contained zero open tabs at inspection
+  time. A bounded local listener check showed no identifiable project
+  frontend/backend listener, so an authenticated acceptance surface was not
+  available.
+- No external Tally host was contacted, and no credentials were entered.
+
+| Flow | Status | Exact blocker |
+| --- | --- | --- |
+| Tally success and failure | **UNVERIFIED** | No authenticated workspace; approved Tally host/port and credentials were not supplied; external Tally use is out of scope for this recovery. |
+| GL warning, missing baseline/coverage, and valid baseline | **UNVERIFIED** | No authenticated workspace or safe local acceptance session was available for file selection. |
+| Failed corrected replacement preserves the prior active dataset | **UNVERIFIED** | No authenticated workspace was available; no replacement was submitted. |
+| File-picker, loading, duplicate, and retry states | **UNVERIFIED** | No project frontend/backend listener or open browser tab was available to exercise these states. |
+| Reproducible browser defect | **NOT PROVEN** | Only the sign-in/register surfaces were observed; no frontend change is justified. |
+
+All unexecuted flows remain **UNVERIFIED**. Re-run them only with the approved
+local or pilot configuration and authorized non-production test data, keeping
+credentials, raw XML, request bodies, and full artifacts out of evidence.
+
 ## Contract and scope guardrails
 
 The fixed GL headers, signed amount convention, canonical journal persistence,
