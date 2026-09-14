@@ -38,7 +38,7 @@ export default function AddPeriodModal({
         {uploadSource === null ? (
           <div className="space-y-3">
             <p className="text-xs text-slate-400 mb-3">Select the data source to import ledger data:</p>
-            
+
             <button
               onClick={() => onSelectSource("tally_xml")}
               className="w-full flex items-center gap-3 p-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors cursor-pointer text-left"
@@ -53,7 +53,7 @@ export default function AddPeriodModal({
                 <div className="text-xs text-slate-500">Import structured XML exported directly from Tally</div>
               </div>
             </button>
-            
+
             <button
               onClick={onChooseXlsx}
               className="w-full flex items-center gap-3 p-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors cursor-pointer text-left"
@@ -68,7 +68,7 @@ export default function AddPeriodModal({
                 <div className="text-xs text-slate-500">Import a fixed canonical general-ledger spreadsheet</div>
               </div>
             </button>
-            
+
           </div>
         ) : uploadSource === "tally_xml" ? (
           <div className="space-y-4">

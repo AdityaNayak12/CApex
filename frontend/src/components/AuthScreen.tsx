@@ -299,7 +299,7 @@ export default function AuthScreen({
   return (
     <div className="flex-1 flex items-center justify-center p-6 bg-slate-900">
       <div className="w-full max-w-md bg-slate-950/80 border border-slate-800/90 rounded-2xl p-8 shadow-2xl backdrop-blur-xl">
-        
+
         {/* HEADER ICON & TITLE */}
         <div className="text-center mb-8">
           <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-indigo-600/20 border border-indigo-500/30 text-indigo-400 mb-4 shadow-lg shadow-indigo-950/50">

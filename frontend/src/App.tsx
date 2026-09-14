@@ -142,7 +142,7 @@ export default function App() {
   const handleCreateEntity = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    
+
     const payload = {
       name: newEntity.name.trim(),
       materiality_threshold: parseFloat(newEntity.materiality_threshold) || 0,
@@ -295,7 +295,7 @@ export default function App() {
     if (selectedEntityId === null) return;
     const entity = entities.find((e) => e.id === selectedEntityId);
     if (!entity) return;
-    
+
     if (
       !window.confirm(
         'Are you sure you want to permanently delete the client workspace "' + entity.name + '"? This will delete all financial periods, XML snapshots, transactions, and audit exceptions. This action cannot be undone.'

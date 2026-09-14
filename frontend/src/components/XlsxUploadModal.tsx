@@ -1,18 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-
-interface IngestionResult {
-  status?: string;
-  readiness?: string;
-  validation_report?: Record<string, unknown>;
-  baseline_coverage?: { present?: boolean; complete?: boolean; reason?: string; account_count?: number };
-  gaps?: Array<{ start?: string; end?: string }>;
-  warnings?: unknown[];
-  errors?: unknown[];
-  dataset_fingerprint?: string;
-  active_batch_ids?: number[];
-  source_batch_ids?: number[];
-  source_lineage?: { source_family?: string; selected_batch_ids?: number[] };
-}
+import type { IngestionResult } from "../types";
 
 interface XlsxUploadModalProps {
   isOpen: boolean;

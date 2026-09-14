@@ -77,7 +77,7 @@ export default function ScrutinyWorkspace({
         </div>
       ) : (
         <div className="flex flex-col gap-6 flex-1">
-          
+
           {/* ENTITY SUMMARY HEADER & ACTION BOARD */}
           <div className="bg-slate-950/60 rounded-2xl border border-slate-800 p-5 shadow-xl flex flex-col md:flex-row justify-between md:items-center gap-4">
             <div>
@@ -116,7 +116,7 @@ export default function ScrutinyWorkspace({
           <div className="bg-slate-950/40 rounded-2xl border border-slate-800 p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="flex items-center gap-3 flex-wrap">
               <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Financial Period:</span>
-              
+
               {periods.length === 0 ? (
                 <span className="text-xs text-amber-400 bg-amber-950/50 border border-amber-800/60 px-3 py-1 rounded-lg">
                   No general-ledger data uploaded yet
@@ -285,7 +285,7 @@ export default function ScrutinyWorkspace({
 
           {/* AUDIT EXCEPTIONS SECTION */}
           <div className="flex-1 flex flex-col bg-slate-950/60 rounded-2xl border border-slate-800 p-5 shadow-xl overflow-hidden">
-            
+
             {/* TOOLBAR: FILTERS & SORTING */}
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-5 pb-4 border-b border-slate-800/80">
               <div>
@@ -301,7 +301,7 @@ export default function ScrutinyWorkspace({
               </div>
 
               <div className="flex items-center gap-3 flex-wrap text-xs">
-                
+
                 {/* Severity Filter */}
                 <div className="flex items-center gap-1.5 bg-slate-900 px-3 py-1.5 rounded-xl border border-slate-800">
                   <span className="text-slate-500 font-semibold uppercase tracking-wider text-xxs">Severity:</span>
@@ -362,7 +362,7 @@ export default function ScrutinyWorkspace({
                   </svg>
                   <p className="text-sm font-semibold text-slate-400 m-0">No Audit Exceptions Found</p>
                   <p className="text-xs text-slate-600 mt-1 m-0">
-                    {!hasRunScrutiny 
+                    {!hasRunScrutiny
                       ? "Click 'Run Scrutiny Rules' above to analyze ledger trial balances against accounting principles."
                       : "All accounts cleared scrutiny checks without matching any rule exception patterns."}
                   </p>
@@ -383,10 +383,10 @@ export default function ScrutinyWorkspace({
                     {processedExceptions.map((exc) => {
                       const isCritical = exc.severity.toLowerCase() === "critical" || exc.severity.toLowerCase() === "error";
                       const isWarning = exc.severity.toLowerCase() === "warning";
-                      
+
                       return (
                         <tr key={exc.id} className="hover:bg-slate-900/50 transition-colors group">
-                          
+
                           {/* Severity Badge */}
                           <td className="py-3 px-4 whitespace-nowrap">
                             <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xxs font-bold uppercase tracking-wider ${
