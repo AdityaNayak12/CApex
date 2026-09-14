@@ -172,4 +172,7 @@ endpoint-policy tests pass. Topology, live Tally compatibility, and full
 browser acceptance remain **UNVERIFIED** because approved deployment facts,
 network-owner approval, authenticated pilot access, and safe pilot data were
 not available. Phase 2 must not be declared operationally closed until those
-gates have separate redacted evidence.
+gates have separate redacted evidence. Final backend command was
+`cd backend && PYTHONPATH=. /Users/adinayak18/Desktop/ledger-scrutiny/.venv/bin/pytest -q`
+(`273 passed, 4 warnings`); frontend `npm run lint && npm run build` and
+`git diff --check` passed.

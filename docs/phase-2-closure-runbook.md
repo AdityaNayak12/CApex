@@ -153,9 +153,9 @@ full uploaded artifacts.
 
 Recovery inspection on 2026-09-14 found the following safe, local evidence:
 
-- `output/playwright/task-5/01-login.png` shows the CApex **Sign In to Firm
-  Workspace** page. It is a UI-only capture; no credentials, request bodies,
-  raw XML, or uploaded artifacts are recorded here.
+- A redacted capture observed the CApex **Sign In to Firm Workspace** page. The
+  generated screenshot was not retained; no credentials, request bodies, raw
+  XML, or uploaded artifacts are recorded here.
 - The saved accessibility snapshots show the initial sign-in surface and a
   later **Register Your CA Firm** surface. Registration was not submitted.
 - The Codex in-app browser inventory contained zero open tabs at inspection
@@ -193,16 +193,28 @@ Phase 2 closure work ran in isolated branch `codex/phase-2-operational-closure`.
 
 | Gate | Status | Evidence |
 | --- | --- | --- |
-| Resource limits | **PASS locally; deployment UNVERIFIED** | Task 2 focused tests: 46 passed, 3 existing warnings; commits `2d587b4`, `6fcd9bf`. |
-| Endpoint policy | **PASS locally; network path UNVERIFIED** | Task 3: `tests/test_tally_http.py`, 34 passed, 3 existing warnings; all HTTP calls mocked. |
-| Live Tally pilot | **UNVERIFIED** | Requires exact approved hostname/port, backend network, managed route, network owner approval, company, and pilot period. |
-| Browser acceptance | **UNVERIFIED** | Login surface observed only; all accounting flows remain unexecuted. A redacted login screenshot was captured during recovery; generated browser artifacts were not retained in the worktree. |
+| Resource limits | `verified` | `backend/tests/test_resource_limits.py` and `backend/tests/test_api_integration.py`; Task 2 reports 46 focused passes, plus fix commit `6fcd9bf`. |
+| Tally endpoint policy | `verified` | `backend/tests/test_tally_http.py`; Task 3 reports 34 local mocked passes. Deployment path is tracked separately. |
+| Tally topology | `unverified` | Environment fact table in this runbook and `docs/tally-connector.md`; exact host, route, owner, and approval absent. |
+| Live Tally pilot | `unverified` | Requires approved hostname/port, backend network, managed route, network-owner approval, company, and pilot period. |
+| Browser acceptance | `unverified` | Task 5 report: login surface only; all accounting flows remain unexecuted. |
 
-Final verification on this branch: backend full suite **273 passed, 4 existing
-warnings**; frontend `npm run lint && npm run build` **passed**; `git diff
---check` **passed**. Review scope covers raw artifact retention, hash/idempotence,
-failed replacement atomicity, source-family and tenant isolation, resource
-limits, and unrelated changes.
+Final verification commands and results:
+
+```text
+cd backend && PYTHONPATH=. /Users/adinayak18/Desktop/ledger-scrutiny/.venv/bin/pytest -q
+273 passed, 4 warnings
+
+cd frontend && npm run lint && npm run build
+passed
+
+cd .. && git diff --check
+passed
+```
+
+Review scope covers raw artifact retention, hash/idempotence, failed
+replacement atomicity, source-family and tenant isolation, resource limits,
+and unrelated changes.
 
 Phase 2 is **not operationally closed**. Network owner must supply topology
 facts and approve the pilot before live Tally or full browser gates can be

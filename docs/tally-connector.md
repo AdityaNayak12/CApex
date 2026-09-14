@@ -121,6 +121,22 @@ contracts only. Mark live Tally compatibility **unverified** until the smoke
 run records the selected company/period, reported counts, and unavailable
 endpoint result.
 
+## Phase 2 closure evidence — 2026-09-14
+
+Local endpoint-policy verification passed: `backend/tests/test_tally_http.py`
+reported 34 passed with mocked HTTP calls. This verifies URL validation,
+allowlisting, loopback opt-in, redirect disabling, and safe errors; it does
+not verify a deployed network path.
+
+| Gate | Status | Evidence or remaining owner |
+| --- | --- | --- |
+| Tally endpoint policy | `verified` | `backend/tests/test_tally_http.py`; local mocked tests. |
+| Tally topology and network path | `unverified` | Network owner must provide exact hostname/port, backend network, managed route, and approval. |
+| Live Tally compatibility | `unverified` | Pilot operator must provide approved company/period and redacted smoke evidence. |
+
+No live endpoint was contacted during closure work. No credentials, request
+bodies, raw XML, or provider responses were recorded.
+
 ## Normalized response contract
 
 The adapter returns `(parsed_data, raw_xml)`. `parsed_data` uses this shape:
