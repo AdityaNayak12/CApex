@@ -14,6 +14,7 @@ from app.db.base import Base
 from app.db.models import Entity, ImportBatch, JournalEntry, JournalLine, LedgerAccount, Organization
 from app.ingestion.batches import stage_import_batch
 from app.ingestion.xlsx_normalizer import normalize_gl_xlsx, normalize_xlsx_confirm, parse_gl_xlsx
+from app.rules.account_groups import get_normal_balance
 import app.ingestion.limits as limits
 from conftest import TestingSessionLocal
 
@@ -46,6 +47,33 @@ def test_fixed_gl_parser_rejects_xlsx_zip_expansion_before_openpyxl(monkeypatch)
 
     with pytest.raises(ValueError, match="maximum allowed uncompressed size"):
         parse_gl_xlsx(output.getvalue(), date(2025, 4, 1), date(2025, 4, 30))
+
+
+def test_fixed_gl_normalizer_does_not_reopen_zip_rejected_input(canonical_session, monkeypatch):
+    session, entity_id = canonical_session
+    monkeypatch.setattr(limits, "MAX_XLSX_UNCOMPRESSED_BYTES", 100)
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("xl/workbook.xml", b"x" * 101)
+    contents = output.getvalue()
+    batch = _stage_gl_batch(session, entity_id, contents)
+
+    import app.ingestion.xlsx_normalizer as normalizer
+    load_calls = []
+
+    def record_load_workbook(*args, **kwargs):
+        load_calls.append((args, kwargs))
+        raise AssertionError("ZIP-rejected input must not be reopened by the failure report")
+
+    monkeypatch.setattr(normalizer.openpyxl, "load_workbook", record_load_workbook)
+
+    with pytest.raises(ValueError, match="maximum allowed uncompressed size"):
+        normalize_gl_xlsx(
+            contents, date(2025, 4, 1), date(2025, 4, 30), entity_id, session,
+            import_batch_id=batch.id,
+        )
+
+    assert load_calls == []
 
 
 @pytest.fixture
@@ -724,6 +752,114 @@ def test_fixed_gl_confirm_activates_after_normalization_and_rolls_back_invalid_r
         assert {reason["row"] for reason in failed_batch.validation_report["reject_reasons"]} == {2, 3}
         assert failed_batch.validation_report["errors"]
         assert failed_batch.validation_report["reject_reasons"]
+
+
+def test_fixed_gl_confirm_retries_failed_exact_duplicate_with_new_period(auth_headers, test_entity):
+    contents = _xlsx_bytes(
+        ["Document Number", "G/L Account", "Posting Date", "Amount in local currency"],
+        [["DOC-1", "1000", date(2025, 4, 1), 100],
+         ["DOC-1", "2000", date(2025, 4, 1), -100]],
+    )
+    with TestingSessionLocal() as session:
+        failed_batch = stage_import_batch(
+            session,
+            entity_id=test_entity,
+            period_start=date(2025, 4, 1),
+            period_end=date(2026, 3, 31),
+            source="xlsx_gl",
+            source_family="gl_upload",
+            original_filename="failed_gl.xlsx",
+            contents=contents,
+            uploaded_by_user_id=None,
+            coverage_start=date(2025, 4, 1),
+            coverage_end=date(2026, 3, 31),
+        )
+        failed_batch.status = "FAILED"
+        session.commit()
+        failed_batch_id = failed_batch.id
+
+    retry = client.post(
+        f"/entities/{test_entity}/upload-xlsx/confirm",
+        data={
+            "column_mapping": "{}",
+            "target_period_start": "2025-04-01",
+            "target_period_end": "2025-06-30",
+        },
+        files={"file": ("retry.xlsx", io.BytesIO(contents),
+                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        headers=auth_headers,
+    )
+
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["import_batch_id"] == failed_batch_id
+    with TestingSessionLocal() as session:
+        batch = session.get(ImportBatch, failed_batch_id)
+        assert batch.status == "ACTIVE"
+        assert (batch.financial_period.period_start, batch.financial_period.period_end) == (
+            date(2025, 4, 1), date(2025, 6, 30)
+        )
+
+
+def test_fixed_gl_confirm_creates_classified_accounts_for_blank_entity(auth_headers, test_entity):
+    source_accounts = {
+        "1000": {"name": "Cash", "group_name": "Cash-in-hand"},
+        "2000": {"name": "Sales", "group_name": "Sales Accounts"},
+    }
+    contents = _xlsx_bytes(
+        [
+            "Document Number", "G/L Account", "Posting Date", "Amount in local currency",
+            "Account Name", "Group Name",
+        ],
+        [
+            ["DOC-1", "1000", date(2025, 4, 1), 100, "Cash", "Cash-in-hand"],
+            ["DOC-1", "2000", date(2025, 4, 1), -100, "Sales", "Sales Accounts"],
+        ],
+    )
+
+    with TestingSessionLocal() as session:
+        assert session.scalar(
+            select(func.count()).select_from(LedgerAccount).where(LedgerAccount.entity_id == test_entity)
+        ) == 0
+
+    confirm_res = client.post(
+        f"/entities/{test_entity}/upload-xlsx/confirm",
+        data={
+            "column_mapping": "{}",
+            "target_period_start": "2025-04-01",
+            "target_period_end": "2026-03-31",
+        },
+        files={
+            "file": (
+                "blank_entity_accounts.xlsx",
+                io.BytesIO(contents),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+        headers=auth_headers,
+    )
+
+    assert confirm_res.status_code == 200, confirm_res.text
+    with TestingSessionLocal() as session:
+        accounts = session.scalars(
+            select(LedgerAccount)
+            .where(LedgerAccount.entity_id == test_entity)
+            .order_by(LedgerAccount.external_code)
+        ).all()
+        assert len(accounts) == len(source_accounts)
+        assert session.scalar(select(func.count()).select_from(LedgerAccount)) == len(source_accounts)
+        assert {
+            account.external_code: (account.name, account.group_name, account.normal_balance)
+            for account in accounts
+        } == {
+            code: (
+                values["name"],
+                values["group_name"],
+                get_normal_balance(values["group_name"]),
+            )
+            for code, values in source_accounts.items()
+        }
+        assert all(account.entity_id == test_entity for account in accounts)
+        assert all(account.entity_id is not None for account in accounts)
 
 
 def test_xlsx_confirm_persists_fixed_canonical_fixture(auth_headers, test_entity):

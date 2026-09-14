@@ -1,7 +1,29 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { DEMO_DATA_VERSION, INITIAL_MOCK_ENTITIES, MOCK_PERIODS, getMockExceptions } from "./mockData";
-import type { Entity, Exception } from "./mockData";
 import XlsxUploadModal from "./components/XlsxUploadModal";
+
+interface Entity {
+  id: number;
+  name: string;
+  financial_year_start: string;
+  financial_year_end: string;
+  materiality_threshold: number;
+  gstin?: string | null;
+  sector?: string | null;
+  rule_pack?: string | null;
+  has_uploaded: boolean;
+  scrutinized: boolean;
+}
+
+interface Exception {
+  id: number;
+  rule_name: string;
+  severity: string;
+  message: string;
+  ledger_account_name: string | null;
+  status: "PENDING" | "REVIEWED" | "CLEARED" | "FLAGGED_FOR_FOLLOWUP" | string;
+  auditor_notes: string | null;
+  created_at: string;
+}
 
 declare global {
   interface Window {
@@ -10,7 +32,6 @@ declare global {
 }
 
 const BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
-const DEMO_GSTIN = "27DEMOX0000D1Z0";
 
 const RULE_LABELS: Record<string, string> = {
   normal_balance_check: "Abnormal balance",
@@ -21,20 +42,6 @@ const RULE_LABELS: Record<string, string> = {
   manufacturing_low_inventory_movement: "Low inventory movement",
   manufacturing_gross_margin_shift: "Gross-margin movement",
 };
-
-interface GSTProfile {
-  gstin: string;
-  legal_name: string;
-  trade_name: string;
-  registration_status: string;
-  constitution: string;
-  nature_of_business: string[];
-  core_business_activity: string;
-  suggested_sector: string;
-  suggested_rule_pack: string;
-  source: string;
-  simulated: boolean;
-}
 
 interface IngestionResult {
   status?: string;
@@ -80,14 +87,6 @@ const requestErrorMessage = (error: unknown) => {
     return `Cannot reach the CApex API at ${BASE_URL}. Verify that the backend is running and allows this browser origin.`;
   }
   return error instanceof Error ? error.message : "Unexpected request failure";
-};
-
-const demoFindingsKey = (entityId: number, periodStart?: string) =>
-  `demo_findings:${DEMO_DATA_VERSION}:${entityId}:${periodStart || "none"}`;
-
-const loadDemoFindings = (entityId: number, periodStart?: string) => {
-  const saved = localStorage.getItem(demoFindingsKey(entityId, periodStart));
-  return saved ? JSON.parse(saved) as Exception[] : getMockExceptions(entityId, periodStart);
 };
 
 const formatPeriodLabel = (p: { period_start: string; period_end: string }) => {
@@ -523,11 +522,6 @@ function AuthScreen({
 }
 
 export default function App() {
-  const [isMock, setIsMock] = useState<boolean>(() => {
-    const saved = localStorage.getItem("isMockMode");
-    return saved !== null ? saved === "true" : true;
-  });
-
   const [token, setToken] = useState<string | null>(() => {
     return localStorage.getItem("ledger_scrutiny_token");
   });
@@ -571,13 +565,13 @@ export default function App() {
       headers,
     });
 
-    if (res.status === 401 && !isMock) {
+    if (res.status === 401) {
       handleLogout();
       throw new Error("Session expired or invalid credentials. Please log in again.");
     }
 
     return res;
-  }, [token, isMock, handleLogout]);
+  }, [token, handleLogout]);
 
   const [entities, setEntities] = useState<Entity[]>([]);
   const [selectedEntityId, setSelectedEntityId] = useState<number | null>(null);
@@ -609,9 +603,6 @@ export default function App() {
     sector: "",
     rule_pack: "",
   });
-  const [gstProfile, setGstProfile] = useState<GSTProfile | null>(null);
-  const [isLookingUpGst, setIsLookingUpGst] = useState(false);
-  const [isGstPackConfirmed, setIsGstPackConfirmed] = useState(false);
   // Period management states
   const [periods, setPeriods] = useState<{ period_start: string; period_end: string; source?: string }[]>([]);
   const [selectedPeriod, setSelectedPeriod] = useState<{ period_start: string; period_end: string; source?: string } | null>(null);
@@ -627,102 +618,36 @@ export default function App() {
   });
   const [hasRunScrutiny, setHasRunScrutiny] = useState<boolean>(false);
 
-  const switchWorkspace = (mock: boolean) => {
-    setSelectedEntityId(null);
-    setPeriods([]);
-    setSelectedPeriod(null);
-    setExceptions([]);
-    setErrorMsg(null);
-    setIngestionResult(null);
-    setIsMock(mock);
-  };
-
   useEffect(() => {
     setHasRunScrutiny(false);
   }, [selectedPeriod]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Persist mock mode toggle
-  useEffect(() => {
-    localStorage.setItem("isMockMode", String(isMock));
-    setSelectedEntityId(null);
-    setExceptions([]);
-    setErrorMsg(null);
-    setIngestionResult(null);
-  }, [isMock]);
-
-
-
   const fetchEntities = useCallback(async () => {
     setErrorMsg(null);
-    if (isMock) {
-      const isCurrentDemo = localStorage.getItem("demo_data_version") === DEMO_DATA_VERSION;
-      const saved = isCurrentDemo ? localStorage.getItem("mock_entities") : null;
-      if (saved) {
-        setEntities(JSON.parse(saved));
-      } else {
-        setEntities(INITIAL_MOCK_ENTITIES);
-        localStorage.setItem("mock_entities", JSON.stringify(INITIAL_MOCK_ENTITIES));
-        localStorage.setItem("demo_data_version", DEMO_DATA_VERSION);
-      }
-      setSelectedEntityId((current) => current ?? INITIAL_MOCK_ENTITIES[0].id);
-    } else {
-      setIsLoadingEntities(true);
-      try {
-        const res = await authFetch(`${BASE_URL}/entities`);
-        if (!res.ok) throw await responseError(res, "Failed to fetch entities");
-        const data = await res.json();
-        const enriched = data.map((e: any) => ({
-          ...e,
-          has_uploaded: true,
-          scrutinized: true,
-        }));
-        setEntities(enriched);
-        setSelectedEntityId((current) => current && enriched.some((entity: Entity) => entity.id === current) ? current : enriched[0]?.id ?? null);
-      } catch (err: unknown) {
-        setErrorMsg(requestErrorMessage(err));
-        setEntities([]);
-      } finally {
-        setIsLoadingEntities(false);
-      }
+    setIsLoadingEntities(true);
+    try {
+      const res = await authFetch(`${BASE_URL}/entities`);
+      if (!res.ok) throw await responseError(res, "Failed to fetch entities");
+      const data = await res.json();
+      const enriched = data.map((e: any) => ({
+        ...e,
+        has_uploaded: true,
+        scrutinized: true,
+      }));
+      setEntities(enriched);
+      setSelectedEntityId((current) => current && enriched.some((entity: Entity) => entity.id === current) ? current : enriched[0]?.id ?? null);
+    } catch (err: unknown) {
+      setErrorMsg(requestErrorMessage(err));
+      setEntities([]);
+    } finally {
+      setIsLoadingEntities(false);
     }
-  }, [isMock, authFetch]);
+  }, [authFetch]);
 
   const resetNewEntityForm = () => {
     setNewEntity({ name: "", materiality_threshold: "15000", gstin: "", sector: "", rule_pack: "" });
-    setGstProfile(null);
-    setIsGstPackConfirmed(false);
-  };
-
-  const handleGstLookup = async () => {
-    if (!newEntity.gstin.trim() || isMock) return;
-    setErrorMsg(null);
-    setIsLookingUpGst(true);
-    setGstProfile(null);
-    setIsGstPackConfirmed(false);
-    try {
-      const response = await authFetch(`${BASE_URL}/gst-profile/lookup`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ gstin: newEntity.gstin.trim() }),
-      });
-      if (!response.ok) throw await responseError(response, "GST profile lookup failed");
-      const profile: GSTProfile = await response.json();
-      setGstProfile(profile);
-      setNewEntity((current) => ({
-        ...current,
-        name: profile.legal_name,
-        materiality_threshold: "100000",
-        gstin: profile.gstin,
-        sector: profile.suggested_sector,
-        rule_pack: profile.suggested_rule_pack,
-      }));
-    } catch (error: unknown) {
-      setErrorMsg(`GST lookup failed: ${requestErrorMessage(error)}`);
-    } finally {
-      setIsLookingUpGst(false);
-    }
   };
 
   const handleCreateEntity = async (e: React.FormEvent) => {
@@ -732,85 +657,51 @@ export default function App() {
     const payload = {
       name: newEntity.name.trim(),
       materiality_threshold: parseFloat(newEntity.materiality_threshold) || 0,
-      gstin: isGstPackConfirmed ? newEntity.gstin : null,
-      sector: isGstPackConfirmed ? newEntity.sector : null,
-      rule_pack: isGstPackConfirmed ? newEntity.rule_pack : null,
+      gstin: newEntity.gstin.trim() || null,
+      sector: newEntity.sector.trim() || null,
+      rule_pack: newEntity.rule_pack || null,
     };
 
     if (!payload.name) {
       setErrorMsg("Entity name is required");
       return;
     }
-    if (gstProfile && !isGstPackConfirmed) {
-      setErrorMsg("Confirm the GST-suggested Manufacturing v1 pack before creating this client.");
-      return;
-    }
-
-    if (isMock) {
-      const nextId = entities.length > 0 ? Math.max(...entities.map((ent) => ent.id)) + 1 : 1;
-      const created: Entity = {
-        id: nextId,
-        name: payload.name,
-        financial_year_start: "2025-04-01",
-        financial_year_end: "2026-03-31",
-        materiality_threshold: payload.materiality_threshold,
-        gstin: payload.gstin,
-        sector: payload.sector,
-        rule_pack: payload.rule_pack,
-        has_uploaded: false,
-        scrutinized: false,
-      };
-      const updated = [...entities, created];
-      setEntities(updated);
-      localStorage.setItem("mock_entities", JSON.stringify(updated));
+    try {
+      const res = await authFetch(`${BASE_URL}/entities`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw await responseError(res, "Failed to create entity");
+      const created = await res.json();
+      await fetchEntities();
       setSelectedEntityId(created.id);
       setShowAddModal(false);
       resetNewEntityForm();
-    } else {
-      try {
-        const res = await authFetch(`${BASE_URL}/entities`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        if (!res.ok) throw await responseError(res, "Failed to create entity");
-        const created = await res.json();
-        await fetchEntities();
-        setSelectedEntityId(created.id);
-        setShowAddModal(false);
-        resetNewEntityForm();
-      } catch (err: unknown) {
-        setErrorMsg(requestErrorMessage(err));
-      }
+    } catch (err: unknown) {
+      setErrorMsg(requestErrorMessage(err));
     }
   };
 
   const fetchPeriods = useCallback(async (entityId: number) => {
-    if (isMock) {
-      const mockPeriods = MOCK_PERIODS[entityId] || [];
-      setPeriods(mockPeriods);
-      setSelectedPeriod(mockPeriods[0] || null);
-      return mockPeriods;
-    } else {
-      try {
-        const res = await authFetch(`${BASE_URL}/entities/${entityId}/periods`);
-        if (!res.ok) throw await responseError(res, "Failed to fetch periods");
-        const data = await res.json();
-        setPeriods(data);
-        if (data.length > 0) {
-          setSelectedPeriod(data[0]);
-        } else {
-          setSelectedPeriod(null);
-        }
-        return data;
-      } catch (err: unknown) {
-        setErrorMsg(`Failed to load periods: ${requestErrorMessage(err)}`);
-        setPeriods([]);
+    try {
+      const res = await authFetch(`${BASE_URL}/entities/${entityId}/periods`);
+      if (!res.ok) throw await responseError(res, "Failed to fetch periods");
+      const data = await res.json();
+      setPeriods(data);
+      if (data.length > 0) {
+        setSelectedPeriod(data[0]);
+      } else {
         setSelectedPeriod(null);
-        return [];
       }
+      return data;
+    } catch (err: unknown) {
+      setErrorMsg(`Failed to load periods: ${requestErrorMessage(err)}`);
+      setPeriods([]);
+      setSelectedPeriod(null);
+      return [];
     }
-  }, [isMock, authFetch]);
+  }, [authFetch]);
 
   const handleReuploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -818,32 +709,24 @@ export default function App() {
     setErrorMsg(null);
     setIsUploading(true);
 
-    if (isMock) {
-      setTimeout(() => {
-        setIsUploading(false);
-        setIngestionResult({ status: "ACTIVE", readiness: "READY", active_batch_ids: [1], source_batch_ids: [1], dataset_fingerprint: "demo-dataset" });
-        if (fileInputRef.current) fileInputRef.current.value = "";
-      }, 1500);
-    } else {
-      const formData = new FormData();
-      formData.append("file", file);
-      try {
-        const res = await authFetch(`${BASE_URL}/entities/${selectedEntityId}/upload?clear_only_period=true&target_period_start=${selectedPeriod.period_start}&target_period_end=${selectedPeriod.period_end}`, {
-          method: "POST",
-          body: formData,
-        });
-        if (!res.ok) {
-          throw await responseError(res, "Failed to upload XML file");
-        }
-        const body = await res.json() as IngestionResult;
-        setIngestionResult(body);
-        await fetchPeriods(selectedEntityId);
-        if (fileInputRef.current) fileInputRef.current.value = "";
-      } catch (err: unknown) {
-        setErrorMsg(`Re-upload failed: ${requestErrorMessage(err)}`);
-      } finally {
-        setIsUploading(false);
+    const formData = new FormData();
+    formData.append("file", file);
+    try {
+      const res = await authFetch(`${BASE_URL}/entities/${selectedEntityId}/upload?clear_only_period=true&target_period_start=${selectedPeriod.period_start}&target_period_end=${selectedPeriod.period_end}`, {
+        method: "POST",
+        body: formData,
+      });
+      if (!res.ok) {
+        throw await responseError(res, "Failed to upload XML file");
       }
+      const body = await res.json() as IngestionResult;
+      setIngestionResult(body);
+      await fetchPeriods(selectedEntityId);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    } catch (err: unknown) {
+      setErrorMsg(`Re-upload failed: ${requestErrorMessage(err)}`);
+    } finally {
+      setIsUploading(false);
     }
   };
 
@@ -852,40 +735,27 @@ export default function App() {
     setErrorMsg(null);
     setIsUploading(true);
 
-    if (isMock) {
-      setTimeout(() => {
-        setIsUploading(false);
-        setShowAddPeriodModal(false);
-        setUploadSource(null);
-        const newP = { period_start: newPeriodDates.start, period_end: newPeriodDates.end };
-        const updatedPeriods = [...periods, newP];
-        setPeriods(updatedPeriods);
-        setSelectedPeriod(newP);
-        setIngestionResult({ status: "ACTIVE", readiness: "READY", active_batch_ids: [1], source_batch_ids: [1], dataset_fingerprint: "demo-dataset" });
-      }, 1500);
-    } else {
-      const formData = new FormData();
-      formData.append("file", file);
-      try {
-        const res = await authFetch(`${BASE_URL}/entities/${selectedEntityId}/upload?clear_only_period=true&target_period_start=${newPeriodDates.start}&target_period_end=${newPeriodDates.end}`, {
-          method: "POST",
-          body: formData,
-        });
-        if (!res.ok) {
-          throw await responseError(res, "Failed to upload XML file");
-        }
-        const body = await res.json() as IngestionResult;
-        setIngestionResult(body);
-        setShowAddPeriodModal(false);
-        setUploadSource(null);
-        await fetchPeriods(selectedEntityId);
-      } catch (err: unknown) {
-        setErrorMsg(`Failed to add period: ${requestErrorMessage(err)}`);
-        setShowAddPeriodModal(false);
-        setUploadSource(null);
-      } finally {
-        setIsUploading(false);
+    const formData = new FormData();
+    formData.append("file", file);
+    try {
+      const res = await authFetch(`${BASE_URL}/entities/${selectedEntityId}/upload?clear_only_period=true&target_period_start=${newPeriodDates.start}&target_period_end=${newPeriodDates.end}`, {
+        method: "POST",
+        body: formData,
+      });
+      if (!res.ok) {
+        throw await responseError(res, "Failed to upload XML file");
       }
+      const body = await res.json() as IngestionResult;
+      setIngestionResult(body);
+      setShowAddPeriodModal(false);
+      setUploadSource(null);
+      await fetchPeriods(selectedEntityId);
+    } catch (err: unknown) {
+      setErrorMsg(`Failed to add period: ${requestErrorMessage(err)}`);
+      setShowAddPeriodModal(false);
+      setUploadSource(null);
+    } finally {
+      setIsUploading(false);
     }
   };
 
@@ -908,27 +778,18 @@ export default function App() {
     setErrorMsg(null);
     setIsScrutinizing(true);
 
-    if (isMock) {
-      setTimeout(() => {
-        setIsScrutinizing(false);
-        const mockExcs = loadDemoFindings(selectedEntityId, selectedPeriod.period_start);
-        setExceptions(mockExcs);
-        setHasRunScrutiny(true);
-      }, 1500);
-    } else {
-      try {
-        const res = await authFetch(`${BASE_URL}/entities/${selectedEntityId}/scrutiny-run?period_start=${selectedPeriod.period_start}&period_end=${selectedPeriod.period_end}`, {
-          method: "POST",
-        });
-        if (!res.ok) throw await responseError(res, "Scrutiny run failed");
-        
-        await fetchExceptions(selectedEntityId, selectedPeriod.period_start, selectedPeriod.period_end);
-        setHasRunScrutiny(true);
-      } catch (err: unknown) {
-        setErrorMsg(`Scrutiny run failed: ${requestErrorMessage(err)}`);
-      } finally {
-        setIsScrutinizing(false);
-      }
+    try {
+      const res = await authFetch(`${BASE_URL}/entities/${selectedEntityId}/scrutiny-run?period_start=${selectedPeriod.period_start}&period_end=${selectedPeriod.period_end}`, {
+        method: "POST",
+      });
+      if (!res.ok) throw await responseError(res, "Scrutiny run failed");
+
+      await fetchExceptions(selectedEntityId, selectedPeriod.period_start, selectedPeriod.period_end);
+      setHasRunScrutiny(true);
+    } catch (err: unknown) {
+      setErrorMsg(`Scrutiny run failed: ${requestErrorMessage(err)}`);
+    } finally {
+      setIsScrutinizing(false);
     }
   };
 
@@ -945,67 +806,49 @@ export default function App() {
       return;
     }
 
-    if (isMock) {
+    try {
+      const res = await authFetch(`${BASE_URL}/entities/${selectedEntityId}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw await responseError(res, "Failed to delete client");
       setEntities((prev) => prev.filter((e) => e.id !== selectedEntityId));
       setSelectedEntityId(null);
       setPeriods([]);
       setSelectedPeriod(null);
       setExceptions([]);
       setSelectedException(null);
-    } else {
-      try {
-        const res = await authFetch(`${BASE_URL}/entities/${selectedEntityId}`, {
-          method: "DELETE",
-        });
-        if (!res.ok) throw await responseError(res, "Failed to delete client");
-        setEntities((prev) => prev.filter((e) => e.id !== selectedEntityId));
-        setSelectedEntityId(null);
-        setPeriods([]);
-        setSelectedPeriod(null);
-        setExceptions([]);
-        setSelectedException(null);
-      } catch (err: unknown) {
-        setErrorMsg(`Failed to delete client: ${requestErrorMessage(err)}`);
-      }
+    } catch (err: unknown) {
+      setErrorMsg(`Failed to delete client: ${requestErrorMessage(err)}`);
     }
   };
 
   const fetchExceptions = useCallback(async (entityId: number, start?: string, end?: string) => {
     setIsLoadingExceptions(true);
-    if (isMock) {
-      const mockExcs = loadDemoFindings(entityId, start);
-      setExceptions(mockExcs);
-      if (mockExcs.length > 0) {
+    try {
+      let url = `${BASE_URL}/entities/${entityId}/exceptions`;
+      if (start && end) {
+        url += `?period_start=${start}&period_end=${end}`;
+      }
+      const res = await authFetch(url);
+      if (!res.ok) throw await responseError(res, "Failed to load exceptions");
+      const data = await res.json();
+      setExceptions(data);
+      if (data.length > 0) {
         setHasRunScrutiny(true);
       }
+    } catch (err: unknown) {
+      setErrorMsg(`Failed to load exceptions: ${requestErrorMessage(err)}`);
+    } finally {
       setIsLoadingExceptions(false);
-    } else {
-      try {
-        let url = `${BASE_URL}/entities/${entityId}/exceptions`;
-        if (start && end) {
-          url += `?period_start=${start}&period_end=${end}`;
-        }
-        const res = await authFetch(url);
-        if (!res.ok) throw await responseError(res, "Failed to load exceptions");
-        const data = await res.json();
-        setExceptions(data);
-        if (data.length > 0) {
-          setHasRunScrutiny(true);
-        }
-      } catch (err: unknown) {
-        setErrorMsg(`Failed to load exceptions: ${requestErrorMessage(err)}`);
-      } finally {
-        setIsLoadingExceptions(false);
-      }
     }
-  }, [isMock, authFetch]);
+  }, [authFetch]);
 
   // Fetch entities list
   useEffect(() => {
-    if (isMock || token) {
+    if (token) {
       fetchEntities();
     }
-  }, [isMock, token, fetchEntities]);
+  }, [token, fetchEntities]);
 
   // Fetch periods when selected entity changes
   useEffect(() => {
@@ -1016,7 +859,7 @@ export default function App() {
       setSelectedPeriod(null);
       setExceptions([]);
     }
-  }, [selectedEntityId, isMock, fetchPeriods]);
+  }, [selectedEntityId, fetchPeriods]);
 
   // Fetch exceptions when selected period changes
   useEffect(() => {
@@ -1028,72 +871,38 @@ export default function App() {
     } else {
       setExceptions([]);
     }
-  }, [selectedEntityId, selectedPeriod, isMock, fetchExceptions, ingestionResult]);
+  }, [selectedEntityId, selectedPeriod, fetchExceptions, ingestionResult]);
 
   const updateExceptionStatus = async (exceptionId: number, status: string, notes: string | null) => {
     if (selectedEntityId === null) return;
     setUpdatingExcId(exceptionId);
-    if (isMock) {
-      setExceptions((prev) => {
-        const updated = prev.map((exc) =>
-          exc.id === exceptionId
-            ? { ...exc, status: status as any, auditor_notes: notes }
-            : exc
-        );
-        localStorage.setItem(demoFindingsKey(selectedEntityId, selectedPeriod?.period_start), JSON.stringify(updated));
-        return updated;
+    try {
+      const res = await authFetch(`${BASE_URL}/entities/${selectedEntityId}/exceptions/${exceptionId}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          status: status,
+          auditor_notes: notes,
+        }),
       });
-      setSelectedException((prev) =>
-        prev && prev.id === exceptionId
-          ? { ...prev, status: status as any, auditor_notes: notes }
-          : prev
+      if (!res.ok) throw await responseError(res, "Failed to update exception review state");
+      const updated = await res.json();
+      setExceptions((prev) =>
+        prev.map((exc) => (exc.id === exceptionId ? updated : exc))
       );
+      setSelectedException((prev) =>
+        prev && prev.id === exceptionId ? updated : prev
+      );
+    } catch (err: unknown) {
+      setErrorMsg(`Failed to save review: ${requestErrorMessage(err)}`);
+    } finally {
       setUpdatingExcId(null);
-    } else {
-      try {
-        const res = await authFetch(`${BASE_URL}/entities/${selectedEntityId}/exceptions/${exceptionId}`, {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            status: status,
-            auditor_notes: notes,
-          }),
-        });
-        if (!res.ok) throw await responseError(res, "Failed to update exception review state");
-        const updated = await res.json();
-        setExceptions((prev) =>
-          prev.map((exc) => (exc.id === exceptionId ? updated : exc))
-        );
-        setSelectedException((prev) =>
-          prev && prev.id === exceptionId ? updated : prev
-        );
-      } catch (err: unknown) {
-        setErrorMsg(`Failed to save review: ${requestErrorMessage(err)}`);
-      } finally {
-        setUpdatingExcId(null);
-      }
     }
   };
 
   const selectedEntity = entities.find((e) => e.id === selectedEntityId);
-
-  const resetDemoWorkspace = () => {
-    Object.keys(localStorage)
-      .filter((key) => key.startsWith(`demo_findings:${DEMO_DATA_VERSION}:`))
-      .forEach((key) => localStorage.removeItem(key));
-    localStorage.setItem("mock_entities", JSON.stringify(INITIAL_MOCK_ENTITIES));
-    setEntities(INITIAL_MOCK_ENTITIES);
-    setSelectedEntityId(INITIAL_MOCK_ENTITIES[0].id);
-    const currentPeriod = MOCK_PERIODS[INITIAL_MOCK_ENTITIES[0].id][0];
-    setPeriods(MOCK_PERIODS[INITIAL_MOCK_ENTITIES[0].id]);
-    setSelectedPeriod(currentPeriod);
-    setExceptions(getMockExceptions(INITIAL_MOCK_ENTITIES[0].id, currentPeriod.period_start));
-    setSelectedException(null);
-    setHasRunScrutiny(true);
-    setErrorMsg(null);
-  };
 
   const severityWeight: Record<string, number> = { critical: 3, error: 3, warning: 2, info: 1 };
   const formatSeverity = (sev: string) => (sev?.toLowerCase() === "error" ? "CRITICAL" : sev?.toUpperCase() || "");
@@ -1133,7 +942,7 @@ export default function App() {
   const reviewedFindings = exceptions.filter((finding) => finding.status !== "PENDING").length;
   const reviewProgress = exceptions.length ? Math.round((reviewedFindings / exceptions.length) * 100) : 0;
 
-  if (!isMock && !isAuthenticated) {
+  if (!isAuthenticated) {
     return (
       <div className="app-shell min-h-screen bg-slate-900 text-slate-100 flex flex-col font-sans">
         {/* HEADER NAVBAR */}
@@ -1146,12 +955,6 @@ export default function App() {
             </div>
           </div>
 
-          <button
-            onClick={() => switchWorkspace(true)}
-            className="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-xl text-xs font-bold transition-all shadow-lg shadow-indigo-950/50 cursor-pointer"
-          >
-            Explore Fictional Demo
-          </button>
         </header>
 
         {/* AUTH SCREEN WITH GOOGLE GIS INTEGRATION */}
@@ -1173,38 +976,9 @@ export default function App() {
           </div>
         </div>
 
-        {/* RIGHT CONTROLS: Demo actions or live user session */}
+        {/* RIGHT CONTROLS: live user session */}
         <div className="flex items-center gap-4">
-          {isMock && (
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-amber-300 bg-amber-950/60 border border-amber-800/60 px-3 py-2 rounded-xl">
-                Fictional demo data
-              </span>
-              <button
-                onClick={resetDemoWorkspace}
-                className="text-xs font-semibold text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 border border-slate-800 px-3 py-2 rounded-xl cursor-pointer"
-              >
-                Reset Demo
-              </button>
-              <button
-                onClick={() => switchWorkspace(false)}
-                className="text-xs font-semibold text-indigo-300 hover:text-white bg-indigo-950/50 hover:bg-indigo-900 border border-indigo-800/60 px-3 py-2 rounded-xl cursor-pointer"
-              >
-                Live Workspace
-              </button>
-            </div>
-          )}
-
-          {!isMock && isAuthenticated && (
-            <button
-              onClick={() => switchWorkspace(true)}
-              className="text-xs font-semibold text-indigo-300 hover:text-white bg-indigo-950/50 border border-indigo-800/60 px-3 py-2 rounded-xl cursor-pointer"
-            >
-              View Demo
-            </button>
-          )}
-
-          {!isMock && isAuthenticated && (
+          {isAuthenticated && (
             <div className="flex items-center gap-3 pl-4 border-l border-slate-800">
               <div className="flex flex-col text-right">
                 <span className="text-xs text-slate-400 font-medium">Logged in as</span>
@@ -1325,11 +1099,6 @@ export default function App() {
                     <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-950 border border-indigo-800/60 text-indigo-300">
                       Materiality: ₹{selectedEntity.materiality_threshold.toLocaleString()}
                     </span>
-                    {isMock && (
-                      <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-950 border border-amber-800/60 text-amber-300">
-                        Fictional company
-                      </span>
-                    )}
                     {selectedEntity.rule_pack === "manufacturing_v1" && (
                       <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-cyan-950 border border-cyan-800/60 text-cyan-300">
                         Manufacturing · v1
@@ -1338,7 +1107,7 @@ export default function App() {
                   </div>
                   <p className="text-xs text-slate-400 mt-1 m-0">
                     Client Workspace ID: #{selectedEntity.id}
-                    {selectedEntity.gstin && <> · GST profile: {selectedEntity.gstin} {selectedEntity.gstin === DEMO_GSTIN && "(simulated)"}</>}
+                    {selectedEntity.gstin && <> · GSTIN: {selectedEntity.gstin}</>}
                   </p>
                 </div>
 
@@ -1720,68 +1489,6 @@ export default function App() {
             </div>
 
             <form onSubmit={handleCreateEntity} className="space-y-4">
-              {!isMock && (
-                <div className="bg-slate-950/60 border border-slate-800 rounded-2xl p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-bold text-slate-200">GST-guided scrutiny profile</div>
-                      <div className="text-xxs text-slate-500 mt-0.5">Pitch mode uses one explicitly fictional registry response.</div>
-                    </div>
-                    <span className="text-xxs font-bold uppercase tracking-wider text-amber-300 bg-amber-950 border border-amber-800/60 px-2 py-1 rounded-lg">Simulated</span>
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={newEntity.gstin}
-                      onChange={(event) => {
-                        setNewEntity({ ...newEntity, gstin: event.target.value.toUpperCase(), sector: "", rule_pack: "" });
-                        setGstProfile(null);
-                        setIsGstPackConfirmed(false);
-                      }}
-                      placeholder={DEMO_GSTIN}
-                      maxLength={15}
-                      className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100 font-mono focus:outline-none focus:border-indigo-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleGstLookup}
-                      disabled={isLookingUpGst || !newEntity.gstin.trim()}
-                      className="px-3 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-700 disabled:text-slate-500 rounded-xl cursor-pointer"
-                    >
-                      {isLookingUpGst ? "Looking up…" : "Lookup GST"}
-                    </button>
-                  </div>
-
-                  {gstProfile && (
-                    <div className="bg-cyan-950/30 border border-cyan-800/50 rounded-xl p-3 text-xs space-y-2">
-                      <div className="flex justify-between gap-3">
-                        <span className="text-slate-400">Registry profile</span>
-                        <span className="font-bold text-cyan-200">{gstProfile.registration_status}</span>
-                      </div>
-                      <div className="flex justify-between gap-3">
-                        <span className="text-slate-400">Core activity</span>
-                        <span className="font-bold text-white">{gstProfile.core_business_activity}</span>
-                      </div>
-                      <div className="flex justify-between gap-3">
-                        <span className="text-slate-400">Suggested checks</span>
-                        <span className="font-bold text-cyan-300">Core + Manufacturing v1</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setIsGstPackConfirmed(true)}
-                        className={`w-full mt-1 py-2 rounded-lg text-xs font-bold border cursor-pointer ${
-                          isGstPackConfirmed
-                            ? "bg-emerald-950 border-emerald-700 text-emerald-300"
-                            : "bg-cyan-900/50 border-cyan-700 text-cyan-100 hover:bg-cyan-800/60"
-                        }`}
-                      >
-                        {isGstPackConfirmed ? "✓ Auditor confirmed Manufacturing v1" : "Confirm Manufacturing v1 pack"}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-1">Entity Name *</label>
                 <input
@@ -1805,6 +1512,42 @@ export default function App() {
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">GSTIN</label>
+                <input
+                  type="text"
+                  value={newEntity.gstin}
+                  onChange={(e) => setNewEntity({ ...newEntity, gstin: e.target.value.toUpperCase() })}
+                  maxLength={15}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-100 font-mono focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">Sector</label>
+                  <input
+                    type="text"
+                    value={newEntity.sector}
+                    onChange={(e) => setNewEntity({ ...newEntity, sector: e.target.value })}
+                    placeholder="manufacturing"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">Rule Pack</label>
+                  <select
+                    value={newEntity.rule_pack}
+                    onChange={(e) => setNewEntity({ ...newEntity, rule_pack: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-500"
+                  >
+                    <option value="">Default</option>
+                    <option value="compliance_v1">Compliance v1</option>
+                    <option value="manufacturing_v1">Manufacturing v1</option>
+                  </select>
+                </div>
+              </div>
+
               <div className="flex justify-end gap-3 pt-2">
                 <button
                   type="button"
@@ -1815,7 +1558,6 @@ export default function App() {
                 </button>
                 <button
                   type="submit"
-                  disabled={Boolean(gstProfile && !isGstPackConfirmed)}
                   className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-700 disabled:text-slate-500 rounded-xl transition-all shadow-md shadow-indigo-950/50 cursor-pointer"
                 >
                   Create Client
@@ -2071,7 +1813,6 @@ export default function App() {
         baseUrl={BASE_URL}
         authFetch={authFetch}
         onSuccess={handleXlsxSuccess}
-        isMock={isMock}
         opener={xlsxOpener}
         initialPeriodStart={xlsxInitialPeriod?.start}
         initialPeriodEnd={xlsxInitialPeriod?.end}

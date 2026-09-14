@@ -31,12 +31,15 @@ headers are fixed and case-sensitive in the release contract:
 - `Posting Date`
 - `Amount in local currency`
 
-Document type/date, posting key, invoice/reference, clearing document, profit
-centre, cost centre, text, supplier/vendor, WBS, purchasing document, and
-customer fields are retained when present. The parser reads cached formula
-values (`data_only=True`) and warns when a formula has no cached result; it
-does not evaluate formulas. Missing required headers or values, invalid dates
-or decimals, and rows outside declared coverage are hard failures.
+Account name/group, document type/date, posting key, invoice/reference,
+clearing document, profit centre, cost centre, text, supplier/vendor, WBS,
+purchasing document, and customer fields are retained when present. An
+explicit source group is validated through `account_groups.py` to derive the
+normal balance; a workbook without account classification leaves those fields
+unknown. The parser reads cached formula values (`data_only=True`) and warns
+when a formula has no cached result; it does not evaluate formulas. Missing
+required headers or values, invalid dates or decimals, and rows outside
+declared coverage are hard failures.
 
 The supplied workbook is expected to contain 59,168 data rows, 10,914
 documents, and 445 G/L accounts. Every accepted document must balance to zero
@@ -172,6 +175,29 @@ report, and lifecycle status. `ScrutinyRun` records the active dataset
 fingerprint and ordered source-batch IDs; legacy single-batch lineage may
 remain nullable during migration. Existing paired `Transaction` rows remain
 for compatibility while consumers move to canonical journal lines.
+
+## Trial-balance snapshot decision
+
+The system adopts Option A: XLSX ingestion materializes
+`TrialBalanceSnapshot` rows for every `READY` or `READY_WITH_WARNINGS` GL
+dataset, matching the persisted shape already produced by canonical Tally
+ingestion. The snapshot is the effective financial-year view: signed opening
+balance from the structured baseline, cumulative journal movement, and signed
+closing balance.
+
+The GL journal and opening baseline arrive as separate uploads. Therefore the
+materialization runs after either upload and writes only when both active
+inputs form a ready dataset; it never writes a misleading zero-opening
+snapshot for an incomplete dataset. Replacing either input rebuilds the
+materialized rows for the active journal selection.
+
+`BalanceCheckpoint` remains authoritative audit evidence for the supplied
+signed opening schedule. It is not redundant: it preserves the exact
+account-level source artifact, date, currency, and provenance, while
+`TrialBalanceSnapshot` is the query-friendly effective-period projection.
+The resolver remains responsible for selecting active batches and readiness;
+the materialized snapshot makes the resulting ready dataset safe for direct
+legacy snapshot consumers regardless of source family.
 
 ## Rules boundary
 

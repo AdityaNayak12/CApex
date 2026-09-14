@@ -17,10 +17,10 @@ Content-Type: application/json
 Authorization: Bearer <token>
 
 {
-  "endpoint": "http://host:port",
-  "company_name": "Configured company name",
-  "period_start": "2025-04-01",
-  "period_end": "2026-03-31"
+  "endpoint": "<EXACT_APPROVED_TALLY_ENDPOINT>",
+  "company_name": "<SELECTED_PILOT_COMPANY>",
+  "period_start": "<PILOT_FINANCIAL_YEAR_START>",
+  "period_end": "<PILOT_FINANCIAL_YEAR_END>"
 }
 ```
 
@@ -28,53 +28,49 @@ Authorization: Bearer <token>
 request. The adapter sends a read-only XML request and retains the raw response
 as source provenance. It must not log request bodies, credentials, or raw XML.
 
+The values above are documentation markers, not environment facts. The
+backend host, exact Tally hostname and listener port, selected company, and
+pilot period are **UNVERIFIED** until the closure runbook records redacted
+operator evidence.
+
 ## Endpoint safety
 
 The connector accepts global IP literals. Hostnames must be listed exactly in
 the comma-separated `TALLY_ALLOWED_HOSTS` deployment setting; validation does
-not perform DNS lookups. Loopback endpoints, including the route default
-`http://localhost:9000`, require the explicit local-development setting
-`TALLY_ALLOW_LOCAL_ENDPOINTS=1`. Private, link-local, reserved, and other
-non-global IP literals remain blocked, and HTTP redirects are not followed.
+not perform DNS lookups. Loopback endpoints require the explicit
+local-development setting `TALLY_ALLOW_LOCAL_ENDPOINTS=1`. Private,
+link-local, reserved, and other non-global IP literals remain blocked, and HTTP
+redirects are not followed.
 
-## Remote topology proposal (unverified)
+## Remote topology decision
 
 The repository has not verified a remote Tally deployment or network path. The
-proposed pilot topology is:
+approved decision rule is to use an existing managed private route first. If
+one is absent or cannot be confirmed, stop and obtain separate approval before
+adding a bridge, agent, public exposure, or network-access change. No topology
+is inferred from this repository.
 
-- **Backend host:** the approved pilot backend deployment; its host and
-  execution network are not yet confirmed.
-- **Tally host:** a customer-controlled TallyPrime workstation or server with
-  its XML-over-HTTP listener enabled on an approved interface.
-- **Network owner:** the customer or its IT/network team owns the Tally-side
-  listener, firewall, and route decisions.
-- **Managed private route:** use an existing customer-approved VPN, private
-  link, or equivalent managed route from the backend network to the Tally
-  network, if one exists. Availability is unverified.
-- **Supported remote configuration:** use a concrete endpoint such as
-  `http://tally-pilot.internal:<confirmed-port>` only after the host and port
-  are confirmed, and set `TALLY_ALLOWED_HOSTS=tally-pilot.internal` with the
-  exact hostname. Leave `TALLY_ALLOW_LOCAL_ENDPOINTS` unset in the deployed
-  backend. The hostname is an example placeholder, not a verified environment
-  fact; the current local-development example uses port `9000`.
-
+These environment facts remain **UNVERIFIED**: backend host/network, exact
+Tally hostname, listener port, network owner, selected company, pilot
+financial year, managed private-route availability, and topology approval.
 This task adds no bridge, agent, public exposure, network access change, or
-silent private-address exception. The following facts remain environment gates
-before a live pilot: backend host/network, Tally host and listener port, network
-owner, existing managed private route, firewall policy, and confirmation that
-the selected Tally company and period are available through the read-only XML
-export. Real Tally compatibility remains unverified until the pilot smoke run.
+silent private-address exception.
+
+At deployment, `TALLY_ALLOWED_HOSTS` must contain only the exact approved Tally
+hostname. The hostname is currently **UNVERIFIED** and must not be invented or
+committed in this repository. Leave `TALLY_ALLOW_LOCAL_ENDPOINTS` unset for
+the pilot unless the pilot is explicitly local.
 
 ## Read-only pilot smoke procedure
 
 Record the selected company name and inclusive period dates before running the
-test. For example: company `Acme Audited Corp`, period `2025-04-01` through
-`2026-03-31`; replace these with the approved pilot values.
+test. They are currently **UNVERIFIED** and must come from the approved pilot
+record.
 
 1. From the backend deployment, confirm the approved private route reaches the
    exact Tally hostname and configured listener port. Configure
-   `TALLY_ALLOWED_HOSTS` with that hostname only; do not enable local endpoint
-   access for the deployed pilot.
+   `TALLY_ALLOWED_HOSTS` with that exact hostname only; do not enable local
+   endpoint access for the deployed pilot.
 2. Call the protected route with the recorded company, period, and exact
    endpoint:
 
@@ -82,11 +78,12 @@ test. For example: company `Acme Audited Corp`, period `2025-04-01` through
    curl -sS -X POST "$API_BASE_URL/entities/$ENTITY_ID/import-from-tally" \
      -H "Authorization: Bearer $TOKEN" \
      -H "Content-Type: application/json" \
-     -d '{"endpoint":"http://tally-pilot.internal:9000","company_name":"Acme Audited Corp","period_start":"2025-04-01","period_end":"2026-03-31"}'
+     -d '{"endpoint":"<EXACT_APPROVED_TALLY_ENDPOINT>","company_name":"<SELECTED_PILOT_COMPANY>","period_start":"<PILOT_FINANCIAL_YEAR_START>","period_end":"<PILOT_FINANCIAL_YEAR_END>"}'
    ```
 
-   Substitute the confirmed hostname, port, company, and period; the values
-   above are illustrative and unverified.
+   Substitute only the confirmed endpoint, company, and period. The shell
+   variables and markers above are not credentials or environment facts to
+   commit.
 3. Save the response metadata, including the returned `import_batch_id`, and
    verify `status=ACTIVE`, the expected readiness state, and the selected
    period. Record
@@ -114,7 +111,7 @@ test. For example: company `Acme Audited Corp`, period `2025-04-01` through
    metadata only; do not put credentials, request bodies, or raw XML into
    logs or screenshots.
 6. Run one deliberate unavailable-endpoint check using the exact allowlisted
-   Tally hostname with a confirmed stopped/unused listener port. Expect a
+   Tally hostname with a separately confirmed stopped/unused listener port. Expect a
    structured HTTP 400 with a safe actionable message, no endpoint credentials
    or source payload in the response, and no active-data replacement. Treat
    this as a failure-path check, not a compatibility result.
@@ -123,6 +120,22 @@ The mock-based connector and integration tests are evidence for these
 contracts only. Mark live Tally compatibility **unverified** until the smoke
 run records the selected company/period, reported counts, and unavailable
 endpoint result.
+
+## Phase 2 closure evidence — 2026-09-14
+
+Local endpoint-policy verification passed: `backend/tests/test_tally_http.py`
+reported 34 passed with mocked HTTP calls. This verifies URL validation,
+allowlisting, loopback opt-in, redirect disabling, and safe errors; it does
+not verify a deployed network path.
+
+| Gate | Status | Evidence or remaining owner |
+| --- | --- | --- |
+| Tally endpoint policy | `verified` | `backend/tests/test_tally_http.py`; local mocked tests. |
+| Tally topology and network path | `unverified` | Network owner must provide exact hostname/port, backend network, managed route, and approval. |
+| Live Tally compatibility | `unverified` | Pilot operator must provide approved company/period and redacted smoke evidence. |
+
+No live endpoint was contacted during closure work. No credentials, request
+bodies, raw XML, or provider responses were recorded.
 
 ## Normalized response contract
 
