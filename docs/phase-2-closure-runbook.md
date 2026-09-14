@@ -1,0 +1,159 @@
+# Phase 2 operational closure runbook
+
+## Closure status
+
+This runbook records the locked resource limits and the approved decision rule
+for the Tally pilot. It does not claim that the deployment environment,
+network path, live Tally compatibility, or browser acceptance has been
+verified.
+
+| Gate | Status | Evidence required before it can be marked verified |
+| --- | --- | --- |
+| Resource limits | Locked defaults; runtime evidence UNVERIFIED | Focused limit tests and deployment configuration |
+| Tally topology | UNVERIFIED | Redacted backend/network and listener evidence |
+| Live Tally pilot | UNVERIFIED | One approved company/period smoke run and safe failure run |
+| Browser acceptance | UNVERIFIED | Redacted notes or screenshots for the required workflows |
+
+No secret, credential, request body, raw XML, or full uploaded artifact belongs
+in this repository or in the closure evidence.
+
+## Locked resource limits
+
+These are the initial limits already implemented at the relevant trust
+boundaries. Do not duplicate or change the implementation as part of this
+documentation task. Change a limit only for an explicit pilot requirement and
+with corresponding focused tests.
+
+| Input or boundary | Initial limit | Enforcement contract |
+| --- | ---: | --- |
+| Uploaded XML, per file | 32 MiB | Reject before materializing or staging bytes beyond the limit |
+| Uploaded XLSX, per file | 32 MiB | Reject before parsing or staging bytes beyond the limit |
+| Signed PDF, per file | 16 MiB | Reject before parsing or staging bytes beyond the limit |
+| Tally HTTP response | 32 MiB | Reject a declared or streamed response over the limit without retaining it |
+| XLSX ZIP uncompressed contents | 128 MiB maximum | Reject before `openpyxl` reads workbook rows |
+| XLSX ZIP expansion ratio | 10× compressed-to-uncompressed maximum | Reject a member or archive over the ratio |
+
+**Limit decision:** defaults are locked for the pilot. Approval owner,
+approval reference, and any pilot-specific exception are **UNVERIFIED**. No
+exception is active.
+
+## Environment fact record
+
+The following facts are deployment inputs, not repository-derived values. They
+are intentionally recorded as **UNVERIFIED** until supplied by the approved
+operator or network owner.
+
+| Fact | Recorded value | Required evidence |
+| --- | --- | --- |
+| Backend host and execution network | **UNVERIFIED** | Redacted runtime/deployment record |
+| Tally host | **UNVERIFIED** | Exact approved hostname from the operator |
+| Tally listener port | **UNVERIFIED** | Listener configuration or redacted connectivity record |
+| Network owner | **UNVERIFIED** | Named owner and approval reference |
+| Selected Tally company | **UNVERIFIED** | Pilot operator record; do not guess from fixtures |
+| Pilot financial year | **UNVERIFIED** | Approved inclusive start/end dates |
+| Managed private route already exists | **UNVERIFIED** | Network evidence for the backend-to-Tally path |
+| Exact hostname approved for the pilot | **UNVERIFIED** | Network-owner confirmation |
+| Topology approval | **UNVERIFIED** | Separate approval record if a new network component is needed |
+
+Until every required fact is filled with redacted evidence, the live Tally
+gate remains **UNVERIFIED**.
+
+## Network decision
+
+**Selected topology policy:** use an existing managed private route first. The
+actual route selection is **UNVERIFIED** until the network owner confirms it.
+The decision rule is:
+
+1. Use an existing managed private route first, if one is confirmed by the
+   network owner.
+2. If that route is absent or cannot be confirmed, stop the pilot. Obtain
+   separate approval before adding any bridge, agent, public exposure, or
+   network-access change.
+3. Do not infer a route, host, port, owner, company, financial year, or
+   approval from this repository, fixtures, examples, or local development
+   settings.
+
+This repository makes no bridge, agent, public-exposure, or network-policy
+change.
+
+## Pilot deployment policy
+
+At deployment time, set `TALLY_ALLOWED_HOSTS` to exactly the one approved Tally
+hostname, with no additional hosts. The actual hostname is **UNVERIFIED** and
+must not be invented or committed here. The configuration shape is:
+
+```text
+TALLY_ALLOWED_HOSTS=<EXACT_APPROVED_TALLY_HOSTNAME>
+```
+
+`TALLY_ALLOW_LOCAL_ENDPOINTS` must remain unset for the pilot unless the pilot
+is explicitly approved as local. A local opt-in does not substitute for a
+remote topology decision.
+
+The connector must continue to reject non-global IP literals, unallowlisted
+hostnames, redirects, and unsafe endpoint forms. Do not add a broad private
+address exception.
+
+## Preflight checklist
+
+- [ ] Record every environment fact above as supplied by the operator; keep
+      unknown values **UNVERIFIED**.
+- [ ] Confirm the existing managed private route and its network owner.
+- [ ] If no managed route exists, stop and obtain separate approval before any
+      bridge, agent, public exposure, or network change.
+- [ ] Confirm the exact Tally hostname and listener port without recording
+      credentials or raw payloads.
+- [ ] Configure only that exact hostname in `TALLY_ALLOWED_HOSTS`.
+- [ ] Leave `TALLY_ALLOW_LOCAL_ENDPOINTS` unset unless the pilot is explicitly
+      local.
+- [ ] Record the approved company and inclusive pilot financial-year dates.
+- [ ] Confirm the pilot will use the existing read-only Tally import route and
+      canonical ingestion contracts.
+
+## Read-only Tally smoke checklist
+
+- [ ] From the approved backend network, reach only the exact approved Tally
+      hostname and confirmed listener port through the selected route.
+- [ ] Submit the existing import request for the recorded company and period.
+- [ ] Record only safe response metadata: import batch ID, status/readiness,
+      reported ledger/document/line counts, dates, source identifiers, and
+      fingerprints or hashes.
+- [ ] Confirm the active batch lineage, raw-byte hash, and non-zero raw-byte
+      count using an administrative query that does not return raw source bytes.
+- [ ] Confirm the response preserves account masters, closing balances, voucher
+      headers, voucher ledger lines, dates, and stable identifiers where
+      supplied.
+- [ ] Run one deliberate unavailable-endpoint check against the approved
+      hostname and a confirmed stopped or unused listener port. Record the
+      safe structured error and confirm the prior active dataset is unchanged.
+- [ ] Repeat the same response hash once and confirm duplicate replay does not
+      create a second accounting import.
+- [ ] Keep live compatibility **UNVERIFIED** until all evidence above is
+      recorded and reviewed.
+
+## Browser acceptance checklist
+
+Run this only with the approved local or pilot configuration. Record redacted
+notes or screenshots; never capture credentials, raw XML, request bodies, or
+full uploaded artifacts.
+
+- [ ] Tally success displays the API readiness/status and safe counts.
+- [ ] Tally failure displays the API safe error without raw XML or credentials.
+- [ ] GL upload with a warning displays the API warning and counts.
+- [ ] Missing baseline/coverage and a valid baseline display the API readiness
+      and errors accurately.
+- [ ] A corrected replacement that fails validation leaves the prior active
+      dataset visible and reports the failed replacement.
+- [ ] File-picker, loading, duplicate, and retry states behave as expected.
+- [ ] Mark browser acceptance **UNVERIFIED** until the redacted evidence exists.
+
+## Contract and scope guardrails
+
+The fixed GL headers, signed amount convention, canonical journal persistence,
+source-family isolation, immutable batch lineage, failed-replacement
+atomicity, and Tally raw-response provenance remain unchanged. GST/provider
+work remains deferred; this closure task adds no GST behavior or integration.
+
+The closure commit contains documentation only and is separate from any code
+or deployment change. Review must confirm that it contains no secret, raw XML,
+or invented environment fact.
