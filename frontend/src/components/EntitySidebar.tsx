@@ -36,7 +36,7 @@ export default function EntitySidebar({
             aria-label={`${isExpanded ? "Collapse" : "Expand"} client entities sidebar`}
             aria-expanded={isExpanded}
             title={`${isExpanded ? "Collapse" : "Expand"} client entities sidebar`}
-            className="min-h-10 min-w-10 rounded-lg p-2 text-slate-400 hover:bg-slate-800/60 hover:text-slate-100 transition-colors cursor-pointer"
+            className="min-h-11 min-w-11 rounded-lg p-2 text-slate-400 hover:bg-slate-800/60 hover:text-slate-100 transition-colors cursor-pointer"
           >
             <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={isExpanded ? "M15 18l-6-6 6-6" : "M9 18l6-6-6-6"} />
@@ -48,7 +48,7 @@ export default function EntitySidebar({
             aria-label="Add client"
             title="Add client"
             className={`bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold transition-all shadow-md shadow-indigo-900/30 flex items-center gap-1 cursor-pointer ${
-              isExpanded ? "px-2.5 py-1" : "min-h-10 min-w-10 justify-center p-2"
+              isExpanded ? "px-2.5 py-1" : "min-h-11 min-w-11 justify-center p-2"
             }`}
           >
             <svg aria-hidden="true" className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -83,7 +83,7 @@ export default function EntitySidebar({
                 aria-label={`${ent.name}${isSelected ? ", selected" : ""}`}
                 aria-pressed={isSelected}
                 title={isExpanded ? undefined : ent.name}
-                className={`flex w-full rounded-xl border transition-all duration-200 cursor-pointer ${isExpanded ? "flex-col items-stretch text-left p-3" : "min-h-10 items-center justify-center p-2"} ${
+                className={`flex w-full rounded-xl border transition-all duration-200 cursor-pointer ${isExpanded ? "flex-col items-stretch text-left p-3" : "min-h-11 items-center justify-center p-2"} ${
                   isSelected
                     ? "bg-slate-800/80 border-indigo-500/50 shadow-md shadow-indigo-950/20"
                     : "bg-slate-900/40 border-slate-850 hover:bg-slate-800/30 hover:border-slate-700"
