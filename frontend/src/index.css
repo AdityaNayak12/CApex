@@ -103,6 +103,15 @@ textarea {
   border-right-color: #27466f !important;
 }
 
+.app-shell aside.entity-sidebar {
+  transition: width 180ms ease, padding 180ms ease;
+}
+
+.app-shell aside.entity-sidebar--collapsed {
+  width: 5rem;
+  padding: 18px 10px;
+}
+
 .app-shell section {
   padding: 28px;
   background: #0b1428 !important;
@@ -283,6 +292,11 @@ textarea {
     max-height: 230px;
     border-right: 0;
     border-bottom: 1px solid #27466f;
+  }
+
+  .app-shell aside.entity-sidebar--collapsed {
+    width: auto;
+    max-height: 96px;
   }
 
   .app-shell section {
