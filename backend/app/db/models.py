@@ -430,7 +430,9 @@ class AuditActivity(Base):
     entity_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("entities.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    engagement_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    engagement_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("engagements.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     action: Mapped[str] = mapped_column(String(100), nullable=False)
     object_type: Mapped[str] = mapped_column(String(100), nullable=False)
     object_id: Mapped[int] = mapped_column(Integer, nullable=False)
