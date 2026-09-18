@@ -10,10 +10,9 @@ export default function AppHeader({ isAuthenticated, user, onLogout }: AppHeader
   return (
     <header className={`bg-slate-950 border-b border-slate-800 py-4 px-6 flex items-center justify-between shadow-lg${isAuthenticated ? " sticky top-0 z-40" : ""}`}>
       <div className="flex items-center gap-3">
-        <img src="/capex-logo.svg" alt="CApex" className="h-12 w-16 object-contain" />
+        <img src="/capex-logo.jpg" alt="CAPEX" className="h-12 w-12 object-contain" />
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-white m-0">CApex</h1>
-          <p className="text-xs text-indigo-400 font-semibold tracking-wider uppercase">CA Pre-Audit Scrutiny Engine</p>
+          <h1 className="text-xl font-bold tracking-tight text-white m-0">CAPEX</h1>
         </div>
       </div>
 

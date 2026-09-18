@@ -161,7 +161,7 @@ export default function XlsxUploadModal({ isOpen, onClose, entityId, entityName,
       if (!isCurrentRequest()) return;
       setError(
         err instanceof TypeError && err.message === "Failed to fetch"
-          ? `Cannot reach the CApex API at ${baseUrl}. Verify that the backend is running.`
+          ? `Cannot reach the CAPEX API at ${baseUrl}. Verify that the backend is running.`
           : err instanceof Error ? err.message : "XLSX general-ledger ingestion failed."
       );
     } finally {

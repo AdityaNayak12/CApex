@@ -37,7 +37,7 @@ export const responseError = async (response: Response, fallback: string) => {
 
 export const requestErrorMessage = (error: unknown) => {
   if (error instanceof TypeError && error.message === "Failed to fetch") {
-    return `Cannot reach the CApex API at ${BASE_URL}. Verify that the backend is running and allows this browser origin.`;
+    return `Cannot reach the CAPEX API at ${BASE_URL}. Verify that the backend is running and allows this browser origin.`;
   }
   return error instanceof Error ? error.message : "Unexpected request failure";
 };
