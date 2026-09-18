@@ -42,6 +42,7 @@ def upgrade() -> None:
         op.create_index("ix_engagements_status", "engagements", ["status"])
 
     _create_members()
+    _ensure_member_role_check()
     _create_checklist()
     _create_risks()
     _create_materiality()
@@ -71,9 +72,27 @@ def _create_members() -> None:
         sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.true()),
         sa.Column("added_at", sa.DateTime(), nullable=False, server_default=sa.func.now()),
         sa.UniqueConstraint("engagement_id", "user_id", name="uq_engagement_member_user"),
+        sa.CheckConstraint(
+            "role IN ('admin', 'partner', 'manager', 'preparer', 'client')",
+            name="ck_engagement_members_role",
+        ),
     )
     op.create_index("ix_engagement_members_engagement_id", "engagement_members", ["engagement_id"])
     op.create_index("ix_engagement_members_user_id", "engagement_members", ["user_id"])
+
+
+def _ensure_member_role_check() -> None:
+    constraints = {
+        constraint["name"]
+        for constraint in sa.inspect(op.get_bind()).get_check_constraints("engagement_members")
+    }
+    if "ck_engagement_members_role" in constraints:
+        return
+    with op.batch_alter_table("engagement_members", recreate="always") as batch:
+        batch.create_check_constraint(
+            "ck_engagement_members_role",
+            "role IN ('admin', 'partner', 'manager', 'preparer', 'client')",
+        )
 
 
 def _create_checklist() -> None:

@@ -3,14 +3,17 @@ from decimal import Decimal
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.audit.planning import (
     AuditTask,
     Engagement,
+    EngagementMember,
     MaterialityAssessment,
     SamplingPlan,
+    calculate_sample_size,
     transition_planning,
 )
 from app.db.base import Base
@@ -140,3 +143,30 @@ def test_audit_task_has_engagement_owner(session, engagement):
     session.add(task)
     session.commit()
     assert session.get(AuditTask, task.id).engagement_id == row.id
+
+
+def test_member_role_is_restricted_to_known_user_roles(session, engagement):
+    row, partner = engagement
+    with pytest.raises(ValueError):
+        EngagementMember(engagement_id=row.id, user_id=partner.id, role="auditor")
+
+    with pytest.raises(IntegrityError):
+        session.execute(
+            text("INSERT INTO engagement_members (engagement_id, user_id, role, is_active) VALUES (:engagement_id, :user_id, :role, 1)"),
+            {"engagement_id": row.id, "user_id": partner.id, "role": "auditor"},
+        )
+    session.rollback()
+
+
+def test_sample_size_rounds_decimal_ratio_up_at_boundary():
+    # N=99 and a 1% tolerable error produce an exact Decimal ratio of 98;
+    # the boundary must not be changed by binary float conversion.
+    result = calculate_sample_size(
+        {
+            "population_size": 99,
+            "confidence_level": "95",
+            "tolerable_error": "1",
+            "expected_error": "50",
+        }
+    )
+    assert result["sample_size"] == 98

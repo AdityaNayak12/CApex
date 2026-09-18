@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-import math
 from datetime import date, datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from typing import Any, Optional
 
 from fastapi import HTTPException, status
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, JSON, Numeric, String, UniqueConstraint, func
-from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, JSON, Numeric, String, UniqueConstraint, func
+from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, validates
 
 from app.audit.activity import append_activity, require_role
 from app.db.base import Base
-from app.db.models import Entity, FinancialPeriod, User
+from app.db.models import Entity, FinancialPeriod, User, VALID_ROLES
 
 
 PLANNING_STATES = ("draft", "prepared", "under_review", "approved", "locked")
@@ -94,7 +93,13 @@ class Engagement(Base):
 
 class EngagementMember(Base):
     __tablename__ = "engagement_members"
-    __table_args__ = (UniqueConstraint("engagement_id", "user_id", name="uq_engagement_member_user"),)
+    __table_args__ = (
+        UniqueConstraint("engagement_id", "user_id", name="uq_engagement_member_user"),
+        CheckConstraint(
+            "role IN ('admin', 'partner', 'manager', 'preparer', 'client')",
+            name="ck_engagement_members_role",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     engagement_id: Mapped[int] = mapped_column(ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -106,6 +111,12 @@ class EngagementMember(Base):
 
     engagement: Mapped[Engagement] = relationship("Engagement", back_populates="members")
     user: Mapped[User] = relationship("User")
+
+    @validates("role")
+    def validate_role(self, key: str, value: str) -> str:
+        if value not in VALID_ROLES:
+            raise ValueError(f"Invalid engagement member role: {value}")
+        return value
 
 
 class PlanningChecklist(Base):
@@ -261,7 +272,7 @@ def calculate_sample_size(data: dict[str, Any]) -> dict[str, Any]:
         expected = min(Decimal("0.5"), max(Decimal("0.01"), expected_error / Decimal("100")))
         numerator = Decimal(population) * z * z * expected * (Decimal("1") - expected)
         denominator = error * error * Decimal(max(population - 1, 1)) + z * z * expected * (Decimal("1") - expected)
-        sample = max(1, min(population, math.ceil(float(numerator / denominator))))
+        sample = max(1, min(population, int((numerator / denominator).to_integral_value(rounding=ROUND_CEILING))))
     return {
         "population_size": population,
         "confidence_level": format(confidence, "f"),

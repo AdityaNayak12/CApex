@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -95,7 +95,7 @@ class TransitionRequest(BaseModel):
 
 class MemberCreate(BaseModel):
     user_id: int
-    role: str = "preparer"
+    role: Literal["admin", "partner", "manager", "preparer", "client"] = "preparer"
 
 
 class MemberResponse(BaseModel):

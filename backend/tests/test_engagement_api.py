@@ -1,12 +1,11 @@
-import os
 import uuid
-from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.db.models import AuditActivity, Entity, User
+from app.auth.security import create_access_token
+from app.db.models import User
 from app.main import app
 from conftest import TestingSessionLocal
 
@@ -47,6 +46,27 @@ def _entity(headers: dict[str, str]) -> int:
     )
     assert response.status_code == 201, response.text
     return response.json()["id"]
+
+
+def _same_org_headers(owner_headers: dict[str, str], role: str) -> dict[str, str]:
+    owner_token = owner_headers["Authorization"].split(" ", 1)[1]
+    import jwt
+
+    from app.auth.security import ALGORITHM, get_secret_key, hash_password
+
+    owner_claims = jwt.decode(owner_token, get_secret_key(), algorithms=[ALGORITHM])
+    with TestingSessionLocal() as db:
+        user = User(
+            organization_id=owner_claims["organization_id"],
+            email=f"{uuid.uuid4().hex}@example.com",
+            hashed_password=hash_password("Password123!"),
+            role=role,
+        )
+        db.add(user)
+        db.flush()
+        token = create_access_token(user.id, user.organization_id)
+        db.commit()
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _engagement(headers: dict[str, str], entity_id: int) -> dict:
@@ -114,6 +134,62 @@ def test_planning_lifecycle_and_rejection():
     # This route intentionally exercises the denial before full role setup;
     # a separate partner in the same organization is covered by the service tests.
     assert client.get(f"/engagements/{engagement_id}", headers=partner).status_code == 404
+
+
+def test_same_org_partner_can_approve_and_lock_planning():
+    preparer = _register()
+    engagement = _engagement(preparer, _entity(preparer))
+    engagement_id = engagement["id"]
+    partner = _same_org_headers(preparer, "partner")
+
+    assert client.post(f"/engagements/{engagement_id}/planning/prepare", headers=preparer).status_code == 200
+    assert client.post(f"/engagements/{engagement_id}/planning/submit", headers=preparer).status_code == 200
+    approved = client.post(
+        f"/engagements/{engagement_id}/planning/approve",
+        headers=partner,
+        json={"note": "Reviewed"},
+    )
+    assert approved.status_code == 200, approved.text
+    locked = client.post(f"/engagements/{engagement_id}/planning/lock", headers=partner)
+    assert locked.status_code == 200, locked.text
+
+
+def test_invalid_member_role_is_rejected_at_api_boundary():
+    owner = _register("partner")
+    engagement = _engagement(owner, _entity(owner))
+    response = client.post(
+        f"/engagements/{engagement['id']}/members",
+        headers=owner,
+        json={"user_id": 1, "role": "auditor"},
+    )
+    assert response.status_code == 422
+
+
+def test_foreign_nested_child_access_is_hidden_and_locked_children_cannot_mutate():
+    owner = _register()
+    engagement = _engagement(owner, _entity(owner))
+    engagement_id = engagement["id"]
+    checklist = client.post(
+        f"/engagements/{engagement_id}/planning/checklist",
+        headers=owner,
+        json={"key": "letter", "title": "Signed letter"},
+    )
+    assert checklist.status_code == 201, checklist.text
+    foreign = _register()
+    assert client.get(f"/engagements/{engagement_id}/planning/checklist", headers=foreign).status_code == 404
+    assert client.get(f"/engagements/{engagement_id}/planning/tasks", headers=foreign).status_code == 404
+
+    partner = _same_org_headers(owner, "partner")
+    assert client.post(f"/engagements/{engagement_id}/planning/prepare", headers=owner).status_code == 200
+    assert client.post(f"/engagements/{engagement_id}/planning/submit", headers=owner).status_code == 200
+    assert client.post(f"/engagements/{engagement_id}/planning/approve", headers=partner).status_code == 200
+    assert client.post(f"/engagements/{engagement_id}/planning/lock", headers=partner).status_code == 200
+    locked_child = client.post(
+        f"/engagements/{engagement_id}/planning/checklist",
+        headers=owner,
+        json={"key": "locked", "title": "Should fail"},
+    )
+    assert locked_child.status_code == 409
 
 
 def test_planning_child_records_and_history():
