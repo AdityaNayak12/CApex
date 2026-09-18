@@ -61,3 +61,151 @@ export interface PeriodDates {
   start: string;
   end: string;
 }
+
+export type PlanningStatus = "draft" | "prepared" | "under_review" | "approved" | "locked";
+export type PlanningRole = "admin" | "partner" | "manager" | "preparer" | "client";
+
+export interface Engagement {
+  id: number;
+  organization_id: number;
+  entity_id: number;
+  financial_period_id: number | null;
+  name: string;
+  period_start: string | null;
+  period_end: string | null;
+  scope: Record<string, unknown>;
+  letter_metadata: Record<string, unknown>;
+  status: PlanningStatus;
+  partner_review_state: string;
+  rejection_note: string | null;
+  created_by_user_id: number | null;
+  partner_user_id: number | null;
+  prepared_by_user_id: number | null;
+  reviewed_by_user_id: number | null;
+  approved_by_user_id: number | null;
+  locked_by_user_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EngagementCreateInput {
+  entity_id: number;
+  financial_period_id?: number;
+  name: string;
+  period_start?: string;
+  period_end?: string;
+  scope?: Record<string, unknown>;
+  letter_metadata?: Record<string, unknown>;
+}
+
+export interface EngagementUpdateInput {
+  name?: string;
+  period_start?: string;
+  period_end?: string;
+  scope?: Record<string, unknown>;
+  letter_metadata?: Record<string, unknown>;
+  partner_user_id?: number;
+}
+
+export interface EngagementMember {
+  id: number;
+  engagement_id: number;
+  user_id: number;
+  role: PlanningRole;
+  member_role: string | null;
+  is_active: boolean;
+  added_at: string;
+}
+
+export interface PlanningChecklistItem {
+  id: number;
+  engagement_id: number;
+  item_key: string;
+  title: string;
+  is_complete: boolean;
+  notes: string | null;
+  completed_by_user_id: number | null;
+  completed_at: string | null;
+}
+
+export interface RiskAssessment {
+  id: number;
+  engagement_id: number;
+  risk_area: string;
+  description: string | null;
+  inherent_risk: string | null;
+  control_risk: string | null;
+  residual_risk: string | null;
+  risk_rating: string | null;
+  response: string | null;
+  rationale: string | null;
+  inputs_json: Record<string, unknown>;
+  calculation_result: Record<string, unknown>;
+  assessed_by_user_id: number | null;
+  created_at: string;
+}
+
+export interface MaterialityAssessment {
+  id: number;
+  engagement_id: number;
+  benchmark: string;
+  benchmark_value: string | null;
+  percentage: string | null;
+  performance_percentage: string | null;
+  trivial_error_percentage: string | null;
+  overall_materiality: string | null;
+  performance_materiality: string | null;
+  trivial_error: string | null;
+  inputs_json: Record<string, unknown>;
+  calculation_result: Record<string, unknown>;
+  calculation_version: string;
+  prepared_by_user_id: number | null;
+  created_at: string;
+}
+
+export interface SamplingPlan {
+  id: number;
+  engagement_id: number;
+  population_name: string;
+  population_size: number;
+  method: string;
+  sampling_method: string | null;
+  confidence_level: string;
+  tolerable_error: string;
+  expected_error: string;
+  sample_size: number;
+  random_seed: string | null;
+  inputs_json: Record<string, unknown>;
+  calculation_result: Record<string, unknown>;
+  calculation_version: string;
+  prepared_by_user_id: number | null;
+  created_at: string;
+}
+
+export interface AuditTask {
+  id: number;
+  engagement_id: number;
+  title: string;
+  description: string | null;
+  status: string;
+  priority: string;
+  assigned_to_user_id: number | null;
+  reviewer_user_id: number | null;
+  due_date: string | null;
+  notes: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlanningResponse {
+  engagement: Engagement;
+  status: PlanningStatus;
+  allowed_transitions: PlanningStatus[];
+  members: EngagementMember[];
+  checklist: PlanningChecklistItem[];
+  risks: RiskAssessment[];
+  materiality: MaterialityAssessment | null;
+  sampling: SamplingPlan | null;
+  tasks: AuditTask[];
+}

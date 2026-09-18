@@ -3,9 +3,11 @@ import AddEntityModal from "./components/AddEntityModal";
 import AddPeriodModal from "./components/AddPeriodModal";
 import AppHeader from "./components/AppHeader";
 import AuthScreen from "./components/AuthScreen";
+import EngagementDashboard from "./components/EngagementDashboard";
 import EntitySidebar from "./components/EntitySidebar";
 import ErrorNotice from "./components/ErrorNotice";
 import ExceptionDrawer from "./components/ExceptionDrawer";
+import PlanningWorkspace from "./components/PlanningWorkspace";
 import ScrutinyWorkspace from "./components/ScrutinyWorkspace";
 import XlsxUploadModal from "./components/XlsxUploadModal";
 import type { AuthUser, Entity, Exception, IngestionResult, NewEntityForm, Period, PeriodDates, UploadSource } from "./types";
@@ -35,6 +37,7 @@ export default function App() {
     setExceptions([]);
     setSelectedException(null);
     setIngestionResult(null);
+    setSelectedEngagementId(null);
   }, []);
 
   const handleAuthSuccess = (newToken: string, userInfo: AuthUser) => {
@@ -65,6 +68,8 @@ export default function App() {
 
   const [entities, setEntities] = useState<Entity[]>([]);
   const [selectedEntityId, setSelectedEntityId] = useState<number | null>(null);
+  const [selectedEngagementId, setSelectedEngagementId] = useState<number | null>(null);
+  const [activeWorkspace, setActiveWorkspace] = useState<"scrutiny" | "planning">("scrutiny");
   const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -450,61 +455,103 @@ export default function App() {
       <ErrorNotice message={errorMsg} onDismiss={() => setErrorMsg(null)} />
 
       {/* MAIN CONTAINER WORKSPACE */}
-      <main className="flex-1 flex overflow-hidden">
-        <EntitySidebar
-          entities={entities}
-          selectedEntityId={selectedEntityId}
-          isLoadingEntities={isLoadingEntities}
-          onAddClient={() => {
-            resetNewEntityForm();
-            setShowAddModal(true);
-          }}
-          onSelectEntity={setSelectedEntityId}
-        />
+      <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <nav aria-label="Workspace views" role="tablist" className="flex shrink-0 gap-1 border-b border-slate-800 bg-slate-950/40 px-4 py-2 md:px-6">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeWorkspace === "scrutiny"}
+            onClick={() => setActiveWorkspace("scrutiny")}
+            className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "scrutiny" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
+          >
+            Scrutiny
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeWorkspace === "planning"}
+            onClick={() => setActiveWorkspace("planning")}
+            className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "planning" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
+          >
+            Engagement planning
+          </button>
+        </nav>
 
-        <ScrutinyWorkspace
-          selectedEntity={selectedEntity}
-          periods={periods}
-          selectedPeriod={selectedPeriod}
-          ingestionResult={ingestionResult}
-          isUploading={isUploading}
-          isScrutinizing={isScrutinizing}
-          isLoadingExceptions={isLoadingExceptions}
-          processedExceptions={processedExceptions}
-          exceptionCount={exceptions.length}
-          criticalFindings={criticalFindings}
-          reviewedFindings={reviewedFindings}
-          reviewProgress={reviewProgress}
-          hasRunScrutiny={hasRunScrutiny}
-          severityFilter={severityFilter}
-          statusFilter={statusFilter}
-          sortBy={sortBy}
-          fileInputRef={fileInputRef}
-          onDeleteEntity={handleDeleteEntity}
-          onSelectPeriod={(period) => {
-            setSelectedPeriod(period);
-            setIngestionResult(null);
-          }}
-          onAddPeriod={(event) => {
-            setXlsxOpener(event.currentTarget);
-            setShowAddPeriodModal(true);
-          }}
-          onReuploadXlsx={(event) => {
-            if (!selectedPeriod) return;
-            setXlsxOpener(event.currentTarget);
-            setXlsxInitialPeriod({ start: selectedPeriod.period_start, end: selectedPeriod.period_end });
-            setShowXlsxModal(true);
-          }}
-          onReuploadXml={handleReuploadFile}
-          onTriggerScrutiny={handleTriggerScrutiny}
-          onSeverityFilterChange={setSeverityFilter}
-          onStatusFilterChange={setStatusFilter}
-          onSortByChange={setSortBy}
-          onReviewException={(exception) => {
-            setSelectedException(exception);
-            setNoteText(exception.auditor_notes || "");
-          }}
-        />
+        {activeWorkspace === "scrutiny" ? (
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            <EntitySidebar
+              entities={entities}
+              selectedEntityId={selectedEntityId}
+              isLoadingEntities={isLoadingEntities}
+              onAddClient={() => {
+                resetNewEntityForm();
+                setShowAddModal(true);
+              }}
+              onSelectEntity={setSelectedEntityId}
+            />
+
+            <ScrutinyWorkspace
+              selectedEntity={selectedEntity}
+              periods={periods}
+              selectedPeriod={selectedPeriod}
+              ingestionResult={ingestionResult}
+              isUploading={isUploading}
+              isScrutinizing={isScrutinizing}
+              isLoadingExceptions={isLoadingExceptions}
+              processedExceptions={processedExceptions}
+              exceptionCount={exceptions.length}
+              criticalFindings={criticalFindings}
+              reviewedFindings={reviewedFindings}
+              reviewProgress={reviewProgress}
+              hasRunScrutiny={hasRunScrutiny}
+              severityFilter={severityFilter}
+              statusFilter={statusFilter}
+              sortBy={sortBy}
+              fileInputRef={fileInputRef}
+              onDeleteEntity={handleDeleteEntity}
+              onSelectPeriod={(period) => {
+                setSelectedPeriod(period);
+                setIngestionResult(null);
+              }}
+              onAddPeriod={(event) => {
+                setXlsxOpener(event.currentTarget);
+                setShowAddPeriodModal(true);
+              }}
+              onReuploadXlsx={(event) => {
+                if (!selectedPeriod) return;
+                setXlsxOpener(event.currentTarget);
+                setXlsxInitialPeriod({ start: selectedPeriod.period_start, end: selectedPeriod.period_end });
+                setShowXlsxModal(true);
+              }}
+              onReuploadXml={handleReuploadFile}
+              onTriggerScrutiny={handleTriggerScrutiny}
+              onSeverityFilterChange={setSeverityFilter}
+              onStatusFilterChange={setStatusFilter}
+              onSortByChange={setSortBy}
+              onReviewException={(exception) => {
+                setSelectedException(exception);
+                setNoteText(exception.auditor_notes || "");
+              }}
+            />
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+            <div className="mx-auto flex max-w-[1600px] flex-col gap-6">
+              <EngagementDashboard
+                baseUrl={BASE_URL}
+                authFetch={authFetch}
+                entities={entities}
+                selectedEngagementId={selectedEngagementId}
+                onSelectEngagement={setSelectedEngagementId}
+              />
+              <PlanningWorkspace
+                baseUrl={BASE_URL}
+                authFetch={authFetch}
+                engagementId={selectedEngagementId}
+              />
+            </div>
+          </div>
+        )}
       </main>
 
       <AddEntityModal
