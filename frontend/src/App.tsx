@@ -548,6 +548,7 @@ export default function App() {
                 baseUrl={BASE_URL}
                 authFetch={authFetch}
                 engagementId={selectedEngagementId}
+                role={user?.role ?? null}
               />
             </div>
           </div>

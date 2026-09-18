@@ -36,6 +36,16 @@ export function nextPlanningActions(status: string, role: string): PlanningStatu
   return transitions.filter((target) => TRANSITION_ROLES[target].includes(role as PlanningRole));
 }
 
+export const isLatestPlanningRequest = (requestId: number, currentRequestId: number) => requestId === currentRequestId;
+
+export function engagementUpdatePayload(form: { name: string; period_start: string; period_end: string }): EngagementUpdateInput {
+  return {
+    name: form.name.trim(),
+    period_start: form.period_start || null,
+    period_end: form.period_end || null,
+  };
+}
+
 export const planningActionPath = (target: PlanningStatus) => ({
   prepared: "prepare",
   under_review: "submit",
@@ -74,6 +84,10 @@ export function updateEngagement(baseUrl: string, authFetch: AuthFetch, engageme
     ...json(payload),
     method: "PATCH",
   });
+}
+
+export function addMember(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { user_id: number; role: PlanningRole }) {
+  return requestJson<EngagementMember>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/members`), json(payload));
 }
 
 export function getPlanning(baseUrl: string, authFetch: AuthFetch, engagementId: number) {

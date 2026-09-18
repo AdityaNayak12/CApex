@@ -36,6 +36,7 @@ class TokenResponse(BaseModel):
     organization_id: int
     email: str
     organization_name: str
+    role: str
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -69,7 +70,8 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
         user_id=user.id,
         organization_id=org.id,
         email=user.email,
-        organization_name=org.name
+        organization_name=org.name,
+        role=user.role,
     )
 
 
@@ -100,7 +102,8 @@ def login(req: LoginRequest, db: Session = Depends(get_db)):
         user_id=user.id,
         organization_id=user.organization_id,
         email=user.email,
-        organization_name=user.organization.name
+        organization_name=user.organization.name,
+        role=user.role,
     )
 
 
@@ -163,7 +166,8 @@ def auth_google(req: GoogleAuthRequest, db: Session = Depends(get_db)):
             user_id=user.id,
             organization_id=user.organization_id,
             email=user.email,
-            organization_name=org.name if org else ""
+            organization_name=org.name if org else "",
+            role=user.role,
         )
 
     if not req.organization_name or not req.organization_name.strip():
@@ -195,5 +199,6 @@ def auth_google(req: GoogleAuthRequest, db: Session = Depends(get_db)):
         user_id=user.id,
         organization_id=org.id,
         email=user.email,
-        organization_name=org.name
+        organization_name=org.name,
+        role=user.role,
     )

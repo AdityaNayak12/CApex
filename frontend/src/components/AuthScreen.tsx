@@ -63,6 +63,7 @@ export default function AuthScreen({
       onSuccess(data.access_token, {
         email: data.email,
         organization_name: data.organization_name,
+        role: data.role,
       });
     } catch (err: unknown) {
       setAuthError(requestErrorMessage(err));
@@ -106,6 +107,7 @@ export default function AuthScreen({
       onSuccess(data.access_token, {
         email: data.email,
         organization_name: data.organization_name,
+        role: data.role,
       });
     } catch (err: unknown) {
       setAuthError(requestErrorMessage(err));
@@ -190,6 +192,7 @@ export default function AuthScreen({
       onSuccess(data.access_token, {
         email: data.email,
         organization_name: data.organization_name,
+        role: data.role,
       });
     } catch (err: unknown) {
       setAuthError(requestErrorMessage(err));
@@ -228,6 +231,7 @@ export default function AuthScreen({
       onSuccess(data.access_token, {
         email: data.email,
         organization_name: data.organization_name,
+        role: data.role,
       });
     } catch (err: unknown) {
       setAuthError(requestErrorMessage(err));

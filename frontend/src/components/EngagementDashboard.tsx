@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import {
   createEngagement,
+  engagementUpdatePayload,
   listEngagements,
   updateEngagement,
   type AuthFetch,
@@ -104,11 +105,7 @@ export default function EngagementDashboard({
       };
       const saved = editingId === null
         ? await createEngagement(baseUrl, authFetch, payload)
-        : await updateEngagement(baseUrl, authFetch, editingId, {
-          name: payload.name,
-          ...(payload.period_start ? { period_start: payload.period_start } : {}),
-          ...(payload.period_end ? { period_end: payload.period_end } : {}),
-        });
+        : await updateEngagement(baseUrl, authFetch, editingId, engagementUpdatePayload(form));
       await loadEngagements();
       onSelectEngagement(saved.id);
       setIsFormOpen(false);

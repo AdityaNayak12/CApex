@@ -1,9 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { nextPlanningActions } from "./src/audit-api.ts";
+import {
+  engagementUpdatePayload,
+  isLatestPlanningRequest,
+  nextPlanningActions,
+} from "./src/audit-api.ts";
 
 test("planning actions expose only allowed next states", () => {
   assert.deepEqual(nextPlanningActions("draft", "preparer"), ["prepared"]);
   assert.deepEqual(nextPlanningActions("under_review", "partner"), ["approved", "draft"]);
+});
+
+test("stale planning responses cannot win the request race", () => {
+  assert.equal(isLatestPlanningRequest(4, 4), true);
+  assert.equal(isLatestPlanningRequest(3, 4), false);
+});
+
+test("cleared engagement dates are sent as explicit nulls", () => {
+  assert.deepEqual(
+    engagementUpdatePayload({ name: "FY25 audit", period_start: "", period_end: "" }),
+    { name: "FY25 audit", period_start: null, period_end: null },
+  );
 });

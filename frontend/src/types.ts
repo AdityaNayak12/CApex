@@ -39,6 +39,7 @@ export interface IngestionResult {
 export interface AuthUser {
   email: string;
   organization_name: string;
+  role: PlanningRole;
 }
 
 export interface Period {
@@ -100,8 +101,8 @@ export interface EngagementCreateInput {
 
 export interface EngagementUpdateInput {
   name?: string;
-  period_start?: string;
-  period_end?: string;
+  period_start?: string | null;
+  period_end?: string | null;
   scope?: Record<string, unknown>;
   letter_metadata?: Record<string, unknown>;
   partner_user_id?: number;
