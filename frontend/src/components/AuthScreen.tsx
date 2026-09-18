@@ -11,6 +11,27 @@ declare global {
 let googleGisInitialized = false;
 let googleCredentialResponse: ((response: any) => void) | null = null;
 
+function AuthVisual() {
+  return (
+    <div className="auth-visual" aria-labelledby="auth-visual-title">
+      <div className="auth-visual__grid" aria-hidden="true" />
+      <div className="auth-visual__content">
+        <div className="auth-kicker">
+          <span className="auth-kicker__mark" aria-hidden="true">01</span>
+          CAPEX / PRE-AUDIT SCRUTINY
+        </div>
+        <h2 id="auth-visual-title">Login to the <span>audit engine.</span></h2>
+        <p>Bring every ledger into focus before the numbers reach the audit room.</p>
+        <div className="auth-visual__footer" aria-hidden="true">
+          <span>Structured review</span>
+          <span>•</span>
+          <span>Clearer decisions</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function AuthScreen({
   baseUrl,
   onSuccess,
@@ -149,7 +170,7 @@ export default function AuthScreen({
         window.google.accounts.id.renderButton(btnContainer, {
           theme: "outline",
           size: "large",
-          width: 380,
+          width: Math.min(380, Math.max(240, btnContainer.clientWidth || 380)),
           text: mode === "login" ? "signin_with" : "signup_with",
           shape: "rectangular",
         });
@@ -239,227 +260,226 @@ export default function AuthScreen({
   // If new Google account needs Organization Name, render prompt view
   if (pendingGoogleToken) {
     return (
-      <div className="flex-1 flex items-center justify-center p-6 bg-slate-900">
-        <div className="w-full max-w-md bg-slate-950/80 border border-indigo-500/40 rounded-2xl p-8 shadow-2xl backdrop-blur-xl">
-          <div className="text-center mb-6">
-            <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-indigo-600/20 border border-indigo-500/30 text-indigo-400 mb-4 shadow-lg">
-              <svg className="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-              </svg>
+      <div className="auth-screen">
+        <div className="auth-layout">
+          <AuthVisual />
+          <div className="auth-form-area" aria-labelledby="google-org-title">
+            <div className="auth-panel">
+              <div className="auth-panel__topline">
+                <span>SECURE ACCESS</span>
+                <span className="auth-panel__signal" aria-hidden="true" />
+              </div>
+
+              <div className="auth-panel__heading">
+                <div className="auth-panel__icon" aria-hidden="true">
+                  <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+                  </svg>
+                </div>
+                <div>
+                  <h2 id="google-org-title">Complete Google registration</h2>
+                  <p>One last detail to set up your organization workspace.</p>
+                </div>
+              </div>
+
+              {authError && (
+                <div className="auth-alert" role="alert" aria-live="assertive">
+                  <svg className="auth-alert__icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  <span>{authError}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleGoogleOrgSubmit} className="auth-form" aria-busy={isSubmitting}>
+                <div className="auth-field">
+                  <label htmlFor="google-organization-name">CA firm / organization name</label>
+                  <input
+                    id="google-organization-name"
+                    name="organization"
+                    type="text"
+                    required
+                    autoComplete="organization"
+                    value={googleOrgNamePrompt}
+                    onChange={(e) => setGoogleOrgNamePrompt(e.target.value)}
+                    placeholder="e.g. Shah & Mehta Chartered Accountants"
+                  />
+                </div>
+
+                <div className="auth-actions auth-actions--split">
+                  <button type="button" onClick={() => setPendingGoogleToken(null)} className="auth-button auth-button--muted">
+                    Cancel
+                  </button>
+                  <button type="submit" disabled={isSubmitting} className="auth-button auth-button--primary">
+                    {isSubmitting ? "Completing..." : "Complete registration"}
+                  </button>
+                </div>
+              </form>
             </div>
-            <h2 className="text-xl font-bold text-white tracking-tight">Complete Google Registration</h2>
-            <p className="text-xs text-slate-400 mt-2">
-              Welcome! Please enter your CA Firm / Organization Name to finish setting up your account.
-            </p>
           </div>
-
-          {authError && (
-            <div className="mb-4 p-3 bg-rose-950/60 border border-rose-800 text-rose-300 text-xs rounded-xl flex items-center gap-2">
-              <span>{authError}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleGoogleOrgSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5 uppercase tracking-wider">
-                CA Firm / Organization Name *
-              </label>
-              <input
-                type="text"
-                required
-                value={googleOrgNamePrompt}
-                onChange={(e) => setGoogleOrgNamePrompt(e.target.value)}
-                placeholder="e.g. Shah & Mehta Chartered Accountants"
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-              />
-            </div>
-
-            <div className="flex gap-3">
-              <button
-                type="button"
-                onClick={() => setPendingGoogleToken(null)}
-                className="w-1/3 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold rounded-xl py-3 text-xs transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-2/3 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl py-3 text-xs transition-all shadow-lg cursor-pointer"
-              >
-                {isSubmitting ? "Completing..." : "Complete Registration"}
-              </button>
-            </div>
-          </form>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="flex-1 flex items-center justify-center p-6 bg-slate-900">
-      <div className="w-full max-w-md bg-slate-950/80 border border-slate-800/90 rounded-2xl p-8 shadow-2xl backdrop-blur-xl">
-
-        {/* HEADER ICON & TITLE */}
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-indigo-600/20 border border-indigo-500/30 text-indigo-400 mb-4 shadow-lg shadow-indigo-950/50">
-            <svg className="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-            </svg>
-          </div>
-          <h2 className="text-2xl font-bold text-white tracking-tight">
-            {mode === "login" ? "Sign In to Firm Workspace" : "Register Your CA Firm"}
-          </h2>
-          <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-            {mode === "login"
-              ? "Access your firm's multi-tenant client audit workspaces and pre-audit scrutiny engine"
-              : "Set up a new organization workspace to start analyzing Tally exports"}
-          </p>
-        </div>
-
-        {/* ERROR ALERT BANNER */}
-        {authError && (
-          <div className="mb-6 p-3.5 bg-rose-950/60 border border-rose-800/80 text-rose-300 text-xs rounded-xl flex items-center gap-2.5">
-            <svg className="w-4 h-4 text-rose-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            <span>{authError}</span>
-          </div>
-        )}
-
-        {/* GOOGLE SIGN-IN BUTTON CONTAINER */}
-        <div className="mb-6">
-          {googleClientId ? (
-            <div id="google-signin-btn" className="flex justify-center w-full min-h-[44px]"></div>
-          ) : (
-            <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl text-center text-xs text-slate-500">
-              Set <code className="text-indigo-400">VITE_GOOGLE_CLIENT_ID</code> in <code className="text-indigo-400">frontend/.env</code> to enable "Continue with Google"
+    <div className="auth-screen">
+      <div className="auth-layout">
+        <AuthVisual />
+        <div className="auth-form-area" aria-labelledby="auth-title">
+          <div className="auth-panel">
+            <div className="auth-panel__topline">
+              <span>SECURE ACCESS</span>
+              <span className="auth-panel__signal" aria-hidden="true" />
             </div>
-          )}
 
-          <div className="relative my-6 text-center">
-            <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-slate-800"></div>
+            <div className="auth-panel__heading">
+              <div className="auth-panel__icon" aria-hidden="true">
+                <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                </svg>
+              </div>
+              <div>
+                <h2 id="auth-title">{mode === "login" ? "Sign in to your workspace" : "Register your CA firm"}</h2>
+                <p>
+                  {mode === "login"
+                    ? "Access your firm's audit workspaces and scrutiny engine."
+                    : "Set up an organization workspace to start analyzing Tally exports."}
+                </p>
+              </div>
             </div>
-            <span className="relative bg-slate-950 px-4 text-xxs font-semibold uppercase tracking-wider text-slate-500">
-              Or continue with email
-            </span>
-          </div>
-        </div>
 
-        {/* FORM */}
-        <form onSubmit={mode === "login" ? handleLoginSubmit : handleRegisterSubmit} className="space-y-4">
-          {mode === "register" && (
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5 uppercase tracking-wider">
-                CA Firm / Organization Name
-              </label>
-              <input
-                type="text"
-                required
-                value={organizationName}
-                onChange={(e) => setOrganizationName(e.target.value)}
-                placeholder="e.g. Acme & Co. Chartered Accountants"
-                className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-colors"
-              />
-            </div>
-          )}
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5 uppercase tracking-wider">
-              Email Address
-            </label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="auditor@cafirm.com"
-              className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-colors"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5 uppercase tracking-wider">
-              Password
-            </label>
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••••••"
-              className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-colors"
-            />
-          </div>
-
-          {mode === "register" && (
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5 uppercase tracking-wider">
-                Confirm Password
-              </label>
-              <input
-                type="password"
-                required
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="••••••••••••"
-                className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-colors"
-              />
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="w-full mt-2 bg-indigo-600 hover:bg-indigo-500 disabled:bg-indigo-800/50 text-white font-semibold rounded-xl py-3 text-sm transition-all shadow-lg shadow-indigo-950/60 cursor-pointer flex items-center justify-center gap-2"
-          >
-            {isSubmitting ? (
-              <>
-                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                <span>Please wait...</span>
-              </>
-            ) : mode === "login" ? (
-              "Sign In to Workspace"
-            ) : (
-              "Register Firm & Continue"
+            {authError && (
+              <div className="auth-alert" role="alert" aria-live="assertive">
+                <svg className="auth-alert__icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <span>{authError}</span>
+              </div>
             )}
-          </button>
-        </form>
 
-        {/* MODE TOGGLE LINK */}
-        <div className="mt-6 pt-6 border-t border-slate-800/80 text-center">
-          {mode === "login" ? (
-            <p className="text-xs text-slate-400">
-              Don't have a firm account?{" "}
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("register");
-                  setAuthError(null);
-                }}
-                className="text-indigo-400 hover:text-indigo-300 font-semibold transition-colors cursor-pointer"
-              >
-                Register CA Firm
+            <div className="auth-google-block">
+              {googleClientId ? (
+                <div id="google-signin-btn" className="auth-google-button flex justify-center w-full min-h-[44px]" />
+              ) : (
+                <div className="auth-google-fallback">
+                  Set <code>VITE_GOOGLE_CLIENT_ID</code> in <code>frontend/.env</code> to enable Google login.
+                </div>
+              )}
+
+              <div className="auth-divider" aria-hidden="true">
+                <span>Or continue with email</span>
+              </div>
+            </div>
+
+            <form onSubmit={mode === "login" ? handleLoginSubmit : handleRegisterSubmit} className="auth-form" aria-busy={isSubmitting}>
+              {mode === "register" && (
+                <div className="auth-field">
+                  <label htmlFor="organization-name">CA firm / organization name</label>
+                  <input
+                    id="organization-name"
+                    name="organization"
+                    type="text"
+                    required
+                    autoComplete="organization"
+                    value={organizationName}
+                    onChange={(e) => setOrganizationName(e.target.value)}
+                    placeholder="e.g. Acme & Co. Chartered Accountants"
+                  />
+                </div>
+              )}
+
+              <div className="auth-field">
+                <label htmlFor="email-address">Email address</label>
+                <input
+                  id="email-address"
+                  name="email"
+                  type="email"
+                  required
+                  autoComplete="email"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="auditor@cafirm.com"
+                />
+              </div>
+
+              <div className="auth-field">
+                <label htmlFor="password">Password</label>
+                <input
+                  id="password"
+                  name="password"
+                  type="password"
+                  required
+                  autoComplete={mode === "login" ? "current-password" : "new-password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter your password"
+                />
+              </div>
+
+              {mode === "register" && (
+                <div className="auth-field">
+                  <label htmlFor="confirm-password">Confirm password</label>
+                  <input
+                    id="confirm-password"
+                    name="confirm-password"
+                    type="password"
+                    required
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Repeat your password"
+                  />
+                </div>
+              )}
+
+              <button type="submit" disabled={isSubmitting} className="auth-button auth-button--primary auth-submit">
+                {isSubmitting ? (
+                  <>
+                    <span className="auth-spinner" aria-hidden="true" />
+                    <span aria-live="polite">Please wait...</span>
+                  </>
+                ) : mode === "login" ? (
+                  "Sign in to workspace"
+                ) : (
+                  "Register firm & continue"
+                )}
               </button>
-            </p>
-          ) : (
-            <p className="text-xs text-slate-400">
-              Already registered?{" "}
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("login");
-                  setAuthError(null);
-                }}
-                className="text-indigo-400 hover:text-indigo-300 font-semibold transition-colors cursor-pointer"
-              >
-                Log In
-              </button>
-            </p>
-          )}
+            </form>
+
+            <div className="auth-mode-toggle">
+              {mode === "login" ? (
+                <p>
+                  Don't have a firm account?{" "}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode("register");
+                      setAuthError(null);
+                    }}
+                  >
+                    Register CA firm
+                  </button>
+                </p>
+              ) : (
+                <p>
+                  Already registered?{" "}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode("login");
+                      setAuthError(null);
+                    }}
+                  >
+                    Log in
+                  </button>
+                </p>
+              )}
+            </div>
+          </div>
         </div>
-
       </div>
     </div>
   );
