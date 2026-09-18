@@ -9,6 +9,8 @@ down_revision = "20260914_google_auth_hardening"
 branch_labels = None
 depends_on = None
 
+ROLE_CHECK = "role IN ('admin', 'partner', 'manager', 'preparer', 'client')"
+
 
 def upgrade() -> None:
     bind = op.get_bind()
@@ -19,12 +21,16 @@ def upgrade() -> None:
         if "role" not in user_columns:
             with op.batch_alter_table("users") as batch:
                 batch.add_column(sa.Column("role", sa.String(20), nullable=False, server_default="preparer"))
+        check_constraints = {constraint["name"] for constraint in inspector.get_check_constraints("users")}
+        if "ck_users_role" not in check_constraints:
+            with op.batch_alter_table("users") as batch:
+                batch.create_check_constraint("ck_users_role", ROLE_CHECK)
 
     if not inspector.has_table("audit_activities"):
         op.create_table(
             "audit_activities",
             sa.Column("id", sa.Integer(), primary_key=True),
-            sa.Column("actor_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
+            sa.Column("actor_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
             sa.Column(
                 "organization_id",
                 sa.Integer(),

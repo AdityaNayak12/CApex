@@ -3,7 +3,7 @@ from typing import Any
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.db.models import AuditActivity
+from app.db.models import AuditActivity, Entity, User, VALID_ROLES
 
 
 def append_activity(
@@ -18,6 +18,15 @@ def append_activity(
     engagement_id: int | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> AuditActivity:
+    actor = db.get(User, actor_id)
+    if actor is None or actor.organization_id != organization_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Actor is outside the organization")
+
+    if entity_id is not None:
+        entity = db.get(Entity, entity_id)
+        if entity is None or entity.organization_id != organization_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Entity is outside the organization")
+
     row = AuditActivity(
         actor_id=actor_id,
         organization_id=organization_id,
@@ -34,5 +43,6 @@ def append_activity(
 
 
 def require_role(user: Any, *roles: str) -> None:
-    if getattr(user, "role", None) not in roles:
+    user_role = getattr(user, "role", None)
+    if user_role not in VALID_ROLES or user_role not in roles:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role")

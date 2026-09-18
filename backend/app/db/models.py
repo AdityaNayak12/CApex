@@ -1,10 +1,12 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, JSON, LargeBinary, Numeric, String, UniqueConstraint, false, func
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, JSON, LargeBinary, Numeric, String, UniqueConstraint, event, false, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.db.base import Base
+
+VALID_ROLES = frozenset({"admin", "partner", "manager", "preparer", "client"})
 
 
 class Organization(Base):
@@ -29,6 +31,12 @@ class User(Base):
     Represents an auditor / user belonging to an Organization.
     """
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('admin', 'partner', 'manager', 'preparer', 'client')",
+            name="ck_users_role",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
@@ -43,6 +51,12 @@ class User(Base):
 
     # Relationships
     organization: Mapped["Organization"] = relationship("Organization", back_populates="users")
+
+    @validates("role")
+    def validate_role(self, key: str, value: str) -> str:
+        if value not in VALID_ROLES:
+            raise ValueError(f"Invalid user role: {value}")
+        return value
 
 
 class Entity(Base):
@@ -407,7 +421,9 @@ class AuditActivity(Base):
     __tablename__ = "audit_activities"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    actor_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    actor_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     organization_id: Mapped[int] = mapped_column(
         ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -420,3 +436,13 @@ class AuditActivity(Base):
     object_id: Mapped[int] = mapped_column(Integer, nullable=False)
     metadata_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+@event.listens_for(AuditActivity, "before_update")
+def _prevent_audit_activity_update(mapper, connection, target) -> None:
+    raise ValueError("AuditActivity rows are immutable")
+
+
+@event.listens_for(AuditActivity, "before_delete")
+def _prevent_audit_activity_delete(mapper, connection, target) -> None:
+    raise ValueError("AuditActivity rows are immutable")

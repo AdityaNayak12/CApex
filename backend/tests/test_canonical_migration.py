@@ -263,6 +263,32 @@ def test_migration_adds_google_identity_columns(tmp_path: Path):
     assert google_index_columns == ["google_sub"]
 
 
+def test_migration_adds_constrained_user_roles(tmp_path: Path):
+    db_path = tmp_path / "user-roles.db"
+    _create_legacy_schema(db_path)
+
+    result = _run_upgrade(db_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    connection = sqlite3.connect(db_path)
+    try:
+        user_columns = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
+        user_sql = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'"
+        ).fetchone()[0]
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO users (id, organization_id, email, role, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (2, 1, "invalid@example.com", "auditor", "2026-01-01 00:00:00"),
+            )
+    finally:
+        connection.close()
+
+    assert "role" in user_columns
+    assert "ck_users_role" in user_sql
+
+
 def test_migration_preserves_duplicate_import_hashes_and_skips_constraint(tmp_path: Path):
     db_path = tmp_path / "duplicate-import-hashes.db"
     _create_legacy_schema(db_path)
