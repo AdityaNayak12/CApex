@@ -12,6 +12,7 @@ from app.routers.scrutiny import router as scrutiny_router
 from app.auth.security import get_secret_key, get_google_client_id
 from app.db.base import Base
 from app.db.session import engine
+from app.audit.activity import AuditActivity  # noqa: F401
 
 app = FastAPI(
     title="Audit Scrutiny Engine API",

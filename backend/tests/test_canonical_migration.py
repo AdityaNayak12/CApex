@@ -160,7 +160,7 @@ def _run_upgrade(db_path: Path) -> subprocess.CompletedProcess[str]:
     environment["DATABASE_URL"] = f"sqlite:///{db_path}"
     environment["PYTHONPATH"] = str(BACKEND_DIR)
     return subprocess.run(
-        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        [str(Path(sys.executable).with_name("alembic")), "upgrade", "head"],
         cwd=BACKEND_DIR,
         env=environment,
         text=True,
