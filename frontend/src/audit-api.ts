@@ -1,5 +1,10 @@
 import type {
   AuditTask,
+  EvidenceFile,
+  EvidenceFolder,
+  EvidenceLink,
+  EvidenceRequest,
+  EvidenceRoom,
   Engagement,
   EngagementCreateInput,
   EngagementMember,
@@ -53,6 +58,17 @@ export const planningActionPath = (target: PlanningStatus) => ({
   draft: "reject",
   locked: "lock",
 }[target]);
+
+const EVIDENCE_REQUEST_ACTIONS: Record<string, string[]> = {
+  requested: ["uploaded"],
+  uploaded: ["under_review", "rejected"],
+  under_review: ["accepted", "rejected"],
+  rejected: ["resubmitted"],
+  resubmitted: ["under_review"],
+  accepted: [],
+};
+
+export const nextEvidenceRequestActions = (status: string) => EVIDENCE_REQUEST_ACTIONS[status] || [];
 
 const endpoint = (baseUrl: string, path: string) => `${baseUrl.replace(/\/$/, "")}${path}`;
 
@@ -124,6 +140,39 @@ export function updateTask(baseUrl: string, authFetch: AuthFetch, engagementId: 
     ...json(payload),
     method: "PATCH",
   });
+}
+
+export function getEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<EvidenceRoom>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence`));
+}
+
+export function createEvidenceFolder(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { name: string; parent_id?: number | null }) {
+  return requestJson<EvidenceFolder>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/folders`), json(payload));
+}
+
+export function createEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: Record<string, unknown>) {
+  return requestJson<EvidenceRequest>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests`), json(payload));
+}
+
+export function uploadEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, file: File, folderId?: number | null) {
+  const form = new FormData();
+  form.append("file", file);
+  if (folderId !== undefined && folderId !== null) form.append("folder_id", String(folderId));
+  return requestJson<EvidenceFile>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/files`), { method: "POST", body: form });
+}
+
+export function uploadEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number, file: File) {
+  const form = new FormData();
+  form.append("file", file);
+  return requestJson<EvidenceFile>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}/upload`), { method: "POST", body: form });
+}
+
+export function transitionEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number, status: string, note?: string) {
+  return requestJson<EvidenceRequest>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}/transition`), json({ status, note }));
+}
+
+export function linkEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, fileId: number, payload: { target_type: string; target_id: number }) {
+  return requestJson<EvidenceLink>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/files/${fileId}/links`), json(payload));
 }
 
 export type { AuditTask, Engagement, EngagementMember, PlanningResponse, PlanningStatus };

@@ -1,0 +1,535 @@
+from __future__ import annotations
+
+from datetime import date
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.audit.activity import append_activity, require_role
+from app.audit.evidence import (
+    SUPPORTED_LINK_TYPES,
+    EvidenceComment,
+    EvidenceFile,
+    EvidenceFolder,
+    EvidenceLink,
+    EvidenceRequest,
+    EvidenceVersion,
+    UploadTooLargeError,
+    _storage_path,
+    store_evidence_version,
+    transition_request,
+)
+from app.auth.security import get_current_user
+from app.audit.planning import AuditTask, Engagement
+from app.db.models import AuditException, JournalEntry, User
+from app.db.session import get_db
+
+
+router = APIRouter(tags=["evidence"])
+
+
+class FolderInput(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    parent_id: int | None = None
+
+
+class RequestInput(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    description: str | None = None
+    folder_id: int | None = None
+    assigned_to_user_id: int | None = None
+    due_date: date | None = None
+
+
+class RequestTransitionInput(BaseModel):
+    status: str
+    note: str | None = None
+
+
+class RequestUpdate(BaseModel):
+    assigned_to_user_id: int | None = None
+    due_date: date | None = None
+    description: str | None = None
+    folder_id: int | None = None
+
+
+class CommentInput(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+    evidence_request_id: int | None = None
+
+
+class LinkInput(BaseModel):
+    target_type: str
+    target_id: int
+
+
+class EvidenceVersionResponse(BaseModel):
+    id: int
+    evidence_file_id: int | None
+    version_number: int
+    content_sha256: str
+    original_filename: str
+    media_type: str
+    byte_size: int
+    uploader_id: int | None
+    created_at: Any
+    download_url: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class EvidenceFileResponse(BaseModel):
+    id: int
+    engagement_id: int
+    folder_id: int | None
+    name: str
+    description: str | None
+    tags: list[str]
+    created_by_user_id: int | None
+    created_at: Any
+    download_url: str | None = None
+    versions: list[EvidenceVersionResponse]
+
+
+class EvidenceRequestResponse(BaseModel):
+    id: int
+    engagement_id: int
+    folder_id: int | None
+    evidence_file_id: int | None
+    title: str
+    description: str | None
+    status: str
+    requested_by_user_id: int | None
+    assigned_to_user_id: int | None
+    due_date: date | None
+    rejection_note: str | None
+    created_at: Any
+    updated_at: Any
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class EvidenceFolderResponse(BaseModel):
+    id: int
+    engagement_id: int
+    parent_id: int | None
+    name: str
+    created_by_user_id: int | None
+    created_at: Any
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class EvidenceCommentResponse(BaseModel):
+    id: int
+    evidence_file_id: int | None
+    evidence_request_id: int | None
+    author_id: int | None
+    body: str
+    created_at: Any
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class EvidenceLinkResponse(BaseModel):
+    id: int
+    evidence_file_id: int
+    target_type: str
+    target_id: int
+    created_by_user_id: int | None
+    created_at: Any
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class EvidenceRoomResponse(BaseModel):
+    folders: list[EvidenceFolderResponse]
+    files: list[EvidenceFileResponse]
+    requests: list[EvidenceRequestResponse]
+    comments: list[EvidenceCommentResponse]
+    links: list[EvidenceLinkResponse]
+
+
+def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
+    row = db.scalar(select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == user.organization_id))
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
+    return row
+
+
+def _folder(db: Session, engagement: Engagement, folder_id: int | None) -> EvidenceFolder | None:
+    if folder_id is None:
+        return None
+    row = db.scalar(select(EvidenceFolder).where(EvidenceFolder.id == folder_id, EvidenceFolder.engagement_id == engagement.id, EvidenceFolder.organization_id == engagement.organization_id))
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence folder not found")
+    return row
+
+
+def _file(db: Session, engagement: Engagement, file_id: int) -> EvidenceFile:
+    row = db.scalar(select(EvidenceFile).where(EvidenceFile.id == file_id, EvidenceFile.engagement_id == engagement.id, EvidenceFile.organization_id == engagement.organization_id))
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence file not found")
+    return row
+
+
+def _request(db: Session, engagement: Engagement, request_id: int) -> EvidenceRequest:
+    row = db.scalar(select(EvidenceRequest).where(EvidenceRequest.id == request_id, EvidenceRequest.engagement_id == engagement.id, EvidenceRequest.organization_id == engagement.organization_id))
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence request not found")
+    return row
+
+
+def _activity(db: Session, engagement: Engagement, user: User, action: str, object_type: str, object_id: int, metadata: dict[str, Any] | None = None) -> None:
+    append_activity(
+        db,
+        actor_id=user.id,
+        organization_id=user.organization_id,
+        entity_id=engagement.entity_id,
+        engagement_id=engagement.id,
+        action=action,
+        object_type=object_type,
+        object_id=object_id,
+        metadata=metadata,
+    )
+
+
+def _version_response(version: EvidenceVersion, engagement_id: int) -> dict[str, Any]:
+    return {
+        "id": version.id,
+        "evidence_file_id": version.evidence_file_id,
+        "version_number": version.version_number,
+        "content_sha256": version.content_sha256,
+        "original_filename": version.original_filename,
+        "media_type": version.media_type,
+        "byte_size": version.byte_size,
+        "uploader_id": version.uploader_id,
+        "created_at": version.created_at,
+        "download_url": f"/engagements/{engagement_id}/evidence/versions/{version.id}/download",
+    }
+
+
+def _file_response(db: Session, file: EvidenceFile) -> dict[str, Any]:
+    versions = db.scalars(select(EvidenceVersion).where(EvidenceVersion.evidence_file_id == file.id).order_by(EvidenceVersion.version_number)).all()
+    return {
+        "id": file.id,
+        "engagement_id": file.engagement_id,
+        "folder_id": file.folder_id,
+        "name": file.name,
+        "description": file.description,
+        "tags": file.tags or [],
+        "created_by_user_id": file.created_by_user_id,
+        "created_at": file.created_at,
+        "download_url": f"/engagements/{file.engagement_id}/evidence/files/{file.id}/download" if versions else None,
+        "versions": [_version_response(item, file.engagement_id) for item in versions],
+    }
+
+
+def _request_response(row: EvidenceRequest) -> EvidenceRequest:
+    return row
+
+
+@router.get("/engagements/{engagement_id}/evidence", response_model=EvidenceRoomResponse)
+def get_evidence_room(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    folders = db.scalars(select(EvidenceFolder).where(EvidenceFolder.engagement_id == engagement.id).order_by(EvidenceFolder.id)).all()
+    files = db.scalars(select(EvidenceFile).where(EvidenceFile.engagement_id == engagement.id).order_by(EvidenceFile.id)).all()
+    requests = db.scalars(select(EvidenceRequest).where(EvidenceRequest.engagement_id == engagement.id).order_by(EvidenceRequest.id)).all()
+    comments = db.scalars(select(EvidenceComment).where(EvidenceComment.engagement_id == engagement.id).order_by(EvidenceComment.id)).all()
+    links = db.scalars(select(EvidenceLink).where(EvidenceLink.engagement_id == engagement.id).order_by(EvidenceLink.id)).all()
+    return {"folders": folders, "files": [_file_response(db, file) for file in files], "requests": requests, "comments": comments, "links": links}
+
+
+@router.get("/engagements/{engagement_id}/evidence/folders", response_model=list[EvidenceFolderResponse])
+def list_folders(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    return db.scalars(select(EvidenceFolder).where(EvidenceFolder.engagement_id == engagement.id).order_by(EvidenceFolder.id)).all()
+
+
+@router.get("/engagements/{engagement_id}/evidence/files", response_model=list[EvidenceFileResponse])
+def list_files(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    files = db.scalars(select(EvidenceFile).where(EvidenceFile.engagement_id == engagement.id).order_by(EvidenceFile.id)).all()
+    return [_file_response(db, row) for row in files]
+
+
+@router.post("/engagements/{engagement_id}/evidence/folders", response_model=EvidenceFolderResponse, status_code=status.HTTP_201_CREATED)
+def create_folder(engagement_id: int, payload: FolderInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, "admin", "partner", "manager", "preparer")
+    _folder(db, engagement, payload.parent_id)
+    row = EvidenceFolder(organization_id=engagement.organization_id, engagement_id=engagement.id, parent_id=payload.parent_id, name=payload.name.strip(), created_by_user_id=current_user.id)
+    db.add(row)
+    db.flush()
+    _activity(db, engagement, current_user, "evidence.folder_created", "evidence_folder", row.id, {"name": row.name})
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+async def _upload_file(
+    *,
+    db: Session,
+    engagement: Engagement,
+    current_user: User,
+    upload: UploadFile,
+    folder_id: int | None = None,
+    tags: str | None = None,
+    existing_file: EvidenceFile | None = None,
+) -> EvidenceFile:
+    folder = _folder(db, engagement, folder_id)
+    version = await store_evidence_version(upload, organization_id=engagement.organization_id, engagement_id=engagement.id, uploader_id=current_user.id)
+    normalized_tags = sorted({tag.strip()[:80] for tag in (tags or "").split(",") if tag.strip()})
+    if existing_file is None:
+        row = EvidenceFile(organization_id=engagement.organization_id, engagement_id=engagement.id, folder_id=folder.id if folder else None, name=version.original_filename, tags=normalized_tags, created_by_user_id=current_user.id)
+        db.add(row)
+        db.flush()
+        version.evidence_file_id = row.id
+        version.version_number = 1
+    else:
+        row = existing_file
+        if folder is not None:
+            row.folder_id = folder.id
+        latest_number = db.scalar(select(EvidenceVersion.version_number).where(EvidenceVersion.evidence_file_id == row.id).order_by(EvidenceVersion.version_number.desc()).limit(1)) or 0
+        version.evidence_file_id = row.id
+        version.version_number = latest_number + 1
+    db.add(version)
+    db.flush()
+    row.latest_version_id = version.id
+    _activity(db, engagement, current_user, "evidence.version_uploaded", "evidence_file", row.id, {"version": version.version_number, "byte_size": version.byte_size, "media_type": version.media_type, "content_sha256": version.content_sha256})
+    return row
+
+
+@router.post("/engagements/{engagement_id}/evidence/files", response_model=EvidenceFileResponse, status_code=status.HTTP_201_CREATED)
+async def upload_file(
+    engagement_id: int,
+    file: UploadFile = File(...),
+    folder_id: int | None = Form(None),
+    tags: str | None = Form(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, "admin", "partner", "manager", "preparer", "client")
+    try:
+        row = await _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, folder_id=folder_id, tags=tags)
+        db.commit()
+    except UploadTooLargeError as error:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(error))
+    db.refresh(row)
+    return _file_response(db, row)
+
+
+@router.get("/engagements/{engagement_id}/evidence/files/{file_id}", response_model=EvidenceFileResponse)
+def get_file(engagement_id: int, file_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    return _file_response(db, _file(db, engagement, file_id))
+
+
+@router.post("/engagements/{engagement_id}/evidence/files/{file_id}/versions", response_model=EvidenceFileResponse, status_code=status.HTTP_201_CREATED)
+async def upload_version(
+    engagement_id: int,
+    file_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, "admin", "partner", "manager", "preparer", "client")
+    row = _file(db, engagement, file_id)
+    try:
+        await _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, existing_file=row)
+        db.commit()
+    except UploadTooLargeError as error:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(error))
+    db.refresh(row)
+    return _file_response(db, row)
+
+
+@router.get("/engagements/{engagement_id}/evidence/files/{file_id}/download")
+def download_file(engagement_id: int, file_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    row = _file(db, engagement, file_id)
+    version = db.scalar(select(EvidenceVersion).where(EvidenceVersion.evidence_file_id == row.id).order_by(EvidenceVersion.version_number.desc()))
+    if version is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence version not found")
+    path = _storage_path(version.storage_key)
+    if not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence content not found")
+    return FileResponse(path, media_type=version.media_type, filename=version.original_filename)
+
+
+@router.get("/engagements/{engagement_id}/evidence/versions/{version_id}/download")
+def download_version(engagement_id: int, version_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    version = db.scalar(select(EvidenceVersion).where(EvidenceVersion.id == version_id, EvidenceVersion.engagement_id == engagement.id, EvidenceVersion.organization_id == engagement.organization_id))
+    if version is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence version not found")
+    path = _storage_path(version.storage_key)
+    if not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence content not found")
+    return FileResponse(path, media_type=version.media_type, filename=version.original_filename)
+
+
+@router.get("/engagements/{engagement_id}/evidence/requests", response_model=list[EvidenceRequestResponse])
+def list_requests(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    return db.scalars(select(EvidenceRequest).where(EvidenceRequest.engagement_id == engagement.id).order_by(EvidenceRequest.id)).all()
+
+
+@router.get("/engagements/{engagement_id}/evidence/requests/{request_id}", response_model=EvidenceRequestResponse)
+def get_request(engagement_id: int, request_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    return _request(db, engagement, request_id)
+
+
+@router.post("/engagements/{engagement_id}/evidence/requests", response_model=EvidenceRequestResponse, status_code=status.HTTP_201_CREATED)
+def create_request(engagement_id: int, payload: RequestInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, "admin", "partner", "manager", "preparer")
+    _folder(db, engagement, payload.folder_id)
+    if payload.assigned_to_user_id is not None:
+        assigned = db.scalar(select(User).where(User.id == payload.assigned_to_user_id, User.organization_id == engagement.organization_id))
+        if assigned is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assigned user not found")
+    row = EvidenceRequest(organization_id=engagement.organization_id, engagement_id=engagement.id, title=payload.title.strip(), description=payload.description, folder_id=payload.folder_id, requested_by_user_id=current_user.id, assigned_to_user_id=payload.assigned_to_user_id, due_date=payload.due_date)
+    db.add(row)
+    db.flush()
+    _activity(db, engagement, current_user, "evidence.request_created", "evidence_request", row.id, {"title": row.title})
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+@router.patch("/engagements/{engagement_id}/evidence/requests/{request_id}", response_model=EvidenceRequestResponse)
+def update_request(engagement_id: int, request_id: int, payload: RequestUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, "admin", "partner", "manager", "preparer")
+    row = _request(db, engagement, request_id)
+    _folder(db, engagement, payload.folder_id)
+    if payload.assigned_to_user_id is not None:
+        assigned = db.scalar(select(User).where(User.id == payload.assigned_to_user_id, User.organization_id == engagement.organization_id))
+        if assigned is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assigned user not found")
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        setattr(row, key, value)
+    _activity(db, engagement, current_user, "evidence.request_updated", "evidence_request", row.id, {"fields": sorted(payload.model_dump(exclude_unset=True))})
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+@router.post("/engagements/{engagement_id}/evidence/requests/{request_id}/transition", response_model=EvidenceRequestResponse)
+def change_request_status(engagement_id: int, request_id: int, payload: RequestTransitionInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    row = _request(db, engagement, request_id)
+    if payload.status in {"uploaded", "resubmitted"}:
+        require_role(current_user, "admin", "partner", "manager", "preparer", "client")
+    else:
+        require_role(current_user, "admin", "partner", "manager", "preparer")
+    previous = row.status
+    try:
+        transition_request(row, payload.status)
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error))
+    if payload.status == "rejected":
+        if not payload.note or not payload.note.strip():
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Rejection note is required")
+        row.rejection_note = payload.note.strip()
+    elif payload.status in {"uploaded", "resubmitted", "under_review", "accepted"}:
+        row.rejection_note = None if payload.status != "under_review" else row.rejection_note
+    _activity(db, engagement, current_user, "evidence.request_transition", "evidence_request", row.id, {"from_status": previous, "to_status": row.status, "note": payload.note})
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+@router.post("/engagements/{engagement_id}/evidence/requests/{request_id}/upload", response_model=EvidenceFileResponse, status_code=status.HTTP_201_CREATED)
+async def upload_request_evidence(engagement_id: int, request_id: int, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, "admin", "partner", "manager", "preparer", "client")
+    request_row = _request(db, engagement, request_id)
+    if request_row.status not in {"requested", "resubmitted", "uploaded"}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Request is not accepting uploads")
+    try:
+        row = await _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, folder_id=request_row.folder_id, existing_file=_file(db, engagement, request_row.evidence_file_id) if request_row.evidence_file_id else None)
+        request_row.evidence_file_id = row.id
+        if request_row.status == "requested":
+            transition_request(request_row, "uploaded")
+        db.commit()
+    except UploadTooLargeError as error:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(error))
+    db.refresh(row)
+    return _file_response(db, row)
+
+
+def _target_exists(db: Session, engagement: Engagement, target_type: str, target_id: int) -> bool:
+    if target_type == "engagement":
+        return target_id == engagement.id
+    models = {"evidence_request": EvidenceRequest, "audit_task": AuditTask, "exception": AuditException, "journal_entry": JournalEntry}
+    model = models.get(target_type)
+    if model is None:
+        return False
+    row = db.scalar(select(model).where(model.id == target_id))
+    if row is None:
+        return False
+    if target_type in {"exception", "journal_entry"}:
+        return getattr(row, "entity_id", None) == engagement.entity_id
+    return getattr(row, "engagement_id", None) == engagement.id
+
+
+@router.post("/engagements/{engagement_id}/evidence/files/{file_id}/links", response_model=EvidenceLinkResponse, status_code=status.HTTP_201_CREATED)
+def link_evidence(engagement_id: int, file_id: int, payload: LinkInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, "admin", "partner", "manager", "preparer")
+    row = _file(db, engagement, file_id)
+    if payload.target_type not in SUPPORTED_LINK_TYPES or not _target_exists(db, engagement, payload.target_type, payload.target_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence link target not found")
+    link = EvidenceLink(organization_id=engagement.organization_id, engagement_id=engagement.id, evidence_file_id=row.id, target_type=payload.target_type, target_id=payload.target_id, created_by_user_id=current_user.id)
+    db.add(link)
+    db.flush()
+    _activity(db, engagement, current_user, "evidence.link_created", "evidence_link", link.id, {"target_type": link.target_type, "target_id": link.target_id})
+    db.commit()
+    db.refresh(link)
+    return link
+
+
+@router.post("/engagements/{engagement_id}/evidence/files/{file_id}/comments", response_model=EvidenceCommentResponse, status_code=status.HTTP_201_CREATED)
+def comment_on_file(engagement_id: int, file_id: int, payload: CommentInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    _file(db, engagement, file_id)
+    if payload.evidence_request_id is not None:
+        _request(db, engagement, payload.evidence_request_id)
+    comment = EvidenceComment(organization_id=engagement.organization_id, engagement_id=engagement.id, evidence_file_id=file_id, evidence_request_id=payload.evidence_request_id, author_id=current_user.id, body=payload.body.strip())
+    db.add(comment)
+    db.flush()
+    _activity(db, engagement, current_user, "evidence.comment_added", "evidence_file", file_id, {"comment_id": comment.id})
+    db.commit()
+    db.refresh(comment)
+    return comment
+
+
+@router.post("/engagements/{engagement_id}/evidence/requests/{request_id}/comments", response_model=EvidenceCommentResponse, status_code=status.HTTP_201_CREATED)
+def comment_on_request(engagement_id: int, request_id: int, payload: CommentInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    _request(db, engagement, request_id)
+    comment = EvidenceComment(organization_id=engagement.organization_id, engagement_id=engagement.id, evidence_request_id=request_id, author_id=current_user.id, body=payload.body.strip())
+    db.add(comment)
+    db.flush()
+    _activity(db, engagement, current_user, "evidence.comment_added", "evidence_request", request_id, {"comment_id": comment.id})
+    db.commit()
+    db.refresh(comment)
+    return comment
+
+
+__all__ = ["router"]

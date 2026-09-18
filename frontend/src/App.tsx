@@ -7,6 +7,7 @@ import EngagementDashboard from "./components/EngagementDashboard";
 import EntitySidebar from "./components/EntitySidebar";
 import ErrorNotice from "./components/ErrorNotice";
 import ExceptionDrawer from "./components/ExceptionDrawer";
+import EvidenceWorkspace from "./components/EvidenceWorkspace";
 import PlanningWorkspace from "./components/PlanningWorkspace";
 import ScrutinyWorkspace from "./components/ScrutinyWorkspace";
 import XlsxUploadModal from "./components/XlsxUploadModal";
@@ -69,7 +70,7 @@ export default function App() {
   const [entities, setEntities] = useState<Entity[]>([]);
   const [selectedEntityId, setSelectedEntityId] = useState<number | null>(null);
   const [selectedEngagementId, setSelectedEngagementId] = useState<number | null>(null);
-  const [activeWorkspace, setActiveWorkspace] = useState<"scrutiny" | "planning">("scrutiny");
+  const [activeWorkspace, setActiveWorkspace] = useState<"scrutiny" | "planning" | "evidence">("scrutiny");
   const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -475,6 +476,15 @@ export default function App() {
           >
             Engagement planning
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeWorkspace === "evidence"}
+            onClick={() => setActiveWorkspace("evidence")}
+            className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "evidence" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
+          >
+            Evidence room
+          </button>
         </nav>
 
         {activeWorkspace === "scrutiny" ? (
@@ -544,12 +554,12 @@ export default function App() {
                 selectedEngagementId={selectedEngagementId}
                 onSelectEngagement={setSelectedEngagementId}
               />
-              <PlanningWorkspace
-                baseUrl={BASE_URL}
-                authFetch={authFetch}
-                engagementId={selectedEngagementId}
-                role={user?.role ?? null}
-              />
+              {activeWorkspace === "planning" ? <PlanningWorkspace
+                  baseUrl={BASE_URL}
+                  authFetch={authFetch}
+                  engagementId={selectedEngagementId}
+                  role={user?.role ?? null}
+                /> : <EvidenceWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} />}
             </div>
           </div>
         )}

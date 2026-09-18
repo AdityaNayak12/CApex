@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.routers.auth import router as auth_router
 from app.routers.scrutiny import router as scrutiny_router
 from app.routers.engagements import router as engagements_router
+from app.routers.evidence import router as evidence_router
 from app.auth.security import get_secret_key, get_google_client_id
 from app.db.base import Base
 from app.db.session import engine
@@ -22,6 +23,14 @@ from app.audit.planning import (  # noqa: F401
     PlanningChecklist,
     RiskAssessment,
     SamplingPlan,
+)
+from app.audit.evidence import (  # noqa: F401
+    EvidenceComment,
+    EvidenceFile,
+    EvidenceFolder,
+    EvidenceLink,
+    EvidenceRequest,
+    EvidenceVersion,
 )
 
 app = FastAPI(
@@ -63,3 +72,4 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(scrutiny_router)
 app.include_router(engagements_router)
+app.include_router(evidence_router)

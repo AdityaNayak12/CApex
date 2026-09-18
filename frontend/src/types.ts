@@ -210,3 +210,81 @@ export interface PlanningResponse {
   sampling: SamplingPlan | null;
   tasks: AuditTask[];
 }
+
+export interface EvidenceFolder {
+  id: number;
+  engagement_id: number;
+  parent_id: number | null;
+  name: string;
+  created_by_user_id: number | null;
+  created_at: string;
+}
+
+export interface EvidenceVersion {
+  id: number;
+  evidence_file_id: number | null;
+  version_number: number;
+  content_sha256: string;
+  original_filename: string;
+  media_type: string;
+  byte_size: number;
+  uploader_id: number | null;
+  created_at: string;
+  download_url: string;
+}
+
+export interface EvidenceFile {
+  id: number;
+  engagement_id: number;
+  folder_id: number | null;
+  name: string;
+  description: string | null;
+  created_by_user_id: number | null;
+  created_at: string;
+  download_url: string | null;
+  versions: EvidenceVersion[];
+}
+
+export type EvidenceRequestStatus = "requested" | "uploaded" | "under_review" | "accepted" | "rejected" | "resubmitted";
+
+export interface EvidenceRequest {
+  id: number;
+  engagement_id: number;
+  folder_id: number | null;
+  evidence_file_id: number | null;
+  title: string;
+  description: string | null;
+  status: EvidenceRequestStatus;
+  requested_by_user_id: number | null;
+  assigned_to_user_id: number | null;
+  due_date: string | null;
+  rejection_note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvidenceComment {
+  id: number;
+  evidence_file_id: number | null;
+  evidence_request_id: number | null;
+  author_id: number | null;
+  body: string;
+  created_at: string;
+}
+
+export interface EvidenceLink {
+  id: number;
+  evidence_file_id: number;
+  target_type: string;
+  target_id: number;
+  created_by_user_id: number | null;
+  created_at: string;
+}
+
+export interface EvidenceRoom {
+  folders: EvidenceFolder[];
+  files: EvidenceFile[];
+  requests: EvidenceRequest[];
+  comments: EvidenceComment[];
+  links: EvidenceLink[];
+}
