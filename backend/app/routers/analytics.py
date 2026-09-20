@@ -171,7 +171,7 @@ def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, An
         entry_query = entry_query.where(JournalEntry.posting_date >= engagement.period_start)
     if engagement.period_end is not None:
         entry_query = entry_query.where(JournalEntry.posting_date <= engagement.period_end)
-    entries = db.scalars(entry_query.order_by(JournalEntry.posting_date, JournalEntry.id)).unique().all()
+    entries = db.scalars(entry_query.order_by(JournalEntry.posting_date, JournalEntry.id)).unique().all() if active_ids else []
     account_by_id = {account.id: account for account in accounts}
     journal_payload = [
         {
@@ -228,6 +228,7 @@ def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, An
         "dataset_fingerprint": resolution.get("dataset_fingerprint"),
         "source_batch_ids": resolution.get("source_batch_ids", []),
         "readiness": resolution.get("readiness"),
+        "active_batch_ids": sorted(active_ids, key=str),
         "accounts": account_payload,
         "snapshots": [_snapshot_payload(row) for row in snapshots],
         "prior_snapshots": [_snapshot_payload(row) for row in prior] or None,

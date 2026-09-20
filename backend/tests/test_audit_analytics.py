@@ -121,18 +121,35 @@ def test_ageing_reads_canonical_journal_line_party_and_due_date():
     assert result["rows"][0]["source_ref"] == 31
 
 
+def test_ageing_with_empty_active_batches_does_not_use_stale_journal_lines():
+    result = build_ageing(
+        {
+            "active_batch_ids": [],
+            "journal_entries": [{"lines": [{"id": 99, "customer": "Stale", "amount": "500", "dimensions": {"due_date": "2026-03-01"}}]}],
+        },
+        as_of=date(2026, 3, 31),
+        kind="receivables",
+    )
+
+    assert result["status"] == "unsupported"
+    assert "active_source_batches" in result["missing_inputs"]
+    assert result["rows"] == []
+
+
 def test_mapping_precedence_ignores_older_year_mapping(dataset):
     dataset["engagement_id"] = 77
     dataset["mappings"] = [
         {"id": 1, "ledger_account_id": 1, "engagement_id": None, "financial_year": 2024, "review_state": "APPROVED", "statement_section": "profit_loss", "line_item": "Old year"},
-        {"id": 2, "ledger_account_id": 1, "engagement_id": None, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Global current year"},
-        {"id": 3, "ledger_account_id": 1, "engagement_id": 77, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Engagement current year"},
+        {"id": 2, "ledger_account_id": 1, "engagement_id": 88, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Foreign engagement"},
+        {"id": 3, "ledger_account_id": 1, "engagement_id": 77, "financial_year": None, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Yearless engagement"},
+        {"id": 4, "ledger_account_id": 1, "engagement_id": None, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Global current year"},
+        {"id": 5, "ledger_account_id": 1, "engagement_id": 77, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Engagement current year"},
     ]
 
     rows = build_account_rollforward(dataset)
 
     assert rows[0].line_item == "Engagement current year"
-    dataset["mappings"] = [dataset["mappings"][0]]
+    dataset["mappings"] = [dataset["mappings"][0], dataset["mappings"][1], dataset["mappings"][2]]
     assert build_account_rollforward(dataset)[0].line_item is None
 
 
@@ -243,7 +260,7 @@ def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_f
     from conftest import TestingSessionLocal
     from app.auth.security import create_access_token, hash_password
     from app.audit.planning import Engagement
-    from app.db.models import Entity, FinancialPeriod, LedgerAccount, Organization, ScrutinyRun, TrialBalanceSnapshot, User
+    from app.db.models import AuditException, Entity, FinancialPeriod, LedgerAccount, Organization, ScrutinyRun, TrialBalanceSnapshot, User
     from app.main import app
     from fastapi.testclient import TestClient
 
@@ -284,6 +301,18 @@ def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_f
     db.add(period)
     db.flush()
     db.add(ScrutinyRun(entity_id=entity.id, financial_period_id=period.id, status="COMPLETED"))
+    stale = AuditException(
+        entity_id=entity.id,
+        period_start=date(2025, 4, 1),
+        period_end=date(2026, 3, 31),
+        rule_name="MANUAL-NULL-RUN",
+        rule_id="MANUAL-NULL-RUN",
+        rule_version="1",
+        severity="warning",
+        message="stale null-run exception",
+        status="open",
+    )
+    db.add(stale)
     db.commit()
     token = create_access_token(user.id, organization.id)
     client = TestClient(app)
@@ -298,6 +327,7 @@ def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_f
 
     findings = client.get(f"/engagements/{engagement.id}/findings", headers={"Authorization": f"Bearer {token}"})
     assert findings.status_code == 200
+    assert all(row["rule_id"] != "MANUAL-NULL-RUN" for row in findings.json())
     analytics_finding = next(row for row in findings.json() if row["rule_id"] == "ANALYTICS-MAPPING")
     reviewed = client.patch(
         f"/engagements/{engagement.id}/findings/{analytics_finding['id']}",
@@ -309,6 +339,12 @@ def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_f
     findings_after_review = client.get(f"/engagements/{engagement.id}/findings", headers={"Authorization": f"Bearer {token}"})
     assert sum(row["id"] == analytics_finding["id"] for row in findings_after_review.json()) == 1
     assert next(row for row in findings_after_review.json() if row["id"] == analytics_finding["id"])["status"] == "investigating"
+    stale_update = client.patch(
+        f"/engagements/{engagement.id}/findings/{stale.id}",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"status": "investigating"},
+    )
+    assert stale_update.status_code == 404
 
     mapping = client.post(
         f"/engagements/{engagement.id}/analytics/mappings",

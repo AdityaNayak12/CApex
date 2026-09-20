@@ -100,3 +100,11 @@ The only test output warnings are existing FastAPI/Starlette deprecations.
 - Added typed create/update mapping API wrappers and accessible mapping review UI for list, edit, approve, reject, and pending-create flows with loading/error states.
 - Monthly/quarterly trend `missing_inputs` and `unsupported` details now propagate to the top-level report.
 - Focused backend tests: 14 passed. Full backend suite: 349 passed. Frontend tests: 9 passed; build and lint passed. Alembic head upgrade and `account_mappings` inspection passed; compileall and `git diff --check` passed.
+
+## Fix round 2 evidence
+
+- Mapping resolution now rejects foreign-engagement, yearless engagement-specific, and all non-current-year mappings before applying engagement-over-global precedence.
+- Shared findings include/update only null-run analytics rows with the analytics rule version and rule IDs; stale/manual null-run exceptions remain excluded.
+- Global mapping rows render as explicit read-only entries in the engagement workspace; edit/approve/reject actions remain available only for engagement-scoped rows. Added a frontend source contract test.
+- Canonical ageing now refuses to consume journal lines when the active batch set is empty and reports `active_source_batches` as a missing input. API dataset materialization also avoids querying stale entries without active batches.
+- Focused backend tests: 15 passed. Full backend suite: 350 passed. Frontend tests: 10 passed; build and lint passed. Alembic head upgrade and `account_mappings` inspection passed; compileall and `git diff --check` passed.

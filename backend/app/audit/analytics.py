@@ -142,9 +142,9 @@ def _mapping_for(account: Any, account_id: Any, dataset: Any, mappings: Any = No
 
     The precedence is deliberately narrow: reviewed or pending mappings from
     the engagement's current financial year win over global current-year
-    mappings.  A yearless global mapping is the only explicit fallback; an
-    older financial-year mapping is never allowed to silently classify a
-    current-period account.
+    mappings. A mapping must have the current financial year and either the
+    current engagement or no engagement scope; yearless and foreign mappings
+    never classify a current-period account.
     """
     raw = mappings if mappings is not None else _field(dataset, "mappings", _field(dataset, "account_mappings", ()))
     if isinstance(raw, Mapping):
@@ -164,6 +164,8 @@ def _mapping_for(account: Any, account_id: Any, dataset: Any, mappings: Any = No
     current_year = numeric(_field(dataset, "financial_year"))
     engagement_id = numeric(_field(dataset, "engagement_id"))
     candidates: list[Any] = []
+    if current_year is None:
+        return None
     account_code = _field(account, "external_code")
     for item in _as_rows(raw):
         item_account_id = _field(item, "ledger_account_id", _field(item, "account_id"))
@@ -171,9 +173,8 @@ def _mapping_for(account: Any, account_id: Any, dataset: Any, mappings: Any = No
         if item_account_id != account_id and not (account_code and str(item_code) == str(account_code)):
             continue
         item_year = numeric(_field(item, "financial_year"))
-        if item_year is not None and current_year is not None and item_year != current_year:
-            continue
-        if item_year is not None and current_year is None:
+        item_engagement_id = numeric(_field(item, "engagement_id"))
+        if item_year != current_year or item_engagement_id not in {None, engagement_id}:
             continue
         candidates.append(item)
     if not candidates:
@@ -182,14 +183,11 @@ def _mapping_for(account: Any, account_id: Any, dataset: Any, mappings: Any = No
     def scope(item: Any) -> tuple[int, int, int]:
         item_engagement_id = numeric(_field(item, "engagement_id"))
         item_year = numeric(_field(item, "financial_year"))
-        # Exact engagement/current-year, global/current-year, then explicitly
-        # documented yearless global fallback.  Older years are excluded above.
+        # Exact engagement/current-year wins over global/current-year.
         if engagement_id is not None and item_engagement_id == engagement_id and item_year == current_year:
             rank = 3
         elif item_engagement_id is None and item_year == current_year:
             rank = 2
-        elif item_engagement_id is None and item_year is None:
-            rank = 1
         else:
             rank = 0
         item_id = _field(item, "id", 0)
@@ -326,6 +324,8 @@ def _age_bucket(days: int) -> str:
 
 def _canonical_journal_ageing_rows(source: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
     """Flatten active canonical JournalEntry/JournalLine payloads for ageing."""
+    if "active_batch_ids" in source and not _as_rows(_field(source, "active_batch_ids")):
+        return []
     entries = _as_rows(_field(source, "journal_entries", ()))
     rows: list[dict[str, Any]] = []
     for entry in entries:
@@ -388,6 +388,8 @@ def build_ageing(source: Any, *, as_of: date | datetime | str | None = None, kin
     missing = ["due_date"] if rows and any(row["due_date"] is None for row in rows) else []
     if not rows:
         missing = ["ageing_rows", "due_date"]
+        if isinstance(source, Mapping) and "active_batch_ids" in source and not _as_rows(_field(source, "active_batch_ids")):
+            missing.insert(0, "active_source_batches")
     if missing:
         return AnalyticsResult({
             "status": "unsupported",
