@@ -13,6 +13,7 @@ from app.routers.engagements import router as engagements_router
 from app.routers.evidence import router as evidence_router
 from app.routers.findings import router as findings_router
 from app.routers.analytics import router as analytics_router
+from app.routers.reconciliations import router as reconciliations_router
 from app.auth.security import get_secret_key, get_google_client_id
 from app.db.base import Base
 from app.db.session import engine
@@ -33,6 +34,12 @@ from app.audit.evidence import (  # noqa: F401
     EvidenceLink,
     EvidenceRequest,
     EvidenceVersion,
+)
+from app.audit.reconciliations import (  # noqa: F401
+    Reconciliation,
+    ReconciliationException,
+    ReconciliationMatch,
+    ReconciliationSource,
 )
 
 app = FastAPI(
@@ -77,3 +84,4 @@ app.include_router(engagements_router)
 app.include_router(evidence_router)
 app.include_router(findings_router)
 app.include_router(analytics_router)
+app.include_router(reconciliations_router)

@@ -374,3 +374,79 @@ export interface AnalyticsReport {
   loans_advances: Record<string, unknown>;
   contingent_liabilities: Record<string, unknown>;
 }
+
+export type ReconciliationKind = "gst_2b_purchases" | "gstr1_sales" | "gstr3b_books" | "tds_26as" | "tds_deductor_deductee" | "pf" | "pt" | "esi";
+export type ReconciliationStatus = "not_started" | "imported" | "matched" | "exceptions" | "reviewed" | "approved";
+
+export interface ReconciliationSource {
+  id: number;
+  reconciliation_id: number;
+  source_role: string;
+  original_filename: string;
+  media_type: string;
+  content_sha256: string;
+  validation_status: string;
+  row_count: number;
+  rows: Array<Record<string, unknown>>;
+  evidence_reference: Record<string, unknown>;
+  imported_by_user_id: number | null;
+  created_at: string;
+}
+
+export interface ReconciliationMatch {
+  id: number;
+  reconciliation_id: number;
+  source_row_ids: string[];
+  book_row_ids: string[];
+  journal_line_id: number | null;
+  source_amount: string;
+  book_amount: string;
+  amount_difference: string;
+  comparison: Record<string, unknown>;
+}
+
+export interface ReconciliationException {
+  id: number;
+  reconciliation_id: number;
+  code: string;
+  severity: string;
+  source_row_ids: string[];
+  book_row_ids: string[];
+  journal_line_id: number | null;
+  evidence_reference: Record<string, unknown>;
+  source_amount: string;
+  rule_explanation: string;
+  explanation: string | null;
+  resolution: string | null;
+  reviewer_user_id: number | null;
+  reviewed_at: string | null;
+  status: string;
+  created_at: string;
+}
+
+export interface Reconciliation {
+  id: number;
+  organization_id: number;
+  engagement_id: number;
+  entity_id: number;
+  kind: ReconciliationKind;
+  status: ReconciliationStatus;
+  amount_basis: string;
+  source_total: string;
+  matched_total: string;
+  exception_total: string;
+  conservation_ok: boolean;
+  tolerance_config: Record<string, unknown>;
+  input_fingerprint: string | null;
+  idempotency_key: string | null;
+  reviewed_by_user_id: number | null;
+  reviewed_at: string | null;
+  approved_by_user_id: number | null;
+  approved_at: string | null;
+  created_by_user_id: number | null;
+  created_at: string;
+  updated_at: string;
+  sources: ReconciliationSource[];
+  matches: ReconciliationMatch[];
+  exceptions: ReconciliationException[];
+}

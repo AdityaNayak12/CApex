@@ -22,6 +22,9 @@ import type {
   PlanningStatus,
   RiskAssessment,
   SamplingPlan,
+  Reconciliation,
+  ReconciliationKind,
+  ReconciliationStatus,
 } from "./types";
 
 export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response>;
@@ -114,6 +117,30 @@ export function listFindings(baseUrl: string, authFetch: AuthFetch, engagementId
 
 export function getAnalytics(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
   return requestJson<AnalyticsReport>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics`));
+}
+
+export function listReconciliations(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<Reconciliation[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations`));
+}
+
+export function createReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { kind: ReconciliationKind; source_rows: Array<Record<string, unknown>>; book_rows: Array<Record<string, unknown>>; idempotency_key?: string }) {
+  return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations`), json(payload));
+}
+
+export function importReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: ReconciliationKind, sourceFile: File, bookFile?: File | null, idempotencyKey?: string) {
+  const form = new FormData();
+  form.append("kind", kind);
+  form.append("file", sourceFile);
+  if (bookFile) form.append("book_file", bookFile);
+  if (idempotencyKey?.trim()) form.append("idempotency_key", idempotencyKey.trim());
+  return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/import`), { method: "POST", body: form });
+}
+
+export function transitionReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, status: ReconciliationStatus, note?: string) {
+  return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}`), {
+    ...json({ status, note }),
+    method: "PATCH",
+  });
 }
 
 export function listAccountMappings(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
