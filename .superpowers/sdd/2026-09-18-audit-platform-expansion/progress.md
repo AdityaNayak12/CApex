@@ -1,0 +1,81 @@
+# SDD ledger — plan: docs/superpowers/plans/2026-09-18-audit-platform-expansion.md
+
+Base branch: main
+Branch start: 40e483c24d7f4ad5a9ce0f02ec712d7607a40471
+Graph evidence: Verify tier; project `Users-adinayak18-Desktop-ledger-scrutiny`; generation `2026-09-16T17:24:36Z`; full index; one parse gap at `frontend/src/components/ExceptionDrawer.tsx:80`, source-read completed.
+Baseline: 271 passed, 7 failed. All failures are `tests/test_canonical_migration.py` invoking unsupported `python -m alembic`; Task 1 repairs test runner without weakening assertions.
+
+## Preflight consistency scan
+
+| Tasks | Producer / consumer or shared file | Finding |
+|---|---|---|
+| 1 / 2 | role/activity helpers consumed by planning | Consistent; Task 2 depends on exact Task 1 interfaces. |
+| 1 / 4-10 | activity log consumed by later workflows | Consistent; later tasks append, never mutate. |
+| 2 / 3 | planning API consumed by planning UI | Consistent. |
+| 2 / 4-10 | engagement identity and authorization scope | Consistent; required parent for all later records. |
+| 3 / 4-10 | `audit-api.ts`, `types.ts`, `App.tsx` shared frontend surfaces | Sequential edits required; each later task must preserve earlier exports. |
+| 4 / 5 | evidence links consumed by findings | Consistent. |
+| 4 / 8 / 10 | evidence links and protected downloads consumed by workpapers/packs | Consistent. |
+| 5 / 6 | analytics variance findings reuse `AuditException` | Consistent; no parallel finding model. |
+| 5 / 8 / 10 | finding links consumed by workpapers/packs | Consistent. |
+| 6 / 8 | analytics payloads consumed by typed workpapers | Consistent. |
+| 7 / 8 / 10 | reconciliation payloads consumed by workpapers/packs | Consistent. |
+| 8 / 9 | workpaper versions/status consumed by review and lock | Consistent. |
+| 8 / 10 | approved workpapers consumed by final pack | Consistent. |
+| 9 / 10 | partner approval/lock gates issuance | Consistent. |
+| 4 / 11 | evidence/import provenance and new adapters | Consistent; adapters retain raw batches or reconciliation sources. |
+| 1-11 / 12 | all interfaces consumed by end-to-end test/docs | Consistent. |
+
+## Task self-consistency
+
+| Task | Test/code/file agreement |
+|---|---|
+| 1 | Tests cover exact activity/role interfaces and migration runner repair. |
+| 2 | Models, transitions, routes, migration, tests agree. |
+| 3 | UI consumes Task 2 and adds its test runner before later UI tasks. |
+| 4 | Evidence states, protected storage, migration, API/UI tests agree. |
+| 5 | Required rules, extended exception model, API/UI tests agree. |
+| 6 | Canonical-derived analytics and missing-input behavior agree. |
+| 7 | Shared persistence plus kind-specific matchers and totals tests agree. |
+| 8 | 32-key registry, real-source rule, versioning, exports agree. |
+| 9 | Controls, review lifecycle, partner lock, and version behavior agree. |
+| 10 | Pack composition and no-auto-opinion tests agree. |
+| 11 | Adapter contracts target existing canonical/reconciliation boundaries. |
+| 12 | Journey and docs consume all prior outputs; release commands are concrete. |
+
+Ruling: Treat `python -m alembic` failures as a baseline harness defect and repair only the helper in Task 1 — assertions remain unchanged — cost if wrong: a real migration defect could be exposed after the runner works and must then be fixed before Task 1 completes.
+
+Task 1: fix round 1/5 (3 addressed, 0 open; commits cb8e18e..102ae48)
+Task 1: complete (commits 13e5c78..102ae48, review clean)
+
+Task 2: Ruling: Do not add engagement deletion — source requirement explicitly requires create/list/update engagements, while plan shorthand said CRUD; preserving audit engagements is safer and adding destructive deletion would exceed the binding spec — cost if wrong: clients expecting delete will need a later archive/delete contract.
+Task 2: fix round 1/5 (3 addressed, 0 open; commits 152da7a..a97e56e)
+Task 2: complete (commits 102ae48..a97e56e, review clean)
+Task 3: fix round 1/5 (4 addressed, 0 open; commits f46c56c..3817673)
+Task 3: complete (commits a97e56e..3817673, review clean)
+
+Task 4: implementation commit b3966df; initial review found 1 Critical, 4 Important, 2 Minor findings.
+Task 4: fix round 1/5 interrupted by explicit user stop. Uncommitted edits exist in `backend/alembic/versions/20260919_evidence_room.py`, `backend/app/audit/evidence.py`, `backend/app/routers/evidence.py`, and `backend/tests/test_evidence_room.py`. Frontend fixes and verification remain incomplete. Resume the original Task 4 implementer if available; first inspect this dirty diff, then finish all seven findings recorded in `task-4-report.md`, append fix evidence, commit, and run scoped re-review. Do not start Task 5 before Task 4 review is clean.
+Task 4: Ruling: keep schema fixes inside `20260919_evidence_room.py` because that revision was introduced on this unmerged branch and has no supported deployed history — cost if wrong: any environment that manually applied this feature branch before merge must stamp/rebuild or receive a follow-up migration.
+Task 4: fix round 1/5 (7 addressed, 0 open; commits b3966df..6e1aaf2)
+Task 4: complete (commits 3817673..6e1aaf2, review clean)
+Task 5: original implementer interrupted after repeated 10-minute waits and status requests produced no report. Dirty implementation exists across forensic backend/frontend files; fresh implementer must inspect and finish without reverting.
+Task 5: minor (deferred): FindingsInbox offers all statuses instead of only legal next transitions, causing avoidable 422 responses; final review must triage.
+Task 5: fix round 1/5 (3 addressed, 0 open; commits a2df06e..9eb9976)
+Task 5: complete (commits 6e1aaf2..9eb9976, review clean)
+Task 6: fix round 1/5 (4 addressed, 3 open; commits 3ea0afd..56d1cde)
+Task 6: fix round 2/5 (3 addressed, 1 open; commits 56d1cde..e86b831)
+Task 6: fix round 3/5 (1 addressed, 0 open; commits e86b831..e4622a4)
+Task 6: complete (commits 9eb9976..e4622a4, review clean)
+Task 7: minor (deferred): invalid multipart reconciliation kind returns 500 instead of 422; final review must triage.
+Task 7: minor (deferred): frontend suite lacks ReconciliationWorkspace behavior coverage; final review must triage.
+Task 7: minor (deferred): opaque PDF acceptance is suffix-based without signature/MIME validation; final review must triage.
+Task 7: fix round 1/5 (8 addressed, 2 open; commits 2196f19..3649837)
+Task 7: fix round 2/5 (4 addressed, 0 open; commits 3649837..385f27e)
+Task 7: complete (commits e4622a4..385f27e, review clean)
+Task 8: review round 1/5 (5 major, 1 minor open; commits 385f27e..740dcf4)
+Task 8: fix round 1/5 (6 addressed; commits 740dcf4..8e794fd)
+Task 8: review round 2/5 (3 P1, 2 P2 open; commits 740dcf4..8e794fd)
+Task 8: fix round 2/5 (5 addressed, 0 open; commits 8e794fd..96e0683)
+Task 8: complete (commits 385f27e..96e0683, review clean; backend 384 passed, frontend tests/build/lint passed)
+STOP CHECKPOINT: user requested stop after Task 8. Resume with Task 9 (controls engine, audit programme, review queue, sign-off, partner lock). Tasks 9-12 untouched.
