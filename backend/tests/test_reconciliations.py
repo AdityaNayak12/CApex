@@ -94,6 +94,25 @@ def test_identifier_miss_can_use_explicit_amount_and_date_tolerance():
     assert not result.exceptions
 
 
+def test_consumed_identifier_does_not_fallback_to_unrelated_target():
+    result = match_gst(
+        [
+            {"row_id": "source-1", "invoice_number": "A", "invoice_date": "2025-05-01", "amount": "100"},
+            {"row_id": "source-2", "invoice_number": "A", "invoice_date": "2025-05-01", "amount": "100"},
+        ],
+        [
+            {"row_id": "book-a", "invoice_number": "A", "invoice_date": "2025-05-01", "amount": "100"},
+            {"row_id": "book-b", "invoice_number": "B", "invoice_date": "2025-05-01", "amount": "100"},
+        ],
+    )
+
+    assert len(result.matches) == 1
+    assert any(item.code == "MISSING" and item.source_row_ids == ("source-2",) for item in result.exceptions)
+    extra = next(item for item in result.exceptions if item.code == "EXTRA_BOOK_ROW")
+    assert extra.source_row_ids == ()
+    assert extra.book_row_ids == ("book-b",)
+
+
 def test_exact_identifier_still_reports_invoice_date_mismatch():
     result = match_gst(
         [{"row_id": "source-1", "invoice_number": "INV-1", "invoice_date": "2025-05-01", "amount": "100"}],
@@ -131,6 +150,11 @@ def test_malformed_numeric_input_is_rejected():
         match_gst([{"row_id": "source-1", "invoice_number": "INV-1", "amount": "not-a-number"}], [])
     with pytest.raises(ValueError, match="Invalid numeric value"):
         match_gst([{"row_id": "source-1", "invoice_number": "INV-1", "amount": "NaN"}], [])
+    with pytest.raises(ValueError, match="Invalid numeric value"):
+        match_gst(
+            [{"row_id": "source-1", "invoice_number": "INV-1", "amount": "100"}],
+            [{"row_id": "book-extra", "invoice_number": "INV-X", "amount": "not-a-number"}],
+        )
 
 
 def test_tds_checks_pan_section_rate_timing_and_payable():

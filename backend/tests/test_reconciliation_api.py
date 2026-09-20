@@ -126,6 +126,32 @@ def test_pdf_on_either_side_stays_evidence_only_without_false_missing_rows():
     assert source_pdf_book_csv.json()["exceptions"] == []
 
 
+def test_tds_csv_import_uses_date_tolerance_without_pdf_extraction():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    response = client.post(
+        f"/engagements/{engagement_id}/reconciliations/import",
+        headers=headers,
+        data={"kind": "tds_26as", "date_tolerance_days": "2"},
+        files={
+            "file": (
+                "tds.csv",
+                b"row_id,pan,section,tds_amount,tds_rate,deduction_date\nsource-1,ABCDE1234F,194C,100,5,2025-05-01\n",
+                "text/csv",
+            ),
+            "book_file": (
+                "books.csv",
+                b"row_id,pan,section,tds_amount,tds_rate,deduction_date\nbook-1,ABCDE1234F,194C,100,5,2025-05-02\n",
+                "text/csv",
+            ),
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["status"] == "matched"
+    assert response.json()["tolerance_config"]["date_tolerance_days"] == 2
+
+
 def test_exception_patch_is_rejected_after_approval():
     headers = _register()
     engagement_id = _entity_and_engagement(headers)

@@ -57,6 +57,24 @@ _KIND_ALIASES = {
     "esi": ReconciliationKind.ESI.value,
 }
 
+_NUMERIC_FIELDS = (
+    "amount",
+    "total_amount",
+    "invoice_value",
+    "taxable_amount",
+    "tax_amount",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "tax_rate",
+    "tds_amount",
+    "tds_rate",
+    "base",
+    "liability",
+    "payment",
+)
+
 
 def normalize_kind(value: str | ReconciliationKind) -> str:
     key = value.value if isinstance(value, ReconciliationKind) else str(value).strip().lower()
@@ -273,6 +291,12 @@ def _decimal(value: Any, default: Decimal = Decimal("0")) -> Decimal:
         raise ValueError(f"Invalid numeric value: {value!r}") from exc
 
 
+def _validate_numeric_fields(row: Mapping[str, Any]) -> None:
+    for key in _NUMERIC_FIELDS:
+        if row.get(key) not in (None, ""):
+            _decimal(row[key])
+
+
 def _parse_date(value: Any) -> date | None:
     if isinstance(value, datetime):
         return value.date()
@@ -370,6 +394,12 @@ def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, An
         exact = [i for i, target in enumerate(targets) if i not in consumed and _identifier(target, kind) == identifier]
         if exact:
             return exact
+        # Once an identifier has appeared on the target side, do not relabel
+        # another target as this source row merely because its amount/date fits.
+        # This preserves duplicate/missing identity evidence after the first
+        # same-identifier row has been consumed.
+        if any(_identifier(target, kind) == identifier for target in targets):
+            return []
     available = [i for i in range(len(targets)) if i not in consumed]
     if not available:
         return []
@@ -443,6 +473,8 @@ def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *,
 def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[Mapping[str, Any]], kind: str, *, amount_tolerance: Decimal = Decimal("0.01"), date_tolerance_days: int = 0, evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
     source = tuple(_canonical_row(row, index, "source") for index, row in enumerate(source_rows))
     target = tuple(_canonical_row(row, index, "book") for index, row in enumerate(target_rows))
+    for row in (*source, *target):
+        _validate_numeric_fields(row)
     consumed: set[int] = set()
     matches: list[MatchItem] = []
     exceptions: list[ExceptionItem] = []
@@ -492,11 +524,12 @@ def match_gst(source_rows: Iterable[Mapping[str, Any]] | None = None, book_rows:
     return _reconcile(left or (), right or (), normalized_kind, amount_tolerance=_decimal(tolerance if tolerance is not None else amount_tolerance), date_tolerance_days=date_tolerance if date_tolerance is not None else date_tolerance_days, evidence_reference=evidence_reference)
 
 
-def match_tds(source_rows: Iterable[Mapping[str, Any]] | None = None, book_rows: Iterable[Mapping[str, Any]] | None = None, *, deductor_rows: Iterable[Mapping[str, Any]] | None = None, deductee_rows: Iterable[Mapping[str, Any]] | None = None, source: Iterable[Mapping[str, Any]] | None = None, books: Iterable[Mapping[str, Any]] | None = None, kind: str | ReconciliationKind = ReconciliationKind.TDS_26AS, amount_tolerance: Decimal | str = Decimal("0.01"), timing_tolerance_days: int = 0, timing_tolerance: int | None = None, evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
+def match_tds(source_rows: Iterable[Mapping[str, Any]] | None = None, book_rows: Iterable[Mapping[str, Any]] | None = None, *, deductor_rows: Iterable[Mapping[str, Any]] | None = None, deductee_rows: Iterable[Mapping[str, Any]] | None = None, source: Iterable[Mapping[str, Any]] | None = None, books: Iterable[Mapping[str, Any]] | None = None, kind: str | ReconciliationKind = ReconciliationKind.TDS_26AS, amount_tolerance: Decimal | str = Decimal("0.01"), timing_tolerance_days: int = 0, timing_tolerance: int | None = None, date_tolerance_days: int | None = None, evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
     normalized_kind = normalize_kind(kind)
     left = source_rows if source_rows is not None else (deductor_rows or source or ())
     right = book_rows if book_rows is not None else (deductee_rows or books or ())
-    return _reconcile(left, right, normalized_kind, amount_tolerance=_decimal(amount_tolerance), date_tolerance_days=timing_tolerance if timing_tolerance is not None else timing_tolerance_days, evidence_reference=evidence_reference)
+    effective_timing = timing_tolerance if timing_tolerance is not None else (date_tolerance_days if date_tolerance_days is not None else timing_tolerance_days)
+    return _reconcile(left, right, normalized_kind, amount_tolerance=_decimal(amount_tolerance), date_tolerance_days=effective_timing, evidence_reference=evidence_reference)
 
 
 def match_payroll_challan(payroll_rows: Iterable[Mapping[str, Any]] | None = None, challan_rows: Iterable[Mapping[str, Any]] | None = None, *, source_rows: Iterable[Mapping[str, Any]] | None = None, book_rows: Iterable[Mapping[str, Any]] | None = None, kind: str | ReconciliationKind = ReconciliationKind.PF, amount_tolerance: Decimal | str = Decimal("0.01"), date_tolerance_days: int = 0, date_tolerance: int | None = None, evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
