@@ -8,6 +8,7 @@ from app.db import models  # noqa: F401 - register all metadata
 from app.audit import planning  # noqa: F401 - register engagement planning metadata
 from app.audit import evidence  # noqa: F401 - register evidence metadata
 from app.audit import reconciliations  # noqa: F401 - register reconciliation metadata
+from app.audit import workpapers  # noqa: F401 - register workpaper metadata
 
 config = context.config
 config.set_main_option("sqlalchemy.url", os.getenv("DATABASE_URL", config.get_main_option("sqlalchemy.url")))

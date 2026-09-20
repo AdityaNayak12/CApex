@@ -378,6 +378,25 @@ export interface AnalyticsReport {
 export type ReconciliationKind = "gst_2b_purchases" | "gstr1_sales" | "gstr3b_books" | "tds_26as" | "tds_deductor_deductee" | "pf" | "pt" | "esi";
 export type ReconciliationStatus = "not_started" | "imported" | "matched" | "exceptions" | "reviewed" | "approved";
 
+export interface Workpaper {
+  id: number;
+  organization_id: number;
+  engagement_id: number;
+  entity_id: number;
+  workpaper_type: string;
+  name: string;
+  commentary: string | null;
+  status: string;
+  version: number;
+  prepared_by_user_id: number | null;
+  reviewed_by_user_id: number | null;
+  locked_at: string | null;
+  payload: Record<string, unknown>;
+  source_references: Record<string, unknown>;
+  professional_references: string[];
+  versions?: Array<{ id: number; version_number: number; status: string; created_at: string }>;
+}
+
 export interface ReconciliationSource {
   id: number;
   reconciliation_id: number;

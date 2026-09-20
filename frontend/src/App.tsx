@@ -11,6 +11,7 @@ import FindingsInbox from "./components/FindingsInbox";
 import EvidenceWorkspace from "./components/EvidenceWorkspace";
 import AnalyticsWorkspace from "./components/AnalyticsWorkspace";
 import ReconciliationWorkspace from "./components/ReconciliationWorkspace";
+import WorkpaperWorkspace from "./components/WorkpaperWorkspace";
 import PlanningWorkspace from "./components/PlanningWorkspace";
 import ScrutinyWorkspace from "./components/ScrutinyWorkspace";
 import XlsxUploadModal from "./components/XlsxUploadModal";
@@ -74,7 +75,7 @@ export default function App() {
   const [entities, setEntities] = useState<Entity[]>([]);
   const [selectedEntityId, setSelectedEntityId] = useState<number | null>(null);
   const [selectedEngagementId, setSelectedEngagementId] = useState<number | null>(null);
-  const [activeWorkspace, setActiveWorkspace] = useState<"scrutiny" | "planning" | "analytics" | "reconciliations" | "evidence">("scrutiny");
+  const [activeWorkspace, setActiveWorkspace] = useState<"scrutiny" | "planning" | "analytics" | "reconciliations" | "evidence" | "workpapers">("scrutiny");
   const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -524,6 +525,15 @@ export default function App() {
           >
             Reconciliations
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeWorkspace === "workpapers"}
+            onClick={() => setActiveWorkspace("workpapers")}
+            className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "workpapers" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
+          >
+            Workpapers
+          </button>
         </nav>
 
         {activeWorkspace === "scrutiny" ? (
@@ -601,7 +611,7 @@ export default function App() {
                   engagementId={selectedEngagementId}
                   role={user?.role ?? null}
                 />
-              </> : activeWorkspace === "analytics" ? <AnalyticsWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : activeWorkspace === "reconciliations" ? <ReconciliationWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : <EvidenceWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} />}
+              </> : activeWorkspace === "analytics" ? <AnalyticsWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : activeWorkspace === "reconciliations" ? <ReconciliationWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : activeWorkspace === "workpapers" ? <WorkpaperWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : <EvidenceWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} />}
             </div>
           </div>
         )}

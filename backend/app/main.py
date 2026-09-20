@@ -41,6 +41,14 @@ from app.audit.reconciliations import (  # noqa: F401
     ReconciliationMatch,
     ReconciliationSource,
 )
+from app.audit.workpapers import (  # noqa: F401
+    Workpaper,
+    WorkpaperEvidenceLink,
+    WorkpaperFindingLink,
+    WorkpaperReviewNote,
+    WorkpaperVersion,
+)
+from app.routers.workpapers import router as workpapers_router
 
 app = FastAPI(
     title="Audit Scrutiny Engine API",
@@ -85,3 +93,4 @@ app.include_router(evidence_router)
 app.include_router(findings_router)
 app.include_router(analytics_router)
 app.include_router(reconciliations_router)
+app.include_router(workpapers_router)
