@@ -1,6 +1,8 @@
 from datetime import date
 from decimal import Decimal
+import io
 import uuid
+import zipfile
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.audit.planning import Engagement
 from app.audit.evidence import EvidenceFile, EvidenceVersion
+from app.audit.exports import export_evidence_zip
 from app.audit.workpapers import (
     WORKPAPER_REGISTRY,
     Workpaper,
@@ -107,6 +110,16 @@ def test_router_does_not_generate_analytics_from_fingerprint_only(session, engag
     assert workpaper_router._source_data(session, row, "account_rollforward") is None
 
 
+def test_findings_source_is_scoped_to_engagement_period(session, engagement):
+    row, _ = engagement
+    matching = AuditException(entity_id=row.entity_id, period_start=row.period_start, period_end=row.period_end, rule_name="MATCH", severity="warning", message="In scope")
+    outside = AuditException(entity_id=row.entity_id, period_start=date(2024, 4, 1), period_end=date(2025, 3, 31), rule_name="OUTSIDE", severity="warning", message="Out of scope")
+    session.add_all([matching, outside])
+    session.flush()
+    source = workpaper_router._source_data(session, row, "findings_summary")
+    assert [item["id"] for item in source["findings"]] == [matching.id]
+
+
 def test_status_transitions_require_roles_and_record_lock_activity(session, engagement):
     row, preparer = engagement
     partner = User(organization_id=row.organization_id, email="lock-partner@example.com", role="partner")
@@ -138,6 +151,7 @@ def test_locked_workpaper_edit_creates_successor_version(session, engagement):
         status="locked",
         version=1,
         prepared_by_user_id=user.id,
+        reviewed_by_user_id=user.id,
     )
     session.add(workpaper)
     session.add(WorkpaperVersion(
@@ -162,6 +176,7 @@ def test_locked_workpaper_edit_creates_successor_version(session, engagement):
     assert updated.versions[-1].source_dataset_fingerprint == "c" * 64
     assert updated.versions[-1].source_references == {"source_batch_ids": [9]}
     assert updated.versions[-1].professional_references == ["SA 230"]
+    assert updated.versions[-1].reviewed_by_user_id == user.id
     assert session.scalar(select(Workpaper).where(Workpaper.id == workpaper.id)).version == 2
 
 
@@ -184,6 +199,47 @@ def test_locked_version_rows_are_immutable(session, engagement):
         session.commit()
 
 
+def test_locked_rows_cannot_be_unlocked_or_mutated_directly(session, engagement):
+    row, user = engagement
+    workpaper = Workpaper(
+        organization_id=row.organization_id,
+        engagement_id=row.id,
+        entity_id=row.entity_id,
+        workpaper_type="account_rollforward",
+        name="Account roll-forward",
+        status="locked",
+        version=1,
+        prepared_by_user_id=user.id,
+    )
+    session.add(workpaper)
+    session.add(WorkpaperVersion(workpaper=workpaper, version_number=1, status="locked", payload_json={"rows": [1]}, locked_at=date(2026, 1, 1)))
+    session.commit()
+
+    locked = session.get(Workpaper, workpaper.id)
+    locked.status = "draft"
+    with pytest.raises(ValueError, match="locked"):
+        session.commit()
+    session.rollback()
+
+    locked = session.get(Workpaper, workpaper.id)
+    locked.name = "tampered"
+    with pytest.raises(ValueError, match="locked"):
+        session.commit()
+    session.rollback()
+
+    version = session.scalar(select(WorkpaperVersion).where(WorkpaperVersion.workpaper_id == workpaper.id))
+    version.payload_json = {"rows": ["tampered"]}
+    with pytest.raises(ValueError, match="locked"):
+        session.commit()
+    session.rollback()
+
+    version = session.scalar(select(WorkpaperVersion).where(WorkpaperVersion.workpaper_id == workpaper.id))
+    version.status = "draft"
+    with pytest.raises(ValueError, match="locked"):
+        session.commit()
+    session.rollback()
+
+
 def test_scoped_link_service_preserves_version_ids(session, engagement):
     row, user = engagement
     workpaper = Workpaper(organization_id=row.organization_id, engagement_id=row.id, entity_id=row.entity_id, workpaper_type="engagement_planning", name="Planning")
@@ -195,13 +251,39 @@ def test_scoped_link_service_preserves_version_ids(session, engagement):
     session.add(evidence_file)
     session.flush()
     evidence_version = EvidenceVersion(organization_id=row.organization_id, engagement_id=row.id, evidence_file_id=evidence_file.id, version_number=1, storage_key="test-support", content_sha256="d" * 64, original_filename="support.pdf", media_type="application/pdf", byte_size=1, uploader_id=user.id)
+    other_file = EvidenceFile(organization_id=row.organization_id, engagement_id=row.id, name="other.pdf", created_by_user_id=user.id)
     finding = AuditException(entity_id=row.entity_id, period_start=row.period_start, period_end=row.period_end, rule_name="TEST", severity="warning", message="Test finding")
-    session.add_all([evidence_version, finding])
+    outside_finding = AuditException(entity_id=row.entity_id, period_start=date(2024, 4, 1), period_end=date(2025, 3, 31), rule_name="OUTSIDE", severity="warning", message="Out of scope")
+    session.add_all([evidence_version, other_file, finding, outside_finding])
     session.flush()
+    with pytest.raises(ValueError, match="does not belong"):
+        WorkpaperService(session).add_evidence_link(workpaper.id, version_id=version.id, evidence_file_id=other_file.id, evidence_version_id=evidence_version.id, actor_id=user.id)
     evidence = WorkpaperService(session).add_evidence_link(workpaper.id, version_id=version.id, evidence_version_id=evidence_version.id, actor_id=user.id)
     finding_link = WorkpaperService(session).add_finding_link(workpaper.id, version_id=version.id, exception_id=finding.id, actor_id=user.id)
+    with pytest.raises(ValueError, match="period"):
+        WorkpaperService(session).add_finding_link(workpaper.id, version_id=version.id, exception_id=outside_finding.id, actor_id=user.id)
     note = WorkpaperService(session).add_review_note(workpaper.id, version_id=version.id, body="Reviewed", actor_id=user.id)
     assert (evidence.version_id, finding_link.version_id, note.version_id) == (version.id, version.id, version.id)
+
+
+def test_file_only_evidence_link_resolves_latest_version_for_export(session, engagement, monkeypatch, tmp_path):
+    row, user = engagement
+    workpaper = Workpaper(organization_id=row.organization_id, engagement_id=row.id, entity_id=row.entity_id, workpaper_type="engagement_planning", name="Planning")
+    evidence_file = EvidenceFile(organization_id=row.organization_id, engagement_id=row.id, name="support.pdf", created_by_user_id=user.id)
+    session.add_all([workpaper, evidence_file])
+    session.flush()
+    storage = tmp_path / "support.pdf"
+    storage.write_bytes(b"support")
+    monkeypatch.setenv("EVIDENCE_STORAGE_ROOT", str(tmp_path))
+    version = EvidenceVersion(organization_id=row.organization_id, engagement_id=row.id, evidence_file_id=evidence_file.id, version_number=1, storage_key="support.pdf", content_sha256="d" * 64, original_filename="support.pdf", media_type="application/pdf", byte_size=7, uploader_id=user.id)
+    session.add(version)
+    session.flush()
+    link = WorkpaperService(session).add_evidence_link(workpaper.id, version_id=None, evidence_file_id=evidence_file.id, actor_id=user.id)
+    assert link.evidence_version_id is None
+    evidence = workpaper_router._evidence_for_export(session, workpaper)
+    assert [item.id for item in evidence] == [version.id]
+    with zipfile.ZipFile(io.BytesIO(export_evidence_zip({"id": workpaper.id, "workpaper_type": workpaper.workpaper_type}, evidence))) as archive:
+        assert archive.read("support.pdf") == b"support"
 
 
 def _headers() -> dict[str, str]:

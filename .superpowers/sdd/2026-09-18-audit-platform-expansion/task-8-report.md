@@ -53,3 +53,18 @@ Review-fix verification:
 - Fresh SQLite migration through `20260923_workpapers` passed; Python compileall and `git diff --check` passed.
 
 Review-fix commit: `eeaf194` (`fix: harden workpaper review controls`).
+
+## Review fix round 2
+
+- Findings source generation and finding links now require the workpaper engagement's exact entity and period dates.
+- Evidence link operations validate every supplied file/version ID, enforce organization and engagement scope, and reject mismatched file/version pairs. File-only links require an available scoped version.
+- ZIP export resolves version links directly and file-only links to the highest version number (then highest ID), preserving deterministic content inclusion.
+- Locked workpaper and version rows now reject direct unlocks and any direct field/payload mutation; only the sanctioned successor-version path can transition the parent to draft. Successors retain reviewer identity.
+- Added regressions for period scope, mismatched evidence IDs, file-only ZIP inclusion, reviewer propagation, and direct locked-row mutation.
+
+Round-2 verification:
+
+- Focused backend: `PYTHONPATH=. .venv/bin/pytest -q tests/test_workpapers.py tests/test_workpaper_exports.py` → `16 passed`.
+- Full backend: `PYTHONPATH=. .venv/bin/pytest -q` → `384 passed, 8 warnings`.
+- Frontend: `npm test` → 10 passed; `npm run build` and `npm run lint` passed.
+- Fresh SQLite migration through `20260923_workpapers` passed; Python compileall and `git diff --check` passed.

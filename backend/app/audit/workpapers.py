@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Callable, Mapping
 
-from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, event, func, inspect
+from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, event, func, inspect, select
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from app.audit.activity import append_activity
@@ -188,16 +188,21 @@ class WorkpaperReviewNote(Base):
 @event.listens_for(Workpaper, "before_update")
 def _prevent_locked_workpaper_update(mapper, connection, target) -> None:
     history = inspect(target).attrs.status.history
-    transitioning_to_locked = target.status == "locked" and history.has_changes() and history.deleted and history.deleted[0] != "locked"
-    if target.status == "locked" and not transitioning_to_locked:
+    if getattr(target, "_allow_successor_creation", False):
+        delattr(target, "_allow_successor_creation")
+        return
+    previous_status = history.deleted[0] if history.deleted else None
+    transitioning_to_locked = target.status == "locked" and history.has_changes() and previous_status != "locked"
+    if previous_status == "locked" or (target.status == "locked" and not transitioning_to_locked):
         raise ValueError("locked workpapers are immutable; create a successor version")
 
 
 @event.listens_for(WorkpaperVersion, "before_update")
 def _prevent_locked_version_update(mapper, connection, target) -> None:
     history = inspect(target).attrs.status.history
-    transitioning_to_locked = target.status == "locked" and history.has_changes() and history.deleted and history.deleted[0] != "locked"
-    if target.status == "locked" and not transitioning_to_locked:
+    previous_status = history.deleted[0] if history.deleted else None
+    transitioning_to_locked = target.status == "locked" and history.has_changes() and previous_status != "locked"
+    if previous_status == "locked" or (target.status == "locked" and not transitioning_to_locked):
         raise ValueError("locked workpaper versions are immutable")
 
 
@@ -345,6 +350,7 @@ class WorkpaperService:
             professional_references = list(previous_version_row.professional_references or []) if previous_version_row else []
             # Switch the identity row first; persisting the immutable prior
             # version may mark its parent dirty during relationship bookkeeping.
+            workpaper._allow_successor_creation = True
             workpaper.status = "draft"
             workpaper.version += 1
             workpaper.locked_at = None
@@ -373,6 +379,7 @@ class WorkpaperService:
                 source_references=source_references,
                 professional_references=professional_references,
                 prepared_by_user_id=workpaper.prepared_by_user_id,
+                reviewed_by_user_id=workpaper.reviewed_by_user_id,
             )
             self.db.add(version)
             if actor_id is not None:
@@ -459,10 +466,25 @@ class WorkpaperService:
         version_id = self._scoped_version(workpaper, version_id)
         if evidence_file_id is None and evidence_version_id is None:
             raise ValueError("An evidence file or version is required")
-        target_id = evidence_version_id or evidence_file_id
-        target = self.db.get(EvidenceVersion if evidence_version_id else EvidenceFile, target_id)
-        if target is None or target.engagement_id != workpaper.engagement_id or target.organization_id != workpaper.organization_id:
+        evidence_file = self.db.get(EvidenceFile, evidence_file_id) if evidence_file_id is not None else None
+        evidence_version = self.db.get(EvidenceVersion, evidence_version_id) if evidence_version_id is not None else None
+        if (evidence_file_id is not None and evidence_file is None) or (evidence_version_id is not None and evidence_version is None):
             raise ValueError("Evidence is outside the workpaper engagement")
+        scoped = (evidence_file, evidence_version)
+        if any(target is None or target.engagement_id != workpaper.engagement_id or target.organization_id != workpaper.organization_id for target in scoped if target is not None):
+            raise ValueError("Evidence is outside the workpaper engagement")
+        if evidence_file is not None and evidence_version is not None and evidence_version.evidence_file_id != evidence_file.id:
+            raise ValueError("Evidence version does not belong to the evidence file")
+        if evidence_file is not None and evidence_version is None:
+            has_version = self.db.scalar(
+                select(EvidenceVersion.id).where(
+                    EvidenceVersion.evidence_file_id == evidence_file.id,
+                    EvidenceVersion.organization_id == workpaper.organization_id,
+                    EvidenceVersion.engagement_id == workpaper.engagement_id,
+                ).order_by(EvidenceVersion.version_number.desc(), EvidenceVersion.id.desc()).limit(1)
+            )
+            if has_version is None:
+                raise ValueError("Evidence file has no version to export")
         link = WorkpaperEvidenceLink(workpaper_id=workpaper.id, version_id=version_id, evidence_file_id=evidence_file_id, evidence_version_id=evidence_version_id, link_role=link_role)
         self.db.add(link)
         append_activity(self.db, actor_id=actor.id, organization_id=actor.organization_id, entity_id=workpaper.entity_id, engagement_id=workpaper.engagement_id, action="workpaper.evidence_linked", object_type="workpaper", object_id=workpaper.id, metadata={"version_id": version_id, "evidence_version_id": evidence_version_id, "evidence_file_id": evidence_file_id})
@@ -475,6 +497,9 @@ class WorkpaperService:
         finding = self.db.get(AuditException, exception_id)
         if finding is None or finding.entity_id != workpaper.entity_id:
             raise ValueError("Finding is outside the workpaper entity")
+        engagement = workpaper.engagement
+        if finding.period_start != engagement.period_start or finding.period_end != engagement.period_end:
+            raise ValueError("Finding is outside the workpaper engagement period")
         link = WorkpaperFindingLink(workpaper_id=workpaper.id, version_id=version_id, exception_id=exception_id, link_role=link_role)
         self.db.add(link)
         append_activity(self.db, actor_id=actor.id, organization_id=actor.organization_id, entity_id=workpaper.entity_id, engagement_id=workpaper.engagement_id, action="workpaper.finding_linked", object_type="workpaper", object_id=workpaper.id, metadata={"version_id": version_id, "exception_id": exception_id})

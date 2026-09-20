@@ -100,7 +100,13 @@ def _source_data(db: Session, engagement: Engagement, workpaper_type: str) -> di
             source["planning"] = {source_key: [{"id": row.id, "inputs": getattr(row, "inputs_json", {}) or {}, "result": getattr(row, "calculation_result", {}) or {}} for row in rows]}
         return source if len(source) > 1 else None
     if workpaper_type in {"findings_summary", "exception_register"}:
-        findings = db.scalars(select(AuditException).where(AuditException.entity_id == engagement.entity_id).order_by(AuditException.id)).all()
+        findings = db.scalars(
+            select(AuditException).where(
+                AuditException.entity_id == engagement.entity_id,
+                AuditException.period_start == engagement.period_start,
+                AuditException.period_end == engagement.period_end,
+            ).order_by(AuditException.id)
+        ).all()
         return {**source, "findings": [{"id": item.id, "rule_id": item.rule_id, "status": item.status, "message": item.message} for item in findings]} if findings else None
     if workpaper_type == "evidence_index":
         files = db.scalars(select(EvidenceFile).where(EvidenceFile.engagement_id == engagement.id).order_by(EvidenceFile.id)).all()
@@ -172,6 +178,35 @@ def _export_data(db: Session, row: Workpaper) -> dict[str, Any]:
         "review_notes": [{"id": note.id, "version_id": note.version_id, "author_user_id": note.author_user_id, "body": note.body} for note in row.review_notes],
         "audit_trail": [{"id": item.id, "action": item.action, "actor_id": item.actor_id, "metadata": item.metadata_json} for item in activities],
     }
+
+
+def _evidence_for_export(db: Session, row: Workpaper) -> list[EvidenceVersion]:
+    """Resolve each valid link to one deterministic evidence version for ZIP export."""
+    versions: list[EvidenceVersion] = []
+    seen: set[int] = set()
+    for link in sorted(row.evidence_links, key=lambda item: item.id):
+        if link.evidence_version_id is not None:
+            version = db.scalar(
+                select(EvidenceVersion).where(
+                    EvidenceVersion.id == link.evidence_version_id,
+                    EvidenceVersion.organization_id == row.organization_id,
+                    EvidenceVersion.engagement_id == row.engagement_id,
+                )
+            )
+        elif link.evidence_file_id is not None:
+            version = db.scalar(
+                select(EvidenceVersion).where(
+                    EvidenceVersion.evidence_file_id == link.evidence_file_id,
+                    EvidenceVersion.organization_id == row.organization_id,
+                    EvidenceVersion.engagement_id == row.engagement_id,
+                ).order_by(EvidenceVersion.version_number.desc(), EvidenceVersion.id.desc()).limit(1)
+            )
+        else:
+            version = None
+        if version is not None and version.id not in seen:
+            seen.add(version.id)
+            versions.append(version)
+    return versions
 
 
 @router.get("/engagements/{engagement_id}/workpapers")
@@ -267,9 +302,4 @@ def export_workpaper(engagement_id: int, workpaper_id: int, kind: Literal["pdf",
         return Response(export_pdf(export_data), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="workpaper-{row.id}.pdf"'})
     if kind == "xlsx":
         return Response(export_xlsx(export_data), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f'attachment; filename="workpaper-{row.id}.xlsx"'})
-    evidence = []
-    for link in row.evidence_links:
-        version = db.get(EvidenceVersion, link.evidence_version_id) if link.evidence_version_id else None
-        if version:
-            evidence.append(version)
-    return Response(export_evidence_zip(export_data, evidence), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="workpaper-{row.id}-evidence.zip"'})
+    return Response(export_evidence_zip(export_data, _evidence_for_export(db, row)), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="workpaper-{row.id}-evidence.zip"'})
