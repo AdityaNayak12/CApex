@@ -320,3 +320,57 @@ export interface EvidenceRoom {
   comments: EvidenceComment[];
   links: EvidenceLink[];
 }
+
+export interface AnalyticsRow {
+  [key: string]: unknown;
+  account_id?: number | string;
+  account_name?: string;
+  line_item?: string;
+  opening_balance?: string | number;
+  period_movement?: string | number;
+  closing_balance?: string | number;
+}
+
+export interface AccountMapping {
+  id: number;
+  entity_id: number;
+  ledger_account_id: number;
+  engagement_id: number | null;
+  financial_year: number | null;
+  statement_section: "balance_sheet" | "profit_loss" | null;
+  schedule: string;
+  line_item: string | null;
+  review_state: string;
+  mapping_source: string | null;
+  confidence: number | null;
+  reviewer_notes: string | null;
+  reviewed_by_user_id: number | null;
+  source_reference: Record<string, unknown>;
+}
+
+export interface AnalyticsReport {
+  status: "ready" | "partial" | string;
+  entity_id: number | null;
+  financial_year: number | null;
+  dataset_fingerprint: string | null;
+  source_batch_ids?: number[];
+  missing_inputs: string[];
+  unsupported: unknown[];
+  mapping_exceptions: AnalyticsRow[];
+  variance_findings: AnalyticsRow[];
+  variance_commentary?: string[];
+  rollforward: AnalyticsRow[];
+  balance_sheet: AnalyticsRow[];
+  profit_and_loss: AnalyticsRow[];
+  lead_schedules: Record<string, AnalyticsRow[]>;
+  prior_period_comparison: Record<string, unknown>;
+  monthly_trends: Record<string, unknown>;
+  quarterly_trends: Record<string, unknown>;
+  receivables_ageing: Record<string, unknown>;
+  payables_ageing: Record<string, unknown>;
+  fixed_assets: Record<string, unknown>;
+  bank_reconciliation: Record<string, unknown>;
+  related_party: Record<string, unknown>;
+  loans_advances: Record<string, unknown>;
+  contingent_liabilities: Record<string, unknown>;
+}

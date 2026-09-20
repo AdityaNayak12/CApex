@@ -1,5 +1,7 @@
 import type {
   AuditTask,
+  AccountMapping,
+  AnalyticsReport,
   EvidenceFile,
   EvidenceComment,
   EvidenceFolder,
@@ -108,6 +110,14 @@ export function listEngagements(baseUrl: string, authFetch: AuthFetch) {
 export function listFindings(baseUrl: string, authFetch: AuthFetch, engagementId: number, status?: string) {
   const query = status ? `?status=${encodeURIComponent(status)}` : "";
   return requestJson<Finding[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings${query}`));
+}
+
+export function getAnalytics(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AnalyticsReport>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics`));
+}
+
+export function listAccountMappings(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AccountMapping[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics/mappings`));
 }
 
 export function updateFinding(baseUrl: string, authFetch: AuthFetch, engagementId: number, findingId: number, payload: { status: string; auditor_notes?: string | null; assignee_id?: number | null }) {

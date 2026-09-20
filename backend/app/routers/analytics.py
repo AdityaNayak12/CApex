@@ -1,0 +1,378 @@
+from __future__ import annotations
+
+from datetime import date, timedelta
+import hashlib
+import json
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session, joinedload
+
+from app.audit.activity import append_activity, require_role
+from app.audit.analytics import build_ageing, build_lead_schedule, build_schedule_iii
+from app.audit.planning import Engagement
+from app.auth.security import get_current_user
+from app.db.models import (
+    AccountMapping,
+    AuditException,
+    Entity,
+    JournalEntry,
+    LedgerAccount,
+    TrialBalanceSnapshot,
+    User,
+)
+from app.db.session import get_db
+from app.ingestion.datasets import resolve_active_dataset
+
+
+router = APIRouter(tags=["analytics"])
+
+
+class AccountMappingInput(BaseModel):
+    ledger_account_id: int
+    statement_section: Literal["balance_sheet", "profit_loss"] | None = None
+    schedule: str = "Schedule III"
+    line_item: str | None = None
+    review_state: str = "PENDING"
+    mapping_source: str | None = None
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    reviewer_notes: str | None = None
+    source_reference: dict[str, Any] = Field(default_factory=dict)
+
+
+class AccountMappingPatch(BaseModel):
+    statement_section: Literal["balance_sheet", "profit_loss"] | None = None
+    schedule: str | None = None
+    line_item: str | None = None
+    review_state: str | None = None
+    mapping_source: str | None = None
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    reviewer_notes: str | None = None
+    source_reference: dict[str, Any] | None = None
+
+
+class AccountMappingResponse(BaseModel):
+    id: int
+    entity_id: int
+    ledger_account_id: int
+    engagement_id: int | None
+    financial_year: int | None
+    statement_section: str | None
+    schedule: str
+    line_item: str | None
+    review_state: str
+    mapping_source: str | None
+    confidence: float | None
+    reviewer_notes: str | None
+    reviewed_by_user_id: int | None
+    source_reference: dict[str, Any]
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
+    row = db.scalar(
+        select(Engagement).where(
+            Engagement.id == engagement_id,
+            Engagement.organization_id == user.organization_id,
+        )
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
+    return row
+
+
+def _entity(db: Session, engagement: Engagement, user: User) -> Entity:
+    row = db.scalar(
+        select(Entity).where(Entity.id == engagement.entity_id, Entity.organization_id == user.organization_id)
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Entity not found")
+    return row
+
+
+def _financial_year(engagement: Engagement) -> int | None:
+    if engagement.period_start is not None:
+        return engagement.period_start.year
+    return None
+
+
+def _period_bounds(engagement: Engagement, dataset: dict[str, Any]) -> tuple[date, date]:
+    if engagement.period_start is not None and engagement.period_end is not None:
+        return engagement.period_start, engagement.period_end
+    for snapshot in dataset.get("snapshots", ()):
+        start = snapshot.get("period_start")
+        end = snapshot.get("period_end")
+        if isinstance(start, date) and isinstance(end, date):
+            return start, end
+    year = int(dataset.get("financial_year") or date.today().year)
+    return date(year, 4, 1), date(year + 1, 3, 31)
+
+
+def _snapshot_payload(snapshot: TrialBalanceSnapshot) -> dict[str, Any]:
+    return {
+        "id": snapshot.id,
+        "import_batch_id": snapshot.import_batch_id,
+        "ledger_account_id": snapshot.ledger_account_id,
+        "period_start": snapshot.period_start,
+        "period_end": snapshot.period_end,
+        "opening_balance": snapshot.opening_balance,
+        "total_debits": snapshot.total_debits,
+        "total_credits": snapshot.total_credits,
+        "closing_balance": snapshot.closing_balance,
+    }
+
+
+def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, Any]:
+    requested_year = _financial_year(engagement)
+    resolution = resolve_active_dataset(db, engagement.entity_id, requested_year)
+    year = resolution.get("financial_year") or requested_year
+    query = select(TrialBalanceSnapshot).where(TrialBalanceSnapshot.entity_id == engagement.entity_id)
+    if engagement.period_start is not None:
+        query = query.where(TrialBalanceSnapshot.period_start == engagement.period_start)
+    if engagement.period_end is not None:
+        query = query.where(TrialBalanceSnapshot.period_end == engagement.period_end)
+    snapshots = db.scalars(query.order_by(TrialBalanceSnapshot.id)).all()
+    active_ids = set(resolution.get("active_batch_ids", ())) | set(resolution.get("baseline_batch_ids", ()))
+    if active_ids:
+        selected = [row for row in snapshots if row.import_batch_id in active_ids]
+        if selected:
+            snapshots = selected
+
+    accounts = db.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id).order_by(LedgerAccount.id)).all()
+    account_payload = [
+        {
+            "id": account.id,
+            "external_code": account.external_code,
+            "name": account.name,
+            "group_name": account.group_name,
+            "normal_balance": account.normal_balance,
+        }
+        for account in accounts
+    ]
+
+    entry_query = select(JournalEntry).options(joinedload(JournalEntry.lines)).where(JournalEntry.entity_id == engagement.entity_id)
+    if engagement.period_start is not None:
+        entry_query = entry_query.where(JournalEntry.posting_date >= engagement.period_start)
+    if engagement.period_end is not None:
+        entry_query = entry_query.where(JournalEntry.posting_date <= engagement.period_end)
+    entries = db.scalars(entry_query.order_by(JournalEntry.posting_date, JournalEntry.id)).unique().all()
+    journal_payload = [
+        {
+            "id": entry.id,
+            "source_document_id": entry.source_document_id,
+            "posting_date": entry.posting_date,
+            "document_date": entry.document_date,
+            "lines": [
+                {
+                    "id": line.id,
+                    "ledger_account_id": line.ledger_account_id,
+                    "amount": line.amount,
+                    "side": line.side,
+                    "customer": line.customer,
+                    "supplier": line.supplier,
+                    "dimensions": line.dimensions or {},
+                }
+                for line in entry.lines
+            ],
+        }
+        for entry in entries
+    ]
+
+    start, end = _period_bounds(engagement, {"financial_year": year, "snapshots": [_snapshot_payload(row) for row in snapshots]})
+    prior_start = start.replace(year=start.year - 1)
+    prior_end = end.replace(year=end.year - 1)
+    prior = db.scalars(
+        select(TrialBalanceSnapshot).where(
+            TrialBalanceSnapshot.entity_id == engagement.entity_id,
+            TrialBalanceSnapshot.period_start == prior_start,
+            TrialBalanceSnapshot.period_end == prior_end,
+        ).order_by(TrialBalanceSnapshot.id)
+    ).all()
+    mapping_rows = db.scalars(
+        select(AccountMapping).where(
+            AccountMapping.entity_id == engagement.entity_id,
+            or_(AccountMapping.engagement_id == engagement.id, AccountMapping.engagement_id.is_(None)),
+        ).order_by(AccountMapping.id)
+    ).all()
+    return {
+        "entity_id": engagement.entity_id,
+        "financial_year": year,
+        "dataset_fingerprint": resolution.get("dataset_fingerprint"),
+        "source_batch_ids": resolution.get("source_batch_ids", []),
+        "readiness": resolution.get("readiness"),
+        "accounts": account_payload,
+        "snapshots": [_snapshot_payload(row) for row in snapshots],
+        "prior_snapshots": [_snapshot_payload(row) for row in prior] or None,
+        "journal_entries": journal_payload,
+        "mappings": mapping_rows,
+        "period_start": start,
+        "period_end": end,
+    }
+
+
+def _finding_fingerprint(finding: dict[str, Any]) -> str:
+    payload = json.dumps(finding, sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha256(f"analytics-v1:{payload}".encode()).hexdigest()
+
+
+def _persist_findings(db: Session, engagement: Engagement, report: dict[str, Any]) -> None:
+    start = engagement.period_start or date(int(report.get("financial_year") or date.today().year), 4, 1)
+    end = engagement.period_end or date(start.year + 1, 3, 31)
+    findings = [*report.get("mapping_exceptions", ()), *report.get("variance_findings", ())]
+    for finding in findings:
+        fingerprint = _finding_fingerprint(finding)
+        existing = db.scalar(select(AuditException).where(AuditException.entity_id == engagement.entity_id, AuditException.fingerprint == fingerprint))
+        if existing is not None:
+            continue
+        db.add(AuditException(
+            fingerprint=fingerprint,
+            rule_version="analytics-v1",
+            entity_id=engagement.entity_id,
+            period_start=start,
+            period_end=end,
+            rule_name=finding["rule_name"],
+            rule_id=finding.get("rule_id"),
+            ledger_account_id=finding.get("ledger_account_id"),
+            severity=finding.get("severity", "warning"),
+            message=finding["message"],
+            status="open",
+            explanation=finding.get("explanation"),
+            suggested_action=finding.get("suggested_action"),
+            account_refs=finding.get("account_refs", []),
+            source_reference=finding.get("source_reference", {}),
+        ))
+
+
+def _report(db: Session, engagement: Engagement) -> dict[str, Any]:
+    dataset = _dataset_for_engagement(db, engagement)
+    report = build_schedule_iii(dataset, entity_id=engagement.entity_id)
+    _persist_findings(db, engagement, report)
+    db.commit()
+    return report
+
+
+@router.get("/engagements/{engagement_id}/analytics")
+def get_analytics(
+    engagement_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    engagement = _engagement(db, engagement_id, current_user)
+    _entity(db, engagement, current_user)
+    return _report(db, engagement)
+
+
+@router.get("/engagements/{engagement_id}/analytics/schedule-iii")
+def get_schedule_iii(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return get_analytics(engagement_id, current_user, db)
+
+
+@router.get("/engagements/{engagement_id}/analytics/rollforward")
+def get_rollforward(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return {"rows": _report(db, _engagement(db, engagement_id, current_user))["rollforward"]}
+
+
+@router.get("/engagements/{engagement_id}/analytics/lead-schedule")
+def get_lead_schedule(
+    engagement_id: int,
+    statement: Literal["balance_sheet", "profit_loss"] = Query("balance_sheet"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    report = _report(db, _engagement(db, engagement_id, current_user))
+    return {"statement": statement, "rows": report[statement]}
+
+
+@router.get("/engagements/{engagement_id}/analytics/ageing")
+def get_ageing(
+    engagement_id: int,
+    kind: Literal["receivables", "payables"] = Query("receivables"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    report = _report(db, _engagement(db, engagement_id, current_user))
+    return report[f"{kind}_ageing"]
+
+
+@router.get("/engagements/{engagement_id}/analytics/mapping-exceptions")
+def get_mapping_exceptions(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    report = _report(db, _engagement(db, engagement_id, current_user))
+    return report["mapping_exceptions"]
+
+
+@router.get("/engagements/{engagement_id}/analytics/variance-findings")
+def get_variance_findings(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    report = _report(db, _engagement(db, engagement_id, current_user))
+    return report["variance_findings"]
+
+
+@router.get("/engagements/{engagement_id}/analytics/mappings", response_model=list[AccountMappingResponse])
+@router.get("/engagements/{engagement_id}/analytics/account-mappings", response_model=list[AccountMappingResponse])
+def list_mappings(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    engagement = _engagement(db, engagement_id, current_user)
+    return db.scalars(
+        select(AccountMapping).where(
+            AccountMapping.entity_id == engagement.entity_id,
+            or_(AccountMapping.engagement_id == engagement.id, AccountMapping.engagement_id.is_(None)),
+        ).order_by(AccountMapping.id)
+    ).all()
+
+
+@router.post("/engagements/{engagement_id}/analytics/mappings", response_model=AccountMappingResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/engagements/{engagement_id}/analytics/account-mappings", response_model=AccountMappingResponse, status_code=status.HTTP_201_CREATED)
+def save_mapping(
+    engagement_id: int,
+    payload: AccountMappingInput,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, "admin", "partner", "manager", "preparer")
+    account = db.scalar(select(LedgerAccount).where(LedgerAccount.id == payload.ledger_account_id, LedgerAccount.entity_id == engagement.entity_id))
+    if account is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ledger account not found")
+    year = _financial_year(engagement)
+    mapping = db.scalar(select(AccountMapping).where(
+        AccountMapping.entity_id == engagement.entity_id,
+        AccountMapping.ledger_account_id == account.id,
+        AccountMapping.engagement_id == engagement.id,
+        AccountMapping.financial_year == year,
+    ))
+    if mapping is None:
+        mapping = AccountMapping(entity_id=engagement.entity_id, ledger_account_id=account.id, engagement_id=engagement.id, financial_year=year)
+        db.add(mapping)
+    for key, value in payload.model_dump().items():
+        setattr(mapping, key, value)
+    mapping.reviewed_by_user_id = current_user.id if payload.review_state.upper() in {"APPROVED", "REJECTED"} else None
+    db.flush()
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="analytics.mapping_saved", object_type="account_mapping", object_id=mapping.id, metadata={"review_state": mapping.review_state})
+    db.commit()
+    db.refresh(mapping)
+    return mapping
+
+
+@router.patch("/engagements/{engagement_id}/analytics/mappings/{mapping_id}", response_model=AccountMappingResponse)
+@router.patch("/engagements/{engagement_id}/analytics/account-mappings/{mapping_id}", response_model=AccountMappingResponse)
+def patch_mapping(
+    engagement_id: int,
+    mapping_id: int,
+    payload: AccountMappingPatch,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, "admin", "partner", "manager", "preparer")
+    mapping = db.scalar(select(AccountMapping).where(AccountMapping.id == mapping_id, AccountMapping.entity_id == engagement.entity_id, AccountMapping.engagement_id == engagement.id))
+    if mapping is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account mapping not found")
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        setattr(mapping, key, value)
+    if "review_state" in payload.model_fields_set and payload.review_state and payload.review_state.upper() in {"APPROVED", "REJECTED"}:
+        mapping.reviewed_by_user_id = current_user.id
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="analytics.mapping_updated", object_type="account_mapping", object_id=mapping.id, metadata={"fields": sorted(payload.model_fields_set)})
+    db.commit()
+    db.refresh(mapping)
+    return mapping

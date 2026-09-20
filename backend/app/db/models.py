@@ -94,6 +94,9 @@ class Entity(Base):
     exceptions: Mapped[list["AuditException"]] = relationship(
         "AuditException", back_populates="entity", cascade="all, delete-orphan"
     )
+    account_mappings: Mapped[list["AccountMapping"]] = relationship(
+        "AccountMapping", back_populates="entity", cascade="all, delete-orphan"
+    )
 
 class FinancialPeriod(Base):
     """
@@ -196,6 +199,49 @@ class LedgerAccount(Base):
     balance_checkpoints: Mapped[list["BalanceCheckpoint"]] = relationship(
         "BalanceCheckpoint", back_populates="ledger_account", cascade="all, delete-orphan"
     )
+    account_mappings: Mapped[list["AccountMapping"]] = relationship(
+        "AccountMapping", back_populates="ledger_account", cascade="all, delete-orphan"
+    )
+
+
+class AccountMapping(Base):
+    """Reviewer-owned Schedule III classification for an existing ledger account."""
+
+    __tablename__ = "account_mappings"
+    __table_args__ = (
+        UniqueConstraint(
+            "entity_id", "ledger_account_id", "engagement_id", "financial_year",
+            name="uq_account_mapping_scope",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    ledger_account_id: Mapped[int] = mapped_column(
+        ForeignKey("ledger_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Engagements are phase-owned records; keeping the identity as a scalar
+    # avoids importing the planning module into the canonical model registry.
+    engagement_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    financial_year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    statement_section: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    schedule: Mapped[str] = mapped_column(String(100), nullable=False, default="Schedule III", server_default="Schedule III")
+    line_item: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    review_state: Mapped[str] = mapped_column(String(30), nullable=False, default="PENDING", server_default="PENDING")
+    mapping_source: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    confidence: Mapped[Optional[Decimal]] = mapped_column(Numeric(8, 4), nullable=True)
+    reviewer_notes: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
+    reviewed_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    source_reference: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None), server_default=func.now()
+    )
+
+    entity: Mapped["Entity"] = relationship("Entity", back_populates="account_mappings")
+    ledger_account: Mapped["LedgerAccount"] = relationship("LedgerAccount", back_populates="account_mappings")
+    reviewer: Mapped[Optional["User"]] = relationship("User", foreign_keys=[reviewed_by_user_id])
 
 
 class JournalEntry(Base):

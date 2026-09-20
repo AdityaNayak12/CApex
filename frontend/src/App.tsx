@@ -9,6 +9,7 @@ import ErrorNotice from "./components/ErrorNotice";
 import ExceptionDrawer from "./components/ExceptionDrawer";
 import FindingsInbox from "./components/FindingsInbox";
 import EvidenceWorkspace from "./components/EvidenceWorkspace";
+import AnalyticsWorkspace from "./components/AnalyticsWorkspace";
 import PlanningWorkspace from "./components/PlanningWorkspace";
 import ScrutinyWorkspace from "./components/ScrutinyWorkspace";
 import XlsxUploadModal from "./components/XlsxUploadModal";
@@ -72,7 +73,7 @@ export default function App() {
   const [entities, setEntities] = useState<Entity[]>([]);
   const [selectedEntityId, setSelectedEntityId] = useState<number | null>(null);
   const [selectedEngagementId, setSelectedEngagementId] = useState<number | null>(null);
-  const [activeWorkspace, setActiveWorkspace] = useState<"scrutiny" | "planning" | "evidence">("scrutiny");
+  const [activeWorkspace, setActiveWorkspace] = useState<"scrutiny" | "planning" | "analytics" | "evidence">("scrutiny");
   const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -498,6 +499,15 @@ export default function App() {
           <button
             type="button"
             role="tab"
+            aria-selected={activeWorkspace === "analytics"}
+            onClick={() => setActiveWorkspace("analytics")}
+            className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "analytics" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
+          >
+            Analytics
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeWorkspace === "evidence"}
             onClick={() => setActiveWorkspace("evidence")}
             className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "evidence" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
@@ -581,7 +591,7 @@ export default function App() {
                   engagementId={selectedEngagementId}
                   role={user?.role ?? null}
                 />
-              </> : <EvidenceWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} />}
+              </> : activeWorkspace === "analytics" ? <AnalyticsWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : <EvidenceWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} />}
             </div>
           </div>
         )}
