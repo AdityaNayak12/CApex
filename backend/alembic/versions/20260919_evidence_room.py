@@ -76,6 +76,7 @@ def upgrade() -> None:
             sa.Column("engagement_id", sa.Integer(), sa.ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False),
             sa.Column("folder_id", sa.Integer(), sa.ForeignKey("evidence_folders.id", ondelete="SET NULL"), nullable=True),
             sa.Column("evidence_file_id", sa.Integer(), sa.ForeignKey("evidence_files.id", ondelete="SET NULL"), nullable=True),
+            sa.Column("rejected_version_id", sa.Integer(), sa.ForeignKey("evidence_versions.id", ondelete="SET NULL"), nullable=True),
             sa.Column("title", sa.String(255), nullable=False),
             sa.Column("description", sa.String(2000), nullable=True),
             sa.Column("status", sa.String(30), nullable=False, server_default="requested"),
@@ -91,6 +92,7 @@ def upgrade() -> None:
         op.create_index("ix_evidence_requests_engagement_id", "evidence_requests", ["engagement_id"])
         op.create_index("ix_evidence_requests_folder_id", "evidence_requests", ["folder_id"])
         op.create_index("ix_evidence_requests_evidence_file_id", "evidence_requests", ["evidence_file_id"])
+        op.create_index("ix_evidence_requests_rejected_version_id", "evidence_requests", ["rejected_version_id"])
         op.create_index("ix_evidence_requests_status", "evidence_requests", ["status"])
 
     if not _has_table("evidence_comments"):
@@ -122,6 +124,7 @@ def upgrade() -> None:
             sa.Column("created_by_user_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
             sa.Column("created_at", sa.DateTime(), nullable=False, server_default=sa.func.now()),
             sa.UniqueConstraint("evidence_file_id", "target_type", "target_id", name="uq_evidence_link_target"),
+            sa.CheckConstraint("target_type IN ('engagement', 'evidence_request', 'audit_task', 'exception', 'journal_entry')", name="ck_evidence_link_target_type"),
         )
         op.create_index("ix_evidence_links_organization_id", "evidence_links", ["organization_id"])
         op.create_index("ix_evidence_links_engagement_id", "evidence_links", ["engagement_id"])

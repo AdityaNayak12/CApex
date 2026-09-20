@@ -1,7 +1,6 @@
 import asyncio
 import io
 import uuid
-from datetime import date
 from pathlib import Path
 
 import pytest
@@ -15,7 +14,6 @@ from app.audit.evidence import (
     store_evidence_version,
     transition_request,
 )
-from app.auth.security import create_access_token
 from app.db.models import AuditActivity, Entity, Organization, User
 from app.db.session import get_db
 from app.audit.planning import Engagement, EngagementMember
@@ -75,11 +73,13 @@ def _engagement(headers: dict[str, str]) -> int:
 
 
 def test_rejected_request_must_be_resubmitted_before_review():
-    request_record = EvidenceRequest(status="rejected")
+    request_record = EvidenceRequest(status="rejected", evidence_file_id=7, rejected_version_id=11)
     with pytest.raises(ValueError):
         transition_request(request_record, "under_review")
     assert transition_request(request_record, "resubmitted").status == "resubmitted"
-    assert transition_request(request_record, "under_review").status == "under_review"
+    with pytest.raises(ValueError):
+        transition_request(request_record, "under_review")
+    assert transition_request(request_record, "under_review", newer_version_attached=True).status == "under_review"
 
 
 def test_store_evidence_version_uses_uuid_key_and_hashes_content(tmp_path, monkeypatch):
@@ -111,6 +111,81 @@ def test_upload_list_and_download_do_not_expose_storage_path():
     assert downloaded.status_code == 200
     assert downloaded.content == b"%PDF-1.7 evidence"
     assert "storage_key" not in downloaded.text
+
+
+def test_request_cannot_enter_uploaded_review_or_accepted_without_a_version():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    created = client.post(
+        f"/engagements/{engagement_id}/evidence/requests",
+        headers=headers,
+        json={"title": "Signed confirmation"},
+    )
+    request_id = created.json()["id"]
+    for target in ("uploaded", "under_review", "accepted"):
+        response = client.post(
+            f"/engagements/{engagement_id}/evidence/requests/{request_id}/transition",
+            headers=headers,
+            json={"status": target},
+        )
+        assert response.status_code == 409, response.text
+
+
+def test_upload_rejects_oversized_body_with_413(monkeypatch):
+    monkeypatch.setenv("EVIDENCE_MAX_BYTES", "3")
+    headers = _register()
+    engagement_id = _engagement(headers)
+    response = client.post(
+        f"/engagements/{engagement_id}/evidence/files",
+        headers=headers,
+        files={"file": ("too-large.csv", b"1234", "text/csv")},
+    )
+    assert response.status_code == 413, response.text
+
+
+def test_second_version_preserves_lineage_hash_and_immutable_rows():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    first = client.post(
+        f"/engagements/{engagement_id}/evidence/files",
+        headers=headers,
+        files={"file": ("trial.csv", b"a,b\n1,2", "text/csv")},
+    )
+    assert first.status_code == 201, first.text
+    file_id = first.json()["id"]
+    second = client.post(
+        f"/engagements/{engagement_id}/evidence/files/{file_id}/versions",
+        headers=headers,
+        files={"file": ("trial.csv", b"a,b\n2,3", "text/csv")},
+    )
+    assert second.status_code == 201, second.text
+    versions = second.json()["versions"]
+    assert [version["version_number"] for version in versions] == [1, 2]
+    assert versions[0]["content_sha256"] != versions[1]["content_sha256"]
+    with TestingSessionLocal() as db:
+        row = db.get(EvidenceVersion, versions[0]["id"])
+        row.original_filename = "tampered.csv"
+        with pytest.raises(ValueError, match="immutable"):
+            db.commit()
+
+
+def test_evidence_text_fields_reject_whitespace_and_links_are_typed():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    blank_folder = client.post(f"/engagements/{engagement_id}/evidence/folders", headers=headers, json={"name": "   "})
+    blank_request = client.post(f"/engagements/{engagement_id}/evidence/requests", headers=headers, json={"title": "\t"})
+    assert blank_folder.status_code == 422
+    assert blank_request.status_code == 422
+    upload = client.post(
+        f"/engagements/{engagement_id}/evidence/files",
+        headers=headers,
+        files={"file": ("note.pdf", b"x", "application/pdf")},
+    )
+    file_id = upload.json()["id"]
+    blank_comment = client.post(f"/engagements/{engagement_id}/evidence/files/{file_id}/comments", headers=headers, json={"body": "  "})
+    invalid_link = client.post(f"/engagements/{engagement_id}/evidence/files/{file_id}/links", headers=headers, json={"target_type": "not-supported", "target_id": 1})
+    assert blank_comment.status_code == 422
+    assert invalid_link.status_code == 422
 
 
 def test_upload_rejects_traversal_size_and_type():
@@ -156,9 +231,69 @@ def test_request_lifecycle_and_activity_records():
     assert created.status_code == 201, created.text
     request_id = created.json()["id"]
     assert created.json()["status"] == "requested"
-    assert client.post(f"/engagements/{engagement_id}/evidence/requests/{request_id}/transition", headers=headers, json={"status": "uploaded"}).status_code == 200
+    upload = client.post(
+        f"/engagements/{engagement_id}/evidence/requests/{request_id}/upload",
+        headers=headers,
+        files={"file": ("confirmation.pdf", b"%PDF-1.7", "application/pdf")},
+    )
+    assert upload.status_code == 201, upload.text
     assert client.post(f"/engagements/{engagement_id}/evidence/requests/{request_id}/transition", headers=headers, json={"status": "under_review"}).status_code == 200
     assert client.post(f"/engagements/{engagement_id}/evidence/requests/{request_id}/transition", headers=headers, json={"status": "accepted"}).status_code == 200
     with TestingSessionLocal() as db:
         actions = db.scalars(select(AuditActivity).where(AuditActivity.engagement_id == engagement_id)).all()
         assert any(action.action == "evidence.request_transition" for action in actions)
+
+
+def test_rejection_records_version_and_resubmission_requires_new_version():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    created = client.post(
+        f"/engagements/{engagement_id}/evidence/requests",
+        headers=headers,
+        json={"title": "Signed confirmation"},
+    )
+    assert created.status_code == 201, created.text
+    request_id = created.json()["id"]
+    first_upload = client.post(
+        f"/engagements/{engagement_id}/evidence/requests/{request_id}/upload",
+        headers=headers,
+        files={"file": ("confirmation.pdf", b"first", "application/pdf")},
+    )
+    assert first_upload.status_code == 201, first_upload.text
+    file_id = first_upload.json()["id"]
+    assert client.post(
+        f"/engagements/{engagement_id}/evidence/requests/{request_id}/transition",
+        headers=headers,
+        json={"status": "under_review"},
+    ).status_code == 200
+    rejected = client.post(
+        f"/engagements/{engagement_id}/evidence/requests/{request_id}/transition",
+        headers=headers,
+        json={"status": "rejected", "note": "Replace the signed page"},
+    )
+    assert rejected.status_code == 200, rejected.text
+    rejected_version_id = rejected.json()["rejected_version_id"]
+    assert rejected_version_id == first_upload.json()["versions"][0]["id"]
+    assert client.post(
+        f"/engagements/{engagement_id}/evidence/requests/{request_id}/transition",
+        headers=headers,
+        json={"status": "resubmitted"},
+    ).status_code == 200
+    assert client.post(
+        f"/engagements/{engagement_id}/evidence/requests/{request_id}/transition",
+        headers=headers,
+        json={"status": "under_review"},
+    ).status_code == 409
+    second_upload = client.post(
+        f"/engagements/{engagement_id}/evidence/files/{file_id}/versions",
+        headers=headers,
+        files={"file": ("confirmation.pdf", b"second", "application/pdf")},
+    )
+    assert second_upload.status_code == 201, second_upload.text
+    reviewed = client.post(
+        f"/engagements/{engagement_id}/evidence/requests/{request_id}/transition",
+        headers=headers,
+        json={"status": "under_review"},
+    )
+    assert reviewed.status_code == 200, reviewed.text
+    assert reviewed.json()["rejected_version_id"] == rejected_version_id

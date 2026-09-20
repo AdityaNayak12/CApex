@@ -1,10 +1,13 @@
 import type {
   AuditTask,
   EvidenceFile,
+  EvidenceComment,
   EvidenceFolder,
   EvidenceLink,
   EvidenceRequest,
+  EvidenceRequestInput,
   EvidenceRoom,
+  EvidenceTargetType,
   Engagement,
   EngagementCreateInput,
   EngagementMember,
@@ -69,6 +72,16 @@ const EVIDENCE_REQUEST_ACTIONS: Record<string, string[]> = {
 };
 
 export const nextEvidenceRequestActions = (status: string) => EVIDENCE_REQUEST_ACTIONS[status] || [];
+
+export function canStartEvidenceReview(request: EvidenceRequest, file: EvidenceFile | undefined): boolean {
+  const latest = file?.versions.at(-1);
+  if (!latest || request.evidence_file_id !== file?.id) return false;
+  if (request.status === "uploaded") return true;
+  return request.status === "resubmitted"
+    && request.rejected_version_id !== null
+    && latest.id !== request.rejected_version_id
+    && latest.version_number > (file.versions.find((version) => version.id === request.rejected_version_id)?.version_number ?? 0);
+}
 
 const endpoint = (baseUrl: string, path: string) => `${baseUrl.replace(/\/$/, "")}${path}`;
 
@@ -150,20 +163,31 @@ export function createEvidenceFolder(baseUrl: string, authFetch: AuthFetch, enga
   return requestJson<EvidenceFolder>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/folders`), json(payload));
 }
 
-export function createEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: Record<string, unknown>) {
+export function createEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: EvidenceRequestInput) {
   return requestJson<EvidenceRequest>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests`), json(payload));
 }
 
-export function uploadEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, file: File, folderId?: number | null) {
+export function updateEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number, payload: Partial<EvidenceRequestInput>) {
+  return requestJson<EvidenceRequest>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}`), {
+    ...json(payload),
+    method: "PATCH",
+  });
+}
+
+export function uploadEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, file: File, folderId?: number | null, tags?: string, description?: string) {
   const form = new FormData();
   form.append("file", file);
   if (folderId !== undefined && folderId !== null) form.append("folder_id", String(folderId));
+  if (tags?.trim()) form.append("tags", tags.trim());
+  if (description?.trim()) form.append("description", description.trim());
   return requestJson<EvidenceFile>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/files`), { method: "POST", body: form });
 }
 
-export function uploadEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number, file: File) {
+export function uploadEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number, file: File, tags?: string, description?: string) {
   const form = new FormData();
   form.append("file", file);
+  if (tags?.trim()) form.append("tags", tags.trim());
+  if (description?.trim()) form.append("description", description.trim());
   return requestJson<EvidenceFile>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}/upload`), { method: "POST", body: form });
 }
 
@@ -171,8 +195,25 @@ export function transitionEvidenceRequest(baseUrl: string, authFetch: AuthFetch,
   return requestJson<EvidenceRequest>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}/transition`), json({ status, note }));
 }
 
-export function linkEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, fileId: number, payload: { target_type: string; target_id: number }) {
+export function linkEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, fileId: number, payload: { target_type: EvidenceTargetType; target_id: number }) {
   return requestJson<EvidenceLink>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/files/${fileId}/links`), json(payload));
+}
+
+export function commentOnEvidenceFile(baseUrl: string, authFetch: AuthFetch, engagementId: number, fileId: number, body: string, requestId?: number | null) {
+  return requestJson<EvidenceComment>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/files/${fileId}/comments`), json({ body, evidence_request_id: requestId ?? null }));
+}
+
+export function commentOnEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number, body: string) {
+  return requestJson<EvidenceComment>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}/comments`), json({ body }));
+}
+
+export async function downloadEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, fileId: number): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/files/${fileId}/download`));
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+  }
+  return response.blob();
 }
 
 export type { AuditTask, Engagement, EngagementMember, PlanningResponse, PlanningStatus };

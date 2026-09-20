@@ -239,6 +239,7 @@ export interface EvidenceFile {
   folder_id: number | null;
   name: string;
   description: string | null;
+  tags: string[];
   created_by_user_id: number | null;
   created_at: string;
   download_url: string | null;
@@ -252,6 +253,7 @@ export interface EvidenceRequest {
   engagement_id: number;
   folder_id: number | null;
   evidence_file_id: number | null;
+  rejected_version_id: number | null;
   title: string;
   description: string | null;
   status: EvidenceRequestStatus;
@@ -270,6 +272,16 @@ export interface EvidenceComment {
   author_id: number | null;
   body: string;
   created_at: string;
+}
+
+export type EvidenceTargetType = "engagement" | "evidence_request" | "audit_task" | "exception" | "journal_entry";
+
+export interface EvidenceRequestInput {
+  title: string;
+  description?: string | null;
+  folder_id?: number | null;
+  assigned_to_user_id?: number | null;
+  due_date?: string | null;
 }
 
 export interface EvidenceLink {

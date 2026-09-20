@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_role
 from app.audit.evidence import (
+    EvidenceTargetType,
     SUPPORTED_LINK_TYPES,
     EvidenceComment,
     EvidenceFile,
@@ -32,9 +33,28 @@ from app.db.session import get_db
 router = APIRouter(tags=["evidence"])
 
 
+def _trim_required(value: str, label: str) -> str:
+    value = value.strip()
+    if not value:
+        raise ValueError(f"{label} is required")
+    return value
+
+
+def _trim_optional(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    return value or None
+
+
 class FolderInput(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     parent_id: int | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return _trim_required(value, "Folder name")
 
 
 class RequestInput(BaseModel):
@@ -44,10 +64,25 @@ class RequestInput(BaseModel):
     assigned_to_user_id: int | None = None
     due_date: date | None = None
 
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        return _trim_required(value, "Request title")
+
+    @field_validator("description")
+    @classmethod
+    def normalize_description(cls, value: str | None) -> str | None:
+        return _trim_optional(value)
+
 
 class RequestTransitionInput(BaseModel):
     status: str
     note: str | None = None
+
+    @field_validator("note")
+    @classmethod
+    def normalize_note(cls, value: str | None) -> str | None:
+        return _trim_optional(value)
 
 
 class RequestUpdate(BaseModel):
@@ -56,14 +91,24 @@ class RequestUpdate(BaseModel):
     description: str | None = None
     folder_id: int | None = None
 
+    @field_validator("description")
+    @classmethod
+    def normalize_description(cls, value: str | None) -> str | None:
+        return _trim_optional(value)
+
 
 class CommentInput(BaseModel):
     body: str = Field(min_length=1, max_length=4000)
     evidence_request_id: int | None = None
 
+    @field_validator("body")
+    @classmethod
+    def validate_body(cls, value: str) -> str:
+        return _trim_required(value, "Comment body")
+
 
 class LinkInput(BaseModel):
-    target_type: str
+    target_type: EvidenceTargetType
     target_id: int
 
 
@@ -100,6 +145,7 @@ class EvidenceRequestResponse(BaseModel):
     engagement_id: int
     folder_id: int | None
     evidence_file_id: int | None
+    rejected_version_id: int | None
     title: str
     description: str | None
     status: str
@@ -233,6 +279,31 @@ def _request_response(row: EvidenceRequest) -> EvidenceRequest:
     return row
 
 
+def _latest_version(db: Session, file_id: int | None) -> EvidenceVersion | None:
+    if file_id is None:
+        return None
+    return db.scalar(
+        select(EvidenceVersion)
+        .where(EvidenceVersion.evidence_file_id == file_id)
+        .order_by(EvidenceVersion.version_number.desc())
+        .limit(1)
+    )
+
+
+def _newer_version_attached(db: Session, request: EvidenceRequest) -> bool:
+    latest = _latest_version(db, request.evidence_file_id)
+    if latest is None:
+        return False
+    if request.rejected_version_id is None:
+        return True
+    rejected = db.get(EvidenceVersion, request.rejected_version_id)
+    return (
+        rejected is not None
+        and rejected.evidence_file_id == latest.evidence_file_id
+        and latest.version_number > rejected.version_number
+    )
+
+
 @router.get("/engagements/{engagement_id}/evidence", response_model=EvidenceRoomResponse)
 def get_evidence_room(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
@@ -279,13 +350,15 @@ async def _upload_file(
     upload: UploadFile,
     folder_id: int | None = None,
     tags: str | None = None,
+    description: str | None = None,
     existing_file: EvidenceFile | None = None,
 ) -> EvidenceFile:
     folder = _folder(db, engagement, folder_id)
     version = await store_evidence_version(upload, organization_id=engagement.organization_id, engagement_id=engagement.id, uploader_id=current_user.id)
     normalized_tags = sorted({tag.strip()[:80] for tag in (tags or "").split(",") if tag.strip()})
+    normalized_description = _trim_optional(description)
     if existing_file is None:
-        row = EvidenceFile(organization_id=engagement.organization_id, engagement_id=engagement.id, folder_id=folder.id if folder else None, name=version.original_filename, tags=normalized_tags, created_by_user_id=current_user.id)
+        row = EvidenceFile(organization_id=engagement.organization_id, engagement_id=engagement.id, folder_id=folder.id if folder else None, name=version.original_filename, description=normalized_description, tags=normalized_tags, created_by_user_id=current_user.id)
         db.add(row)
         db.flush()
         version.evidence_file_id = row.id
@@ -294,6 +367,10 @@ async def _upload_file(
         row = existing_file
         if folder is not None:
             row.folder_id = folder.id
+        if tags is not None:
+            row.tags = normalized_tags
+        if description is not None:
+            row.description = normalized_description
         latest_number = db.scalar(select(EvidenceVersion.version_number).where(EvidenceVersion.evidence_file_id == row.id).order_by(EvidenceVersion.version_number.desc()).limit(1)) or 0
         version.evidence_file_id = row.id
         version.version_number = latest_number + 1
@@ -310,13 +387,14 @@ async def upload_file(
     file: UploadFile = File(...),
     folder_id: int | None = Form(None),
     tags: str | None = Form(None),
+    description: str | None = Form(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     engagement = _engagement(db, engagement_id, current_user)
     require_role(current_user, "admin", "partner", "manager", "preparer", "client")
     try:
-        row = await _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, folder_id=folder_id, tags=tags)
+        row = await _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, folder_id=folder_id, tags=tags, description=description)
         db.commit()
     except UploadTooLargeError as error:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(error))
@@ -337,6 +415,8 @@ async def upload_version(
     engagement_id: int,
     file_id: int,
     file: UploadFile = File(...),
+    tags: str | None = Form(None),
+    description: str | None = Form(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -344,7 +424,7 @@ async def upload_version(
     require_role(current_user, "admin", "partner", "manager", "preparer", "client")
     row = _file(db, engagement, file_id)
     try:
-        await _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, existing_file=row)
+        await _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, existing_file=row, tags=tags, description=description)
         db.commit()
     except UploadTooLargeError as error:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(error))
@@ -436,14 +516,22 @@ def change_request_status(engagement_id: int, request_id: int, payload: RequestT
     else:
         require_role(current_user, "admin", "partner", "manager", "preparer")
     previous = row.status
+    latest_version = _latest_version(db, row.evidence_file_id)
+    if payload.status in {"uploaded", "under_review", "accepted"} and latest_version is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An attached evidence version is required before this transition")
     try:
-        transition_request(row, payload.status)
+        transition_request(
+            row,
+            payload.status,
+            newer_version_attached=_newer_version_attached(db, row),
+        )
     except ValueError as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error))
     if payload.status == "rejected":
         if not payload.note or not payload.note.strip():
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Rejection note is required")
         row.rejection_note = payload.note.strip()
+        row.rejected_version_id = latest_version.id if latest_version is not None else None
     elif payload.status in {"uploaded", "resubmitted", "under_review", "accepted"}:
         row.rejection_note = None if payload.status != "under_review" else row.rejection_note
     _activity(db, engagement, current_user, "evidence.request_transition", "evidence_request", row.id, {"from_status": previous, "to_status": row.status, "note": payload.note})
@@ -453,14 +541,31 @@ def change_request_status(engagement_id: int, request_id: int, payload: RequestT
 
 
 @router.post("/engagements/{engagement_id}/evidence/requests/{request_id}/upload", response_model=EvidenceFileResponse, status_code=status.HTTP_201_CREATED)
-async def upload_request_evidence(engagement_id: int, request_id: int, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def upload_request_evidence(
+    engagement_id: int,
+    request_id: int,
+    file: UploadFile = File(...),
+    tags: str | None = Form(None),
+    description: str | None = Form(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     engagement = _engagement(db, engagement_id, current_user)
     require_role(current_user, "admin", "partner", "manager", "preparer", "client")
     request_row = _request(db, engagement, request_id)
     if request_row.status not in {"requested", "resubmitted", "uploaded"}:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Request is not accepting uploads")
     try:
-        row = await _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, folder_id=request_row.folder_id, existing_file=_file(db, engagement, request_row.evidence_file_id) if request_row.evidence_file_id else None)
+        row = await _upload_file(
+            db=db,
+            engagement=engagement,
+            current_user=current_user,
+            upload=file,
+            folder_id=request_row.folder_id,
+            tags=tags,
+            description=description,
+            existing_file=_file(db, engagement, request_row.evidence_file_id) if request_row.evidence_file_id else None,
+        )
         request_row.evidence_file_id = row.id
         if request_row.status == "requested":
             transition_request(request_row, "uploaded")

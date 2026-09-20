@@ -9,7 +9,7 @@ import re
 import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import UploadFile
 from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Integer, JSON, String, UniqueConstraint, event, func
@@ -49,7 +49,9 @@ ALLOWED_MEDIA_TYPES = frozenset(
         "text/xml",
     }
 )
-SUPPORTED_LINK_TYPES = frozenset({"engagement", "evidence_request", "audit_task", "exception", "journal_entry"})
+EvidenceTargetType = Literal["engagement", "evidence_request", "audit_task", "exception", "journal_entry"]
+EVIDENCE_TARGET_TYPES = ("engagement", "evidence_request", "audit_task", "exception", "journal_entry")
+SUPPORTED_LINK_TYPES = frozenset(EVIDENCE_TARGET_TYPES)
 
 
 def _utcnow() -> datetime:
@@ -170,6 +172,7 @@ class EvidenceRequest(Base):
     engagement_id: Mapped[int] = mapped_column(ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False, index=True)
     folder_id: Mapped[int | None] = mapped_column(ForeignKey("evidence_folders.id", ondelete="SET NULL"), nullable=True, index=True)
     evidence_file_id: Mapped[int | None] = mapped_column(ForeignKey("evidence_files.id", ondelete="SET NULL"), nullable=True, index=True)
+    rejected_version_id: Mapped[int | None] = mapped_column(ForeignKey("evidence_versions.id", ondelete="SET NULL"), nullable=True, index=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(String(2000), nullable=True)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="requested", server_default="requested", index=True)
@@ -199,13 +202,16 @@ class EvidenceComment(Base):
 
 class EvidenceLink(Base):
     __tablename__ = "evidence_links"
-    __table_args__ = (UniqueConstraint("evidence_file_id", "target_type", "target_id", name="uq_evidence_link_target"),)
+    __table_args__ = (
+        UniqueConstraint("evidence_file_id", "target_type", "target_id", name="uq_evidence_link_target"),
+        CheckConstraint("target_type IN ('engagement', 'evidence_request', 'audit_task', 'exception', 'journal_entry')", name="ck_evidence_link_target_type"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
     engagement_id: Mapped[int] = mapped_column(ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False, index=True)
     evidence_file_id: Mapped[int] = mapped_column(ForeignKey("evidence_files.id", ondelete="CASCADE"), nullable=False, index=True)
-    target_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    target_type: Mapped[EvidenceTargetType] = mapped_column(String(50), nullable=False)
     target_id: Mapped[int] = mapped_column(Integer, nullable=False)
     created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
@@ -216,11 +222,21 @@ def _prevent_evidence_version_update(mapper, connection, target) -> None:
     raise ValueError("EvidenceVersion rows are immutable")
 
 
-def transition_request(request: EvidenceRequest, target_status: str) -> EvidenceRequest:
+def transition_request(
+    request: EvidenceRequest,
+    target_status: str,
+    *,
+    newer_version_attached: bool | None = None,
+) -> EvidenceRequest:
     if target_status not in REQUEST_STATES:
         raise ValueError("Unknown evidence request status")
     if target_status not in REQUEST_TRANSITIONS.get(request.status, set()):
         raise ValueError("Invalid evidence request transition")
+    if target_status in {"uploaded", "under_review", "accepted"} and not getattr(request, "evidence_file_id", None):
+        raise ValueError("Evidence file is required before this transition")
+    if target_status == "under_review" and getattr(request, "rejected_version_id", None):
+        if newer_version_attached is not True:
+            raise ValueError("A newer evidence version is required after rejection")
     request.status = target_status
     request.updated_at = _utcnow()
     return request
@@ -267,6 +283,7 @@ __all__ = [
     "EvidenceLink",
     "EvidenceRequest",
     "EvidenceVersion",
+    "EvidenceTargetType",
     "MAX_EVIDENCE_BYTES",
     "REQUEST_STATES",
     "REQUEST_TRANSITIONS",
