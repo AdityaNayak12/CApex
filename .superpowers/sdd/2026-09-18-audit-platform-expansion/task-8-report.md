@@ -52,4 +52,4 @@ Review-fix verification:
 - Frontend: `npm test` → 10 passed; `npm run build` and `npm run lint` passed.
 - Fresh SQLite migration through `20260923_workpapers` passed; Python compileall and `git diff --check` passed.
 
-Review-fix commit: `aae6fb3` (`fix: harden workpaper review controls`).
+Review-fix commit: `eeaf194` (`fix: harden workpaper review controls`).
