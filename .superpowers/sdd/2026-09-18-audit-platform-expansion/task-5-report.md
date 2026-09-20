@@ -84,3 +84,48 @@ The only test output warnings are existing FastAPI/Starlette deprecations, inclu
 ## Commit
 
 Initial verified implementation commit: `8f28de9` (`feat: add deterministic forensic findings`). The report at this path is included in the amended final Task 5 commit.
+
+## Review fix round 1
+
+### Fixes
+
+- Forensic ExceptionDrawer state changes now resolve the matching engagement by entity and selected period and call `PATCH /engagements/{engagement_id}/findings/{finding_id}`. Legacy `PENDING`/`REVIEWED`/`CLEARED` exception updates continue using the existing entity exception endpoint.
+- Scrutiny rerun carry-forward now preserves status, auditor notes, assignee, and resolution metadata for matching fingerprints.
+- Reversal detection now compares the exact per-account, side, and absolute-amount line multiset after side inversion; equal totals with 70/30 versus 30/70 account amounts are not treated as reversals.
+
+### Fix-round verification
+
+Targeted regressions:
+
+```text
+PYTHONPATH=. .venv/bin/pytest tests/test_forensic_rules.py::test_reversal_rejects_same_totals_with_different_account_amounts tests/test_forensic_rules.py::test_balanced_reversal_matches_inverted_side_multiset tests/test_api_integration.py::test_forensic_rerun_preserves_finding_workflow_metadata -q
+3 passed, 4 warnings in 0.86s
+
+npm test -- --test-name-pattern='forensic exception review'
+3 tests passed
+```
+
+Covering backend/API regressions:
+
+```text
+PYTHONPATH=. .venv/bin/pytest tests/test_forensic_rules.py tests/test_findings_api.py tests/test_rules_engine.py tests/test_api_integration.py -q
+81 passed, 5 warnings in 20.32s
+```
+
+Final gates:
+
+```text
+PYTHONPATH=. .venv/bin/pytest -q
+336 passed, 8 warnings in 63.05s
+
+npm test && npm run build && npm run lint
+9 tests passed; Vite production build passed; oxlint passed
+
+PYTHONPATH=. .venv/bin/python -m compileall -q app tests
+exit 0
+
+git diff --check
+exit 0
+```
+
+The same pre-existing FastAPI/Starlette deprecation warnings remain; no fix-round blocker was observed.

@@ -1482,8 +1482,18 @@ def trigger_scrutiny_run(
     preserve_map = {}
     for old_exc in existing_exceptions:
         key = old_exc.fingerprint or finding_fingerprint(old_exc)
-        if old_exc.status != "PENDING" or old_exc.auditor_notes:
-            preserve_map[key] = (old_exc.status, old_exc.auditor_notes)
+        if (
+            old_exc.status != "PENDING"
+            or old_exc.auditor_notes
+            or old_exc.assignee_id is not None
+            or old_exc.resolution_metadata
+        ):
+            preserve_map[key] = {
+                "status": old_exc.status,
+                "auditor_notes": old_exc.auditor_notes,
+                "assignee_id": old_exc.assignee_id,
+                "resolution_metadata": dict(old_exc.resolution_metadata or {}),
+            }
 
     scrutiny_run = ScrutinyRun(
         entity_id=entity_id,
@@ -1517,9 +1527,11 @@ def trigger_scrutiny_run(
         
         key = exc.fingerprint
         if key in preserve_map:
-            old_status, old_notes = preserve_map[key]
-            exc.status = old_status
-            exc.auditor_notes = old_notes
+            preserved = preserve_map[key]
+            exc.status = preserved["status"]
+            exc.auditor_notes = preserved["auditor_notes"]
+            exc.assignee_id = preserved["assignee_id"]
+            exc.resolution_metadata = preserved["resolution_metadata"]
         else:
             exc.status = "PENDING"
             exc.auditor_notes = None

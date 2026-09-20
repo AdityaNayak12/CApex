@@ -24,6 +24,7 @@ from app.db.models import (
     ScrutinyRun,
     Transaction,
     TrialBalanceSnapshot,
+    User,
 )
 from app.ingestion import baseline as baseline_module
 from app.ingestion.datasets import resolve_active_dataset
@@ -999,6 +1000,73 @@ def test_api_preserve_notes_multiple_exceptions_for_same_account(monkeypatch):
     assert exc_1_after["auditor_notes"] == "Notes for first exception"
     assert exc_2_after["status"] == "PENDING"
     assert exc_2_after["auditor_notes"] is None
+
+
+def test_forensic_rerun_preserves_finding_workflow_metadata(monkeypatch):
+    headers = get_auth_headers()
+    entity_response = client.post(
+        "/entities",
+        json={"name": "Forensic carry-forward", "materiality_threshold": "0.00", "rule_pack": "forensic_v1"},
+        headers=headers,
+    )
+    assert entity_response.status_code == 201
+    entity_id = entity_response.json()["id"]
+    upload_response = client.post(
+        f"/entities/{entity_id}/upload",
+        files={"file": ("sample_tally_export.xml", _strict_fixture_bytes("sample_tally_export.xml"), "text/xml")},
+        headers=headers,
+    )
+    assert upload_response.status_code == 200
+
+    def mock_run_scrutiny(entity, accounts, snapshots, period_start, period_end, rule_pack=None, *, entries=None, settings=None):
+        del accounts, snapshots, rule_pack, entries, settings
+        return [AuditException(
+            entity_id=entity.id,
+            period_start=period_start,
+            period_end=period_end,
+            rule_name="FOR-MANUAL",
+            rule_id="FOR-MANUAL",
+            journal_entry_id=1,
+            journal_refs=[1],
+            source_reference={"source_document_id": "DOC-1"},
+            severity="warning",
+            message="Manual posting",
+            status="open",
+        )]
+
+    monkeypatch.setattr(scrutiny_router, "run_scrutiny", mock_run_scrutiny)
+    first_run = client.post(
+        f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31",
+        headers=headers,
+    )
+    assert first_run.status_code == 200
+
+    db = TestingSessionLocal()
+    first_finding = db.scalar(select(AuditException).order_by(AuditException.id.desc()))
+    assignee = db.scalar(select(User).where(User.organization_id == first_finding.entity.organization_id))
+    assignee_id = assignee.id
+    first_finding.status = "accepted_risk"
+    first_finding.auditor_notes = "Accepted after partner review"
+    first_finding.assignee_id = assignee_id
+    first_finding.resolution_metadata = {"reason": "Below residual risk threshold", "reviewed_by": assignee_id}
+    first_fingerprint = first_finding.fingerprint
+    db.commit()
+    db.close()
+
+    second_run = client.post(
+        f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31",
+        headers=headers,
+    )
+    assert second_run.status_code == 200
+
+    db = TestingSessionLocal()
+    second_finding = db.scalar(select(AuditException).order_by(AuditException.id.desc()))
+    assert second_finding.fingerprint == first_fingerprint
+    assert second_finding.status == "accepted_risk"
+    assert second_finding.auditor_notes == "Accepted after partner review"
+    assert second_finding.assignee_id == assignee_id
+    assert second_finding.resolution_metadata == {"reason": "Below residual risk threshold", "reviewed_by": assignee_id}
+    db.close()
 
 
 def test_api_rejects_legacy_trial_balance_mapping_before_scrutiny():

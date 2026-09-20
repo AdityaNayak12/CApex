@@ -102,6 +102,17 @@ def _account_set(entry: Any) -> tuple[str, ...]:
     return tuple(sorted({str(item) for line in _lines(entry) if (item := (_account_id(line) or _account_name(line)))}, key=str))
 
 
+def _line_multiset(entry: Any) -> tuple[tuple[str, str, str], ...]:
+    return tuple(sorted(
+        (
+            str(_account_id(line) or _account_name(line)),
+            str(_value(line, "side", "")).lower(),
+            str(_decimal(_value(line, "amount")).copy_abs().quantize(Decimal("0.01"))),
+        )
+        for line in _lines(entry)
+    ))
+
+
 def _field_key(entry: Any) -> tuple[Any, ...]:
     return (
         _date(_value(entry, "posting_date")),
@@ -222,12 +233,13 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
             if differences == 1:
                 findings.append(_finding(entity, "FOR-NEAR-DUPLICATE", right, period_start, period_end, "Journal entry matches another entry on three of four normalized fields and differs on exactly one field.", action="Compare source documents and obtain support for the differing field.", key=("near", left_key, right_key), related=(left,)))
 
-            left_sides = tuple(sorted(str(_value(line, "side", "")).lower() for line in _lines(left)))
-            right_sides = tuple(sorted(str(_value(line, "side", "")).lower() for line in _lines(right)))
             left_date, right_date = _date(_value(left, "posting_date")), _date(_value(right, "posting_date"))
+            reversed_right_lines = tuple(sorted(
+                (account, "credit" if side == "debit" else "debit", amount)
+                for account, side, amount in _line_multiset(right)
+            ))
             if (_amount(left) == _amount(right) and _account_set(left) == _account_set(right)
-                    and left_sides and right_sides
-                    and left_sides == tuple(sorted("credit" if side == "debit" else "debit" for side in right_sides))
+                    and _line_multiset(left) and _line_multiset(left) == reversed_right_lines
                     and left_date and right_date and abs((right_date - left_date).days) <= 7
                     and not any(row.rule_name == "FOR-REVERSAL" and row.journal_entry_id == _value(right, "id") for row in findings)):
                 findings.append(_finding(entity, "FOR-REVERSAL", right, period_start, period_end, "Entry reverses an equal and opposite entry within the configured reversal window.", action="Confirm the original entry, reversal reason, and authorization.", key=("pair-reversal", _value(left, "id"), _value(right, "id")), related=(left,)))

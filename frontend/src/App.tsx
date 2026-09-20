@@ -12,6 +12,7 @@ import EvidenceWorkspace from "./components/EvidenceWorkspace";
 import PlanningWorkspace from "./components/PlanningWorkspace";
 import ScrutinyWorkspace from "./components/ScrutinyWorkspace";
 import XlsxUploadModal from "./components/XlsxUploadModal";
+import { listEngagements, updateFinding } from "./audit-api";
 import type { AuthUser, Entity, Exception, IngestionResult, NewEntityForm, Period, PeriodDates, UploadSource } from "./types";
 import { BASE_URL, requestErrorMessage, responseError } from "./utils";
 
@@ -377,23 +378,40 @@ export default function App() {
     if (selectedEntityId === null) return;
     setUpdatingExcId(exceptionId);
     try {
-      const res = await authFetch(BASE_URL + "/entities/" + selectedEntityId + "/exceptions/" + exceptionId, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          status: status,
-          auditor_notes: notes,
-        }),
-      });
-      if (!res.ok) throw await responseError(res, "Failed to update exception review state");
-      const updated = await res.json();
+      const updated = selectedException?.rule_name.startsWith("FOR-")
+        ? await (async () => {
+          const engagements = await listEngagements(BASE_URL, authFetch);
+          const matchingEngagement = engagements.find((engagement) => (
+            engagement.entity_id === selectedEntityId
+            && (!selectedPeriod
+              || (engagement.period_start === selectedPeriod.period_start && engagement.period_end === selectedPeriod.period_end))
+          ));
+          if (!matchingEngagement) throw new Error("No engagement matches this forensic finding.");
+          setSelectedEngagementId(matchingEngagement.id);
+          return updateFinding(BASE_URL, authFetch, matchingEngagement.id, exceptionId, {
+            status,
+            auditor_notes: notes,
+          });
+        })()
+        : await (async () => {
+          const res = await authFetch(BASE_URL + "/entities/" + selectedEntityId + "/exceptions/" + exceptionId, {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              status: status,
+              auditor_notes: notes,
+            }),
+          });
+          if (!res.ok) throw await responseError(res, "Failed to update exception review state");
+          return res.json();
+        })();
       setExceptions((prev) =>
-        prev.map((exc) => (exc.id === exceptionId ? updated : exc))
+        prev.map((exc) => (exc.id === exceptionId ? { ...exc, ...updated } : exc))
       );
       setSelectedException((prev) =>
-        prev && prev.id === exceptionId ? updated : prev
+        prev && prev.id === exceptionId ? { ...prev, ...updated } : prev
       );
     } catch (err: unknown) {
       setErrorMsg("Failed to save review: " + requestErrorMessage(err));

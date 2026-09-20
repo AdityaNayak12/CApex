@@ -129,6 +129,17 @@ def test_balanced_reversal_matches_inverted_side_multiset(entity):
     assert "FOR-REVERSAL" in rules
 
 
+def test_reversal_rejects_same_totals_with_different_account_amounts(entity):
+    left = entry(1, date(2025, 5, 1), amount="70", narration="Original", account_id=1, side="debit")
+    left_account = LedgerAccount(id=2, entity_id=1, name="Revenue", group_name="Income", normal_balance="credit")
+    left.lines.append(JournalLine(id=11, journal_entry_id=1, ledger_account_id=2, source_row_number=2, amount=Decimal("30"), side="credit", ledger_account=left_account))
+    right = entry(2, date(2025, 5, 2), amount="30", narration="Counter-entry", account_id=1, side="credit")
+    right_account = LedgerAccount(id=2, entity_id=1, name="Revenue", group_name="Income", normal_balance="credit")
+    right.lines.append(JournalLine(id=12, journal_entry_id=2, ledger_account_id=2, source_row_number=2, amount=Decimal("70"), side="debit", ledger_account=right_account))
+    rules = {finding.rule_name for finding in run_case(entity, [left, right])}
+    assert "FOR-REVERSAL" not in rules
+
+
 def test_account_concentration_uses_total_line_movement(entity):
     rows = []
     for number in range(1, 4):
