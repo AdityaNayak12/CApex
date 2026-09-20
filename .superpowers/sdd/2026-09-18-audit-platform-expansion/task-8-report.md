@@ -52,6 +52,8 @@ Review-fix verification:
 - Frontend: `npm test` → 10 passed; `npm run build` and `npm run lint` passed.
 - Fresh SQLite migration through `20260923_workpapers` passed; Python compileall and `git diff --check` passed.
 
+Round-2 commit: `8626189` (`fix: close workpaper lineage gaps`).
+
 Review-fix commit: `eeaf194` (`fix: harden workpaper review controls`).
 
 ## Review fix round 2
