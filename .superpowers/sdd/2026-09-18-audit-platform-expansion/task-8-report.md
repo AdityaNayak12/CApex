@@ -34,4 +34,4 @@ Modified: `backend/app/main.py`, `backend/alembic/env.py`, `backend/requirements
 
 The type registry uses the phase's existing analytics/reconciliation names and keeps variable schedule payloads in JSON; optional source dimensions continue to return `missing_inputs`/unsupported source coverage. PDF export deliberately depends on the newly declared reportlab package.
 
-Commit: `a284a88` (`feat: add source-backed workpapers`).
+Implementation commit: `cca02b2` (`feat: add source-backed workpapers`).
