@@ -35,3 +35,21 @@ Modified: `backend/app/main.py`, `backend/alembic/env.py`, `backend/requirements
 The type registry uses the phase's existing analytics/reconciliation names and keeps variable schedule payloads in JSON; optional source dimensions continue to return `missing_inputs`/unsupported source coverage. PDF export deliberately depends on the newly declared reportlab package.
 
 Implementation commit: `cca02b2` (`feat: add source-backed workpapers`).
+
+## Review fix round
+
+- Analytics workpaper generation now resolves the complete engagement dataset before building Schedule III output and refuses fingerprint-only or empty source data.
+- Registry extraction is source-path specific and rejects unrelated, empty, partial, or unsupported payloads with explicit `missing_inputs`.
+- Workpaper lifecycle transitions are explicit and role-aware; only partners/admins can approve, issue, or lock, locked versions record `locked_at`, and locks append immutable activity events.
+- Locked successors retain dataset fingerprints, source references, and professional references.
+- Evidence, finding, and review-note links have organization/engagement-scoped service/API operations and preserve `version_id` in serialized/export data.
+- Frontend generation handles the `Workpaper | missing_inputs` response union and renders missing source paths.
+
+Review-fix verification:
+
+- Focused backend: `PYTHONPATH=. .venv/bin/pytest -q tests/test_workpapers.py tests/test_workpaper_exports.py` → `13 passed`.
+- Full backend: `PYTHONPATH=. .venv/bin/pytest -q` → `381 passed, 8 warnings`.
+- Frontend: `npm test` → 10 passed; `npm run build` and `npm run lint` passed.
+- Fresh SQLite migration through `20260923_workpapers` passed; Python compileall and `git diff --check` passed.
+
+Review-fix commit: `aae6fb3` (`fix: harden workpaper review controls`).

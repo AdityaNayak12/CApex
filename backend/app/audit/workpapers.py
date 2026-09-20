@@ -5,17 +5,37 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, event, func, inspect
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from app.audit.activity import append_activity
+from app.audit.evidence import EvidenceFile, EvidenceVersion
 from app.audit.planning import Engagement
 from app.db.base import Base
+from app.db.models import AuditException, User
 
 
 WORKPAPER_STATES = ("draft", "prepared", "manager_review", "partner_review", "approved", "issued", "locked")
+WORKPAPER_TRANSITIONS: dict[str, set[str]] = {
+    "draft": {"prepared"},
+    "prepared": {"manager_review", "draft"},
+    "manager_review": {"partner_review", "draft"},
+    "partner_review": {"approved", "draft"},
+    "approved": {"issued", "locked", "draft"},
+    "issued": {"locked"},
+    "locked": set(),
+}
+WORKPAPER_TRANSITION_ROLES: dict[str, tuple[str, ...]] = {
+    "prepared": ("admin", "partner", "manager", "preparer"),
+    "manager_review": ("admin", "partner", "manager"),
+    "partner_review": ("admin", "partner", "manager"),
+    "approved": ("admin", "partner"),
+    "issued": ("admin", "partner"),
+    "locked": ("admin", "partner"),
+    "draft": ("admin", "partner", "manager"),
+}
 
 
 def _utcnow() -> datetime:
@@ -27,6 +47,7 @@ class WorkpaperSpec:
     key: str
     title: str
     required_sources: tuple[str, ...]
+    extractor: Callable[[Mapping[str, Any]], Any]
 
 
 # Keep one registry: variable reports belong in JSON, not one table per schedule.
@@ -65,7 +86,8 @@ _SPECS = (
     ("workpaper_summary", "Workpaper summary", ("workpapers",)),
 )
 WORKPAPER_REGISTRY: dict[str, WorkpaperSpec] = {
-    key: WorkpaperSpec(key, title, sources) for key, title, sources in _SPECS
+    key: WorkpaperSpec(key, title, sources, lambda source_data, path=sources[0]: _extract_path(source_data, path))
+    for key, title, sources in _SPECS
 }
 WORKPAPER_TYPES = tuple(WORKPAPER_REGISTRY)
 
@@ -235,21 +257,28 @@ def _source_references(source_data: Mapping[str, Any]) -> dict[str, Any]:
     return refs
 
 
-def _required_source_present(source_data: Mapping[str, Any], required: str) -> bool:
-    parts = required.split(".")
-    if parts[0] not in source_data:
-        # Generic caller-provided rows are accepted as an already selected
-        # source; API callers provide the namespaced source and get strict checks.
-        return True
+_MISSING = object()
+
+
+def _extract_path(source_data: Mapping[str, Any], path: str) -> Any:
     candidate: Any = source_data
-    for part in parts:
+    for part in path.split("."):
         if not isinstance(candidate, Mapping) or part not in candidate:
-            return False
+            return _MISSING
         candidate = candidate[part]
-    if candidate in (None, [], {}, ""):
+    return candidate
+
+
+def _has_source_content(value: Any) -> bool:
+    if value is _MISSING or value in (None, [], {}, ""):
         return False
-    if isinstance(candidate, Mapping) and str(candidate.get("status", "")).lower() in {"unsupported", "missing_inputs"}:
-        return False
+    if isinstance(value, Mapping):
+        if str(value.get("status", "")).lower() in {"unsupported", "missing_inputs"}:
+            return False
+        meaningful = [child for key, child in value.items() if key not in {"status", "missing_inputs", "unsupported"}]
+        return any(_has_source_content(child) for child in meaningful)
+    if isinstance(value, (list, tuple)):
+        return any(_has_source_content(child) for child in value)
     return True
 
 
@@ -272,15 +301,11 @@ def generate_workpaper(
     data = _mapping(source_data)
     if not data:
         return WorkpaperGenerationResult(workpaper_type, "missing_inputs", {}, {}, spec.required_sources)
-    missing = tuple(source for source in spec.required_sources if not _required_source_present(data, source))
+    extracted = spec.extractor(data)
+    missing = tuple(source for source in spec.required_sources if not _has_source_content(extracted))
     if missing:
         return WorkpaperGenerationResult(workpaper_type, "missing_inputs", {}, {}, missing)
-    payload = data.get("payload") or data.get("report") or data.get("data")
-    if payload is None:
-        payload = {key: value for key, value in data.items() if key not in {"dataset_fingerprint", "source_batch_ids", "source_references", "source_refs", "source_reference"}}
-    if not payload:
-        return WorkpaperGenerationResult(workpaper_type, "missing_inputs", {}, {}, spec.required_sources)
-    payload = _mapping(payload) if not isinstance(payload, list) else {"rows": payload}
+    payload = extracted if isinstance(extracted, Mapping) else {"rows": extracted}
     refs = _source_references(data)
     if not refs:
         return WorkpaperGenerationResult(workpaper_type, "missing_inputs", {}, {}, spec.required_sources)
@@ -302,10 +327,22 @@ class WorkpaperService:
         if workpaper is None:
             raise ValueError("Workpaper not found")
         changes = dict(changes)
+        if "status" in changes:
+            if len(changes) > 1:
+                raise ValueError("Status transitions must be submitted separately from workpaper edits")
+            target_status = str(changes.pop("status"))
+            self.transition(workpaper_id, target_status, actor_id=actor_id)
+            workpaper = self.db.get(Workpaper, workpaper_id)
+            if not changes:
+                return workpaper
         old_status = workpaper.status
         if old_status == "locked":
             previous_version = workpaper.version
-            previous_payload = _payload_from_workpaper(workpaper)
+            previous_version_row = workpaper.versions[-1] if workpaper.versions else None
+            previous_payload = dict(previous_version_row.payload_json or {}) if previous_version_row else _payload_from_workpaper(workpaper)
+            source_dataset_fingerprint = previous_version_row.source_dataset_fingerprint if previous_version_row else None
+            source_references = dict(previous_version_row.source_references or {}) if previous_version_row else {}
+            professional_references = list(previous_version_row.professional_references or []) if previous_version_row else []
             # Switch the identity row first; persisting the immutable prior
             # version may mark its parent dirty during relationship bookkeeping.
             workpaper.status = "draft"
@@ -320,6 +357,9 @@ class WorkpaperService:
                     version_number=previous_version,
                     status="locked",
                     payload_json=previous_payload,
+                    source_dataset_fingerprint=source_dataset_fingerprint,
+                    source_references=source_references,
+                    professional_references=professional_references,
                     prepared_by_user_id=workpaper.prepared_by_user_id,
                     reviewed_by_user_id=workpaper.reviewed_by_user_id,
                     locked_at=_utcnow(),
@@ -329,6 +369,9 @@ class WorkpaperService:
                 version_number=workpaper.version,
                 status="draft",
                 payload_json={**previous_payload, **changes},
+                source_dataset_fingerprint=source_dataset_fingerprint,
+                source_references=source_references,
+                professional_references=professional_references,
                 prepared_by_user_id=workpaper.prepared_by_user_id,
             )
             self.db.add(version)
@@ -357,11 +400,106 @@ class WorkpaperService:
         self.db.flush()
         return workpaper
 
+    def transition(self, workpaper_id: int, target_status: str, *, actor_id: int | None) -> Workpaper:
+        workpaper = self.db.get(Workpaper, workpaper_id)
+        actor = self.db.get(User, actor_id) if actor_id is not None else None
+        if workpaper is None:
+            raise ValueError("Workpaper not found")
+        if actor is None or actor.organization_id != workpaper.organization_id:
+            raise ValueError("Actor is outside the organization")
+        if target_status not in WORKPAPER_STATES:
+            raise ValueError("Unknown workpaper status")
+        if target_status not in WORKPAPER_TRANSITIONS.get(workpaper.status, set()):
+            raise ValueError(f"Invalid workpaper transition: {workpaper.status} -> {target_status}")
+        allowed_roles = WORKPAPER_TRANSITION_ROLES[target_status]
+        if actor.role not in allowed_roles:
+            raise ValueError("Insufficient role for workpaper transition")
+        workpaper.status = target_status
+        if target_status == "locked":
+            workpaper.locked_at = _utcnow()
+        current = workpaper.versions[-1] if workpaper.versions else None
+        if current is not None:
+            current.status = target_status
+            if target_status == "locked":
+                current.locked_at = workpaper.locked_at
+        action = "workpaper.locked" if target_status == "locked" else "workpaper.status_transition"
+        append_activity(
+            self.db,
+            actor_id=actor.id,
+            organization_id=workpaper.organization_id,
+            entity_id=workpaper.entity_id,
+            engagement_id=workpaper.engagement_id,
+            action=action,
+            object_type="workpaper",
+            object_id=workpaper.id,
+            metadata={"from_status": inspect(workpaper).attrs.status.history.deleted[0] if inspect(workpaper).attrs.status.history.deleted else None, "to_status": target_status},
+        )
+        self.db.flush()
+        return workpaper
+
+    def _scoped_version(self, workpaper: Workpaper, version_id: int | None) -> int | None:
+        if version_id is None:
+            return None
+        version = self.db.get(WorkpaperVersion, version_id)
+        if version is None or version.workpaper_id != workpaper.id:
+            raise ValueError("Workpaper version is outside the workpaper")
+        return version_id
+
+    def _scoped_workpaper(self, workpaper_id: int, actor_id: int) -> tuple[Workpaper, User]:
+        workpaper = self.db.get(Workpaper, workpaper_id)
+        actor = self.db.get(User, actor_id)
+        if workpaper is None:
+            raise ValueError("Workpaper not found")
+        if actor is None or actor.organization_id != workpaper.organization_id:
+            raise ValueError("Workpaper is outside the organization")
+        return workpaper, actor
+
+    def add_evidence_link(self, workpaper_id: int, *, version_id: int | None, evidence_file_id: int | None = None, evidence_version_id: int | None = None, link_role: str = "supporting", actor_id: int) -> WorkpaperEvidenceLink:
+        workpaper, actor = self._scoped_workpaper(workpaper_id, actor_id)
+        version_id = self._scoped_version(workpaper, version_id)
+        if evidence_file_id is None and evidence_version_id is None:
+            raise ValueError("An evidence file or version is required")
+        target_id = evidence_version_id or evidence_file_id
+        target = self.db.get(EvidenceVersion if evidence_version_id else EvidenceFile, target_id)
+        if target is None or target.engagement_id != workpaper.engagement_id or target.organization_id != workpaper.organization_id:
+            raise ValueError("Evidence is outside the workpaper engagement")
+        link = WorkpaperEvidenceLink(workpaper_id=workpaper.id, version_id=version_id, evidence_file_id=evidence_file_id, evidence_version_id=evidence_version_id, link_role=link_role)
+        self.db.add(link)
+        append_activity(self.db, actor_id=actor.id, organization_id=actor.organization_id, entity_id=workpaper.entity_id, engagement_id=workpaper.engagement_id, action="workpaper.evidence_linked", object_type="workpaper", object_id=workpaper.id, metadata={"version_id": version_id, "evidence_version_id": evidence_version_id, "evidence_file_id": evidence_file_id})
+        self.db.flush()
+        return link
+
+    def add_finding_link(self, workpaper_id: int, *, version_id: int | None, exception_id: int, link_role: str = "addressed", actor_id: int) -> WorkpaperFindingLink:
+        workpaper, actor = self._scoped_workpaper(workpaper_id, actor_id)
+        version_id = self._scoped_version(workpaper, version_id)
+        finding = self.db.get(AuditException, exception_id)
+        if finding is None or finding.entity_id != workpaper.entity_id:
+            raise ValueError("Finding is outside the workpaper entity")
+        link = WorkpaperFindingLink(workpaper_id=workpaper.id, version_id=version_id, exception_id=exception_id, link_role=link_role)
+        self.db.add(link)
+        append_activity(self.db, actor_id=actor.id, organization_id=actor.organization_id, entity_id=workpaper.entity_id, engagement_id=workpaper.engagement_id, action="workpaper.finding_linked", object_type="workpaper", object_id=workpaper.id, metadata={"version_id": version_id, "exception_id": exception_id})
+        self.db.flush()
+        return link
+
+    def add_review_note(self, workpaper_id: int, *, version_id: int | None, body: str, actor_id: int) -> WorkpaperReviewNote:
+        workpaper, actor = self._scoped_workpaper(workpaper_id, actor_id)
+        version_id = self._scoped_version(workpaper, version_id)
+        body = body.strip()
+        if not body:
+            raise ValueError("Review note is required")
+        note = WorkpaperReviewNote(workpaper_id=workpaper.id, version_id=version_id, author_user_id=actor.id, body=body)
+        self.db.add(note)
+        append_activity(self.db, actor_id=actor.id, organization_id=actor.organization_id, entity_id=workpaper.entity_id, engagement_id=workpaper.engagement_id, action="workpaper.review_note_added", object_type="workpaper", object_id=workpaper.id, metadata={"version_id": version_id})
+        self.db.flush()
+        return note
+
 
 __all__ = [
     "WORKPAPER_REGISTRY",
     "WORKPAPER_TYPES",
     "WORKPAPER_STATES",
+    "WORKPAPER_TRANSITIONS",
+    "WORKPAPER_TRANSITION_ROLES",
     "Workpaper",
     "WorkpaperVersion",
     "WorkpaperEvidenceLink",

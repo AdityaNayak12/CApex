@@ -8,15 +8,21 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.audit.planning import Engagement
+from app.audit.evidence import EvidenceFile, EvidenceVersion
 from app.audit.workpapers import (
     WORKPAPER_REGISTRY,
     Workpaper,
+    WorkpaperEvidenceLink,
+    WorkpaperFindingLink,
+    WorkpaperReviewNote,
+    WorkpaperVersion,
     WorkpaperService,
     generate_workpaper,
 )
 from app.db.base import Base
-from app.db.models import Entity, Organization, User
+from app.db.models import AuditActivity, AuditException, Entity, Organization, User
 from app.main import app
+from app.routers import workpapers as workpaper_router
 
 
 client = TestClient(app)
@@ -74,14 +80,51 @@ def test_generation_uses_source_fingerprint_and_payload(engagement):
         row,
         "account_rollforward",
         source_data={
+            "analytics": {"rollforward": [{"account": "Cash", "closing_balance": 1250.5}]},
             "dataset_fingerprint": "a" * 64,
             "source_batch_ids": [11],
-            "rows": [{"account": "Cash", "closing_balance": 1250.5}],
         },
     )
     assert result.status == "ready"
     assert result.payload["rows"][0]["closing_balance"] == 1250.5
     assert result.source_references["dataset_fingerprint"] == "a" * 64
+
+
+def test_unrelated_payload_cannot_satisfy_type_specific_source(engagement):
+    row, _ = engagement
+    result = generate_workpaper(
+        row,
+        "fixed_assets",
+        {"payload": {"rows": [{"account": "Cash"}]}, "dataset_fingerprint": "a" * 64},
+    )
+    assert result.status == "missing_inputs"
+    assert result.missing_inputs == ("analytics.fixed_assets",)
+
+
+def test_router_does_not_generate_analytics_from_fingerprint_only(session, engagement, monkeypatch):
+    row, _ = engagement
+    monkeypatch.setattr(workpaper_router, "_dataset_for_engagement", lambda db, engagement: {"dataset_fingerprint": "e" * 64})
+    assert workpaper_router._source_data(session, row, "account_rollforward") is None
+
+
+def test_status_transitions_require_roles_and_record_lock_activity(session, engagement):
+    row, preparer = engagement
+    partner = User(organization_id=row.organization_id, email="lock-partner@example.com", role="partner")
+    session.add(partner)
+    workpaper = Workpaper(organization_id=row.organization_id, engagement_id=row.id, entity_id=row.entity_id, workpaper_type="engagement_planning", name="Planning")
+    session.add(workpaper)
+    session.flush()
+    service = WorkpaperService(session)
+    service.transition(workpaper.id, "prepared", actor_id=preparer.id)
+    service.transition(workpaper.id, "manager_review", actor_id=partner.id)
+    service.transition(workpaper.id, "partner_review", actor_id=partner.id)
+    service.transition(workpaper.id, "approved", actor_id=partner.id)
+    with pytest.raises(ValueError, match="role"):
+        service.transition(workpaper.id, "locked", actor_id=preparer.id)
+    service.transition(workpaper.id, "locked", actor_id=partner.id)
+    assert workpaper.locked_at is not None
+    assert session.scalars(select(WorkpaperVersion).where(WorkpaperVersion.workpaper_id == workpaper.id)).all() == []
+    assert any(activity.action == "workpaper.locked" for activity in session.scalars(select(AuditActivity)).all())
 
 
 def test_locked_workpaper_edit_creates_successor_version(session, engagement):
@@ -97,6 +140,17 @@ def test_locked_workpaper_edit_creates_successor_version(session, engagement):
         prepared_by_user_id=user.id,
     )
     session.add(workpaper)
+    session.add(WorkpaperVersion(
+        workpaper=workpaper,
+        version_number=1,
+        status="locked",
+        payload_json={"source": "rows"},
+        source_dataset_fingerprint="c" * 64,
+        source_references={"source_batch_ids": [9]},
+        professional_references=["SA 230"],
+        prepared_by_user_id=user.id,
+        locked_at=date(2026, 1, 1),
+    ))
     session.flush()
     service = WorkpaperService(session)
     updated = service.update(workpaper.id, {"commentary": "changed"}, actor_id=user.id)
@@ -105,6 +159,9 @@ def test_locked_workpaper_edit_creates_successor_version(session, engagement):
     assert updated.commentary == "changed"
     assert len(updated.versions) == 2
     assert updated.versions[-1].payload_json["commentary"] == "changed"
+    assert updated.versions[-1].source_dataset_fingerprint == "c" * 64
+    assert updated.versions[-1].source_references == {"source_batch_ids": [9]}
+    assert updated.versions[-1].professional_references == ["SA 230"]
     assert session.scalar(select(Workpaper).where(Workpaper.id == workpaper.id)).version == 2
 
 
@@ -125,6 +182,26 @@ def test_locked_version_rows_are_immutable(session, engagement):
     workpaper.name = "tampered"
     with pytest.raises(ValueError, match="locked"):
         session.commit()
+
+
+def test_scoped_link_service_preserves_version_ids(session, engagement):
+    row, user = engagement
+    workpaper = Workpaper(organization_id=row.organization_id, engagement_id=row.id, entity_id=row.entity_id, workpaper_type="engagement_planning", name="Planning")
+    session.add(workpaper)
+    session.flush()
+    version = WorkpaperVersion(workpaper_id=workpaper.id, version_number=1, status="draft", payload_json={})
+    session.add(version)
+    evidence_file = EvidenceFile(organization_id=row.organization_id, engagement_id=row.id, name="support.pdf", created_by_user_id=user.id)
+    session.add(evidence_file)
+    session.flush()
+    evidence_version = EvidenceVersion(organization_id=row.organization_id, engagement_id=row.id, evidence_file_id=evidence_file.id, version_number=1, storage_key="test-support", content_sha256="d" * 64, original_filename="support.pdf", media_type="application/pdf", byte_size=1, uploader_id=user.id)
+    finding = AuditException(entity_id=row.entity_id, period_start=row.period_start, period_end=row.period_end, rule_name="TEST", severity="warning", message="Test finding")
+    session.add_all([evidence_version, finding])
+    session.flush()
+    evidence = WorkpaperService(session).add_evidence_link(workpaper.id, version_id=version.id, evidence_version_id=evidence_version.id, actor_id=user.id)
+    finding_link = WorkpaperService(session).add_finding_link(workpaper.id, version_id=version.id, exception_id=finding.id, actor_id=user.id)
+    note = WorkpaperService(session).add_review_note(workpaper.id, version_id=version.id, body="Reviewed", actor_id=user.id)
+    assert (evidence.version_id, finding_link.version_id, note.version_id) == (version.id, version.id, version.id)
 
 
 def _headers() -> dict[str, str]:

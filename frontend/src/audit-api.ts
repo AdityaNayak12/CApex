@@ -26,6 +26,7 @@ import type {
   ReconciliationKind,
   ReconciliationStatus,
   Workpaper,
+  WorkpaperGenerationResult,
 } from "./types";
 
 export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response>;
@@ -129,7 +130,7 @@ export function listWorkpapers(baseUrl: string, authFetch: AuthFetch, engagement
 }
 
 export function createWorkpaper(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { workpaper_type: string; name?: string }) {
-  return requestJson<Workpaper>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpapers`), json(payload));
+  return requestJson<Workpaper | WorkpaperGenerationResult>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpapers`), json(payload));
 }
 
 export function createReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { kind: ReconciliationKind; source_rows: Array<Record<string, unknown>>; book_rows: Array<Record<string, unknown>>; idempotency_key?: string }) {

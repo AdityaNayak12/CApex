@@ -397,6 +397,16 @@ export interface Workpaper {
   versions?: Array<{ id: number; version_number: number; status: string; created_at: string }>;
 }
 
+export interface WorkpaperGenerationResult {
+  workpaper_type: string;
+  name?: string;
+  status: "missing_inputs";
+  payload: Record<string, unknown>;
+  source_references: Record<string, unknown>;
+  missing_inputs: string[];
+  professional_references: string[];
+}
+
 export interface ReconciliationSource {
   id: number;
   reconciliation_id: number;
