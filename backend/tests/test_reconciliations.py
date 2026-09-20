@@ -7,6 +7,7 @@ from app.audit.reconciliations import (
     match_payroll_challan,
     match_tds,
 )
+import pytest
 
 
 def test_gst_matches_normalized_invoice_and_reports_rate_and_gstin_mismatches():
@@ -69,6 +70,67 @@ def test_gst_missing_duplicate_and_tolerance_are_deterministic():
     assert [item.code for item in result.exceptions if item.code != "EXTRA_BOOK_ROW"] == ["DUPLICATE", "MISSING"]
     assert not result.matches
     assert result.source_total == result.matched_total + result.exception_total
+
+
+def test_gst_compares_selected_total_amount_even_when_invoice_identity_matches():
+    result = match_gst(
+        [{"row_id": "source-1", "invoice_number": "INV-1", "amount": "100"}],
+        [{"row_id": "book-1", "invoice_number": "INV-1", "amount": "1000"}],
+    )
+
+    assert any(item.code == "AMOUNT_MISMATCH" for item in result.exceptions)
+    assert result.status == "exceptions"
+
+
+def test_identifier_miss_can_use_explicit_amount_and_date_tolerance():
+    result = match_gst(
+        [{"row_id": "source-1", "invoice_number": "INV-1", "invoice_date": "2025-05-01", "amount": "100"}],
+        [{"row_id": "book-1", "invoice_number": "INV-OTHER", "invoice_date": "2025-05-02", "amount": "100.50"}],
+        amount_tolerance=Decimal("1"),
+        date_tolerance_days=2,
+    )
+
+    assert len(result.matches) == 1
+    assert not result.exceptions
+
+
+def test_exact_identifier_still_reports_invoice_date_mismatch():
+    result = match_gst(
+        [{"row_id": "source-1", "invoice_number": "INV-1", "invoice_date": "2025-05-01", "amount": "100"}],
+        [{"row_id": "book-1", "invoice_number": "INV-1", "invoice_date": "2025-06-01", "amount": "100"}],
+    )
+
+    assert any(item.code == "DATE_MISMATCH" for item in result.exceptions)
+
+
+def test_matcher_carries_book_journal_line_lineage():
+    result = match_gst(
+        [{"row_id": "source-1", "invoice_number": "INV-1", "amount": "100"}],
+        [{"row_id": "book-1", "invoice_number": "INV-1", "amount": "100", "journal_line_id": 17}],
+    )
+
+    assert result.matches[0].journal_line_id == 17
+
+
+def test_unconsumed_book_rows_are_exceptions_without_breaking_conservation():
+    result = match_gst(
+        [{"row_id": "source-1", "invoice_number": "INV-1", "amount": "100"}],
+        [
+            {"row_id": "book-1", "invoice_number": "INV-1", "amount": "100"},
+            {"row_id": "book-extra", "invoice_number": "INV-EXTRA", "amount": "200"},
+        ],
+    )
+
+    assert any(item.code == "EXTRA_BOOK_ROW" for item in result.exceptions)
+    assert result.status == "exceptions"
+    assert result.source_total == result.matched_total + result.exception_total
+
+
+def test_malformed_numeric_input_is_rejected():
+    with pytest.raises(ValueError, match="Invalid numeric value"):
+        match_gst([{"row_id": "source-1", "invoice_number": "INV-1", "amount": "not-a-number"}], [])
+    with pytest.raises(ValueError, match="Invalid numeric value"):
+        match_gst([{"row_id": "source-1", "invoice_number": "INV-1", "amount": "NaN"}], [])
 
 
 def test_tds_checks_pan_section_rate_timing_and_payable():

@@ -184,6 +184,7 @@ class MatchItem:
     book_amount: Decimal
     amount_difference: Decimal
     comparison: dict[str, Any] = field(default_factory=dict)
+    journal_line_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -264,9 +265,12 @@ def _decimal(value: Any, default: Decimal = Decimal("0")) -> Decimal:
         text = str(value).strip().replace(",", "")
         if text.startswith("(") and text.endswith(")"):
             text = "-" + text[1:-1]
-        return Decimal(text)
-    except (InvalidOperation, ValueError):
-        return default
+        parsed = Decimal(text)
+        if not parsed.is_finite():
+            raise ValueError(f"Invalid numeric value: {value!r}")
+        return parsed
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"Invalid numeric value: {value!r}") from exc
 
 
 def _parse_date(value: Any) -> date | None:
@@ -291,6 +295,14 @@ def _row_id(row: Mapping[str, Any], index: int, role: str) -> str:
         if value:
             return value
     return f"{role}-{index + 1}"
+
+
+def _journal_line_id(row: Mapping[str, Any]) -> int | None:
+    try:
+        value = row.get("journal_line_id")
+        return int(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _canonical_row(row: Mapping[str, Any], index: int, role: str) -> dict[str, Any]:
@@ -358,7 +370,6 @@ def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, An
         exact = [i for i, target in enumerate(targets) if i not in consumed and _identifier(target, kind) == identifier]
         if exact:
             return exact
-        return []
     available = [i for i in range(len(targets)) if i not in consumed]
     if not available:
         return []
@@ -372,7 +383,7 @@ def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, An
         return candidates
     # For statutory exports that omit row keys, preserve deterministic row-order pairing
     # so field-level PAN/employee/GSTIN discrepancies remain visible as exceptions.
-    if index < len(targets) and index not in consumed:
+    if not identifier and index < len(targets) and index not in consumed:
         return [index]
     return []
 
@@ -390,6 +401,11 @@ def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *,
         ):
             if source.get(source_key) is not None and target.get(target_key) is not None and abs(_decimal(source.get(source_key)) - _decimal(target.get(target_key))) > amount_tolerance:
                 differences.append((code, f"The {label} is outside the configured tolerance."))
+        if abs(_amount(source, kind) - _amount(target, kind)) > amount_tolerance:
+            differences.append(("AMOUNT_MISMATCH", "The selected GST amount basis is outside the configured tolerance."))
+        gap = _date_gap(source, target, kind)
+        if gap is not None and gap > date_tolerance_days:
+            differences.append(("DATE_MISMATCH", "Invoice dates differ beyond the configured tolerance."))
         if source.get("tax_rate") is not None and target.get("tax_rate") is not None and _decimal(source.get("tax_rate")) != _decimal(target.get("tax_rate")):
             differences.append(("RATE_MISMATCH", "Tax rate differs; exact normalized rate comparison failed."))
         if source.get("itc") is not None and target.get("itc") is not None and _norm(source.get("itc")) != _norm(target.get("itc")):
@@ -451,13 +467,16 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
         if differences:
             first = True
             for code, explanation in differences:
-                exceptions.append(ExceptionItem(code, (row["row_id"],), (target_row["row_id"],), amount if first else Decimal("0"), explanation, dict(evidence_reference or {})))
+                exceptions.append(ExceptionItem(code, (row["row_id"],), (target_row["row_id"],), amount if first else Decimal("0"), explanation, dict(evidence_reference or {}), journal_line_id=_journal_line_id(target_row)))
                 first = False
             exception_total += amount
             continue
         book_amount = _amount(target_row, kind)
-        matches.append(MatchItem((row["row_id"],), (target_row["row_id"],), amount, book_amount, amount - book_amount, {"identity": _identifier(row, kind) or "row_order"}))
+        matches.append(MatchItem((row["row_id"],), (target_row["row_id"],), amount, book_amount, amount - book_amount, {"identity": _identifier(row, kind) or "row_order"}, journal_line_id=_journal_line_id(target_row)))
         matched_total += amount
+    for index, row in enumerate(target):
+        if index not in consumed:
+            exceptions.append(ExceptionItem("EXTRA_BOOK_ROW", (), (row["row_id"],), Decimal("0"), "Book row has no corresponding statutory/source row.", dict(evidence_reference or {}), journal_line_id=_journal_line_id(row)))
     status = "exceptions" if exceptions else "matched"
     return ReconciliationResult(normalize_kind(kind), source_total, matched_total, exception_total, "source_row_amount", tuple(matches), tuple(exceptions), status)
 
@@ -505,7 +524,10 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
     elif suffix in {".xlsx", ".xlsm"}:
         from openpyxl import load_workbook
 
-        workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        try:
+            workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        except Exception as exc:
+            raise ValueError("XLSX file could not be opened or is corrupt") from exc
         sheet = workbook.active
         values = list(sheet.values)
         if not values or not values[0] or any(value in (None, "") for value in values[0]):

@@ -26,7 +26,7 @@ from app.audit.reconciliations import (
     result_for_kind,
 )
 from app.auth.security import get_current_user
-from app.db.models import Entity, JournalLine, User
+from app.db.models import Entity, JournalEntry, JournalLine, User
 from app.db.session import get_db
 
 
@@ -174,29 +174,58 @@ def _source_hash(rows: list[dict[str, Any]], content: bytes | None = None) -> st
     return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str, separators=(",", ":")).encode()).hexdigest()
 
 
-def _journal_line(db: Session, row: dict[str, Any]) -> int | None:
+def _journal_line(db: Session, reconciliation: Reconciliation, row: dict[str, Any]) -> int | None:
     try:
         value = int(row.get("journal_line_id"))
     except (TypeError, ValueError):
         return None
-    return value if db.get(JournalLine, value) is not None else None
+    line = db.scalar(
+        select(JournalLine)
+        .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
+        .join(Entity, Entity.id == JournalEntry.entity_id)
+        .where(
+            JournalLine.id == value,
+            JournalEntry.entity_id == reconciliation.entity_id,
+            Entity.organization_id == reconciliation.organization_id,
+        )
+    )
+    return line.id if line is not None else None
 
 
 def _persist_result(db: Session, reconciliation: Reconciliation, result, source_ids: list[int], book_rows: list[dict[str, Any]]) -> None:
+    book_row_by_id = {
+        str(row.get("row_id")): row
+        for source in reconciliation.sources
+        if source.source_role == "book"
+        for row in source.rows
+    }
+    source_row_by_id = {
+        str(row.get("row_id")): row
+        for source in reconciliation.sources
+        if source.source_role == "statutory"
+        for row in source.rows
+    }
     for item in result.matches:
-        source_row = next((row for source in reconciliation.sources for row in source.rows if row.get("row_id") in item.source_row_ids), {})
+        lineage_row = book_row_by_id.get(item.book_row_ids[0]) or source_row_by_id.get(item.source_row_ids[0], {})
+        journal_line_id = _journal_line(db, reconciliation, lineage_row)
+        if journal_line_id is None and item.journal_line_id is not None:
+            journal_line_id = _journal_line(db, reconciliation, {"journal_line_id": item.journal_line_id})
         db.add(ReconciliationMatch(
             reconciliation_id=reconciliation.id,
             source_row_ids=list(item.source_row_ids),
             book_row_ids=list(item.book_row_ids),
-            journal_line_id=_journal_line(db, source_row),
+            journal_line_id=journal_line_id,
             source_amount=item.source_amount,
             book_amount=item.book_amount,
             amount_difference=item.amount_difference,
             comparison=item.comparison,
         ))
     for item in result.exceptions:
-        source_row = next((row for source in reconciliation.sources for row in source.rows if row.get("row_id") in item.source_row_ids), {})
+        lineage_row = book_row_by_id.get(item.book_row_ids[0]) if item.book_row_ids else None
+        lineage_row = lineage_row or source_row_by_id.get(item.source_row_ids[0], {}) if item.source_row_ids else lineage_row or {}
+        journal_line_id = _journal_line(db, reconciliation, lineage_row)
+        if journal_line_id is None and item.journal_line_id is not None:
+            journal_line_id = _journal_line(db, reconciliation, {"journal_line_id": item.journal_line_id})
         evidence = dict(item.evidence_reference)
         evidence.setdefault("reconciliation_source_ids", source_ids)
         db.add(ReconciliationException(
@@ -205,7 +234,7 @@ def _persist_result(db: Session, reconciliation: Reconciliation, result, source_
             severity=item.severity,
             source_row_ids=list(item.source_row_ids),
             book_row_ids=list(item.book_row_ids),
-            journal_line_id=_journal_line(db, source_row),
+            journal_line_id=journal_line_id,
             evidence_reference=evidence,
             source_amount=item.source_amount,
             rule_explanation=item.rule_explanation,
@@ -301,7 +330,7 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
         db.add(source)
         db.flush()
         source_ids.append(source.id)
-    if source_file is not None and source_file[3] is not None:
+    if any(file_data is not None and file_data[3] is not None for file_data in (source_file, book_file)):
         reconciliation.status = "imported"
         reconciliation.source_total = Decimal("0")
         reconciliation.matched_total = Decimal("0")
@@ -312,7 +341,11 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
             "date_tolerance_days": payload.timing_tolerance_days if payload.timing_tolerance_days is not None else payload.date_tolerance_days,
             "evidence_reference": {**payload.evidence_reference, "reconciliation_source_ids": source_ids},
         }
-        result = result_for_kind(payload.kind, source_rows, book_rows, **options)
+        try:
+            result = result_for_kind(payload.kind, source_rows, book_rows, **options)
+        except ValueError as exc:
+            db.rollback()
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         _persist_result(db, reconciliation, result, source_ids, book_rows)
         if not source_rows and not book_rows:
             reconciliation.status = "not_started"
@@ -451,6 +484,8 @@ def update_reconciliation_exception(engagement_id: int, reconciliation_id: int, 
     row = db.scalar(select(ReconciliationException).where(ReconciliationException.id == exception_id, ReconciliationException.reconciliation_id == reconciliation_id))
     if row is None or row.reconciliation.engagement_id != engagement.id:
         raise HTTPException(status_code=404, detail="Reconciliation exception not found")
+    if row.reconciliation.status == "approved":
+        raise HTTPException(status_code=409, detail="Approved reconciliation exceptions are immutable")
     if payload.status is not None:
         row.status = payload.status
     if payload.resolution is not None:
