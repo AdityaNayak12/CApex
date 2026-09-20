@@ -138,21 +138,85 @@ def _account_for(snapshot: Any, by_id: dict[Any, Any], by_key: dict[str, Any]) -
 
 
 def _mapping_for(account: Any, account_id: Any, dataset: Any, mappings: Any = None) -> Any:
+    """Choose one mapping for the requested account and current dataset scope.
+
+    The precedence is deliberately narrow: reviewed or pending mappings from
+    the engagement's current financial year win over global current-year
+    mappings.  A yearless global mapping is the only explicit fallback; an
+    older financial-year mapping is never allowed to silently classify a
+    current-period account.
+    """
     raw = mappings if mappings is not None else _field(dataset, "mappings", _field(dataset, "account_mappings", ()))
     if isinstance(raw, Mapping):
         candidate = raw.get(account_id) or raw.get(str(account_id))
         if candidate is not None:
-            return candidate
+            raw = [candidate]
+        else:
+            raw = []
+    def numeric(value: Any) -> int | None:
+        if value is None or value == "":
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    current_year = numeric(_field(dataset, "financial_year"))
+    engagement_id = numeric(_field(dataset, "engagement_id"))
+    candidates: list[Any] = []
+    account_code = _field(account, "external_code")
     for item in _as_rows(raw):
-        if _field(item, "ledger_account_id", _field(item, "account_id")) == account_id:
-            return item
-        code = _field(account, "external_code")
-        if code and str(_field(item, "account_code", _field(item, "external_code"))) == str(code):
-            return item
-    return None
+        item_account_id = _field(item, "ledger_account_id", _field(item, "account_id"))
+        item_code = _field(item, "account_code", _field(item, "external_code"))
+        if item_account_id != account_id and not (account_code and str(item_code) == str(account_code)):
+            continue
+        item_year = numeric(_field(item, "financial_year"))
+        if item_year is not None and current_year is not None and item_year != current_year:
+            continue
+        if item_year is not None and current_year is None:
+            continue
+        candidates.append(item)
+    if not candidates:
+        return None
+
+    def scope(item: Any) -> tuple[int, int, int]:
+        item_engagement_id = numeric(_field(item, "engagement_id"))
+        item_year = numeric(_field(item, "financial_year"))
+        # Exact engagement/current-year, global/current-year, then explicitly
+        # documented yearless global fallback.  Older years are excluded above.
+        if engagement_id is not None and item_engagement_id == engagement_id and item_year == current_year:
+            rank = 3
+        elif item_engagement_id is None and item_year == current_year:
+            rank = 2
+        elif item_engagement_id is None and item_year is None:
+            rank = 1
+        else:
+            rank = 0
+        item_id = _field(item, "id", 0)
+        try:
+            item_id = int(item_id or 0)
+        except (TypeError, ValueError):
+            item_id = 0
+        return rank, item_id, 0
+
+    candidates.sort(key=scope, reverse=True)
+    return candidates[0]
+
+
+def _mapping_is_reviewed(mapping: Any) -> bool:
+    return str(_field(mapping, "review_state", "")).strip().upper() in {"APPROVED", "REVIEWED"}
+
+
+def _reviewed_mapping(mapping: Any) -> Any:
+    if mapping is None or not _mapping_is_reviewed(mapping):
+        return None
+    return mapping
 
 
 def _classification(account: Any, mapping: Any = None) -> tuple[str | None, str | None, str | None]:
+    # Legacy account groups are descriptive source metadata only.  They must
+    # not bypass the explicit AccountMapping review gate.
+    mapping = _reviewed_mapping(mapping)
     if mapping is not None:
         statement = _field(mapping, "statement_section", _field(mapping, "statement"))
         line_item = _field(mapping, "line_item", _field(mapping, "schedule_line", _field(mapping, "schedule_line_item")))
@@ -161,14 +225,7 @@ def _classification(account: Any, mapping: Any = None) -> tuple[str | None, str 
             statement_text = str(statement).lower().replace("&", "and")
             statement = "profit_loss" if statement_text in {"profit_loss", "profit_and_loss", "profit and loss", "p&l", "pnl"} else "balance_sheet"
         return str(statement) if statement else None, str(line_item) if line_item else None, str(schedule) if schedule else None
-
-    group = _field(account, "group_name")
-    if not group:
-        return None, None, None
-    group_text = str(group).strip()
-    lower = group_text.lower()
-    is_pnl = any(token in lower for token in ("sales", "purchase", "expense", "income", "revenue", "cost"))
-    return ("profit_loss" if is_pnl else "balance_sheet"), group_text, "Schedule III"
+    return None, None, None
 
 
 def _source_ref(snapshot: Any, dataset: Any) -> dict[str, Any]:
@@ -267,9 +324,40 @@ def _age_bucket(days: int) -> str:
     return "366+"
 
 
-def _ageing_rows(source: Any) -> list[Any]:
+def _canonical_journal_ageing_rows(source: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
+    """Flatten active canonical JournalEntry/JournalLine payloads for ageing."""
+    entries = _as_rows(_field(source, "journal_entries", ()))
+    rows: list[dict[str, Any]] = []
+    for entry in entries:
+        for line in _as_rows(_field(entry, "lines", ())):
+            party = _field(line, "customer" if kind == "receivables" else "supplier")
+            if not party:
+                continue
+            dimensions = _field(line, "dimensions", {}) or {}
+            metadata = _field(line, "source_metadata", {}) or {}
+            due_date = _field(line, "due_date")
+            for values in (dimensions, metadata):
+                if due_date is None and isinstance(values, Mapping):
+                    due_date = values.get("due_date") or values.get("invoice_due_date") or values.get("payment_due_date")
+            rows.append({
+                **(line if isinstance(line, Mapping) else {}),
+                "account": _field(line, "account_name", _field(line, "account", party)),
+                "amount": _field(line, "amount"),
+                "due_date": due_date,
+                "source_ref": _field(line, "source_ref", _field(line, "id", _field(entry, "id"))),
+            })
+    return rows
+
+
+def _ageing_rows(source: Any, kind: str = "receivables") -> list[Any]:
     if isinstance(source, Mapping):
-        source = _field(source, "ageing_rows", _field(source, "journal_lines", source))
+        explicit = _field(source, f"{kind}_ageing_rows")
+        if explicit is not None:
+            source = explicit
+        elif _field(source, "journal_entries") is not None:
+            source = _canonical_journal_ageing_rows(source, kind)
+        else:
+            source = _field(source, "ageing_rows", _field(source, "journal_lines", source))
     rows = _as_rows(source)
     result: list[Any] = []
     for row in rows:
@@ -295,7 +383,7 @@ def _ageing_rows(source: Any) -> list[Any]:
 
 def build_ageing(source: Any, *, as_of: date | datetime | str | None = None, kind: str = "receivables") -> dict[str, Any]:
     """Build ageing only when canonical rows carry an explicit due-date dimension."""
-    rows = _ageing_rows(source)
+    rows = _ageing_rows(source, kind)
     as_of_date = _date(as_of) or date.today()
     missing = ["due_date"] if rows and any(row["due_date"] is None for row in rows) else []
     if not rows:
@@ -455,11 +543,13 @@ def build_schedule_iii(
     related_party = _special_schedule(dataset, "related_party", ("related_party_dimension",))
     loans_advances = _special_schedule(dataset, "loans_advances", ("counterparty", "due_date"))
     contingent_liabilities = _special_schedule(dataset, "contingent_liabilities", ("contingency_register",))
-    receivables_ageing = build_ageing(_field(dataset, "receivables_ageing_rows", dataset), kind="receivables", as_of=_field(dataset, "period_end"))
-    payables_ageing = build_ageing(_field(dataset, "payables_ageing_rows", dataset), kind="payables", as_of=_field(dataset, "period_end"))
+    receivables_ageing = build_ageing(dataset, kind="receivables", as_of=_field(dataset, "period_end"))
+    payables_ageing = build_ageing(dataset, kind="payables", as_of=_field(dataset, "period_end"))
+    monthly_trends = _trends(dataset, "monthly")
+    quarterly_trends = _trends(dataset, "quarterly")
     unsupported = list(comparison.get("unsupported", []))
     missing_inputs = (["account_mappings"] if mapping_exceptions else []) + comparison.get("missing_inputs", [])
-    for child in (receivables_ageing, payables_ageing, fixed_assets, bank_reconciliation, related_party, loans_advances, contingent_liabilities):
+    for child in (monthly_trends, quarterly_trends, receivables_ageing, payables_ageing, fixed_assets, bank_reconciliation, related_party, loans_advances, contingent_liabilities):
         unsupported.extend(child.get("unsupported", []))
         missing_inputs.extend(child.get("missing_inputs", []))
     balance_sheet = build_lead_schedule(dataset, statement="balance_sheet", mappings=mappings)
@@ -482,8 +572,8 @@ def build_schedule_iii(
             "profit_and_loss": profit_and_loss,
         },
         "prior_period_comparison": comparison,
-        "monthly_trends": _trends(dataset, "monthly"),
-        "quarterly_trends": _trends(dataset, "quarterly"),
+        "monthly_trends": monthly_trends,
+        "quarterly_trends": quarterly_trends,
         "receivables_ageing": receivables_ageing,
         "payables_ageing": payables_ageing,
         "fixed_assets": fixed_assets,

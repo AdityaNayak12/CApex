@@ -125,6 +125,17 @@ def _snapshot_payload(snapshot: TrialBalanceSnapshot) -> dict[str, Any]:
     }
 
 
+def _line_due_date(line: Any) -> Any:
+    dimensions = line.dimensions or {}
+    metadata = line.source_metadata or {}
+    for values in (dimensions, metadata):
+        if isinstance(values, dict):
+            due_date = values.get("due_date") or values.get("invoice_due_date") or values.get("payment_due_date")
+            if due_date is not None:
+                return due_date
+    return None
+
+
 def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, Any]:
     requested_year = _financial_year(engagement)
     resolution = resolve_active_dataset(db, engagement.entity_id, requested_year)
@@ -154,11 +165,14 @@ def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, An
     ]
 
     entry_query = select(JournalEntry).options(joinedload(JournalEntry.lines)).where(JournalEntry.entity_id == engagement.entity_id)
+    if active_ids:
+        entry_query = entry_query.where(JournalEntry.import_batch_id.in_(active_ids))
     if engagement.period_start is not None:
         entry_query = entry_query.where(JournalEntry.posting_date >= engagement.period_start)
     if engagement.period_end is not None:
         entry_query = entry_query.where(JournalEntry.posting_date <= engagement.period_end)
     entries = db.scalars(entry_query.order_by(JournalEntry.posting_date, JournalEntry.id)).unique().all()
+    account_by_id = {account.id: account for account in accounts}
     journal_payload = [
         {
             "id": entry.id,
@@ -174,6 +188,15 @@ def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, An
                     "customer": line.customer,
                     "supplier": line.supplier,
                     "dimensions": line.dimensions or {},
+                    "source_metadata": line.source_metadata or {},
+                    "due_date": _line_due_date(line),
+                    "account_name": getattr(account_by_id.get(line.ledger_account_id), "name", None),
+                    "account_group": getattr(account_by_id.get(line.ledger_account_id), "group_name", None),
+                    "source_ref": {
+                        "journal_entry_id": entry.id,
+                        "journal_line_id": line.id,
+                        "source_document_id": entry.source_document_id,
+                    },
                 }
                 for line in entry.lines
             ],
@@ -195,10 +218,12 @@ def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, An
         select(AccountMapping).where(
             AccountMapping.entity_id == engagement.entity_id,
             or_(AccountMapping.engagement_id == engagement.id, AccountMapping.engagement_id.is_(None)),
+            or_(AccountMapping.financial_year == year, AccountMapping.financial_year.is_(None)),
         ).order_by(AccountMapping.id)
     ).all()
     return {
         "entity_id": engagement.entity_id,
+        "engagement_id": engagement.id,
         "financial_year": year,
         "dataset_fingerprint": resolution.get("dataset_fingerprint"),
         "source_batch_ids": resolution.get("source_batch_ids", []),
@@ -283,7 +308,8 @@ def get_lead_schedule(
     db: Session = Depends(get_db),
 ):
     report = _report(db, _engagement(db, engagement_id, current_user))
-    return {"statement": statement, "rows": report[statement]}
+    report_key = "profit_and_loss" if statement == "profit_loss" else "balance_sheet"
+    return {"statement": statement, "rows": report[report_key]}
 
 
 @router.get("/engagements/{engagement_id}/analytics/ageing")
@@ -313,10 +339,12 @@ def get_variance_findings(engagement_id: int, current_user: User = Depends(get_c
 @router.get("/engagements/{engagement_id}/analytics/account-mappings", response_model=list[AccountMappingResponse])
 def list_mappings(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     engagement = _engagement(db, engagement_id, current_user)
+    year = _financial_year(engagement)
     return db.scalars(
         select(AccountMapping).where(
             AccountMapping.entity_id == engagement.entity_id,
             or_(AccountMapping.engagement_id == engagement.id, AccountMapping.engagement_id.is_(None)),
+            or_(AccountMapping.financial_year == year, AccountMapping.financial_year.is_(None)),
         ).order_by(AccountMapping.id)
     ).all()
 

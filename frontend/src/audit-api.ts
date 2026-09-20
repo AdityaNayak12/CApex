@@ -120,6 +120,29 @@ export function listAccountMappings(baseUrl: string, authFetch: AuthFetch, engag
   return requestJson<AccountMapping[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics/mappings`));
 }
 
+export type AccountMappingInput = {
+  ledger_account_id: number;
+  statement_section?: "balance_sheet" | "profit_loss" | null;
+  schedule?: string;
+  line_item?: string | null;
+  review_state?: string;
+  mapping_source?: string | null;
+  confidence?: number | null;
+  reviewer_notes?: string | null;
+  source_reference?: Record<string, unknown>;
+};
+
+export function createAccountMapping(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: AccountMappingInput) {
+  return requestJson<AccountMapping>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics/mappings`), json(payload));
+}
+
+export function updateAccountMapping(baseUrl: string, authFetch: AuthFetch, engagementId: number, mappingId: number, payload: Partial<Omit<AccountMappingInput, "ledger_account_id">>) {
+  return requestJson<AccountMapping>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics/mappings/${mappingId}`), {
+    ...json(payload),
+    method: "PATCH",
+  });
+}
+
 export function updateFinding(baseUrl: string, authFetch: AuthFetch, engagementId: number, findingId: number, payload: { status: string; auditor_notes?: string | null; assignee_id?: number | null }) {
   return requestJson<Finding>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings/${findingId}`), {
     ...json(payload),

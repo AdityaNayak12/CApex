@@ -89,3 +89,14 @@ The only test output warnings are existing FastAPI/Starlette deprecations.
 ## Commit
 
 `feat: add schedule iii analytics` (committed on the task branch)
+
+## Fix round 1 evidence
+
+- Corrected the P&L lead-schedule route to read the canonical `profit_and_loss` report key and added endpoint coverage.
+- Ageing now flattens active canonical `JournalEntry`/`JournalLine` payloads, reads party and due-date dimensions/source metadata, preserves journal-line lineage, and filters entries to active/baseline source batches.
+- Account mapping selection now scopes financial year and engagement with deterministic precedence: engagement/current year, global/current year, then explicitly documented yearless-global fallback. Older mappings cannot classify current balances.
+- Legacy `group_name` is no longer a classification fallback; only reviewed (`APPROVED`/`REVIEWED`) mappings classify lead schedules.
+- Analytics findings remain visible beside the latest completed scrutiny run in the shared findings inbox and can be transitioned through the existing review workflow without duplicate rows.
+- Added typed create/update mapping API wrappers and accessible mapping review UI for list, edit, approve, reject, and pending-create flows with loading/error states.
+- Monthly/quarterly trend `missing_inputs` and `unsupported` details now propagate to the top-level report.
+- Focused backend tests: 14 passed. Full backend suite: 349 passed. Frontend tests: 9 passed; build and lint passed. Alembic head upgrade and `account_mappings` inspection passed; compileall and `git diff --check` passed.

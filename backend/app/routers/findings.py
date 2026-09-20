@@ -62,7 +62,10 @@ def _rows(db: Session, engagement_id: int, current_user: User, *, finding_id: in
         query = query.where(AuditException.period_end == engagement.period_end)
     latest_run_id = _latest_run_id(db, engagement)
     if latest_run_id is not None:
-        query = query.where(AuditException.scrutiny_run_id == latest_run_id)
+        # Analytics findings are source-backed shared-workflow rows and do not
+        # belong to a ScrutinyRun. Keep them visible beside the latest run's
+        # findings so reviewers can transition either kind from one inbox.
+        query = query.where((AuditException.scrutiny_run_id == latest_run_id) | AuditException.scrutiny_run_id.is_(None))
     if finding_id is not None:
         query = query.where(AuditException.id == finding_id)
     row = db.scalars(query.order_by(AuditException.id.desc())).first() if finding_id is not None else db.scalars(query.order_by(AuditException.id.desc())).all()
@@ -105,7 +108,7 @@ def list_findings(
         query = query.where(AuditException.period_end == engagement.period_end)
     latest_run_id = _latest_run_id(db, engagement)
     if latest_run_id is not None:
-        query = query.where(AuditException.scrutiny_run_id == latest_run_id)
+        query = query.where((AuditException.scrutiny_run_id == latest_run_id) | AuditException.scrutiny_run_id.is_(None))
     if finding_status:
         if finding_status not in FINDING_STATES:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Unknown finding state: {finding_status}")

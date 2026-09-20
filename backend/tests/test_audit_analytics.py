@@ -22,6 +22,11 @@ def dataset():
             {"id": 2, "external_code": "4000", "name": "Sales", "group_name": "Sales Accounts"},
             {"id": 3, "external_code": "1200", "name": "Customer A", "group_name": "Sundry Debtors"},
         ],
+        "mappings": [
+            {"id": 1, "ledger_account_id": 1, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Bank Accounts"},
+            {"id": 2, "ledger_account_id": 2, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "profit_loss", "line_item": "Revenue"},
+            {"id": 3, "ledger_account_id": 3, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Trade receivables"},
+        ],
         "snapshots": [
             {
                 "ledger_account_id": 1,
@@ -65,7 +70,7 @@ def test_lead_schedule_groups_balance_sheet_and_profit_loss(dataset):
     balance_sheet = build_lead_schedule(dataset, statement="balance_sheet")
     profit_loss = build_lead_schedule(dataset, statement="profit_loss")
 
-    assert {row.line_item for row in balance_sheet} == {"Bank Accounts", "Sundry Debtors"}
+    assert {row.line_item for row in balance_sheet} == {"Bank Accounts", "Trade receivables"}
     assert [row.closing_balance for row in profit_loss] == [Decimal("-75.00")]
 
 
@@ -87,6 +92,66 @@ def test_ageing_explicitly_reports_missing_due_date():
 
     assert result["status"] == "unsupported"
     assert "due_date" in result["missing_inputs"]
+
+
+def test_ageing_reads_canonical_journal_line_party_and_due_date():
+    result = build_ageing(
+        {
+            "journal_entries": [
+                {
+                    "id": 12,
+                    "lines": [
+                        {
+                            "id": 31,
+                            "customer": "Customer A",
+                            "amount": "125",
+                            "side": "debit",
+                            "dimensions": {"invoice_due_date": "2026-03-01"},
+                        }
+                    ],
+                }
+            ]
+        },
+        as_of=date(2026, 3, 31),
+        kind="receivables",
+    )
+
+    assert result["status"] == "ready"
+    assert result["buckets"]["0-30"] == Decimal("125.00")
+    assert result["rows"][0]["source_ref"] == 31
+
+
+def test_mapping_precedence_ignores_older_year_mapping(dataset):
+    dataset["engagement_id"] = 77
+    dataset["mappings"] = [
+        {"id": 1, "ledger_account_id": 1, "engagement_id": None, "financial_year": 2024, "review_state": "APPROVED", "statement_section": "profit_loss", "line_item": "Old year"},
+        {"id": 2, "ledger_account_id": 1, "engagement_id": None, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Global current year"},
+        {"id": 3, "ledger_account_id": 1, "engagement_id": 77, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Engagement current year"},
+    ]
+
+    rows = build_account_rollforward(dataset)
+
+    assert rows[0].line_item == "Engagement current year"
+    dataset["mappings"] = [dataset["mappings"][0]]
+    assert build_account_rollforward(dataset)[0].line_item is None
+
+
+def test_legacy_group_name_requires_reviewed_mapping(dataset):
+    dataset.pop("mappings")
+
+    report = build_schedule_iii(dataset)
+
+    assert report["balance_sheet"] == []
+    assert len(report["mapping_exceptions"]) == 3
+    assert "account_mappings" in report["missing_inputs"]
+
+
+def test_trend_missing_inputs_are_propagated_to_top_level(dataset):
+    report = build_schedule_iii(dataset)
+
+    assert "journal_entries" in report["missing_inputs"]
+    assert report["monthly_trends"]["status"] == "unsupported"
+    assert report["quarterly_trends"]["status"] == "unsupported"
 
 
 def test_schedule_iii_exposes_missing_mapping_without_inventing_group(dataset):
@@ -178,7 +243,7 @@ def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_f
     from conftest import TestingSessionLocal
     from app.auth.security import create_access_token, hash_password
     from app.audit.planning import Engagement
-    from app.db.models import Entity, LedgerAccount, Organization, TrialBalanceSnapshot, User
+    from app.db.models import Entity, FinancialPeriod, LedgerAccount, Organization, ScrutinyRun, TrialBalanceSnapshot, User
     from app.main import app
     from fastapi.testclient import TestClient
 
@@ -215,13 +280,35 @@ def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_f
         total_credits=Decimal("5"),
         closing_balance=Decimal("120"),
     ))
+    period = FinancialPeriod(entity_id=entity.id, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31), source="xlsx_trial_balance")
+    db.add(period)
+    db.flush()
+    db.add(ScrutinyRun(entity_id=entity.id, financial_period_id=period.id, status="COMPLETED"))
     db.commit()
     token = create_access_token(user.id, organization.id)
     client = TestClient(app)
     response = client.get(f"/engagements/{engagement.id}/analytics", headers={"Authorization": f"Bearer {token}"})
 
     assert response.status_code == 200
-    assert response.json()["balance_sheet"][0]["closing_balance"] == 120.0
+    assert response.json()["balance_sheet"] == []
+
+    pnl_endpoint = client.get(f"/engagements/{engagement.id}/analytics/lead-schedule?statement=profit_loss", headers={"Authorization": f"Bearer {token}"})
+    assert pnl_endpoint.status_code == 200
+    assert pnl_endpoint.json()["rows"] == []
+
+    findings = client.get(f"/engagements/{engagement.id}/findings", headers={"Authorization": f"Bearer {token}"})
+    assert findings.status_code == 200
+    analytics_finding = next(row for row in findings.json() if row["rule_id"] == "ANALYTICS-MAPPING")
+    reviewed = client.patch(
+        f"/engagements/{engagement.id}/findings/{analytics_finding['id']}",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"status": "investigating"},
+    )
+    assert reviewed.status_code == 200
+    assert reviewed.json()["status"] == "investigating"
+    findings_after_review = client.get(f"/engagements/{engagement.id}/findings", headers={"Authorization": f"Bearer {token}"})
+    assert sum(row["id"] == analytics_finding["id"] for row in findings_after_review.json()) == 1
+    assert next(row for row in findings_after_review.json() if row["id"] == analytics_finding["id"])["status"] == "investigating"
 
     mapping = client.post(
         f"/engagements/{engagement.id}/analytics/mappings",
@@ -230,3 +317,6 @@ def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_f
     )
     assert mapping.status_code == 201
     assert mapping.json()["review_state"] == "APPROVED"
+    refreshed = client.get(f"/engagements/{engagement.id}/analytics", headers={"Authorization": f"Bearer {token}"})
+    assert refreshed.status_code == 200
+    assert refreshed.json()["balance_sheet"][0]["closing_balance"] == 120.0
