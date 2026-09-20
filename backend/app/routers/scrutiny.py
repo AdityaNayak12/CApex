@@ -1,4 +1,3 @@
-import re
 import json
 import hashlib
 from typing import Any, Optional, List
@@ -38,6 +37,7 @@ from app.ingestion.xlsx_normalizer import (
     validate_gl_xlsx_replay,
 )
 from app.rules.engine import rule_set_version, run_scrutiny
+from app.audit.findings import finding_fingerprint
 from app.auth.security import get_current_user
 
 # Router without prefix to match the exact URL layout
@@ -122,13 +122,6 @@ class ScrutinyRunSummary(BaseModel):
     status: str
     exceptions_count: int
     scrutiny_run_id: Optional[int] = None
-
-
-def finding_fingerprint(exception: AuditException) -> str:
-    """Stable identity across reruns while allowing amounts in messages to change."""
-    canonical_message = re.sub(r"[-+]?\d[\d,]*(?:\.\d+)?", "#", exception.message.lower())
-    material = f"{exception.rule_name}|{exception.ledger_account_id or 'entity'}|{canonical_message}"
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
 def _json_safe(value: Any) -> Any:
@@ -571,7 +564,7 @@ def create_entity(
     db: Session = Depends(get_db)
 ):
     """Create a new business entity associated with the user's organization."""
-    if entity_in.rule_pack not in (None, "compliance_v1", "manufacturing_v1"):
+    if entity_in.rule_pack not in (None, "compliance_v1", "manufacturing_v1", "forensic_v1"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported scrutiny rule pack.")
     if entity_in.rule_pack == "manufacturing_v1" and entity_in.sector != "manufacturing":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Manufacturing v1 requires the manufacturing sector.")
@@ -1464,6 +1457,17 @@ def trigger_scrutiny_run(
     snapshots = _canonical_period_snapshots(
         db, entity, dataset, accounts, period_start, period_end
     )
+    entries = []
+    if entity.rule_pack == "forensic_v1":
+        entries = db.execute(
+            select(JournalEntry)
+            .options(joinedload(JournalEntry.lines).joinedload(JournalLine.ledger_account))
+            .where(
+                JournalEntry.entity_id == entity.id,
+                JournalEntry.import_batch_id.in_(dataset["source_batch_ids"] or {-1}),
+            )
+            .order_by(JournalEntry.posting_date, JournalEntry.id)
+        ).scalars().unique().all()
 
     previous_run = db.execute(select(ScrutinyRun).where(
         ScrutinyRun.financial_period_id == financial_period.id,
@@ -1494,14 +1498,22 @@ def trigger_scrutiny_run(
     db.add(scrutiny_run)
     db.flush()
 
-    exceptions = run_scrutiny(entity, accounts, snapshots, period_start, period_end, entity.rule_pack)
+    if entity.rule_pack == "forensic_v1":
+        exceptions = run_scrutiny(
+            entity, accounts, snapshots, period_start, period_end, entity.rule_pack,
+            entries=entries, settings=getattr(entity, "forensic_settings", None),
+        )
+    else:
+        exceptions = run_scrutiny(entity, accounts, snapshots, period_start, period_end, entity.rule_pack)
 
     for exc in exceptions:
         exc.period_start = period_start
         exc.period_end = period_end
         exc.scrutiny_run_id = scrutiny_run.id
         exc.rule_version = scrutiny_run.rule_set_version
-        exc.fingerprint = finding_fingerprint(exc)
+        # Forensic rules already derive a source-linked fingerprint; legacy
+        # rules retain the historical message-based carry-forward identity.
+        exc.fingerprint = exc.fingerprint or finding_fingerprint(exc)
         
         key = exc.fingerprint
         if key in preserve_map:

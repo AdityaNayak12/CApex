@@ -11,6 +11,7 @@ from app.routers.auth import router as auth_router
 from app.routers.scrutiny import router as scrutiny_router
 from app.routers.engagements import router as engagements_router
 from app.routers.evidence import router as evidence_router
+from app.routers.findings import router as findings_router
 from app.auth.security import get_secret_key, get_google_client_id
 from app.db.base import Base
 from app.db.session import engine
@@ -73,3 +74,4 @@ app.include_router(auth_router)
 app.include_router(scrutiny_router)
 app.include_router(engagements_router)
 app.include_router(evidence_router)
+app.include_router(findings_router)

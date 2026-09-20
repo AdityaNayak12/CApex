@@ -1,0 +1,146 @@
+"""Finding identity and state transitions shared by the findings API and scrutiny."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+from fastapi import HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.audit.activity import append_activity, require_role
+from app.audit.evidence import EvidenceFile, EvidenceLink
+from app.audit.planning import Engagement
+from app.db.models import AuditException, Entity, ReviewAction, User
+
+
+FINDING_STATES = ("open", "assigned", "investigating", "client_query", "resolved", "accepted_risk", "false_positive")
+LEGACY_FINDING_STATES = {"PENDING": "open", "REVIEWED": "investigating", "CLEARED": "resolved"}
+
+
+def finding_fingerprint(exception: AuditException) -> str:
+    """Stable identity for rerun carry-forward; amounts in prose do not affect it."""
+    canonical_message = re.sub(r"[-+]?\d[\d,]*(?:\.\d+)?", "#", (exception.message or "").lower())
+    if (exception.rule_id or exception.rule_name).startswith("FOR-") and exception.journal_refs:
+        refs = json.dumps(sorted((str(ref) for ref in exception.journal_refs)), separators=(",", ":"))
+        source_id = (exception.source_reference or {}).get("source_document_id")
+        material = f"{exception.rule_id or exception.rule_name}|{exception.entity_id}|{exception.ledger_account_id or 'entity'}|{refs}|{source_id or ''}"
+    else:
+        material = f"{exception.rule_name}|{exception.ledger_account_id or 'entity'}|{canonical_message}"
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+FINDING_TRANSITIONS = {
+    "open": {"open", "assigned", "investigating", "client_query", "false_positive"},
+    "assigned": {"assigned", "open", "investigating", "client_query"},
+    "investigating": {"investigating", "open", "client_query", "resolved", "accepted_risk", "false_positive"},
+    "client_query": {"client_query", "open", "investigating", "resolved", "false_positive"},
+    "resolved": {"resolved", "open", "investigating"},
+    "accepted_risk": {"accepted_risk", "open", "investigating"},
+    "false_positive": {"false_positive", "open", "investigating"},
+}
+
+
+def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
+    row = db.scalar(select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == user.organization_id))
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
+    return row
+
+
+def linked_evidence(db: Session, engagement_id: int, exception_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
+    if not exception_ids:
+        return {}
+    rows = db.scalars(
+        select(EvidenceLink)
+        .join(EvidenceFile, EvidenceFile.id == EvidenceLink.evidence_file_id)
+        .where(
+            EvidenceLink.engagement_id == engagement_id,
+            EvidenceFile.engagement_id == engagement_id,
+            EvidenceLink.organization_id == EvidenceFile.organization_id,
+            EvidenceLink.target_type == "exception",
+            EvidenceLink.target_id.in_(exception_ids),
+        )
+    ).all()
+    result: dict[int, list[dict[str, Any]]] = {}
+    for row in rows:
+        result.setdefault(row.target_id, []).append({"id": row.id, "evidence_file_id": row.evidence_file_id, "target_type": row.target_type, "target_id": row.target_id})
+    return result
+
+
+def finding_payload(exception: AuditException, evidence_refs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    return {
+        "id": exception.id,
+        "rule_name": exception.rule_id or exception.rule_name,
+        "rule_id": exception.rule_id or exception.rule_name,
+        "severity": exception.severity,
+        "message": exception.message,
+        "explanation": exception.explanation or exception.message,
+        "suggested_action": exception.suggested_action,
+        "professional_reference": exception.professional_reference,
+        "entity_id": exception.entity_id,
+        "ledger_account_id": exception.ledger_account_id,
+        "journal_entry_id": exception.journal_entry_id,
+        "account_refs": exception.account_refs or [],
+        "journal_refs": exception.journal_refs or [],
+        "source_reference": exception.source_reference or {},
+        "evidence_reference": exception.evidence_reference or {},
+        "evidence_refs": evidence_refs or [],
+        "fingerprint": exception.fingerprint,
+        "status": LEGACY_FINDING_STATES.get(exception.status, exception.status),
+        "assignee_id": exception.assignee_id,
+        "auditor_notes": exception.auditor_notes,
+        "materiality_behavior": exception.materiality_behavior or {},
+        "apply_materiality": exception.apply_materiality,
+        "resolution_metadata": exception.resolution_metadata or {},
+        "period_start": exception.period_start,
+        "period_end": exception.period_end,
+        "created_at": exception.created_at,
+    }
+
+
+def update_finding(
+    db: Session,
+    engagement: Engagement,
+    exception: AuditException,
+    actor: User,
+    *,
+    state: str,
+    auditor_notes: str | None = None,
+    assignee_id: int | None = None,
+    resolution_metadata: dict[str, Any] | None = None,
+) -> AuditException:
+    require_role(actor, "admin", "partner", "manager", "preparer")
+    if state not in FINDING_STATES:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Unknown finding state: {state}")
+    if exception.entity_id != engagement.entity_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found")
+    current_state = LEGACY_FINDING_STATES.get(exception.status, exception.status)
+    if state not in FINDING_TRANSITIONS.get(current_state, set()):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Cannot transition finding from {current_state} to {state}")
+    if assignee_id is not None:
+        assignee = db.scalar(select(User).where(User.id == assignee_id, User.organization_id == actor.organization_id))
+        if assignee is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignee not found")
+    exception.status = state
+    exception.assignee_id = assignee_id
+    exception.auditor_notes = auditor_notes
+    metadata = dict(exception.resolution_metadata or {})
+    metadata.update(resolution_metadata or {})
+    if state in {"resolved", "accepted_risk", "false_positive"}:
+        metadata.update({"resolved_by_user_id": actor.id, "resolved_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat()})
+    exception.resolution_metadata = metadata
+    db.add(ReviewAction(exception_id=exception.id, user_id=actor.id, status=state, auditor_notes=auditor_notes))
+    append_activity(db, actor_id=actor.id, organization_id=actor.organization_id, entity_id=engagement.entity_id,
+                    engagement_id=engagement.id, action="finding.updated", object_type="exception", object_id=exception.id,
+                    metadata={"status": state, "assignee_id": assignee_id})
+    db.commit()
+    db.refresh(exception)
+    return exception
+
+
+__all__ = ["FINDING_STATES", "FINDING_TRANSITIONS", "finding_fingerprint", "finding_payload", "linked_evidence", "update_finding"]

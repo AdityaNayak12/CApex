@@ -67,6 +67,15 @@ export default function ExceptionDrawer({
             </div>
           </div>
 
+          {(selectedException.explanation || selectedException.suggested_action || selectedException.professional_reference) && (
+            <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs">
+              {selectedException.explanation && <p className="m-0 text-slate-200"><span className="font-semibold text-slate-400">Explanation: </span>{selectedException.explanation}</p>}
+              {selectedException.suggested_action && <p className="m-0 text-slate-200"><span className="font-semibold text-slate-400">Suggested action: </span>{selectedException.suggested_action}</p>}
+              {selectedException.professional_reference && <p className="m-0 text-slate-200"><span className="font-semibold text-slate-400">Reference: </span>{selectedException.professional_reference}</p>}
+              {selectedException.fingerprint && <p className="m-0 break-all font-mono text-xxs text-slate-500">Fingerprint: {selectedException.fingerprint}</p>}
+            </div>
+          )}
+
           {/* MESSAGE */}
           <div>
             <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Audit Observation Description</h4>
@@ -90,42 +99,20 @@ export default function ExceptionDrawer({
           {/* REVIEW STATUS ACTION BUTTONS */}
           <div>
             <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Update Review State</h4>
-            <div className="grid grid-cols-3 gap-3">
-              <button
-                onClick={() => onUpdateStatus(selectedException.id, "PENDING", noteText)}
-                disabled={updatingExcId === selectedException.id}
-                className={`py-2.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                  selectedException.status === "PENDING"
-                    ? "bg-slate-800 border-slate-600 text-slate-100"
-                    : "bg-slate-950 border-slate-800 text-slate-400 hover:bg-slate-850"
-                }`}
-              >
-                Set Pending
-              </button>
-
-              <button
-                onClick={() => onUpdateStatus(selectedException.id, "REVIEWED", noteText)}
-                disabled={updatingExcId === selectedException.id}
-                className={`py-2.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                  selectedException.status === "REVIEWED"
-                    ? "bg-indigo-900/80 border-indigo-600 text-indigo-200"
-                    : "bg-slate-950 border-slate-800 text-slate-400 hover:bg-indigo-950/40"
-                }`}
-              >
-                Mark Reviewed
-              </button>
-
-              <button
-                onClick={() => onUpdateStatus(selectedException.id, "CLEARED", noteText)}
-                disabled={updatingExcId === selectedException.id}
-                className={`py-2.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                  selectedException.status === "CLEARED"
-                    ? "bg-emerald-900/80 border-emerald-600 text-emerald-200"
-                    : "bg-slate-950 border-slate-800 text-slate-400 hover:bg-emerald-950/40"
-                }`}
-              >
-                Clear Exception
-              </button>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+              {(selectedException.rule_name.startsWith("FOR-")
+                ? [["open", "Open"], ["assigned", "Assign"], ["investigating", "Investigate"], ["client_query", "Client query"], ["resolved", "Resolve"], ["accepted_risk", "Accept risk"], ["false_positive", "False positive"]]
+                : [["PENDING", "Set pending"], ["REVIEWED", "Mark reviewed"], ["CLEARED", "Clear exception"]]
+              ).map(([state, label]) => (
+                <button
+                  key={state}
+                  onClick={() => onUpdateStatus(selectedException.id, state, noteText)}
+                  disabled={updatingExcId === selectedException.id}
+                  className={`min-h-11 rounded-xl px-2 py-2.5 text-xs font-bold border transition-all cursor-pointer ${selectedException.status === state ? "bg-indigo-900/80 border-indigo-600 text-indigo-200" : "bg-slate-950 border-slate-800 text-slate-400 hover:bg-indigo-950/40"}`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
           </div>
 

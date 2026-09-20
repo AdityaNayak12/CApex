@@ -8,6 +8,7 @@ import type {
   EvidenceRequestInput,
   EvidenceRoom,
   EvidenceTargetType,
+  Finding,
   Engagement,
   EngagementCreateInput,
   EngagementMember,
@@ -102,6 +103,18 @@ const json = (body: unknown): RequestInit => ({
 
 export function listEngagements(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<Engagement[]>(authFetch, endpoint(baseUrl, "/engagements"));
+}
+
+export function listFindings(baseUrl: string, authFetch: AuthFetch, engagementId: number, status?: string) {
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  return requestJson<Finding[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings${query}`));
+}
+
+export function updateFinding(baseUrl: string, authFetch: AuthFetch, engagementId: number, findingId: number, payload: { status: string; auditor_notes?: string | null; assignee_id?: number | null }) {
+  return requestJson<Finding>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings/${findingId}`), {
+    ...json(payload),
+    method: "PATCH",
+  });
 }
 
 export function createEngagement(baseUrl: string, authFetch: AuthFetch, payload: EngagementCreateInput) {

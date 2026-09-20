@@ -1,7 +1,7 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, JSON, LargeBinary, Numeric, String, UniqueConstraint, event, false, func
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, JSON, LargeBinary, Numeric, String, Text, UniqueConstraint, event, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.db.base import Base
@@ -72,6 +72,7 @@ class Entity(Base):
     gstin: Mapped[Optional[str]] = mapped_column(String(15), nullable=True)
     sector: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     rule_pack: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    forensic_settings: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
 
     # Relationships
     organization: Mapped["Organization"] = relationship("Organization", back_populates="entities")
@@ -383,6 +384,7 @@ class AuditException(Base):
     period_start: Mapped[date] = mapped_column(Date, nullable=False)
     period_end: Mapped[date] = mapped_column(Date, nullable=False)
     rule_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    rule_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
     ledger_account_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("ledger_accounts.id", ondelete="CASCADE"), nullable=True
     )
@@ -390,6 +392,18 @@ class AuditException(Base):
     message: Mapped[str] = mapped_column(String(1000), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, server_default="PENDING", default="PENDING")
     auditor_notes: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
+    explanation: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    suggested_action: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    professional_reference: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    assignee_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    journal_entry_id: Mapped[Optional[int]] = mapped_column(ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True, index=True)
+    account_refs: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    journal_refs: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    source_reference: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    evidence_reference: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    materiality_behavior: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    apply_materiality: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    resolution_metadata: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(), default=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
     )
@@ -398,6 +412,8 @@ class AuditException(Base):
     entity: Mapped["Entity"] = relationship("Entity", back_populates="exceptions")
     ledger_account: Mapped[Optional["LedgerAccount"]] = relationship("LedgerAccount", back_populates="exceptions")
     scrutiny_run: Mapped[Optional["ScrutinyRun"]] = relationship("ScrutinyRun", back_populates="findings")
+    assignee: Mapped[Optional["User"]] = relationship("User", foreign_keys=[assignee_id])
+    journal_entry: Mapped[Optional["JournalEntry"]] = relationship("JournalEntry", foreign_keys=[journal_entry_id])
     review_actions: Mapped[list["ReviewAction"]] = relationship("ReviewAction", back_populates="exception", cascade="all, delete-orphan")
 
 

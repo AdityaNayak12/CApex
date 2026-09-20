@@ -7,6 +7,7 @@ import EngagementDashboard from "./components/EngagementDashboard";
 import EntitySidebar from "./components/EntitySidebar";
 import ErrorNotice from "./components/ErrorNotice";
 import ExceptionDrawer from "./components/ExceptionDrawer";
+import FindingsInbox from "./components/FindingsInbox";
 import EvidenceWorkspace from "./components/EvidenceWorkspace";
 import PlanningWorkspace from "./components/PlanningWorkspace";
 import ScrutinyWorkspace from "./components/ScrutinyWorkspace";
@@ -554,12 +555,15 @@ export default function App() {
                 selectedEngagementId={selectedEngagementId}
                 onSelectEngagement={setSelectedEngagementId}
               />
-              {activeWorkspace === "planning" ? <PlanningWorkspace
+              {activeWorkspace === "planning" ? <>
+                <FindingsInbox baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} />
+                <PlanningWorkspace
                   baseUrl={BASE_URL}
                   authFetch={authFetch}
                   engagementId={selectedEngagementId}
                   role={user?.role ?? null}
-                /> : <EvidenceWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} />}
+                />
+              </> : <EvidenceWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} />}
             </div>
           </div>
         )}

@@ -17,10 +17,30 @@ export interface Exception {
   severity: string;
   message: string;
   ledger_account_name: string | null;
-  status: "PENDING" | "REVIEWED" | "CLEARED" | "FLAGGED_FOR_FOLLOWUP" | string;
+  status: "PENDING" | "REVIEWED" | "CLEARED" | "FLAGGED_FOR_FOLLOWUP" | "open" | "assigned" | "investigating" | "client_query" | "resolved" | "accepted_risk" | "false_positive" | string;
   auditor_notes: string | null;
   created_at: string;
+  rule_id?: string;
+  explanation?: string | null;
+  suggested_action?: string | null;
+  professional_reference?: string | null;
+  entity_id?: number;
+  ledger_account_id?: number | null;
+  journal_entry_id?: number | null;
+  account_refs?: unknown[];
+  journal_refs?: unknown[];
+  source_reference?: Record<string, unknown>;
+  evidence_reference?: Record<string, unknown>;
+  evidence_refs?: Array<Record<string, unknown>>;
+  fingerprint?: string | null;
+  assignee_id?: number | null;
+  materiality_behavior?: Record<string, unknown>;
+  resolution_metadata?: Record<string, unknown>;
+  period_start?: string;
+  period_end?: string;
 }
+
+export type Finding = Exception;
 
 export interface IngestionResult {
   status?: string;
