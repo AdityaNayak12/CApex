@@ -108,3 +108,9 @@ The only test output warnings are existing FastAPI/Starlette deprecations.
 - Global mapping rows render as explicit read-only entries in the engagement workspace; edit/approve/reject actions remain available only for engagement-scoped rows. Added a frontend source contract test.
 - Canonical ageing now refuses to consume journal lines when the active batch set is empty and reports `active_source_batches` as a missing input. API dataset materialization also avoids querying stale entries without active batches.
 - Focused backend tests: 15 passed. Full backend suite: 350 passed. Frontend tests: 10 passed; build and lint passed. Alembic head upgrade and `account_mappings` inspection passed; compileall and `git diff --check` passed.
+
+## Fix round 3 evidence
+
+- `_finding_scope(None)` now returns the analytics-only predicate instead of disabling scope filtering, so engagements without a completed scrutiny run (or without period dates) cannot expose or update stale/manual null-run exceptions.
+- Added no-run list/update coverage for an analytics mapping finding and a stale manual null-run finding.
+- Focused analytics/findings tests: 15 passed. Full backend suite: 350 passed. Compileall and `git diff --check` passed.

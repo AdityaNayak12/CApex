@@ -31,11 +31,15 @@ def test_findings_api_lists_and_transitions_with_evidence_scope(db_session_fixtu
     db.add(engagement)
     db.flush()
     finding = AuditException(entity_id=entity.id, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31),
-                             rule_name="FOR-MANUAL", severity="warning", message="manual",
-                             explanation="Manual posting", suggested_action="Inspect approval", status="open",
-                             fingerprint="a" * 64, source_reference={"source_document_id": "DOC-1"},
+                             rule_name="analytics_mapping", rule_id="ANALYTICS-MAPPING", rule_version="analytics-v1", severity="warning", message="mapping",
+                             explanation="Unmapped account", suggested_action="Review mapping", status="open",
+                             fingerprint="a" * 64, source_reference={"dataset_fingerprint": "d" * 64},
                              assignee_id=assignee.id, auditor_notes="Keep this note")
     db.add(finding)
+    stale = AuditException(entity_id=entity.id, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31),
+                           rule_name="FOR-MANUAL", severity="warning", message="stale manual",
+                           status="open", source_reference={"source_document_id": "DOC-STALE"})
+    db.add(stale)
     db.flush()
     evidence = EvidenceFile(organization_id=org.id, engagement_id=engagement.id, name="support.pdf", created_by_user_id=user.id)
     db.add(evidence)
@@ -49,7 +53,8 @@ def test_findings_api_lists_and_transitions_with_evidence_scope(db_session_fixtu
     token = create_access_token(user.id, org.id)
     response = TestClient(app).get(f"/engagements/{engagement.id}/findings", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 200
-    assert response.json()[0]["rule_name"] == "FOR-MANUAL"
+    assert response.json()[0]["rule_name"] == "ANALYTICS-MAPPING"
+    assert all(row["id"] != stale.id for row in response.json())
     assert response.json()[0]["evidence_refs"]
 
     invalid = TestClient(app).patch(
@@ -68,3 +73,10 @@ def test_findings_api_lists_and_transitions_with_evidence_scope(db_session_fixtu
     assert updated.json()["status"] == "investigating"
     assert updated.json()["assignee_id"] == assignee.id
     assert updated.json()["auditor_notes"] == "Keep this note"
+
+    stale_update = TestClient(app).patch(
+        f"/engagements/{engagement.id}/findings/{stale.id}",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"status": "investigating"},
+    )
+    assert stale_update.status_code == 404
