@@ -283,6 +283,11 @@ def _ingestion_failure_detail(
     resolved_source_family = dataset["source_family"] or (
         batch.source_family if batch is not None else source_family
     )
+    response_readiness = (
+        report.get("readiness")
+        if (failed_batch_status or (batch.status if batch is not None else None)) == "ACTIVE" and report.get("readiness")
+        else dataset["readiness"] if active_batch_ids else "INVALID"
+    )
     return _json_safe({
         "message": message,
         "entity_id": resolved_entity_id,
@@ -291,7 +296,7 @@ def _ingestion_failure_detail(
         "failed_batch_status": failed_batch_status if failed_batch_status is not None else batch.status if batch is not None else None,
         "status": failed_batch_status if failed_batch_status is not None else batch.status if batch is not None else "FAILED",
         "validation_report": report,
-        "readiness": dataset["readiness"] if active_batch_ids else "INVALID",
+        "readiness": response_readiness,
         "source_family": resolved_source_family,
         "active_batch_ids": active_batch_ids,
         "source_batch_ids": source_batch_ids,
@@ -1051,7 +1056,8 @@ async def upload_source_adapter(
             savepoint.rollback()
             safe_error = _safe_source_adapter_error(error)
             if duplicate:
-                raise _BatchIngestionError(batch, safe_error) from error
+                replay_scope = "active_replay_scope_mismatch" if batch.status == "ACTIVE" and "outside declared coverage" in str(error) else None
+                raise _BatchIngestionError(batch, safe_error, conflict_reason=replay_scope) from error
             failure_report = dict(batch.validation_report or {})
             failure_report.update({
                 "input_rows": error.input_rows,
@@ -1069,7 +1075,8 @@ async def upload_source_adapter(
             savepoint.rollback()
             safe_error = _safe_source_adapter_error(error)
             if duplicate:
-                raise _BatchIngestionError(batch, safe_error) from error
+                replay_scope = "active_replay_scope_mismatch" if batch.status == "ACTIVE" and ("requested period" in str(error) or "replay coverage" in str(error)) else None
+                raise _BatchIngestionError(batch, safe_error, conflict_reason=replay_scope) from error
             failure_report = dict(batch.validation_report or {})
             failure_report.update({"errors": [safe_error], "readiness": "INVALID"})
             fail_import_batch(db, batch, errors=[safe_error], validation_report=failure_report)

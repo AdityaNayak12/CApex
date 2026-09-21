@@ -291,6 +291,35 @@ def test_active_failure_detail_does_not_rewrite_persisted_report():
         assert batch.validation_report == before
 
 
+def test_active_hash_replay_scope_mismatch_preserves_report_and_readiness():
+    auth = client.post(
+        "/auth/register",
+        json={"organization_name": "Replay Scope Firm", "email": f"scope.{os.urandom(4).hex()}@integration.com", "password": "Password123"},
+    )
+    headers = {"Authorization": f"Bearer {auth.json()['access_token']}"}
+    entity_id = client.post("/entities", headers=headers, json={"name": "Replay Scope Entity", "materiality_threshold": "0.00"}).json()["id"]
+    content = b"Journal ID,Date,Account Code,Debit,Credit\nJ-1,2025-04-01,1000,100,\nJ-1,2025-04-01,3000,,100\n"
+    first = client.post(
+        f"/entities/{entity_id}/upload-source",
+        headers=headers,
+        data={"adapter": "zoho", "target_period_start": "2025-04-01", "target_period_end": "2026-03-31"},
+        files={"file": ("journal.csv", content, "text/csv")},
+    )
+    assert first.status_code == 200, first.text
+    before = first.json()["validation_report"]
+    replay = client.post(
+        f"/entities/{entity_id}/upload-source",
+        headers=headers,
+        data={"adapter": "zoho", "target_period_start": "2026-04-01", "target_period_end": "2027-03-31"},
+        files={"file": ("journal.csv", content, "text/csv")},
+    )
+    assert replay.status_code == 409, replay.text
+    detail = replay.json()["detail"]
+    assert detail["conflict_reason"] == "active_replay_scope_mismatch"
+    assert detail["validation_report"] == before
+    assert detail["readiness"] == before["readiness"]
+
+
 def test_zoho_materialization_is_idempotent_and_keeps_import_batch_lineage():
     content = _csv(
         ["Journal ID", "Date", "Account Code", "Account Name", "Debit", "Credit"],

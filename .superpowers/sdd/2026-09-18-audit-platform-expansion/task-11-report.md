@@ -33,5 +33,6 @@ Zoho/SAP support is limited to documented CSV/XLSX file exports; no provider API
 - Generic reconciliation uploads now use bounded reads, strict CSV parsing, XLSX ZIP/resource limits, and reject `.xlsm`.
 - Active overlap conflicts are rejected before candidate batch creation and return the existing active batch identity/status.
 - Hash-identical active Zoho/SAP uploads replay idempotently only after the parser/persistence scope checks; mismatched metadata is rejected without activating or replacing data. Bank references are authoritative identifiers too.
+- Active hash-identical replay scope mismatches now return `active_replay_scope_mismatch`, preserve the stored report, and return its readiness unchanged.
 
-Verification: adapter/reconciliation 29 passed; ingestion regressions 102 passed; pipeline/fixtures 32 passed; full backend 438 passed; compileall and diff checks passed.
+Verification: adapter/reconciliation 30 passed; ingestion regressions 102 passed; pipeline/fixtures 32 passed; full backend 439 passed; compileall and diff checks passed.
