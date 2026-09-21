@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { canStartEvidenceReview, downloadEvidence, nextEvidenceRequestActions } from "./src/audit-api.ts";
+import { canStartEvidenceReview, downloadEvidence, exportAuditPack, nextEvidenceRequestActions } from "./src/audit-api.ts";
 
 test("evidence requests expose the supported review path", () => {
   assert.deepEqual(nextEvidenceRequestActions("requested"), ["uploaded"]);
@@ -22,6 +22,23 @@ test("evidence download uses the authenticated fetch contract", async () => {
   assert.equal(request.url, "https://api.example/engagements/11/evidence/files/22/download");
   assert.equal(request.options, undefined);
   assert.equal(await body.text(), "evidence");
+});
+
+test("audit pack exports use the authenticated fetch contract and preserve blobs", async () => {
+  let requestedUrl;
+  const authFetch = async (url) => {
+    requestedUrl = url;
+    return new Response(new Blob(["pack"]), { status: 200 });
+  };
+
+  const body = await exportAuditPack("https://api.example", authFetch, 11, 22, "pdf");
+  assert.equal(requestedUrl, "https://api.example/engagements/11/audit-packs/22/export/pdf");
+  assert.equal(await body.text(), "pack");
+});
+
+test("audit pack export errors expose the server detail", async () => {
+  const authFetch = async () => new Response(JSON.stringify({ detail: "Pack is incomplete" }), { status: 409, headers: { "Content-Type": "application/json" } });
+  await assert.rejects(() => exportAuditPack("https://api.example", authFetch, 11, 22, "zip"), /Pack is incomplete/);
 });
 
 test("resubmitted evidence cannot start review until a newer version exists", () => {

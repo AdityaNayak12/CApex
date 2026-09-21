@@ -12,6 +12,26 @@ depends_on = None
 
 def upgrade() -> None:
     bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    if inspector.has_table("exceptions") and "engagement_id" not in {column["name"] for column in inspector.get_columns("exceptions")}:
+        with op.batch_alter_table("exceptions") as batch:
+            batch.add_column(sa.Column("engagement_id", sa.Integer(), sa.ForeignKey("engagements.id", name="fk_exceptions_engagement_id_engagements", ondelete="SET NULL"), nullable=True))
+        op.execute(sa.text(
+            "UPDATE exceptions SET engagement_id = ("
+            "SELECT MIN(e.id) FROM engagements e "
+            "WHERE e.entity_id = exceptions.entity_id "
+            "AND e.period_start = exceptions.period_start "
+            "AND e.period_end = exceptions.period_end"
+            ") WHERE engagement_id IS NULL AND ("
+            "SELECT COUNT(*) FROM engagements e "
+            "WHERE e.entity_id = exceptions.entity_id "
+            "AND e.period_start = exceptions.period_start "
+            "AND e.period_end = exceptions.period_end"
+            ") = 1"
+        ))
+        inspector = sa.inspect(bind)
+    if inspector.has_table("exceptions") and "ix_exceptions_engagement_id" not in {item["name"] for item in inspector.get_indexes("exceptions")}:
+        op.create_index("ix_exceptions_engagement_id", "exceptions", ["engagement_id"])
     if not sa.inspect(bind).has_table("audit_packs"):
         op.create_table(
             "audit_packs",
@@ -69,3 +89,10 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("audit_packs")
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    if inspector.has_table("exceptions") and "engagement_id" in {column["name"] for column in inspector.get_columns("exceptions")}:
+        if "ix_exceptions_engagement_id" in {item["name"] for item in inspector.get_indexes("exceptions")}:
+            op.drop_index("ix_exceptions_engagement_id", table_name="exceptions")
+        with op.batch_alter_table("exceptions") as batch:
+            batch.drop_column("engagement_id")

@@ -11,6 +11,7 @@ from app.audit.activity import require_role
 from app.audit.analytics import build_schedule_iii
 from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx
 from app.audit.evidence import EvidenceFile, EvidenceVersion
+from app.audit.findings import engagement_finding_scope
 from app.audit.planning import Engagement
 from app.audit.reconciliations import Reconciliation
 from app.audit.workpapers import (
@@ -105,6 +106,7 @@ def _source_data(db: Session, engagement: Engagement, workpaper_type: str) -> di
                 AuditException.entity_id == engagement.entity_id,
                 AuditException.period_start == engagement.period_start,
                 AuditException.period_end == engagement.period_end,
+                engagement_finding_scope(db, engagement),
             ).order_by(AuditException.id)
         ).all()
         return {**source, "findings": [{"id": item.id, "rule_id": item.rule_id, "status": item.status, "message": item.message} for item in findings]} if findings else None

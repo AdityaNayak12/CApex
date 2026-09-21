@@ -7,6 +7,7 @@ import io
 import json
 import re
 import zipfile
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -49,6 +50,11 @@ def _lines(workpaper: Any, *, evidence_links: Iterable[Any] | None = None, findi
         ("Review notes", notes),
         ("Audit trail", trail),
     ]
+    if _value(workpaper, "manifest") is not None:
+        lines.extend([
+            ("Canonical manifest", _value(workpaper, "manifest", {})),
+            ("Manifest SHA-256", _value(workpaper, "manifest_sha256", "")),
+        ])
     return lines
 
 
@@ -59,6 +65,7 @@ def export_pdf(workpaper: Any, *, evidence_links: Iterable[Any] | None = None, f
         from reportlab.lib.pagesizes import A4
         from reportlab.lib.styles import getSampleStyleSheet
         from reportlab.lib.units import mm
+        from reportlab.pdfgen.canvas import Canvas
         from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
     except ImportError as exc:  # pragma: no cover - dependency installation is environment-specific
         raise RuntimeError("PDF export requires reportlab") from exc
@@ -85,7 +92,11 @@ def export_pdf(workpaper: Any, *, evidence_links: Iterable[Any] | None = None, f
         ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
     ]))
     story.append(table)
-    document.build(story)
+    def deterministic_canvas(*args: Any, **kwargs: Any) -> Canvas:
+        kwargs["invariant"] = 1
+        return Canvas(*args, **kwargs)
+
+    document.build(story, canvasmaker=deterministic_canvas)
     return stream.getvalue()
 
 
@@ -107,6 +118,10 @@ def export_xlsx(workpaper: Any) -> bytes:
     except ImportError as exc:  # pragma: no cover - dependency installation is environment-specific
         raise RuntimeError("XLSX export requires openpyxl") from exc
     workbook = Workbook()
+    fixed_time = datetime(2000, 1, 1)
+    workbook.properties.created = fixed_time
+    workbook.properties.modified = fixed_time
+    workbook.properties.lastModifiedBy = ""
     sheet = workbook.active
     sheet.title = "Workpaper"
     sheet.append(["Field", "Value"])
@@ -129,7 +144,18 @@ def export_xlsx(workpaper: Any) -> bytes:
     sheet.column_dimensions["B"].width = 80
     stream = io.BytesIO()
     workbook.save(stream)
-    return stream.getvalue()
+    source = io.BytesIO(stream.getvalue())
+    deterministic = io.BytesIO()
+    with zipfile.ZipFile(source, "r") as original, zipfile.ZipFile(deterministic, "w", compression=zipfile.ZIP_STORED) as archive:
+        for item in sorted(original.infolist(), key=lambda value: value.filename):
+            info = zipfile.ZipInfo(item.filename, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_STORED
+            info.external_attr = item.external_attr
+            content = original.read(item.filename)
+            if item.filename == "docProps/core.xml":
+                content = re.sub(rb"(<dcterms:modified\b[^>]*>).*?(</dcterms:modified>)", rb"\g<1>2000-01-01T00:00:00Z\g<2>", content)
+            archive.writestr(info, content)
+    return deterministic.getvalue()
 
 
 def _safe_name(name: str, fallback: str) -> str:
@@ -155,6 +181,7 @@ def export_evidence_zip(workpaper: Any, evidence: Iterable[Any] | None = None) -
         if not isinstance(content, (bytes, bytearray)):
             continue
         members.append((filename, bytes(content)))
+    members.sort(key=lambda value: (value[0], value[1]))
     manifest = {
         "workpaper_id": _value(workpaper, "id"),
         "workpaper_type": _value(workpaper, "workpaper_type"),
@@ -163,11 +190,19 @@ def export_evidence_zip(workpaper: Any, evidence: Iterable[Any] | None = None) -
             for name, content in members
         ],
     }
+    pack_manifest = _value(workpaper, "manifest")
+    if pack_manifest is not None:
+        manifest["audit_pack_manifest"] = pack_manifest
+        manifest["audit_pack_manifest_sha256"] = _value(workpaper, "manifest_sha256", "")
     stream = io.BytesIO()
-    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as archive:
         for name, content in members:
-            archive.writestr(name, content)
-        archive.writestr("manifest.json", json.dumps(manifest, sort_keys=True, indent=2).encode())
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_STORED
+            archive.writestr(info, content)
+        info = zipfile.ZipInfo("manifest.json", date_time=(1980, 1, 1, 0, 0, 0))
+        info.compress_type = zipfile.ZIP_STORED
+        archive.writestr(info, json.dumps(manifest, sort_keys=True, indent=2).encode())
     return stream.getvalue()
 
 

@@ -178,6 +178,17 @@ export function lockAuditPack(baseUrl: string, authFetch: AuthFetch, engagementI
   return requestJson<AuditPack>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/lock`), json({}));
 }
 
+export type AuditPackExportKind = "pdf" | "xlsx" | "zip";
+
+export async function exportAuditPack(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number, kind: AuditPackExportKind): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/export/${kind}`));
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+  }
+  return response.blob();
+}
+
 export function createReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { kind: ReconciliationKind; source_rows: Array<Record<string, unknown>>; book_rows: Array<Record<string, unknown>>; idempotency_key?: string }) {
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations`), json(payload));
 }

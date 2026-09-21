@@ -1,22 +1,23 @@
 import hashlib
 import io
 import json
+import time
 import zipfile
 from datetime import date
 from decimal import Decimal
 
 import pytest
 from openpyxl import load_workbook
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, delete, select, update
 from sqlalchemy.orm import Session
 
-from app.audit.controls import ControlService, ReviewPoint
+from app.audit.controls import ControlService, ControlDeficiency, ControlQuestionnaire, ControlTest, ReviewPoint
 from app.audit.evidence import EvidenceFile, EvidenceVersion
 from app.audit.packs import AuditPack, AuditPackService, export_audit_pack
 from app.audit.planning import Engagement
 from app.audit.workpapers import Workpaper, WorkpaperVersion
 from app.db.base import Base
-from app.db.models import Entity, Organization, User
+from app.db.models import AuditException, Entity, Organization, User
 
 
 @pytest.fixture
@@ -231,3 +232,105 @@ def test_pack_zip_hashes_scoped_evidence(session, engagement, monkeypatch, tmp_p
     with zipfile.ZipFile(io.BytesIO(export_audit_pack(pack, "zip", list(evidence_file.versions)))) as archive:
         manifest = json.loads(archive.read("manifest.json"))
         assert manifest["files"] == [{"filename": "support.pdf", "sha256": hashlib.sha256(content).hexdigest(), "byte_size": len(content)}]
+
+
+def test_protected_pack_rejects_bulk_update_and_delete(session, engagement):
+    row, partner, _ = engagement
+    workpaper = Workpaper(organization_id=row.organization_id, engagement_id=row.id, entity_id=row.entity_id, workpaper_type="engagement_planning", name="Planning", status="approved", version=1, prepared_by_user_id=partner.id)
+    evidence_file = EvidenceFile(organization_id=row.organization_id, engagement_id=row.id, name="support.pdf", created_by_user_id=partner.id)
+    session.add_all([workpaper, evidence_file])
+    session.flush()
+    session.add_all([
+        WorkpaperVersion(workpaper_id=workpaper.id, version_number=1, status="approved", payload_json={}, prepared_by_user_id=partner.id),
+        EvidenceVersion(organization_id=row.organization_id, engagement_id=row.id, evidence_file_id=evidence_file.id, version_number=1, storage_key="bulk.pdf", content_sha256="e" * 64, original_filename="bulk.pdf", media_type="application/pdf", byte_size=1, uploader_id=partner.id),
+    ])
+    session.flush()
+    service = AuditPackService(session)
+    pack = service.build(row.id, actor=partner)
+    service.set_opinion(pack.id, actor=partner, opinion_type="qualified")
+    service.approve(pack.id, actor=partner)
+    with pytest.raises(ValueError, match="bulk|immutable"):
+        session.execute(update(AuditPack).values(opinion_type="unmodified"))
+    session.rollback()
+    with pytest.raises(ValueError, match="bulk|immutable"):
+        session.execute(delete(AuditPack).where(AuditPack.id == pack.id))
+
+
+def test_pack_findings_are_exactly_engagement_scoped(session, engagement):
+    row, partner, _ = engagement
+    other = Engagement(organization_id=row.organization_id, entity_id=row.entity_id, name="FY25 second scope", period_start=row.period_start, period_end=row.period_end, status="approved", created_by_user_id=partner.id)
+    session.add(other)
+    session.flush()
+    first = AuditException(engagement_id=row.id, entity_id=row.entity_id, period_start=row.period_start, period_end=row.period_end, rule_name="FIRST", severity="warning", message="first")
+    second = AuditException(engagement_id=other.id, entity_id=other.entity_id, period_start=other.period_start, period_end=other.period_end, rule_name="SECOND", severity="warning", message="second")
+    session.add_all([first, second])
+    session.flush()
+    pack = AuditPackService(session).build(row.id, actor=partner)
+    assert [item["id"] for item in pack.sections_json["findings"]] == [first.id]
+    assert all(item["id"] != second.id for item in pack.unresolved_items_json)
+
+
+def test_pack_includes_controls_and_blocks_open_material_deficiency(session, engagement):
+    row, partner, manager = engagement
+    service = ControlService(session)
+    questionnaire = service.create_questionnaire(row.id, title="ITGC", actor_id=manager.id)
+    control = service.create_control(questionnaire.id, actor_id=manager.id, code="IT-01", title="Access review", risk="High", assertion="Existence")
+    control_test = service.create_test(control.id, actor_id=manager.id, procedure="Inspect evidence", result="failed", evidence_reference={"file_id": 7})
+    deficiency = service.create_deficiency(control.id, actor_id=manager.id, title="Access review gap", severity="high")
+    session.flush()
+    pack = AuditPackService(session).build(row.id, actor=partner)
+    controls = pack.sections_json["controls"]
+    assert controls["questionnaires"][0]["id"] == questionnaire.id
+    assert controls["questionnaires"][0]["controls"][0]["tests"][0]["id"] == control_test.id
+    assert controls["deficiencies"][0]["id"] == deficiency.id
+    assert pack.review_status_json["control_test_count"] == 1
+    assert pack.review_status_json["open_control_deficiency_count"] == 1
+    assert f"unresolved_material_control_deficiency:{deficiency.id}" in pack.blocking_reasons_json
+
+
+def test_pack_preserves_workpaper_preparer_reviewer_and_activity_scope(session, engagement):
+    row, partner, manager = engagement
+    workpaper = Workpaper(organization_id=row.organization_id, engagement_id=row.id, entity_id=row.entity_id, workpaper_type="engagement_planning", name="Planning", status="approved", version=1, prepared_by_user_id=manager.id, reviewed_by_user_id=partner.id)
+    evidence_file = EvidenceFile(organization_id=row.organization_id, engagement_id=row.id, name="scope.pdf", created_by_user_id=manager.id)
+    session.add_all([workpaper, evidence_file])
+    session.flush()
+    session.add_all([
+        WorkpaperVersion(workpaper_id=workpaper.id, version_number=1, status="approved", payload_json={}, prepared_by_user_id=manager.id, reviewed_by_user_id=partner.id),
+        EvidenceVersion(organization_id=row.organization_id, engagement_id=row.id, evidence_file_id=evidence_file.id, version_number=1, storage_key="scope.pdf", content_sha256="f" * 64, original_filename="scope.pdf", media_type="application/pdf", byte_size=1, uploader_id=manager.id),
+    ])
+    session.flush()
+    pack = AuditPackService(session).build(row.id, actor=partner)
+    item = pack.sections_json["workpapers"][0]
+    assert item["prepared_by_user_id"] == manager.id
+    assert item["reviewed_by_user_id"] == partner.id
+    activity = pack.audit_trail_json[-1]
+    assert activity["created_at"]
+    assert activity["organization_id"] == row.organization_id
+    assert activity["entity_id"] == row.entity_id
+    assert activity["engagement_id"] == row.id
+
+
+def test_pack_exports_are_byte_deterministic_and_embed_manifest(session, engagement, monkeypatch, tmp_path):
+    row, partner, _ = engagement
+    content = b"deterministic evidence"
+    monkeypatch.setenv("EVIDENCE_STORAGE_ROOT", str(tmp_path))
+    (tmp_path / "deterministic.pdf").write_bytes(content)
+    workpaper = Workpaper(organization_id=row.organization_id, engagement_id=row.id, entity_id=row.entity_id, workpaper_type="engagement_planning", name="Planning", status="approved", version=1, prepared_by_user_id=partner.id)
+    evidence_file = EvidenceFile(organization_id=row.organization_id, engagement_id=row.id, name="deterministic.pdf", created_by_user_id=partner.id)
+    session.add_all([workpaper, evidence_file])
+    session.flush()
+    evidence_version = EvidenceVersion(organization_id=row.organization_id, engagement_id=row.id, evidence_file_id=evidence_file.id, version_number=1, storage_key="deterministic.pdf", content_sha256=hashlib.sha256(content).hexdigest(), original_filename="deterministic.pdf", media_type="application/pdf", byte_size=len(content), uploader_id=partner.id)
+    session.add_all([WorkpaperVersion(workpaper_id=workpaper.id, version_number=1, status="approved", payload_json={"amount": 1250.5}, prepared_by_user_id=partner.id), evidence_version])
+    session.flush()
+    pack = AuditPackService(session).build(row.id, actor=partner)
+    evidence = [evidence_version]
+    first = {kind: export_audit_pack(pack, kind, evidence) for kind in ("pdf", "xlsx", "zip")}
+    time.sleep(1.05)
+    second = {kind: export_audit_pack(pack, kind, evidence) for kind in ("pdf", "xlsx", "zip")}
+    assert first == second
+    for artifact in first.values():
+        assert pack.manifest_sha256.encode() in artifact
+    with zipfile.ZipFile(io.BytesIO(first["zip"])) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["audit_pack_manifest_sha256"] == pack.manifest_sha256
+        assert manifest["audit_pack_manifest"] == pack.manifest_json

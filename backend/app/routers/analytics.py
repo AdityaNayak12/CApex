@@ -250,12 +250,13 @@ def _persist_findings(db: Session, engagement: Engagement, report: dict[str, Any
     findings = [*report.get("mapping_exceptions", ()), *report.get("variance_findings", ())]
     for finding in findings:
         fingerprint = _finding_fingerprint(finding)
-        existing = db.scalar(select(AuditException).where(AuditException.entity_id == engagement.entity_id, AuditException.fingerprint == fingerprint))
+        existing = db.scalar(select(AuditException).where(AuditException.engagement_id == engagement.id, AuditException.fingerprint == fingerprint))
         if existing is not None:
             continue
         db.add(AuditException(
             fingerprint=fingerprint,
             rule_version="analytics-v1",
+            engagement_id=engagement.id,
             entity_id=engagement.entity_id,
             period_start=start,
             period_end=end,

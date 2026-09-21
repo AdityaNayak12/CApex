@@ -424,6 +424,7 @@ class AuditException(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     scrutiny_run_id: Mapped[Optional[int]] = mapped_column(ForeignKey("scrutiny_runs.id", ondelete="CASCADE"), nullable=True, index=True)
+    engagement_id: Mapped[Optional[int]] = mapped_column(ForeignKey("engagements.id", ondelete="SET NULL"), nullable=True, index=True)
     fingerprint: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     rule_version: Mapped[str] = mapped_column(String(50), nullable=False, default="1")
     entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id", ondelete="CASCADE"), nullable=False)
@@ -458,6 +459,7 @@ class AuditException(Base):
     entity: Mapped["Entity"] = relationship("Entity", back_populates="exceptions")
     ledger_account: Mapped[Optional["LedgerAccount"]] = relationship("LedgerAccount", back_populates="exceptions")
     scrutiny_run: Mapped[Optional["ScrutinyRun"]] = relationship("ScrutinyRun", back_populates="findings")
+    engagement: Mapped[Optional["Engagement"]] = relationship("Engagement")
     assignee: Mapped[Optional["User"]] = relationship("User", foreign_keys=[assignee_id])
     journal_entry: Mapped[Optional["JournalEntry"]] = relationship("JournalEntry", foreign_keys=[journal_entry_id])
     review_actions: Mapped[list["ReviewAction"]] = relationship("ReviewAction", back_populates="exception", cascade="all, delete-orphan")

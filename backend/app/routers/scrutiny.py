@@ -10,6 +10,7 @@ from sqlalchemy import func, inspect, or_, select, delete
 from pydantic import BaseModel, ConfigDict
 
 from app.db.session import get_db
+from app.audit.planning import Engagement
 from app.db.models import AuditException, Entity, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount, ReviewAction, ScrutinyRun, TrialBalanceSnapshot, User
 from app.ingestion.batches import (
     activate_import_batch,
@@ -1507,6 +1508,11 @@ def trigger_scrutiny_run(
     )
     db.add(scrutiny_run)
     db.flush()
+    matching_engagement_ids = db.scalars(select(Engagement.id).where(
+        Engagement.entity_id == entity_id,
+        Engagement.period_start == period_start,
+        Engagement.period_end == period_end,
+    )).all()
 
     if entity.rule_pack == "forensic_v1":
         exceptions = run_scrutiny(
@@ -1519,6 +1525,7 @@ def trigger_scrutiny_run(
     for exc in exceptions:
         exc.period_start = period_start
         exc.period_end = period_end
+        exc.engagement_id = matching_engagement_ids[0] if len(matching_engagement_ids) == 1 else None
         exc.scrutiny_run_id = scrutiny_run.id
         exc.rule_version = scrutiny_run.rule_set_version
         # Forensic rules already derive a source-linked fingerprint; legacy

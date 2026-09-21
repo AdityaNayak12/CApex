@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Mapping
@@ -12,6 +13,7 @@ from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, UniqueConstr
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.audit.activity import append_activity, require_role
+from app.audit.controls import Control, ControlDeficiency, ControlQuestionnaire, ControlTest, ReviewPoint
 from app.audit.evidence import EvidenceFile
 from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx
 from app.audit.planning import Engagement
@@ -127,7 +129,18 @@ def _engagement(db: Session, engagement_id: int, actor: User) -> Engagement:
 
 
 def _activity_item(row: AuditActivity) -> dict[str, Any]:
-    return {"id": row.id, "action": row.action, "object_type": row.object_type, "object_id": row.object_id, "actor_id": row.actor_id, "metadata": row.metadata_json or {}}
+    return {
+        "id": row.id,
+        "action": row.action,
+        "object_type": row.object_type,
+        "object_id": row.object_id,
+        "actor_id": row.actor_id,
+        "organization_id": row.organization_id,
+        "entity_id": row.entity_id,
+        "engagement_id": row.engagement_id,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "metadata": row.metadata_json or {},
+    }
 
 
 def _finding_item(row: AuditException) -> dict[str, Any]:
@@ -156,6 +169,8 @@ def _workpaper_item(row: Workpaper) -> dict[str, Any]:
     return {
         "id": row.id, "workpaper_type": row.workpaper_type, "status": row.status, "version": row.version,
         "version_id": version.id if version else None, "version_number": version.version_number if version else None,
+        "prepared_by_user_id": version.prepared_by_user_id if version else row.prepared_by_user_id,
+        "reviewed_by_user_id": version.reviewed_by_user_id if version else row.reviewed_by_user_id,
         "payload": version.payload_json if version else {},
         "source_dataset_fingerprint": version.source_dataset_fingerprint if version else None,
         "source_references": version.source_references if version else {},
@@ -227,14 +242,31 @@ class AuditPackService:
             for version in sorted(file.versions, key=lambda item: (item.version_number, item.id))
             if version.organization_id == engagement.organization_id and version.engagement_id == engagement.id
         ]
-        findings = self.db.scalars(select(AuditException).where(AuditException.entity_id == engagement.entity_id, AuditException.period_start == engagement.period_start, AuditException.period_end == engagement.period_end).order_by(AuditException.id)).all()
+        findings = self.db.scalars(select(AuditException).where(AuditException.engagement_id == engagement.id, AuditException.entity_id == engagement.entity_id, AuditException.period_start == engagement.period_start, AuditException.period_end == engagement.period_end).order_by(AuditException.id)).all()
         unresolved_findings = [item for item in findings if str(item.status).lower() not in {"resolved", "accepted_risk", "false_positive", "cleared", "reviewed"}]
-        from app.audit.controls import ReviewPoint
         review_points = self.db.scalars(select(ReviewPoint).where(ReviewPoint.organization_id == engagement.organization_id, ReviewPoint.engagement_id == engagement.id).order_by(ReviewPoint.id)).all()
         unresolved_review = [item for item in review_points if item.status not in {"resolved", "waived"}]
         blocking_review = [item for item in unresolved_review if item.blocking]
         reconciliations = self.db.scalars(select(Reconciliation).where(Reconciliation.organization_id == engagement.organization_id, Reconciliation.engagement_id == engagement.id, Reconciliation.entity_id == engagement.entity_id).order_by(Reconciliation.id)).all()
         unresolved_reconciliations = [item for item in reconciliations if item.status != "approved"]
+        questionnaires = self.db.scalars(select(ControlQuestionnaire).where(ControlQuestionnaire.organization_id == engagement.organization_id, ControlQuestionnaire.engagement_id == engagement.id).order_by(ControlQuestionnaire.id)).all()
+        controls = self.db.scalars(select(Control).where(Control.organization_id == engagement.organization_id, Control.engagement_id == engagement.id).order_by(Control.id)).all()
+        control_tests = self.db.scalars(select(ControlTest).where(ControlTest.organization_id == engagement.organization_id, ControlTest.engagement_id == engagement.id).order_by(ControlTest.id)).all()
+        deficiencies = self.db.scalars(select(ControlDeficiency).where(ControlDeficiency.organization_id == engagement.organization_id, ControlDeficiency.engagement_id == engagement.id).order_by(ControlDeficiency.id)).all()
+        controls_by_questionnaire: dict[int, list[dict[str, Any]]] = {}
+        tests_by_control: dict[int, list[dict[str, Any]]] = {}
+        deficiencies_by_control: dict[int, list[dict[str, Any]]] = {}
+        for test in control_tests:
+            tests_by_control.setdefault(test.control_id, []).append({"id": test.id, "procedure": test.procedure, "result": test.result, "sample_size": test.sample_size, "evidence_reference": test.evidence_reference or {}, "notes": test.notes, "tested_by_user_id": test.tested_by_user_id, "tested_at": test.tested_at})
+        for deficiency in deficiencies:
+            deficiencies_by_control.setdefault(deficiency.control_id, []).append({"id": deficiency.id, "title": deficiency.title, "description": deficiency.description, "severity": deficiency.severity, "status": deficiency.status, "remediation_plan": deficiency.remediation_plan, "owner_user_id": deficiency.owner_user_id, "due_date": deficiency.due_date, "resolved_by_user_id": deficiency.resolved_by_user_id, "resolved_at": deficiency.resolved_at})
+        for control in controls:
+            controls_by_questionnaire.setdefault(control.questionnaire_id, []).append({"id": control.id, "code": control.code, "title": control.title, "description": control.description, "risk": control.risk, "assertion": control.assertion, "frequency": control.frequency, "owner_user_id": control.owner_user_id, "status": control.status, "tests": tests_by_control.get(control.id, []), "deficiencies": deficiencies_by_control.get(control.id, [])})
+        control_items = [{"id": questionnaire.id, "title": questionnaire.title, "status": questionnaire.status, "owner_user_id": questionnaire.owner_user_id, "controls": controls_by_questionnaire.get(questionnaire.id, [])} for questionnaire in questionnaires]
+        open_deficiencies = [item for item in deficiencies if item.status not in {"remediated", "accepted", "closed"}]
+        material_deficiencies = [item for item in open_deficiencies if str(item.severity).lower() in {"critical", "high", "major", "significant", "material"}]
+        unresolved_control_tests = [item for item in control_tests if item.result not in {"passed", "not_applicable"}]
+        controls_section = {"questionnaires": control_items, "controls": [{"id": item.id, "code": item.code, "title": item.title, "status": item.status} for item in controls], "tests": [item for values in tests_by_control.values() for item in values], "deficiencies": [item for values in deficiencies_by_control.values() for item in values], "status_counts": {"questionnaires": dict(sorted(Counter(item.status for item in questionnaires).items())), "controls": dict(sorted(Counter(item.status for item in controls).items())), "tests": dict(sorted(Counter(item.result for item in control_tests).items())), "deficiencies": dict(sorted(Counter(item.status for item in deficiencies).items()))}}
         audit_rows = self.db.scalars(select(AuditActivity).where(AuditActivity.organization_id == engagement.organization_id, AuditActivity.engagement_id == engagement.id).order_by(AuditActivity.id)).all()
         workpaper_items = [_workpaper_item(item) for item in workpapers]
         fingerprints = sorted({item["source_dataset_fingerprint"] for item in workpaper_items if item["source_dataset_fingerprint"]})
@@ -244,12 +276,15 @@ class AuditPackService:
             "findings": {str(item.id): {"source_reference": item.source_reference or {}, "evidence_reference": item.evidence_reference or {}} for item in findings},
             "reconciliations": {str(item.id): {"kind": item.kind, "input_fingerprint": item.input_fingerprint} for item in reconciliations},
             "evidence": [{"file_id": item["file_id"], "version_id": item["version_id"], "content_sha256": item["content_sha256"]} for item in evidence_index],
+            "controls": {"questionnaires": [item.id for item in questionnaires], "controls": [item.id for item in controls], "tests": {str(item.id): item.evidence_reference or {} for item in control_tests}, "deficiencies": [item.id for item in deficiencies]},
             "dataset_fingerprints": fingerprints,
         }
         professional_references = sorted({reference for item in workpaper_items for reference in item["professional_references"]} | {item.professional_reference for item in findings if item.professional_reference})
         unresolved_items = ([{"kind": "finding", **_finding_item(item)} for item in unresolved_findings]
             + [{"kind": "review_point", "id": item.id, "status": item.status, "title": item.title, "blocking": item.blocking} for item in unresolved_review]
-            + [{"kind": "reconciliation", "id": item.id, "status": item.status, "kind_name": item.kind} for item in unresolved_reconciliations])
+            + [{"kind": "reconciliation", "id": item.id, "status": item.status, "kind_name": item.kind} for item in unresolved_reconciliations]
+            + [{"kind": "control_deficiency", "id": item.id, "control_id": item.control_id, "status": item.status, "severity": item.severity, "title": item.title} for item in open_deficiencies]
+            + [{"kind": "control_test", "id": item.id, "control_id": item.control_id, "result": item.result} for item in unresolved_control_tests])
         missing_inputs = (["workpapers"] if not workpapers else []) + (["evidence_index"] if not evidence_index else [])
         blocking_reasons = (["engagement_not_approved"] if engagement.status not in {"approved", "locked"} else [])
         blocking_reasons += [f"missing_input:{item}" for item in missing_inputs]
@@ -257,7 +292,10 @@ class AuditPackService:
         blocking_reasons += [f"unresolved_finding:{item.id}" for item in unresolved_findings]
         blocking_reasons += [f"reconciliation_not_approved:{item.id}" for item in unresolved_reconciliations]
         blocking_reasons += [f"workpaper_not_final:{item['id']}" for item in workpaper_items if item["status"] not in {"approved", "issued", "locked"}]
-        review_status = {"review_point_count": len(review_points), "open_review_point_count": len(unresolved_review), "blocking_review_point_count": len(blocking_review), "finding_count": len(findings), "unresolved_finding_count": len(unresolved_findings), "reconciliation_count": len(reconciliations), "unapproved_reconciliation_count": len(unresolved_reconciliations)}
+        blocking_reasons += [f"unresolved_material_control_deficiency:{item.id}" for item in material_deficiencies]
+        blocking_reasons += [f"unresolved_control_deficiency:{item.id}" for item in open_deficiencies if item not in material_deficiencies]
+        blocking_reasons += [f"control_test_not_complete:{item.id}" for item in unresolved_control_tests]
+        review_status = {"review_point_count": len(review_points), "open_review_point_count": len(unresolved_review), "blocking_review_point_count": len(blocking_review), "finding_count": len(findings), "unresolved_finding_count": len(unresolved_findings), "finding_status_counts": dict(sorted(Counter(item.status for item in findings).items())), "reconciliation_count": len(reconciliations), "unapproved_reconciliation_count": len(unresolved_reconciliations), "workpaper_status_counts": dict(sorted(Counter(item["status"] for item in workpaper_items).items())), "questionnaire_count": len(questionnaires), "control_count": len(controls), "control_test_count": len(control_tests), "control_test_not_complete_count": len(unresolved_control_tests), "control_deficiency_count": len(deficiencies), "open_control_deficiency_count": len(open_deficiencies), "material_open_control_deficiency_count": len(material_deficiencies)}
         letter = engagement.letter_metadata or {}
         sections = {
             "findings": [_finding_item(item) for item in findings], "exceptions": [_finding_item(item) for item in findings],
@@ -265,6 +303,7 @@ class AuditPackService:
             "schedule_iii": [item for item in workpaper_items if str(item["workpaper_type"]).startswith("schedule_iii")],
             "reconciliations": [{"id": item.id, "kind": item.kind, "status": item.status, "source_total": item.source_total, "matched_total": item.matched_total, "exception_total": item.exception_total} for item in reconciliations],
             "workpapers": workpaper_items, "evidence_index": evidence_index, "review_status": review_status,
+            "controls": controls_section,
             "signoff": {"engagement_status": engagement.status, "approved_by_user_id": engagement.approved_by_user_id, "locked_by_user_id": engagement.locked_by_user_id},
             "udin": letter.get("udin", {}), "sa_700": letter.get("sa_700", {}), "sa_705": letter.get("sa_705", {}), "sa_706": letter.get("sa_706", {}),
         }
@@ -377,6 +416,18 @@ def _clear_pack_transition_marker(session: Session, flush_context) -> None:
             delattr(row, "_allow_transition")
 
 
+@event.listens_for(Session, "do_orm_execute")
+def _prevent_bulk_pack_dml(orm_execute_state) -> None:
+    """Bulk ORM DML bypasses mapper events, so force pack changes through services."""
+    if not (orm_execute_state.is_update or orm_execute_state.is_delete):
+        return
+    statement = orm_execute_state.statement
+    table = getattr(statement, "table", None)
+    tables = [table] if table is not None else list(statement.get_final_froms())
+    if any(getattr(item, "name", None) == AuditPack.__tablename__ for item in tables):
+        raise ValueError("bulk audit-pack DML is forbidden; use the sanctioned service transition")
+
+
 @event.listens_for(AuditPack, "before_insert")
 def _validate_pack_scope(mapper, connection, target) -> None:
     if target.status != "draft":
@@ -418,6 +469,8 @@ def export_audit_pack(pack: AuditPack, kind: str, evidence: list[Any] | None = N
         "prepared_by_user_id": pack.created_by_user_id,
         "reviewed_by_user_id": pack.partner_approved_by_user_id,
         "payload_json": pack.sections_json,
+        "manifest": pack.manifest_json,
+        "manifest_sha256": pack.manifest_sha256,
         "source_references": pack.source_references_json,
         "professional_references": pack.professional_references_json,
         "evidence_links": pack.evidence_index_json,

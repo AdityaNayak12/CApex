@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_role
@@ -50,6 +50,21 @@ def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
     return row
+
+
+def engagement_finding_scope(db: Session, engagement: Engagement):
+    """Return an exact engagement predicate, with safe legacy backfill support."""
+    period_start = Engagement.period_start.is_(None) if engagement.period_start is None else Engagement.period_start == engagement.period_start
+    period_end = Engagement.period_end.is_(None) if engagement.period_end is None else Engagement.period_end == engagement.period_end
+    count = db.scalar(select(func.count(Engagement.id)).where(
+        Engagement.entity_id == engagement.entity_id,
+        period_start,
+        period_end,
+    )) or 0
+    explicit = AuditException.engagement_id == engagement.id
+    # A NULL engagement_id is only safe to derive while this entity/period has
+    # one engagement. Once it is ambiguous, legacy rows stay out of every pack.
+    return explicit if count > 1 else or_(explicit, AuditException.engagement_id.is_(None))
 
 
 def linked_evidence(db: Session, engagement_id: int, exception_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
@@ -117,7 +132,7 @@ def update_finding(
     require_role(actor, "admin", "partner", "manager", "preparer")
     if state not in FINDING_STATES:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Unknown finding state: {state}")
-    if exception.entity_id != engagement.entity_id:
+    if exception.entity_id != engagement.entity_id or (exception.engagement_id is not None and exception.engagement_id != engagement.id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found")
     current_state = LEGACY_FINDING_STATES.get(exception.status, exception.status)
     if state not in FINDING_TRANSITIONS.get(current_state, set()):
@@ -143,4 +158,4 @@ def update_finding(
     return exception
 
 
-__all__ = ["FINDING_STATES", "FINDING_TRANSITIONS", "finding_fingerprint", "finding_payload", "linked_evidence", "update_finding"]
+__all__ = ["FINDING_STATES", "FINDING_TRANSITIONS", "engagement_finding_scope", "finding_fingerprint", "finding_payload", "linked_evidence", "update_finding"]
