@@ -431,6 +431,44 @@ export interface WorkpaperGenerationResult {
   professional_references: string[];
 }
 
+export interface AuditPack {
+  id: number;
+  organization_id: number;
+  engagement_id: number;
+  entity_id: number;
+  version: number;
+  status: "draft" | "approved" | "issued" | "locked" | string;
+  completeness_status: "complete" | "incomplete" | string;
+  missing_inputs: string[];
+  blocking_reasons: string[];
+  unresolved_items: Array<Record<string, unknown>>;
+  evidence_index: Array<Record<string, unknown>>;
+  source_dataset_fingerprint: string | null;
+  source_references: Record<string, unknown>;
+  professional_references: string[];
+  audit_trail: Array<Record<string, unknown>>;
+  review_status: Record<string, unknown>;
+  signoff: Record<string, unknown>;
+  sections: Record<string, unknown>;
+  manifest: Record<string, unknown>;
+  manifest_sha256: string;
+  opinion_type: string | null;
+  opinion_metadata: Record<string, unknown>;
+  sa_700: Record<string, unknown>;
+  sa_705: Record<string, unknown>;
+  sa_706: Record<string, unknown>;
+  udin: Record<string, unknown>;
+  partner_approved_by_user_id: number | null;
+  partner_approved_at: string | null;
+  issued_by_user_id: number | null;
+  issued_at: string | null;
+  locked_by_user_id: number | null;
+  locked_at: string | null;
+  created_by_user_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ReconciliationSource {
   id: number;
   reconciliation_id: number;

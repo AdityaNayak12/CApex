@@ -27,6 +27,7 @@ import type {
   ReconciliationStatus,
   Workpaper,
   WorkpaperGenerationResult,
+  AuditPack,
   ReviewPoint,
 } from "./types";
 
@@ -151,6 +152,30 @@ export function lockEngagement(baseUrl: string, authFetch: AuthFetch, engagement
 
 export function createWorkpaper(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { workpaper_type: string; name?: string }) {
   return requestJson<Workpaper | WorkpaperGenerationResult>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpapers`), json(payload));
+}
+
+export function listAuditPacks(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AuditPack[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/audit-packs`));
+}
+
+export function buildAuditPack(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AuditPack>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/audit-packs`), json({}));
+}
+
+export function setAuditPackOpinion(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number, payload: { opinion_type: string; metadata?: Record<string, unknown>; sa_700?: Record<string, unknown>; sa_705?: Record<string, unknown>; sa_706?: Record<string, unknown>; udin?: Record<string, unknown> }) {
+  return requestJson<AuditPack>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/opinion`), { ...json(payload), method: "PATCH" });
+}
+
+export function approveAuditPack(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number) {
+  return requestJson<AuditPack>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/approve`), json({}));
+}
+
+export function issueAuditPack(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number) {
+  return requestJson<AuditPack>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/issue`), json({}));
+}
+
+export function lockAuditPack(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number) {
+  return requestJson<AuditPack>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/lock`), json({}));
 }
 
 export function createReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { kind: ReconciliationKind; source_rows: Array<Record<string, unknown>>; book_rows: Array<Record<string, unknown>>; idempotency_key?: string }) {

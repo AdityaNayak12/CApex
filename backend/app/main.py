@@ -55,8 +55,10 @@ from app.audit.controls import (  # noqa: F401
     ControlTest,
     ReviewPoint,
 )
+from app.audit.packs import AuditPack  # noqa: F401
 from app.routers.workpapers import router as workpapers_router
 from app.routers.controls import router as controls_router
+from app.routers.audit_packs import router as audit_packs_router
 
 app = FastAPI(
     title="Audit Scrutiny Engine API",
@@ -103,3 +105,4 @@ app.include_router(analytics_router)
 app.include_router(reconciliations_router)
 app.include_router(workpapers_router)
 app.include_router(controls_router)
+app.include_router(audit_packs_router)

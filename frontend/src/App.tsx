@@ -15,6 +15,7 @@ import WorkpaperWorkspace from "./components/WorkpaperWorkspace";
 import PlanningWorkspace from "./components/PlanningWorkspace";
 import ReviewQueue from "./components/ReviewQueue";
 import PartnerApproval from "./components/PartnerApproval";
+import AuditPackWorkspace from "./components/AuditPackWorkspace";
 import ScrutinyWorkspace from "./components/ScrutinyWorkspace";
 import XlsxUploadModal from "./components/XlsxUploadModal";
 import { listEngagements, updateFinding } from "./audit-api";
@@ -77,7 +78,7 @@ export default function App() {
   const [entities, setEntities] = useState<Entity[]>([]);
   const [selectedEntityId, setSelectedEntityId] = useState<number | null>(null);
   const [selectedEngagementId, setSelectedEngagementId] = useState<number | null>(null);
-  const [activeWorkspace, setActiveWorkspace] = useState<"scrutiny" | "planning" | "analytics" | "reconciliations" | "evidence" | "workpapers" | "review">("scrutiny");
+  const [activeWorkspace, setActiveWorkspace] = useState<"scrutiny" | "planning" | "analytics" | "reconciliations" | "evidence" | "workpapers" | "review" | "audit-packs">("scrutiny");
   const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -545,6 +546,15 @@ export default function App() {
           >
             Review & sign-off
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeWorkspace === "audit-packs"}
+            onClick={() => setActiveWorkspace("audit-packs")}
+            className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "audit-packs" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
+          >
+            Final audit pack
+          </button>
         </nav>
 
         {activeWorkspace === "scrutiny" ? (
@@ -622,7 +632,7 @@ export default function App() {
                   engagementId={selectedEngagementId}
                   role={user?.role ?? null}
                 />
-              </> : activeWorkspace === "analytics" ? <AnalyticsWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : activeWorkspace === "reconciliations" ? <ReconciliationWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : activeWorkspace === "workpapers" ? <WorkpaperWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : activeWorkspace === "review" ? <><ReviewQueue baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /><PartnerApproval baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /></> : <EvidenceWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} />}
+              </> : activeWorkspace === "analytics" ? <AnalyticsWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : activeWorkspace === "reconciliations" ? <ReconciliationWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : activeWorkspace === "workpapers" ? <WorkpaperWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : activeWorkspace === "review" ? <><ReviewQueue baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /><PartnerApproval baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /></> : activeWorkspace === "audit-packs" ? <AuditPackWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /> : <EvidenceWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} />}
             </div>
           </div>
         )}
