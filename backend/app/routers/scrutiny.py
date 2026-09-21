@@ -164,13 +164,14 @@ def _safe_tally_error(error: Exception) -> str:
 class _BatchIngestionError(ValueError):
     """Safe route-facing error that retains the failed batch for response metadata."""
 
-    def __init__(self, batch: ImportBatch, message: str) -> None:
+    def __init__(self, batch: ImportBatch, message: str, *, conflict_reason: str | None = None) -> None:
         super().__init__(message)
         self.batch = batch
         self.safe_message = message
         self.batch_id = batch.id
         self.batch_status = batch.status
         self.batch_report = dict(batch.validation_report or {})
+        self.conflict_reason = conflict_reason
 
 
 def _existing_import_batch(db: Session, entity_id: int, contents: bytes) -> ImportBatch | None:
@@ -995,10 +996,18 @@ async def upload_source_adapter(
             )
         elif existing is not None and existing.status != "ACTIVE":
             raise _BatchIngestionError(existing, f"Exact duplicate batch {existing.id} is {existing.status}; no active import exists.")
+        elif existing is not None and existing.status == "ACTIVE":
+            # Hash-identical, scope-identical active uploads are idempotent.
+            # The parser/persistence replay below still rejects changed scope metadata.
+            batch = existing
         else:
             conflict = _active_source_overlap(db, entity.id, target_period_start, target_period_end)
             if conflict is not None:
-                raise _BatchIngestionError(conflict, f"Active journal coverage overlaps batch {conflict.id}; replacement is not permitted.")
+                raise _BatchIngestionError(
+                    conflict,
+                    f"Active journal coverage overlaps batch {conflict.id}; replacement is not permitted.",
+                    conflict_reason="active_dataset_overlap",
+                )
             batch = create_import_batch(
                 db,
                 entity_id=entity.id,
@@ -1016,7 +1025,7 @@ async def upload_source_adapter(
                 activate=False,
             )
 
-        duplicate = is_duplicate_import_batch(batch)
+        duplicate = is_duplicate_import_batch(batch) or (existing is not None and existing.status == "ACTIVE")
         savepoint = db.begin_nested()
         try:
             parsed = parser_by_adapter[adapter_key](
@@ -1082,19 +1091,22 @@ async def upload_source_adapter(
         raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(error)) from None
     except _BatchIngestionError as error:
         db.rollback()
+        detail = _ingestion_failure_detail(
+            db,
+            entity,
+            source_family=source_family_by_adapter[adapter_key],
+            message=error.safe_message,
+            period_start=target_period_start,
+            failed_batch_id=error.batch_id,
+            failed_batch_status=error.batch_status,
+            failed_batch_report=error.batch_report,
+            errors=[] if error.conflict_reason else [error.safe_message],
+        )
+        if error.conflict_reason:
+            detail["conflict_reason"] = error.conflict_reason
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT if error.batch_status == "ACTIVE" else status.HTTP_400_BAD_REQUEST,
-            detail=_ingestion_failure_detail(
-                db,
-                entity,
-                source_family=source_family_by_adapter[adapter_key],
-                message=error.safe_message,
-                period_start=target_period_start,
-                failed_batch_id=error.batch_id,
-                failed_batch_status=error.batch_status,
-                failed_batch_report=error.batch_report,
-                errors=[error.safe_message],
-            ),
+            detail=detail,
         ) from error
     except AdapterValidationError as error:
         db.rollback()

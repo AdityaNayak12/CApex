@@ -407,7 +407,7 @@ def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, An
             return []
         # An explicit statutory identity is authoritative; amount/date similarity
         # cannot silently relabel a different challan or payment reference.
-        explicit = _norm(source.get("challan_number") or source.get("payment_reference") or source.get("transaction_id"))
+        explicit = _norm(source.get("challan_number") or source.get("payment_reference") or source.get("transaction_id") or source.get("reference"))
         if explicit:
             return []
     available = [i for i in range(len(targets)) if i not in consumed]

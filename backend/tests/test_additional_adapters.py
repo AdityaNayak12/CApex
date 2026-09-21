@@ -173,6 +173,15 @@ def test_keyed_challan_does_not_fallback_to_same_amount_different_identifier():
     assert {item.code for item in result.exceptions} == {"MISSING", "EXTRA_BOOK_ROW"}
 
 
+def test_keyed_bank_reference_does_not_fallback_to_same_amount_different_identifier():
+    result = match_payroll_challan(
+        [{"reference": "R-1", "payment": "100", "period": "2025-03"}],
+        [{"reference": "R-9", "payment": "100", "period": "2025-03"}],
+    )
+    assert not result.matches
+    assert {item.code for item in result.exceptions} == {"MISSING", "EXTRA_BOOK_ROW"}
+
+
 def test_numeric_capacity_rejects_huge_decimal_without_leaking_decimal_error():
     with pytest.raises(AdapterValidationError):
         parse_bank_statement(_csv(["Date", "Transaction ID", "Amount"], [["2025-04-01", "TX-1", "1E+100"]]))
