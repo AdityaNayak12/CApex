@@ -145,6 +145,24 @@ def test_xlsx_rejects_nonempty_columns_after_declared_header():
         )
 
 
+def test_source_contracts_reject_trailing_dates_precision_and_malformed_csv():
+    with pytest.raises(AdapterValidationError):
+        parse_bank_statement(_csv(["Date", "Transaction ID", "Amount"], [["2025-04-01 trailing", "TX-1", "1"]]))
+    with pytest.raises(AdapterValidationError):
+        parse_bank_statement(_csv(["Date", "Transaction ID", "Amount"], [["2025-04-01", "TX-1", "100.123"]]))
+    with pytest.raises(AdapterValidationError):
+        parse_bank_statement(b'Date,Transaction ID,Amount\n2025-04-01,"TX-1,100\n')
+
+
+def test_typed_sources_emit_matcher_semantic_keys():
+    bank = parse_bank_statement(_csv(["Date", "Transaction ID", "Amount"], [["2025-04-01", "TX-1", "100"]]))
+    challan = parse_challan(_csv(["Challan Number", "Payment Date", "Tax Period", "Amount"], [["C-1", "2025-04-15", "2025-03", "100"]]))
+    assert bank.source_rows[0]["transaction_id"] == "TX-1"
+    assert bank.source_rows[0]["transaction_date"] == "2025-04-01"
+    assert challan.source_rows[0]["challan_number"] == "C-1"
+    assert challan.source_rows[0]["payment_date"] == "2025-04-15"
+
+
 def test_source_route_retains_failed_batch_without_touching_canonical_rows():
     auth = client.post(
         "/auth/register",

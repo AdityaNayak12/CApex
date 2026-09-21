@@ -20,6 +20,15 @@ def parse_bank_statement(
         filename=filename,
         required_id_aliases=("Transaction ID", "Transaction Number", "Reference", "Cheque Number", "ID"),
         required_date_aliases=("Date", "Transaction Date", "Value Date", "Posting Date"),
+        semantic_fields={
+            "transaction_id": ("Transaction ID", "Transaction Number", "ID"),
+            "reference": ("Reference", "Cheque Number"),
+            "transaction_date": ("Date", "Transaction Date", "Value Date", "Posting Date"),
+            "description": ("Description", "Narration", "Remarks"),
+            "debit": ("Debit", "Debit Amount", "Withdrawal", "Withdrawals"),
+            "credit": ("Credit", "Credit Amount", "Deposit", "Deposits"),
+            "balance": ("Balance", "Closing Balance"),
+        },
         target_period_start=target_period_start,
         target_period_end=target_period_end,
     )

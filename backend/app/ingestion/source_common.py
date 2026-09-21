@@ -20,6 +20,7 @@ from typing import Any, Iterable, Mapping
 
 import openpyxl
 
+from app.ingestion import limits
 from app.ingestion.schema import DOCUMENT_BALANCE_TOLERANCE, JournalEntryRecord, JournalLineRecord, JournalLineSide, SourceFamily
 
 
@@ -30,7 +31,7 @@ class AdapterValidationError(ValueError):
         super().__init__(message)
         self.input_rows = input_rows
         self.accepted_rows = 0
-        self.rejected_rows = 1 if input_rows else 0
+        self.rejected_rows = max(0, input_rows - skipped_rows)
         self.skipped_rows = skipped_rows
         self.row_number = row_number
 
@@ -127,7 +128,7 @@ def _date(value: Any, *, row_number: int, label: str, required: bool = True) -> 
         return None
     for pattern in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%m/%d/%Y", "%Y/%m/%d"):
         try:
-            return datetime.strptime(text[:10], pattern).date()
+            return datetime.strptime(text, pattern).date()
         except ValueError:
             continue
     raise AdapterValidationError(f"Row {row_number}: {label} must be a valid date.", row_number=row_number)
@@ -149,6 +150,9 @@ def _decimal(value: Any, *, row_number: int, label: str, required: bool = True) 
         raise AdapterValidationError(f"Row {row_number}: {label} must be a valid decimal.", row_number=row_number) from None
     if not parsed.is_finite():
         raise AdapterValidationError(f"Row {row_number}: {label} must be a valid decimal.", row_number=row_number)
+    scaled = parsed.quantize(Decimal("0.01")) if parsed.as_tuple().exponent >= -2 else None
+    if scaled is None or abs(parsed) > Decimal("999999999999999999.99"):
+        raise AdapterValidationError(f"Row {row_number}: {label} must fit Numeric(20,2).", row_number=row_number)
     return parsed
 
 
@@ -165,15 +169,23 @@ def read_tabular(content: bytes, filename: str | None = None) -> tuple[list[tupl
     """Read CSV/XLSX with source row numbers; reject malformed containers."""
     content = bytes(content)
     suffix = PurePath(filename or "").suffix.casefold()
-    is_xlsx = suffix in {".xlsx", ".xlsm"} or content[:2] == b"PK"
+    if suffix == ".xlsm":
+        raise AdapterValidationError("Only CSV and XLSX files are supported.")
+    is_xlsx = suffix == ".xlsx" or content[:2] == b"PK"
     if is_xlsx:
+        try:
+            limits.validate_xlsx_zip(content)
+        except ValueError as exc:
+            raise AdapterValidationError(str(exc)) from exc
         try:
             workbook = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
         except Exception as exc:
             raise AdapterValidationError("XLSX file could not be opened or is corrupt.") from exc
         try:
             sheet = workbook.active
-            values = list(sheet.values)
+            if (sheet.max_row or 0) > limits.MAX_XLSX_ROWS or (sheet.max_column or 0) > limits.MAX_XLSX_COLUMNS or (sheet.max_row or 0) * (sheet.max_column or 0) > limits.MAX_XLSX_CELLS:
+                raise AdapterValidationError("XLSX worksheet exceeds the maximum row, column, or cell limit.")
+            values = list(sheet.iter_rows(values_only=True))
         finally:
             workbook.close()
         media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -209,7 +221,7 @@ def read_tabular(content: bytes, filename: str | None = None) -> tuple[list[tupl
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise AdapterValidationError("CSV must be UTF-8 encoded.") from exc
-    reader = csv.reader(io.StringIO(text))
+    reader = csv.reader(io.StringIO(text), strict=True)
     try:
         headers = next(reader)
     except StopIteration as exc:
@@ -222,14 +234,17 @@ def read_tabular(content: bytes, filename: str | None = None) -> tuple[list[tupl
     result = []
     skipped = 0
     input_rows = 0
-    for row_number, values_row in enumerate(reader, 2):
-        input_rows += 1
-        if not any(_text(value) for value in values_row):
-            skipped += 1
-            continue
-        if len(values_row) > len(headers):
-            raise AdapterValidationError(f"Row {row_number}: too many columns.", row_number=row_number)
-        result.append((row_number, {headers[index]: values_row[index] if index < len(values_row) else "" for index in range(len(headers))}))
+    try:
+        for row_number, values_row in enumerate(reader, 2):
+            input_rows += 1
+            if not any(_text(value) for value in values_row):
+                skipped += 1
+                continue
+            if len(values_row) != len(headers):
+                raise AdapterValidationError(f"Row {row_number}: inconsistent field count.", input_rows=input_rows, skipped_rows=skipped, row_number=row_number)
+            result.append((row_number, {headers[index]: values_row[index] for index in range(len(headers))}))
+    except csv.Error as exc:
+        raise AdapterValidationError("CSV has malformed quoting or field structure.", input_rows=input_rows, skipped_rows=skipped) from exc
     return result, input_rows, skipped, "text/csv"
 
 
@@ -264,6 +279,8 @@ def parse_journal_file(
     end = _date(target_period_end, row_number=0, label="target period end") if target_period_end is not None else None
     if (start is None) != (end is None):
         raise AdapterValidationError("Target period requires both start and end dates.", input_rows=input_rows, skipped_rows=skipped_rows)
+    if start is not None and start > end:
+        raise AdapterValidationError("Target period start must be on or before end.", input_rows=input_rows, skipped_rows=skipped_rows)
     rows: list[AdapterRow] = []
     entries: OrderedDict[str, dict[str, Any]] = OrderedDict()
     for source_row_number, raw in source_rows:
@@ -329,6 +346,7 @@ def parse_reconciliation_source(
     filename: str | None = None,
     required_id_aliases: Iterable[str],
     required_date_aliases: Iterable[str],
+    semantic_fields: Mapping[str, Iterable[str]] | None = None,
     target_period_start: Any = None,
     target_period_end: Any = None,
 ) -> ReconciliationSourceResult:
@@ -354,6 +372,10 @@ def parse_reconciliation_source(
             source_row_id = f"{adapter_key}:{source_row_number}:{source_id}"
             normalized = _json_safe(dict(row))
             normalized.update({"row_id": source_row_id, "source_row_id": source_row_id, "source_reference": source_id, "source_row_number": source_row_number, "date": parsed_date.isoformat(), "amount": format(amount, "f"), "source_adapter": adapter_key})
+            for field_name, aliases in (semantic_fields or {}).items():
+                value = _pick(row, aliases)
+                if value not in (None, ""):
+                    normalized[field_name] = _json_safe(value)
             normalized["row_hash"] = hashlib.sha256(json.dumps(normalized, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
             rows.append(AdapterRow(source_row_number, source_row_id, normalized))
         except AdapterValidationError as error:

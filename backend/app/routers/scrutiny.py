@@ -953,7 +953,7 @@ async def upload_source_adapter(
             detail="Only validated Zoho and SAP CSV/XLSX exports are supported; live provider APIs are unavailable.",
         )
     filename = file.filename or f"{adapter_key}.csv"
-    if not filename.lower().endswith((".csv", ".xlsx", ".xlsm")):
+    if not filename.lower().endswith((".csv", ".xlsx")):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only CSV and XLSX exports are supported.")
     if target_period_start > target_period_end:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Target period start must be on or before end.")
@@ -966,6 +966,8 @@ async def upload_source_adapter(
         contents = await read_upload_limited(file, MAX_UPLOAD_BYTES)
         existing = _existing_import_batch(db, entity.id, contents)
         if existing is not None and existing.status == "FAILED":
+            if (existing.source_family != source_family_by_adapter[adapter_key] or existing.financial_period.period_start != target_period_start or existing.financial_period.period_end != target_period_end):
+                raise _BatchIngestionError(existing, "The exact source bytes already have a failed import with a different source scope.")
             batch = retry_failed_import_batch(
                 db,
                 existing,
@@ -1014,7 +1016,7 @@ async def upload_source_adapter(
                 parser_name=f"{adapter_key}_export",
             )
             if not duplicate:
-                batch = activate_import_batch(db, batch, replace=True)
+                batch = activate_import_batch(db, batch, replace=False)
         except AdapterValidationError as error:
             savepoint.rollback()
             safe_error = _safe_source_adapter_error(error)
@@ -1023,8 +1025,8 @@ async def upload_source_adapter(
             failure_report = dict(batch.validation_report or {})
             failure_report.update({
                 "input_rows": error.input_rows,
-                "accepted_rows": error.accepted_rows,
-                "rejected_rows": error.rejected_rows,
+                "accepted_rows": 0,
+                "rejected_rows": max(0, error.input_rows - error.skipped_rows),
                 "skipped_rows": error.skipped_rows,
                 "errors": [safe_error],
                 "readiness": "INVALID",

@@ -28,6 +28,8 @@ from app.audit.reconciliations import (
 from app.auth.security import get_current_user
 from app.db.models import Entity, JournalEntry, JournalLine, User
 from app.db.session import get_db
+from app.ingestion.bank_statement import parse_bank_statement
+from app.ingestion.challan import parse_challan
 
 
 router = APIRouter(tags=["reconciliations"])
@@ -320,7 +322,7 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
             original_filename=filename,
             media_type=media_type,
             content_sha256=_source_hash(rows, raw_evidence),
-            validation_status="evidence_only" if raw_evidence is not None else "validated",
+            validation_status=str(metadata.get("validation_status", "validated")),
             row_count=len(rows),
             rows=rows,
             evidence_reference=metadata,
@@ -372,6 +374,7 @@ async def import_reconciliation(
     engagement_id: int,
     response: Response,
     kind: str = Form(...),
+    adapter: str = Form("generic"),
     file: UploadFile | None = File(None),
     source_file: UploadFile | None = File(None),
     statutory_file: UploadFile | None = File(None),
@@ -391,7 +394,17 @@ async def import_reconciliation(
     normalized_kind = normalize_kind(kind)
     source_bytes = await selected_source.read()
     try:
-        source_rows, source_media, source_status, source_metadata, source_evidence = parse_reconciliation_file(selected_source.filename or "source", source_bytes)
+        adapter_key = adapter.strip().lower()
+        if adapter_key == "bank_statement":
+            parsed_source = parse_bank_statement(source_bytes, selected_source.filename)
+            source_rows, source_media, source_status, source_metadata, source_evidence = list(parsed_source.source_rows), parsed_source.media_type, parsed_source.validation_status, {"row_count": parsed_source.row_count, "content_sha256": parsed_source.content_sha256, "source_family": parsed_source.source_family}, source_bytes
+        elif adapter_key == "challan":
+            parsed_source = parse_challan(source_bytes, selected_source.filename)
+            source_rows, source_media, source_status, source_metadata, source_evidence = list(parsed_source.source_rows), parsed_source.media_type, parsed_source.validation_status, {"row_count": parsed_source.row_count, "content_sha256": parsed_source.content_sha256, "source_family": parsed_source.source_family}, source_bytes
+        elif adapter_key == "generic":
+            source_rows, source_media, source_status, source_metadata, source_evidence = parse_reconciliation_file(selected_source.filename or "source", source_bytes)
+        else:
+            raise ValueError("Unsupported reconciliation source adapter")
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     book_data = None

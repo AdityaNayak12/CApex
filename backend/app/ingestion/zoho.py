@@ -121,8 +121,11 @@ def persist_journal_result(
         for line in entry.lines:
             code = str(line.ledger_account_code).strip()
             name = line.account_name or code
-            account = account_by_code.get(code) or by_code.get(code) or by_name.get(name)
+            account = account_by_code.get(code) or by_code.get(code)
             if account is None:
+                conflicting_name = by_name.get(name)
+                if conflicting_name is not None and str(conflicting_name.external_code or "") != code:
+                    raise ValueError(f"Account name {name!r} is already assigned to another source code.")
                 account = LedgerAccount(
                     entity_id=entity.id,
                     external_code=code,
@@ -198,8 +201,9 @@ def normalize_zoho(
     target_period_end: Any = None,
     filename: str | None = None,
 ) -> dict[str, Any]:
-    result = parse_zoho(content, target_period_start, target_period_end, filename=filename)
-    return persist_journal_result(content, result, entity_id, session, import_batch_id=import_batch_id, parser_name="zoho_export")
+    with session.begin_nested():
+        result = parse_zoho(content, target_period_start, target_period_end, filename=filename)
+        return persist_journal_result(content, result, entity_id, session, import_batch_id=import_batch_id, parser_name="zoho_export")
 
 
 __all__ = ["AdapterRow", "AdapterValidationError", "JournalAdapterResult", "normalize_zoho", "parse_zoho", "persist_journal_result"]

@@ -20,6 +20,14 @@ def parse_challan(
         filename=filename,
         required_id_aliases=("Challan Number", "Challan No", "Payment Reference", "Reference", "Transaction ID"),
         required_date_aliases=("Payment Date", "Date", "Transaction Date", "Due Date"),
+        semantic_fields={
+            "challan_number": ("Challan Number", "Challan No"),
+            "payment_reference": ("Payment Reference", "Reference", "Transaction ID"),
+            "payment_date": ("Payment Date", "Date", "Transaction Date"),
+            "period": ("Tax Period", "Period"),
+            "period_start": ("Tax Period", "Period"),
+            "payment": ("Payment", "Paid Amount", "Amount"),
+        },
         target_period_start=target_period_start,
         target_period_end=target_period_end,
     )

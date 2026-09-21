@@ -36,8 +36,9 @@ def normalize_sap(
     target_period_end: Any = None,
     filename: str | None = None,
 ) -> dict[str, Any]:
-    result = parse_sap(content, target_period_start, target_period_end, filename=filename)
-    return persist_journal_result(content, result, entity_id, session, import_batch_id=import_batch_id, parser_name="sap_export")
+    with session.begin_nested():
+        result = parse_sap(content, target_period_start, target_period_end, filename=filename)
+        return persist_journal_result(content, result, entity_id, session, import_batch_id=import_batch_id, parser_name="sap_export")
 
 
 __all__ = ["AdapterValidationError", "normalize_sap", "parse_sap"]
