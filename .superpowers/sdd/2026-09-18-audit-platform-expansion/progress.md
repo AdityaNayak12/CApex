@@ -80,3 +80,7 @@ Task 8: fix round 2/5 (5 addressed, 0 open; commits 8e794fd..96e0683)
 Task 8: complete (commits 385f27e..96e0683, review clean; backend 384 passed, frontend tests/build/lint passed)
 STOP CHECKPOINT: user requested stop after Task 8. Resume with Task 9 (controls engine, audit programme, review queue, sign-off, partner lock). Tasks 9-12 untouched.
 STOP CHECKPOINT 2026-09-21: Task 9 Luna xhigh implementer interrupted at user request. No implementation commit. One untracked TDD file exists: backend/tests/test_controls_review.py (5 initial failing/spec tests). Resume by reassigning the prior Luna implementer to inspect this file, implement Task 9, and continue normal review loop. HEAD before checkpoint ledger commit: 9b5f10f. Tasks 10-12 untouched.
+Task 9: review round 1/5 (4 P1, 2 P2 open; commits 845ce3e..f943487)
+Task 9: fix round 1/5 (6 addressed, 1 P1 found on re-review; commits f943487..bc19e74)
+Task 9: fix round 2/5 (1 addressed, 0 open; commits bc19e74..1a696df)
+Task 9: complete (commits 845ce3e..1a696df, review clean; backend 400 passed, frontend tests/build/lint passed)
