@@ -7,17 +7,21 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from fastapi import HTTPException
 from openpyxl import load_workbook
+from pypdf import PdfReader
 from sqlalchemy import create_engine, delete, select, update
 from sqlalchemy.orm import Session
 
 from app.audit.controls import ControlService, ControlDeficiency, ControlQuestionnaire, ControlTest, ReviewPoint
 from app.audit.evidence import EvidenceFile, EvidenceVersion
+from app.audit.findings import engagement_finding_scope
 from app.audit.packs import AuditPack, AuditPackService, export_audit_pack
 from app.audit.planning import Engagement
 from app.audit.workpapers import Workpaper, WorkpaperVersion
 from app.db.base import Base
 from app.db.models import AuditException, Entity, Organization, User
+from app.routers.scrutiny import trigger_scrutiny_run
 
 
 @pytest.fixture
@@ -254,6 +258,27 @@ def test_protected_pack_rejects_bulk_update_and_delete(session, engagement):
     session.rollback()
     with pytest.raises(ValueError, match="bulk|immutable"):
         session.execute(delete(AuditPack).where(AuditPack.id == pack.id))
+    session.rollback()
+    with pytest.raises(ValueError, match="bulk|immutable"):
+        session.bulk_update_mappings(AuditPack, [{"id": pack.id, "opinion_type": "bulk mutation"}])
+    with pytest.raises(ValueError, match="protected|draft"):
+        session.bulk_insert_mappings(AuditPack, [{
+            "organization_id": row.organization_id,
+            "engagement_id": row.id,
+            "entity_id": row.entity_id,
+            "version": 99,
+            "status": "approved",
+            "manifest_sha256": "a" * 64,
+        }])
+    with pytest.raises(ValueError, match="bulk|draft"):
+        session.bulk_insert_mappings(AuditPack, [{
+            "organization_id": row.organization_id + 1,
+            "engagement_id": row.id,
+            "entity_id": row.entity_id,
+            "version": 100,
+            "status": "draft",
+            "manifest_sha256": "b" * 64,
+        }])
 
 
 def test_pack_findings_are_exactly_engagement_scoped(session, engagement):
@@ -268,6 +293,45 @@ def test_pack_findings_are_exactly_engagement_scoped(session, engagement):
     pack = AuditPackService(session).build(row.id, actor=partner)
     assert [item["id"] for item in pack.sections_json["findings"]] == [first.id]
     assert all(item["id"] != second.id for item in pack.unresolved_items_json)
+
+
+def test_scrutiny_requires_explicit_engagement_for_ambiguous_or_periodless_scope(session, engagement):
+    row, partner, _ = engagement
+    session.add(Engagement(organization_id=row.organization_id, entity_id=row.entity_id, name="FY25 second scope", period_start=row.period_start, period_end=row.period_end, status="approved", created_by_user_id=partner.id))
+    session.flush()
+    with pytest.raises(HTTPException) as ambiguous:
+        trigger_scrutiny_run(row.entity_id, row.period_start, row.period_end, engagement_id=None, current_user=partner, db=session)
+    assert ambiguous.value.status_code == 409
+    row.period_start = None
+    row.period_end = None
+    session.flush()
+    with pytest.raises(HTTPException) as periodless:
+        trigger_scrutiny_run(row.entity_id, date(2025, 4, 1), date(2026, 3, 31), engagement_id=None, current_user=partner, db=session)
+    assert periodless.value.status_code == 409
+
+
+def test_periodless_pack_requires_explicit_finding_scope(session, engagement):
+    row, partner, _ = engagement
+    row.period_start = None
+    row.period_end = None
+    session.flush()
+    session.add_all([
+        AuditException(engagement_id=row.id, entity_id=row.entity_id, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31), rule_name="EXPLICIT", rule_id="EXPLICIT", severity="warning", message="explicit"),
+        AuditException(engagement_id=None, entity_id=row.entity_id, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31), rule_name="LEGACY", severity="warning", message="legacy"),
+    ])
+    session.flush()
+    pack = AuditPackService(session).build(row.id, actor=partner)
+    assert [item["rule_id"] for item in pack.sections_json["findings"]] == ["EXPLICIT"]
+
+
+def test_periodless_sibling_makes_legacy_finding_scope_ambiguous(session, engagement):
+    row, partner, _ = engagement
+    session.add(Engagement(organization_id=row.organization_id, entity_id=row.entity_id, name="periodless scope", status="approved", created_by_user_id=partner.id))
+    legacy = AuditException(entity_id=row.entity_id, engagement_id=None, period_start=row.period_start, period_end=row.period_end, rule_name="LEGACY", severity="warning", message="legacy")
+    session.add(legacy)
+    session.flush()
+    predicate = engagement_finding_scope(session, row)
+    assert session.scalars(select(AuditException).where(AuditException.entity_id == row.entity_id, predicate)).all() == []
 
 
 def test_pack_includes_controls_and_blocks_open_material_deficiency(session, engagement):
@@ -334,3 +398,30 @@ def test_pack_exports_are_byte_deterministic_and_embed_manifest(session, engagem
         manifest = json.loads(archive.read("manifest.json"))
         assert manifest["audit_pack_manifest_sha256"] == pack.manifest_sha256
         assert manifest["audit_pack_manifest"] == pack.manifest_json
+
+
+def test_locked_pack_pdf_is_extractable_with_large_manifest(session, engagement):
+    row, partner, _ = engagement
+    workpaper = Workpaper(organization_id=row.organization_id, engagement_id=row.id, entity_id=row.entity_id, workpaper_type="engagement_planning", name="Planning", status="approved", version=1, prepared_by_user_id=partner.id)
+    evidence_file = EvidenceFile(organization_id=row.organization_id, engagement_id=row.id, name="support.pdf", created_by_user_id=partner.id)
+    session.add_all([workpaper, evidence_file])
+    session.flush()
+    session.add_all([
+        WorkpaperVersion(workpaper_id=workpaper.id, version_number=1, status="approved", payload_json={"long_lineage": "source-" * 5000}, prepared_by_user_id=partner.id),
+        EvidenceVersion(organization_id=row.organization_id, engagement_id=row.id, evidence_file_id=evidence_file.id, version_number=1, storage_key="support.pdf", content_sha256="a" * 64, original_filename="support.pdf", media_type="application/pdf", byte_size=1, uploader_id=partner.id),
+    ])
+    session.flush()
+    service = AuditPackService(session)
+    pack = service.build(row.id, actor=partner)
+    service.set_opinion(pack.id, actor=partner, opinion_type="qualified")
+    service.approve(pack.id, actor=partner)
+    service.issue(pack.id, actor=partner)
+    service.lock(pack.id, actor=partner)
+    first_pdf = export_audit_pack(pack, "pdf")
+    second_pdf = export_audit_pack(pack, "pdf")
+    assert first_pdf == second_pdf
+    reader = PdfReader(io.BytesIO(first_pdf))
+    text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    assert text
+    assert len(reader.pages) > 1
+    assert pack.manifest_sha256 in text

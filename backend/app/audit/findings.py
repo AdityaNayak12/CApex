@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_role
@@ -54,14 +54,16 @@ def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
 
 def engagement_finding_scope(db: Session, engagement: Engagement):
     """Return an exact engagement predicate, with safe legacy backfill support."""
+    explicit = AuditException.engagement_id == engagement.id
+    if engagement.period_start is None or engagement.period_end is None:
+        return explicit
     period_start = Engagement.period_start.is_(None) if engagement.period_start is None else Engagement.period_start == engagement.period_start
     period_end = Engagement.period_end.is_(None) if engagement.period_end is None else Engagement.period_end == engagement.period_end
+    same_period = and_(period_start, period_end)
     count = db.scalar(select(func.count(Engagement.id)).where(
         Engagement.entity_id == engagement.entity_id,
-        period_start,
-        period_end,
+        or_(same_period, Engagement.period_start.is_(None), Engagement.period_end.is_(None)),
     )) or 0
-    explicit = AuditException.engagement_id == engagement.id
     # A NULL engagement_id is only safe to derive while this entity/period has
     # one engagement. Once it is ambiguous, legacy rows stay out of every pack.
     return explicit if count > 1 else or_(explicit, AuditException.engagement_id.is_(None))

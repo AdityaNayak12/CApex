@@ -2,9 +2,16 @@ import os
 import sqlite3
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.audit import controls, evidence, packs, planning, reconciliations, workpapers  # noqa: F401
+from app.db.base import Base
+from app.db.models import AuditException, Entity, Organization
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -167,6 +174,116 @@ def _run_upgrade(db_path: Path) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         check=False,
     )
+
+
+def _create_current_schema_with_unscoped_exception(db_path: Path) -> int:
+    engine = create_engine(f"sqlite:///{db_path}")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        organization = Organization(name="Current Schema Firm")
+        session.add(organization)
+        session.flush()
+        entity = Entity(organization_id=organization.id, name="Current Schema Client", materiality_threshold=100)
+        session.add(entity)
+        session.flush()
+        engagement = planning.Engagement(organization_id=organization.id, entity_id=entity.id, name="FY25", period_start=date(2025, 4, 1), period_end=date(2026, 3, 31))
+        session.add(engagement)
+        session.flush()
+        session.add(AuditException(entity_id=entity.id, engagement_id=None, period_start=engagement.period_start, period_end=engagement.period_end, rule_name="LEGACY", severity="warning", message="legacy"))
+        session.commit()
+        engagement_id = engagement.id
+    engine.dispose()
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
+        connection.execute("INSERT INTO alembic_version VALUES ('20260924_controls_review')")
+        connection.commit()
+    finally:
+        connection.close()
+    return engagement_id
+
+
+def test_audit_pack_migration_backfills_preexisting_model_column(tmp_path: Path):
+    db_path = tmp_path / "current-schema-backfill.db"
+    engagement_id = _create_current_schema_with_unscoped_exception(db_path)
+
+    result = _run_upgrade(db_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    connection = sqlite3.connect(db_path)
+    try:
+        assert connection.execute("SELECT engagement_id FROM exceptions").fetchone()[0] == engagement_id
+        trigger_names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+        exception_indexes = {row[1] for row in connection.execute("PRAGMA index_list(exceptions)")}
+        exception_foreign_keys = {(row[3], row[2], row[6]) for row in connection.execute("PRAGMA foreign_key_list(exceptions)")}
+    finally:
+        connection.close()
+    assert "trg_audit_packs_update_guard" in trigger_names
+    assert "ix_exceptions_engagement_id" in exception_indexes
+    assert ("engagement_id", "engagements", "SET NULL") in exception_foreign_keys
+
+
+def test_audit_pack_migration_leaves_ambiguous_preexisting_rows_unscoped(tmp_path: Path):
+    db_path = tmp_path / "ambiguous-current-schema.db"
+    _create_current_schema_with_unscoped_exception(db_path)
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute(
+            "INSERT INTO engagements (organization_id, entity_id, name, period_start, period_end, scope, letter_metadata, status, partner_review_state, created_at, updated_at) "
+            "VALUES (1, 1, 'FY25 duplicate', '2025-04-01', '2026-03-31', '{}', '{}', 'draft', 'not_started', '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    result = _run_upgrade(db_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    connection = sqlite3.connect(db_path)
+    try:
+        assert connection.execute("SELECT engagement_id FROM exceptions").fetchone()[0] is None
+    finally:
+        connection.close()
+
+
+def test_audit_pack_database_guards_enforce_scope_and_sanctioned_transitions(tmp_path: Path):
+    db_path = tmp_path / "audit-pack-guards.db"
+    engagement_id = _create_current_schema_with_unscoped_exception(db_path)
+    result = _run_upgrade(db_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute("INSERT INTO organizations (id, name) VALUES (2, 'Other Org')")
+        connection.execute("INSERT INTO entities (id, organization_id, name, materiality_threshold) VALUES (2, 2, 'Other Entity', 100)")
+        with pytest.raises(sqlite3.IntegrityError, match="scope"):
+            connection.execute(
+                "INSERT INTO audit_packs (organization_id, engagement_id, entity_id, manifest_sha256) VALUES (2, ?, 2, ?)" ,
+                (engagement_id, "0" * 64),
+            )
+        connection.execute(
+            "INSERT INTO audit_packs (organization_id, engagement_id, entity_id, manifest_sha256) VALUES (1, ?, 1, ?)",
+            (engagement_id, "0" * 64),
+        )
+        pack_id = connection.execute("SELECT id FROM audit_packs").fetchone()[0]
+        with pytest.raises(sqlite3.IntegrityError, match="sanctioned"):
+            connection.execute(
+                "UPDATE audit_packs SET status='approved', partner_approved_by_user_id=1, partner_approved_at='2026-01-01 00:00:00' WHERE id=?",
+                (pack_id,),
+            )
+        connection.execute(
+            "INSERT INTO audit_pack_transition_tokens (pack_id, transition) VALUES (?, 'draft->approved')",
+            (pack_id,),
+        )
+        connection.execute(
+            "UPDATE audit_packs SET status='approved', partner_approved_by_user_id=1, partner_approved_at='2026-01-01 00:00:00' WHERE id=?",
+            (pack_id,),
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="immutable|sanctioned"):
+            connection.execute("UPDATE audit_packs SET manifest_sha256=? WHERE id=?", ("f" * 64, pack_id))
+    finally:
+        connection.rollback()
+        connection.close()
 
 
 @pytest.mark.parametrize("canonical_table", ["journal_entries", "journal_lines", "balance_checkpoints"])

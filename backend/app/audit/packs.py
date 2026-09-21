@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Mapping
 
-from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, UniqueConstraint, event, func, inspect, select
+from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, UniqueConstraint, event, func, inspect, select, text
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.audit.activity import append_activity, require_role
@@ -112,6 +112,34 @@ class AuditPack(Base):
     def manifest(self) -> dict[str, Any]: return self.manifest_json or {}
     @property
     def content_sha256(self) -> str: return self.manifest_sha256
+
+
+def _is_audit_pack_mapper(mapper: Any) -> bool:
+    return getattr(mapper, "class_", mapper) is AuditPack
+
+
+def _install_bulk_pack_guards() -> None:
+    if getattr(Session, "_audit_pack_bulk_guards_installed", False):
+        return
+    original_update = Session.bulk_update_mappings
+    original_insert = Session.bulk_insert_mappings
+
+    def guarded_update(self: Session, mapper: Any, mappings: list[dict[str, Any]], *args: Any, **kwargs: Any):
+        if _is_audit_pack_mapper(mapper):
+            raise ValueError("bulk audit-pack DML is forbidden; use the sanctioned service transition")
+        return original_update(self, mapper, mappings, *args, **kwargs)
+
+    def guarded_insert(self: Session, mapper: Any, mappings: list[dict[str, Any]], *args: Any, **kwargs: Any):
+        if _is_audit_pack_mapper(mapper):
+            raise ValueError("bulk audit-pack inserts are forbidden; use the sanctioned draft service flow")
+        return original_insert(self, mapper, mappings, *args, **kwargs)
+
+    Session.bulk_update_mappings = guarded_update  # type: ignore[method-assign]
+    Session.bulk_insert_mappings = guarded_insert  # type: ignore[method-assign]
+    Session._audit_pack_bulk_guards_installed = True
+
+
+_install_bulk_pack_guards()
 
 
 def _actor(db: Session, actor: User | int | None) -> User:
@@ -232,6 +260,17 @@ class AuditPackService:
             "signoff": pack.signoff_json or {},
         }
 
+    def _authorize_transition(self, pack: AuditPack, transition: str) -> None:
+        """Give the database guard a one-statement transition capability."""
+        connection = self.db.connection()
+        if not inspect(connection).has_table("audit_pack_transition_tokens"):
+            return
+        self.db.execute(text("DELETE FROM audit_pack_transition_tokens WHERE pack_id = :pack_id"), {"pack_id": pack.id})
+        self.db.execute(
+            text("INSERT INTO audit_pack_transition_tokens (pack_id, transition) VALUES (:pack_id, :transition)"),
+            {"pack_id": pack.id, "transition": transition},
+        )
+
     def _collect(self, engagement: Engagement) -> dict[str, Any]:
         workpapers = self.db.scalars(select(Workpaper).where(Workpaper.organization_id == engagement.organization_id, Workpaper.engagement_id == engagement.id, Workpaper.entity_id == engagement.entity_id).order_by(Workpaper.id)).all()
         for row in workpapers: row.versions
@@ -242,7 +281,12 @@ class AuditPackService:
             for version in sorted(file.versions, key=lambda item: (item.version_number, item.id))
             if version.organization_id == engagement.organization_id and version.engagement_id == engagement.id
         ]
-        findings = self.db.scalars(select(AuditException).where(AuditException.engagement_id == engagement.id, AuditException.entity_id == engagement.entity_id, AuditException.period_start == engagement.period_start, AuditException.period_end == engagement.period_end).order_by(AuditException.id)).all()
+        finding_query = select(AuditException).where(AuditException.engagement_id == engagement.id, AuditException.entity_id == engagement.entity_id)
+        if engagement.period_start is not None:
+            finding_query = finding_query.where(AuditException.period_start == engagement.period_start)
+        if engagement.period_end is not None:
+            finding_query = finding_query.where(AuditException.period_end == engagement.period_end)
+        findings = self.db.scalars(finding_query.order_by(AuditException.id)).all()
         unresolved_findings = [item for item in findings if str(item.status).lower() not in {"resolved", "accepted_risk", "false_positive", "cleared", "reviewed"}]
         review_points = self.db.scalars(select(ReviewPoint).where(ReviewPoint.organization_id == engagement.organization_id, ReviewPoint.engagement_id == engagement.id).order_by(ReviewPoint.id)).all()
         unresolved_review = [item for item in review_points if item.status not in {"resolved", "waived"}]
@@ -369,6 +413,7 @@ class AuditPackService:
         self._sync_sections(pack)
         pack.audit_trail_json = [*(pack.audit_trail_json or []), _activity_item(activity)]
         self._refresh_manifest(pack)
+        self._authorize_transition(pack, "draft->approved")
         self.db.flush()
         return pack
 
@@ -388,6 +433,7 @@ class AuditPackService:
         self._sync_sections(pack)
         pack.audit_trail_json = [*(pack.audit_trail_json or []), _activity_item(activity)]
         self._refresh_manifest(pack)
+        self._authorize_transition(pack, "approved->issued")
         self.db.flush()
         return pack
 
@@ -405,6 +451,7 @@ class AuditPackService:
         self._sync_sections(pack)
         pack.audit_trail_json = [*(pack.audit_trail_json or []), _activity_item(activity)]
         self._refresh_manifest(pack)
+        self._authorize_transition(pack, "issued->locked")
         self.db.flush()
         return pack
 

@@ -1355,6 +1355,7 @@ def trigger_scrutiny_run(
     entity_id: int,
     period_start: date = Query(...),
     period_end: date = Query(...),
+    engagement_id: int | None = Query(None, description="Explicit engagement scope when the entity has overlapping or periodless engagements."),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -1372,6 +1373,37 @@ def trigger_scrutiny_run(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Entity with ID {entity_id} not found."
         )
+
+    target_engagement_id: int | None = None
+    entity_engagements = db.scalars(select(Engagement).where(
+        Engagement.organization_id == current_user.organization_id,
+        Engagement.entity_id == entity_id,
+    ).order_by(Engagement.id)).all()
+    if engagement_id is not None:
+        selected_engagement = next((item for item in entity_engagements if item.id == engagement_id), None)
+        if selected_engagement is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found for this entity.")
+        if (
+            (selected_engagement.period_start is not None and selected_engagement.period_start != period_start)
+            or (selected_engagement.period_end is not None and selected_engagement.period_end != period_end)
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Scrutiny period does not match the requested engagement.")
+        target_engagement_id = selected_engagement.id
+    else:
+        period_matches = [item for item in entity_engagements if item.period_start == period_start and item.period_end == period_end]
+        periodless = [item for item in entity_engagements if item.period_start is None or item.period_end is None]
+        if periodless:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
+                "message": "An explicit engagement_id is required because this entity has a periodless engagement.",
+                "engagement_ids": [item.id for item in periodless],
+            })
+        if len(period_matches) > 1:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
+                "message": "An explicit engagement_id is required because multiple engagements share this entity and period.",
+                "engagement_ids": [item.id for item in period_matches],
+            })
+        if period_matches:
+            target_engagement_id = period_matches[0].id
 
     financial_year = period_start.year if period_start.month >= 4 else period_start.year - 1
     dataset = resolve_active_dataset(db, entity_id, financial_year=financial_year)
@@ -1508,12 +1540,6 @@ def trigger_scrutiny_run(
     )
     db.add(scrutiny_run)
     db.flush()
-    matching_engagement_ids = db.scalars(select(Engagement.id).where(
-        Engagement.entity_id == entity_id,
-        Engagement.period_start == period_start,
-        Engagement.period_end == period_end,
-    )).all()
-
     if entity.rule_pack == "forensic_v1":
         exceptions = run_scrutiny(
             entity, accounts, snapshots, period_start, period_end, entity.rule_pack,
@@ -1525,7 +1551,7 @@ def trigger_scrutiny_run(
     for exc in exceptions:
         exc.period_start = period_start
         exc.period_end = period_end
-        exc.engagement_id = matching_engagement_ids[0] if len(matching_engagement_ids) == 1 else None
+        exc.engagement_id = target_engagement_id
         exc.scrutiny_run_id = scrutiny_run.id
         exc.rule_version = scrutiny_run.rule_set_version
         # Forensic rules already derive a source-linked fingerprint; legacy
@@ -1552,6 +1578,7 @@ def trigger_scrutiny_run(
         "rule_pack": entity.rule_pack,
         "dataset_fingerprint": dataset["dataset_fingerprint"],
         "source_batch_ids": dataset["source_batch_ids"],
+        "engagement_id": target_engagement_id,
     }
     db.commit()
 

@@ -30,6 +30,18 @@ def _json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
 
 
+def _html_text(value: str) -> str:
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br/>")
+
+
+def _text_chunks(text: str, chunk_size: int = 900) -> list[str]:
+    return [text[index:index + chunk_size] for index in range(0, max(len(text), 1), chunk_size)]
+
+
+def _manifest_chunks(value: Any, chunk_size: int = 900) -> list[str]:
+    return _text_chunks(json.dumps(value, sort_keys=True, indent=2, default=str, ensure_ascii=False), chunk_size)
+
+
 def _lines(workpaper: Any, *, evidence_links: Iterable[Any] | None = None, finding_links: Iterable[Any] | None = None, review_notes: Iterable[Any] | None = None, audit_trail: Iterable[Any] | None = None) -> list[tuple[str, Any]]:
     payload = _payload(workpaper)
     evidence = list(evidence_links if evidence_links is not None else (_value(workpaper, "evidence_links", []) or []))
@@ -79,8 +91,14 @@ def export_pdf(workpaper: Any, *, evidence_links: Iterable[Any] | None = None, f
     story = [Paragraph(str(_value(workpaper, "name", "Audit workpaper")), title), Spacer(1, 8)]
     rows: list[list[Any]] = []
     for label, value in _lines(workpaper, evidence_links=evidence_links, finding_links=finding_links, review_notes=review_notes, audit_trail=audit_trail):
+        if label == "Canonical manifest":
+            chunks = _manifest_chunks(value)
+            for index, chunk in enumerate(chunks):
+                rows.append([Paragraph(f"<b>{label}</b>" if index == 0 else "", body), Paragraph(_html_text(chunk), body)])
+            continue
         text = value if isinstance(value, str) else _json(value)
-        rows.append([Paragraph(f"<b>{label}</b>", body), Paragraph(str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"), body)])
+        for index, chunk in enumerate(_text_chunks(str(text))):
+            rows.append([Paragraph(f"<b>{label}</b>" if index == 0 else "", body), Paragraph(_html_text(chunk), body)])
     table = Table(rows, colWidths=[36 * mm, 142 * mm], repeatRows=0)
     table.setStyle(TableStyle([
         ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
