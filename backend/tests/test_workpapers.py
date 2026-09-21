@@ -142,13 +142,16 @@ def test_status_transitions_require_roles_and_record_lock_activity(session, enga
 
 def test_locked_workpaper_edit_creates_successor_version(session, engagement):
     row, user = engagement
+    partner = User(organization_id=row.organization_id, email="successor-partner@example.com", role="partner")
+    session.add(partner)
+    session.flush()
     workpaper = Workpaper(
         organization_id=row.organization_id,
         engagement_id=row.id,
         entity_id=row.entity_id,
         workpaper_type="account_rollforward",
         name="Account roll-forward",
-        status="locked",
+        status="draft",
         version=1,
         prepared_by_user_id=user.id,
         reviewed_by_user_id=user.id,
@@ -157,16 +160,21 @@ def test_locked_workpaper_edit_creates_successor_version(session, engagement):
     session.add(WorkpaperVersion(
         workpaper=workpaper,
         version_number=1,
-        status="locked",
+        status="draft",
         payload_json={"source": "rows"},
         source_dataset_fingerprint="c" * 64,
         source_references={"source_batch_ids": [9]},
         professional_references=["SA 230"],
         prepared_by_user_id=user.id,
-        locked_at=date(2026, 1, 1),
+        locked_at=None,
     ))
     session.flush()
     service = WorkpaperService(session)
+    service.transition(workpaper.id, "prepared", actor_id=user.id)
+    service.transition(workpaper.id, "manager_review", actor_id=partner.id)
+    service.transition(workpaper.id, "partner_review", actor_id=partner.id)
+    service.transition(workpaper.id, "approved", actor_id=partner.id)
+    service.transition(workpaper.id, "locked", actor_id=partner.id)
     updated = service.update(workpaper.id, {"commentary": "changed"}, actor_id=user.id)
     assert updated.version == workpaper.version == 2
     assert updated.status == "draft"
@@ -201,18 +209,28 @@ def test_locked_version_rows_are_immutable(session, engagement):
 
 def test_locked_rows_cannot_be_unlocked_or_mutated_directly(session, engagement):
     row, user = engagement
+    partner = User(organization_id=row.organization_id, email="immutable-partner@example.com", role="partner")
+    session.add(partner)
+    session.flush()
     workpaper = Workpaper(
         organization_id=row.organization_id,
         engagement_id=row.id,
         entity_id=row.entity_id,
         workpaper_type="account_rollforward",
         name="Account roll-forward",
-        status="locked",
+        status="draft",
         version=1,
         prepared_by_user_id=user.id,
     )
     session.add(workpaper)
-    session.add(WorkpaperVersion(workpaper=workpaper, version_number=1, status="locked", payload_json={"rows": [1]}, locked_at=date(2026, 1, 1)))
+    session.add(WorkpaperVersion(workpaper=workpaper, version_number=1, status="draft", payload_json={"rows": [1]}))
+    session.flush()
+    service = WorkpaperService(session)
+    service.transition(workpaper.id, "prepared", actor_id=user.id)
+    service.transition(workpaper.id, "manager_review", actor_id=partner.id)
+    service.transition(workpaper.id, "partner_review", actor_id=partner.id)
+    service.transition(workpaper.id, "approved", actor_id=partner.id)
+    service.transition(workpaper.id, "locked", actor_id=partner.id)
     session.commit()
 
     locked = session.get(Workpaper, workpaper.id)
@@ -239,6 +257,61 @@ def test_locked_rows_cannot_be_unlocked_or_mutated_directly(session, engagement)
         session.commit()
     session.rollback()
 
+
+def test_locked_workpaper_rejects_direct_version_insert_and_delete(session, engagement):
+    row, user = engagement
+    partner = User(organization_id=row.organization_id, email="version-guard-partner@example.com", role="partner")
+    session.add(partner)
+    session.flush()
+    workpaper = Workpaper(organization_id=row.organization_id, engagement_id=row.id, entity_id=row.entity_id, workpaper_type="engagement_planning", name="Planning")
+    session.add(workpaper)
+    session.flush()
+    version = WorkpaperVersion(workpaper_id=workpaper.id, version_number=1, status="draft", payload_json={})
+    session.add(version)
+    session.flush()
+    service = WorkpaperService(session)
+    service.transition(workpaper.id, "prepared", actor_id=user.id)
+    service.transition(workpaper.id, "manager_review", actor_id=partner.id)
+    service.transition(workpaper.id, "partner_review", actor_id=partner.id)
+    service.transition(workpaper.id, "approved", actor_id=partner.id)
+    service.transition(workpaper.id, "locked", actor_id=partner.id)
+    session.commit()
+
+    session.add(WorkpaperVersion(workpaper_id=workpaper.id, version_number=2, status="draft", payload_json={}))
+    with pytest.raises(ValueError, match="locked"):
+        session.flush()
+    session.rollback()
+
+    version = session.scalar(select(WorkpaperVersion).where(WorkpaperVersion.workpaper_id == workpaper.id))
+    session.delete(version)
+    with pytest.raises(ValueError, match="locked"):
+        session.commit()
+
+
+def test_locked_successor_keeps_prior_version_immutable(session, engagement):
+    row, user = engagement
+    partner = User(organization_id=row.organization_id, email="prior-version-partner@example.com", role="partner")
+    session.add(partner)
+    workpaper = Workpaper(organization_id=row.organization_id, engagement_id=row.id, entity_id=row.entity_id, workpaper_type="engagement_planning", name="Planning")
+    session.add(workpaper)
+    session.add(WorkpaperVersion(workpaper=workpaper, version_number=1, status="draft", payload_json={"rows": [1]}))
+    session.flush()
+    service = WorkpaperService(session)
+    for status_value, actor_id in (("prepared", user.id), ("manager_review", partner.id), ("partner_review", partner.id), ("approved", partner.id), ("locked", partner.id)):
+        service.transition(workpaper.id, status_value, actor_id=actor_id)
+    service.update(workpaper.id, {"commentary": "successor"}, actor_id=user.id)
+    session.commit()
+
+    prior = session.scalar(select(WorkpaperVersion).where(WorkpaperVersion.workpaper_id == workpaper.id, WorkpaperVersion.version_number == 1))
+    prior.payload_json = {"rows": ["tampered"]}
+    with pytest.raises(ValueError, match="locked"):
+        session.commit()
+    session.rollback()
+
+    prior = session.scalar(select(WorkpaperVersion).where(WorkpaperVersion.workpaper_id == workpaper.id, WorkpaperVersion.version_number == 1))
+    session.delete(prior)
+    with pytest.raises(ValueError, match="locked"):
+        session.commit()
 
 def test_scoped_link_service_preserves_version_ids(session, engagement):
     row, user = engagement

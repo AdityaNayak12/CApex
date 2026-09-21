@@ -303,6 +303,8 @@ def transition_planning(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Rejection note is required")
 
     previous_status = engagement.status
+    if target_status == "locked":
+        engagement._allow_lock_transition = True
     engagement.status = target_status
     engagement.updated_at = _utcnow()
     engagement.rejection_note = str(note).strip() if target_status == "draft" else None

@@ -187,12 +187,17 @@ class WorkpaperReviewNote(Base):
 
 @event.listens_for(Workpaper, "before_update")
 def _prevent_locked_workpaper_update(mapper, connection, target) -> None:
-    if connection.execute(select(Engagement.status).where(Engagement.id == target.engagement_id)).scalar_one_or_none() == "locked" and not getattr(target, "_allow_successor_creation", False):
+    allow_successor = getattr(target, "_allow_successor_creation", False)
+    allow_locked_successor = getattr(target, "_allow_locked_successor_mutation", False)
+    engagement_locked = connection.execute(select(Engagement.status).where(Engagement.id == target.engagement_id)).scalar_one_or_none() == "locked"
+    if engagement_locked and not (allow_successor or allow_locked_successor):
         raise ValueError("locked engagements are immutable; create a successor version")
     history = inspect(target).attrs.status.history
-    if getattr(target, "_allow_successor_creation", False):
+    if allow_successor:
         delattr(target, "_allow_successor_creation")
         return
+    if allow_locked_successor:
+        delattr(target, "_allow_locked_successor_mutation")
     previous_status = history.deleted[0] if history.deleted else None
     transitioning_to_locked = target.status == "locked" and history.has_changes() and previous_status != "locked"
     if previous_status == "locked" or (target.status == "locked" and not transitioning_to_locked):
@@ -207,6 +212,16 @@ def _prevent_locked_workpaper_delete(mapper, connection, target) -> None:
 
 @event.listens_for(WorkpaperVersion, "before_update")
 def _prevent_locked_version_update(mapper, connection, target) -> None:
+    allow_locked_successor = getattr(target, "_allow_locked_successor_mutation", False)
+    scope = connection.execute(
+        select(Workpaper.status, Engagement.status)
+        .join(Engagement, Engagement.id == Workpaper.engagement_id)
+        .where(Workpaper.id == target.workpaper_id)
+    ).one_or_none()
+    if (target.status == "locked" or (scope is not None and (scope[0] == "locked" or scope[1] == "locked"))) and not allow_locked_successor:
+        raise ValueError("locked workpaper versions are immutable")
+    if allow_locked_successor:
+        delattr(target, "_allow_locked_successor_mutation")
     history = inspect(target).attrs.status.history
     previous_status = history.deleted[0] if history.deleted else None
     transitioning_to_locked = target.status == "locked" and history.has_changes() and previous_status != "locked"
@@ -224,24 +239,37 @@ def _prevent_locked_workpaper_insert(mapper, connection, target) -> None:
 def _prevent_locked_version_insert(mapper, connection, target) -> None:
     workpaper_status = connection.execute(select(Workpaper.status).where(Workpaper.id == target.workpaper_id)).scalar_one_or_none()
     engagement_id = connection.execute(select(Workpaper.engagement_id).where(Workpaper.id == target.workpaper_id)).scalar_one_or_none()
-    parent = getattr(target, "workpaper", None)
-    effective_workpaper_status = parent.status if parent is not None else workpaper_status
-    # Successor creation changes the identity row back to draft before this
-    # insert. Engagement lock is the durable boundary; standalone workpaper
-    # locks retain the existing fixture/bootstrap path for their first row.
-    if connection.execute(select(Engagement.status).where(Engagement.id == engagement_id)).scalar_one_or_none() == "locked" and effective_workpaper_status != "draft":
+    allow_locked_successor = getattr(target, "_allow_locked_successor_mutation", False)
+    if (workpaper_status == "locked" or connection.execute(select(Engagement.status).where(Engagement.id == engagement_id)).scalar_one_or_none() == "locked") and not allow_locked_successor:
+        raise ValueError("locked workpaper versions are immutable")
+    if allow_locked_successor:
+        delattr(target, "_allow_locked_successor_mutation")
+
+
+@event.listens_for(WorkpaperVersion, "before_delete")
+def _prevent_locked_version_delete(mapper, connection, target) -> None:
+    allow_locked_successor = getattr(target, "_allow_locked_successor_mutation", False)
+    scope = connection.execute(
+        select(Workpaper.status, Engagement.status)
+        .join(Engagement, Engagement.id == Workpaper.engagement_id)
+        .where(Workpaper.id == target.workpaper_id)
+    ).one_or_none()
+    if (target.status == "locked" or (scope is not None and (scope[0] == "locked" or scope[1] == "locked"))) and not allow_locked_successor:
         raise ValueError("locked workpaper versions are immutable")
 
 
 def _prevent_locked_workpaper_link_mutation(mapper, connection, target) -> None:
+    allow_locked_successor = getattr(target, "_allow_locked_successor_mutation", False)
     workpaper_id = target.workpaper_id
     status_row = connection.execute(
         select(Workpaper.status, Engagement.status)
         .join(Engagement, Engagement.id == Workpaper.engagement_id)
         .where(Workpaper.id == workpaper_id)
     ).one_or_none()
-    if status_row is not None and (status_row[0] == "locked" or status_row[1] == "locked"):
+    if status_row is not None and (status_row[0] == "locked" or status_row[1] == "locked") and not allow_locked_successor:
         raise ValueError("locked workpapers are immutable")
+    if allow_locked_successor:
+        delattr(target, "_allow_locked_successor_mutation")
 
 
 for _link_model in (WorkpaperEvidenceLink, WorkpaperFindingLink, WorkpaperReviewNote):
@@ -386,8 +414,11 @@ class WorkpaperService:
                 return workpaper
         old_status = workpaper.status
         engagement = self.db.get(Engagement, workpaper.engagement_id)
-        if engagement is not None and engagement.status == "locked" and old_status != "locked":
+        engagement_locked = engagement is not None and engagement.status == "locked"
+        if engagement_locked and old_status != "locked" and workpaper.version < 2:
             raise ValueError("Locked engagement cannot be modified")
+        if engagement_locked and old_status != "locked":
+            workpaper._allow_locked_successor_mutation = True
         if old_status == "locked":
             previous_version = workpaper.version
             previous_version_row = workpaper.versions[-1] if workpaper.versions else None
@@ -405,7 +436,7 @@ class WorkpaperService:
                 if key in changes:
                     setattr(workpaper, key, changes[key])
             if not workpaper.versions:
-                self.db.add(WorkpaperVersion(
+                previous_version_row = WorkpaperVersion(
                     workpaper=workpaper,
                     version_number=previous_version,
                     status="locked",
@@ -416,7 +447,9 @@ class WorkpaperService:
                     prepared_by_user_id=workpaper.prepared_by_user_id,
                     reviewed_by_user_id=workpaper.reviewed_by_user_id,
                     locked_at=_utcnow(),
-                ))
+                )
+                previous_version_row._allow_locked_successor_mutation = True
+                self.db.add(previous_version_row)
             version = WorkpaperVersion(
                 workpaper=workpaper,
                 version_number=workpaper.version,
@@ -428,6 +461,7 @@ class WorkpaperService:
                 prepared_by_user_id=workpaper.prepared_by_user_id,
                 reviewed_by_user_id=workpaper.reviewed_by_user_id,
             )
+            version._allow_locked_successor_mutation = True
             self.db.add(version)
             if actor_id is not None:
                 append_activity(
@@ -446,6 +480,8 @@ class WorkpaperService:
                 if key in changes:
                     setattr(workpaper, key, changes[key])
             if changes and workpaper.versions:
+                if engagement_locked:
+                    workpaper.versions[-1]._allow_locked_successor_mutation = True
                 workpaper.versions[-1].payload_json = {**_payload_from_workpaper(workpaper), **changes}
                 if "status" in changes:
                     workpaper.versions[-1].status = str(changes["status"])
@@ -460,7 +496,8 @@ class WorkpaperService:
         if workpaper is None:
             raise ValueError("Workpaper not found")
         engagement = self.db.get(Engagement, workpaper.engagement_id)
-        if engagement is not None and engagement.status == "locked":
+        engagement_locked = engagement is not None and engagement.status == "locked"
+        if engagement_locked and (workpaper.status == "locked" or workpaper.version < 2):
             raise ValueError("Locked engagement cannot be modified")
         if actor is None or actor.organization_id != workpaper.organization_id:
             raise ValueError("Actor is outside the organization")
@@ -471,11 +508,15 @@ class WorkpaperService:
         allowed_roles = WORKPAPER_TRANSITION_ROLES[target_status]
         if actor.role not in allowed_roles:
             raise ValueError("Insufficient role for workpaper transition")
+        if engagement_locked:
+            workpaper._allow_locked_successor_mutation = True
         workpaper.status = target_status
         if target_status == "locked":
             workpaper.locked_at = _utcnow()
         current = workpaper.versions[-1] if workpaper.versions else None
         if current is not None:
+            if engagement_locked or target_status == "locked":
+                current._allow_locked_successor_mutation = True
             current.status = target_status
             if target_status == "locked":
                 current.locked_at = workpaper.locked_at
@@ -510,7 +551,7 @@ class WorkpaperService:
         if actor is None or actor.organization_id != workpaper.organization_id:
             raise ValueError("Workpaper is outside the organization")
         engagement = self.db.get(Engagement, workpaper.engagement_id)
-        if workpaper.status == "locked" or (engagement is not None and engagement.status == "locked"):
+        if workpaper.status == "locked" or (engagement is not None and engagement.status == "locked" and workpaper.version < 2):
             raise ValueError("locked workpapers are immutable")
         return workpaper, actor
 
@@ -539,6 +580,8 @@ class WorkpaperService:
             if has_version is None:
                 raise ValueError("Evidence file has no version to export")
         link = WorkpaperEvidenceLink(workpaper_id=workpaper.id, version_id=version_id, evidence_file_id=evidence_file_id, evidence_version_id=evidence_version_id, link_role=link_role)
+        if workpaper.version >= 2 and self.db.get(Engagement, workpaper.engagement_id).status == "locked":
+            link._allow_locked_successor_mutation = True
         self.db.add(link)
         append_activity(self.db, actor_id=actor.id, organization_id=actor.organization_id, entity_id=workpaper.entity_id, engagement_id=workpaper.engagement_id, action="workpaper.evidence_linked", object_type="workpaper", object_id=workpaper.id, metadata={"version_id": version_id, "evidence_version_id": evidence_version_id, "evidence_file_id": evidence_file_id})
         self.db.flush()
@@ -554,6 +597,8 @@ class WorkpaperService:
         if finding.period_start != engagement.period_start or finding.period_end != engagement.period_end:
             raise ValueError("Finding is outside the workpaper engagement period")
         link = WorkpaperFindingLink(workpaper_id=workpaper.id, version_id=version_id, exception_id=exception_id, link_role=link_role)
+        if workpaper.version >= 2 and self.db.get(Engagement, workpaper.engagement_id).status == "locked":
+            link._allow_locked_successor_mutation = True
         self.db.add(link)
         append_activity(self.db, actor_id=actor.id, organization_id=actor.organization_id, entity_id=workpaper.entity_id, engagement_id=workpaper.engagement_id, action="workpaper.finding_linked", object_type="workpaper", object_id=workpaper.id, metadata={"version_id": version_id, "exception_id": exception_id})
         self.db.flush()
@@ -566,6 +611,8 @@ class WorkpaperService:
         if not body:
             raise ValueError("Review note is required")
         note = WorkpaperReviewNote(workpaper_id=workpaper.id, version_id=version_id, author_user_id=actor.id, body=body)
+        if workpaper.version >= 2 and self.db.get(Engagement, workpaper.engagement_id).status == "locked":
+            note._allow_locked_successor_mutation = True
         self.db.add(note)
         append_activity(self.db, actor_id=actor.id, organization_id=actor.organization_id, entity_id=workpaper.entity_id, engagement_id=workpaper.engagement_id, action="workpaper.review_note_added", object_type="workpaper", object_id=workpaper.id, metadata={"version_id": version_id})
         self.db.flush()

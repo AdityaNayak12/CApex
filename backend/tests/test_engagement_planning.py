@@ -97,8 +97,10 @@ def test_invalid_transition_and_locked_engagement_are_rejected(session, engageme
         transition_planning(session, row, "approved", partner)
     assert error.value.status_code == 409
 
-    row.status = "locked"
-    session.flush()
+    transition_planning(session, row, "prepared", partner)
+    transition_planning(session, row, "under_review", partner)
+    transition_planning(session, row, "approved", partner)
+    transition_planning(session, row, "locked", partner)
     with pytest.raises(HTTPException) as error:
         transition_planning(session, row, "draft", partner, note="change")
     assert error.value.status_code == 409

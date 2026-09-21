@@ -11,8 +11,9 @@ from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from app.audit.activity import append_activity, require_role
 from app.audit.planning import Engagement
+from app.audit.workpapers import Workpaper, WorkpaperEvidenceLink, WorkpaperFindingLink, WorkpaperReviewNote, WorkpaperVersion
 from app.db.base import Base
-from app.db.models import User
+from app.db.models import AuditException, User
 
 
 CONTROL_TEST_RESULTS = ("not_started", "passed", "failed", "inconclusive")
@@ -144,6 +145,14 @@ class ReviewPoint(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow, server_default=func.now())
 
 
+REVIEW_SOURCE_MODELS = {
+    "control": Control,
+    "control_test": ControlTest,
+    "control_deficiency": ControlDeficiency,
+    "workpaper": Workpaper,
+}
+
+
 def _engagement_status(connection, engagement_id: int) -> str | None:
     return connection.execute(select(Engagement.status).where(Engagement.id == engagement_id)).scalar_one_or_none()
 
@@ -169,6 +178,36 @@ for _model in (ControlQuestionnaire, Control, ControlTest, ControlDeficiency, Re
     event.listen(_model, "before_delete", _prevent_locked_child_delete)
 
 
+@event.listens_for(Session, "before_flush")
+def _guard_engagement_lock_boundary(session: Session, flush_context, instances) -> None:
+    """Require service-marked lock transitions and block same-flush bypasses."""
+    for target in session.dirty:
+        if isinstance(target, Engagement):
+            history = inspect(target).attrs.status.history
+            previous = history.deleted[0] if history.deleted else None
+            if target.status == "locked" and previous != "locked" and not getattr(target, "_allow_lock_transition", False):
+                raise ValueError("Engagement lock must use the sanctioned approval path")
+    for target in session.deleted:
+        if isinstance(target, Engagement) and target.status == "locked":
+            raise ValueError("locked engagements are immutable")
+    for target in (*session.new, *session.dirty):
+        if not isinstance(target, (ControlQuestionnaire, Control, ControlTest, ControlDeficiency, ReviewPoint, Workpaper, WorkpaperVersion, WorkpaperEvidenceLink, WorkpaperFindingLink, WorkpaperReviewNote)):
+            continue
+        engagement_id = getattr(target, "engagement_id", None)
+        if engagement_id is None and isinstance(target, (WorkpaperVersion, WorkpaperEvidenceLink, WorkpaperFindingLink, WorkpaperReviewNote)):
+            engagement_id = session.scalar(select(Workpaper.engagement_id).where(Workpaper.id == target.workpaper_id))
+        engagement = session.get(Engagement, engagement_id) if engagement_id is not None else None
+        if engagement is not None and engagement.status == "locked" and not getattr(target, "_allow_successor_creation", False) and not getattr(target, "_allow_locked_successor_mutation", False):
+            raise ValueError("locked engagement controls are immutable")
+
+
+@event.listens_for(Session, "after_flush")
+def _clear_lock_transition_markers(session: Session, flush_context) -> None:
+    for target in session.identity_map.values():
+        if isinstance(target, Engagement) and hasattr(target, "_allow_lock_transition"):
+            delattr(target, "_allow_lock_transition")
+
+
 @event.listens_for(Engagement, "before_update")
 def _prevent_locked_engagement_mutation(mapper, connection, target) -> None:
     """A locked engagement is an immutable audit boundary.
@@ -178,14 +217,26 @@ def _prevent_locked_engagement_mutation(mapper, connection, target) -> None:
     edit is rejected before SQL is emitted.
     """
     current_status = connection.execute(select(Engagement.status).where(Engagement.id == target.id)).scalar_one_or_none()
-    if current_status == "locked":
+    history = inspect(target).attrs.status.history
+    previous_status = history.deleted[0] if history.deleted else current_status
+    if current_status == "locked" or (target.status == "locked" and previous_status != "locked" and not getattr(target, "_allow_lock_transition", False)):
+        raise ValueError("locked engagements are immutable")
+
+
+@event.listens_for(Engagement, "before_delete")
+def _prevent_locked_engagement_delete(mapper, connection, target) -> None:
+    if target.status == "locked" or _engagement_status(connection, target.id) == "locked":
         raise ValueError("locked engagements are immutable")
 
 
 def unresolved_blocking_review_points(db: Session, engagement_id: int) -> list[ReviewPoint]:
+    engagement = db.get(Engagement, engagement_id)
+    if engagement is None:
+        return []
     return db.scalars(
         select(ReviewPoint).where(
             ReviewPoint.engagement_id == engagement_id,
+            ReviewPoint.organization_id == engagement.organization_id,
             ReviewPoint.blocking.is_(True),
             ReviewPoint.status.not_in(("resolved", "waived")),
         ).order_by(ReviewPoint.id)
@@ -207,6 +258,30 @@ class ControlService:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Locked engagement cannot be modified")
         return engagement, actor
 
+    def _scoped_user(self, engagement: Engagement, user_id: int | None) -> int | None:
+        if user_id is None:
+            return None
+        user = self.db.get(User, user_id)
+        if user is None or user.organization_id != engagement.organization_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User is outside the engagement organization")
+        return user_id
+
+    def _validate_review_source(self, engagement: Engagement, source_type: str, source_id: int | None) -> None:
+        if source_id is None:
+            return
+        model = REVIEW_SOURCE_MODELS.get(source_type)
+        if model is not None:
+            source = self.db.get(model, source_id)
+            if source is None or source.organization_id != engagement.organization_id or source.engagement_id != engagement.id:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Review source is outside the engagement")
+            return
+        if source_type == "finding":
+            finding = self.db.get(AuditException, source_id)
+            if finding is None or finding.entity_id != engagement.entity_id or finding.period_start != engagement.period_start or finding.period_end != engagement.period_end:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Review source is outside the engagement")
+            return
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown review source type")
+
     def create_questionnaire(self, engagement_id: int, *, title: str, actor_id: int) -> ControlQuestionnaire:
         engagement, actor = self._scope(engagement_id, actor_id)
         require_role(actor, "admin", "partner", "manager", "preparer")
@@ -221,7 +296,10 @@ class ControlService:
         if questionnaire is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Questionnaire not found")
         engagement, actor = self._scope(questionnaire.engagement_id, actor_id)
+        if questionnaire.organization_id != engagement.organization_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Questionnaire not found")
         require_role(actor, "admin", "partner", "manager", "preparer")
+        owner_user_id = self._scoped_user(engagement, owner_user_id)
         control = Control(organization_id=engagement.organization_id, engagement_id=engagement.id, questionnaire_id=questionnaire.id, code=code.strip(), title=title.strip(), description=description, risk=risk, assertion=assertion, frequency=frequency, owner_user_id=owner_user_id)
         self.db.add(control)
         self.db.flush()
@@ -233,6 +311,8 @@ class ControlService:
         if control is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Control not found")
         engagement, actor = self._scope(control.engagement_id, actor_id)
+        if control.organization_id != engagement.organization_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Control not found")
         require_role(actor, "admin", "partner", "manager", "preparer")
         if result not in CONTROL_TEST_RESULTS:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown control test result")
@@ -248,7 +328,10 @@ class ControlService:
         if control is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Control not found")
         engagement, actor = self._scope(control.engagement_id, actor_id)
+        if control.organization_id != engagement.organization_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Control not found")
         require_role(actor, "admin", "partner", "manager", "preparer")
+        owner_user_id = self._scoped_user(engagement, owner_user_id)
         deficiency = ControlDeficiency(organization_id=engagement.organization_id, engagement_id=engagement.id, control_id=control.id, title=title.strip(), description=description, severity=severity, remediation_plan=remediation_plan, owner_user_id=owner_user_id, due_date=due_date)
         control.status = "deficient"
         self.db.add(deficiency)
@@ -266,7 +349,13 @@ class ControlService:
         if deficiency is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deficiency not found")
         engagement, actor = self._scope(deficiency.engagement_id, actor_id)
+        if deficiency.organization_id != engagement.organization_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deficiency not found")
+        control = self.db.get(Control, deficiency.control_id)
+        if control is None or control.organization_id != engagement.organization_id or control.engagement_id != engagement.id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deficiency not found")
         require_role(actor, "admin", "partner", "manager", "preparer")
+        owner_user_id = self._scoped_user(engagement, owner_user_id)
         if status_value is not None and status_value not in CONTROL_DEFICIENCY_STATUSES:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown deficiency status")
         if status_value is not None:
@@ -287,6 +376,8 @@ class ControlService:
     def create_review_point(self, engagement_id: int, *, title: str, actor_id: int, description: str | None = None, source_type: str = "manual", source_id: int | None = None, priority: str = "normal", blocking: bool = False, assigned_to_user_id: int | None = None) -> ReviewPoint:
         engagement, actor = self._scope(engagement_id, actor_id)
         require_role(actor, "admin", "partner", "manager", "preparer")
+        assigned_to_user_id = self._scoped_user(engagement, assigned_to_user_id)
+        self._validate_review_source(engagement, source_type, source_id)
         point = ReviewPoint(organization_id=engagement.organization_id, engagement_id=engagement.id, title=title.strip(), description=description, source_type=source_type, source_id=source_id, priority=priority, blocking=blocking, assigned_to_user_id=assigned_to_user_id, created_by_user_id=actor.id)
         self.db.add(point)
         self.db.flush()
@@ -302,12 +393,14 @@ class ControlService:
         if point is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Review point not found")
         engagement, actor = self._scope(point.engagement_id, actor_id)
+        if point.organization_id != engagement.organization_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Review point not found")
         if target_status not in REVIEW_POINT_STATES:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown review point status")
         require_role(actor, *REVIEW_POINT_ROLES[target_status])
         if target_status not in REVIEW_POINT_TRANSITIONS.get(point.status, set()):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invalid review point transition")
-        if target_status == "resolved" and not str(resolution or point.resolution or "").strip():
+        if target_status in {"resolved", "waived"} and not str(resolution or point.resolution or "").strip():
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Resolution is required")
         previous = point.status
         point.status = target_status
@@ -324,7 +417,7 @@ class ControlService:
 
     def approve_engagement(self, engagement_id: int, *, actor_id: int) -> Engagement:
         engagement, actor = self._scope(engagement_id, actor_id)
-        require_role(actor, "partner")
+        require_role(actor, "admin", "partner")
         if unresolved_blocking_review_points(self.db, engagement.id):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Blocking review points must be resolved before approval")
         if engagement.status not in {"under_review", "approved"}:
@@ -341,9 +434,10 @@ class ControlService:
 
     def lock_engagement(self, engagement_id: int, *, actor_id: int) -> Engagement:
         engagement, actor = self._scope(engagement_id, actor_id)
-        require_role(actor, "partner")
+        require_role(actor, "admin", "partner")
         if engagement.status != "approved":
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Engagement must be approved before lock")
+        engagement._allow_lock_transition = True
         engagement.status = "locked"
         engagement.locked_by_user_id = actor.id
         engagement.partner_review_state = "locked"

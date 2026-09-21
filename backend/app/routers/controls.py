@@ -86,7 +86,7 @@ def _serialize_questionnaire(row: ControlQuestionnaire) -> dict[str, Any]:
         "title": row.title,
         "status": row.status,
         "owner_user_id": row.owner_user_id,
-        "controls": [_serialize_control(control) for control in row.controls],
+        "controls": [_serialize_control(control) for control in row.controls if control.organization_id == row.organization_id],
     }
 
 
@@ -103,8 +103,8 @@ def _serialize_control(row: Control) -> dict[str, Any]:
         "frequency": row.frequency,
         "owner_user_id": row.owner_user_id,
         "status": row.status,
-        "tests": [_serialize_test(test) for test in row.tests],
-        "deficiencies": [_serialize_deficiency(deficiency) for deficiency in row.deficiencies],
+        "tests": [_serialize_test(test) for test in row.tests if test.organization_id == row.organization_id and test.engagement_id == row.engagement_id],
+        "deficiencies": [_serialize_deficiency(deficiency) for deficiency in row.deficiencies if deficiency.organization_id == row.organization_id and deficiency.engagement_id == row.engagement_id],
     }
 
 
@@ -127,7 +127,7 @@ def list_controls(engagement_id: int, current_user: User = Depends(get_current_u
         select(ControlQuestionnaire).options(
             selectinload(ControlQuestionnaire.controls).selectinload(Control.tests),
             selectinload(ControlQuestionnaire.controls).selectinload(Control.deficiencies),
-        ).where(ControlQuestionnaire.engagement_id == engagement.id).order_by(ControlQuestionnaire.id)
+        ).where(ControlQuestionnaire.engagement_id == engagement.id, ControlQuestionnaire.organization_id == engagement.organization_id).order_by(ControlQuestionnaire.id)
     ).all()
     return [_serialize_questionnaire(row) for row in rows]
 

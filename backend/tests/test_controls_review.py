@@ -107,6 +107,16 @@ def test_review_queue_scopes_to_organization_and_supports_resolution(session, en
     assert point.reviewer_decision == "resolved"
 
 
+def test_waiving_review_point_requires_resolution(session, engagement):
+    row, partner, _ = engagement
+    service = ControlService(session)
+    point = service.create_review_point(row.id, title="Document waiver", actor_id=partner.id)
+    with pytest.raises(HTTPException) as error:
+        service.transition_review_point(point.id, "waived", actor_id=partner.id)
+    assert error.value.status_code == 422
+    assert service.transition_review_point(point.id, "waived", actor_id=partner.id, resolution="Accepted by partner").status == "waived"
+
+
 def test_locked_engagement_blocks_direct_control_mutation(session, engagement):
     row, partner, _ = engagement
     service = ControlService(session)
@@ -137,14 +147,88 @@ def test_locked_engagement_rejects_direct_unlock_and_new_control_rows(session, e
         session.flush()
 
 
-def test_admin_cannot_approve_engagement(session, engagement):
+def test_direct_lock_and_same_flush_child_mutation_are_rejected(session, engagement):
+    row, partner, _ = engagement
+    service = ControlService(session)
+    questionnaire = service.create_questionnaire(row.id, title="Internal controls", actor_id=partner.id)
+    control = service.create_control(questionnaire.id, code="AP-01", title="Three-way match", actor_id=partner.id)
+    row.status = "locked"
+    control.title = "Tampered in same flush"
+    with pytest.raises(ValueError, match="sanctioned|immutable"):
+        session.commit()
+
+
+def test_locked_engagement_cannot_be_deleted(session, engagement):
+    row, partner, _ = engagement
+    service = ControlService(session)
+    service.approve_engagement(row.id, actor_id=partner.id)
+    service.lock_engagement(row.id, actor_id=partner.id)
+    session.commit()
+    session.delete(row)
+    with pytest.raises(ValueError, match="locked"):
+        session.commit()
+
+
+def test_control_review_ids_are_scoped_to_org_and_engagement(session, engagement):
+    row, partner, _ = engagement
+    foreign_org = Organization(name="Foreign Controls Firm")
+    session.add(foreign_org)
+    session.flush()
+    foreign_user = User(organization_id=foreign_org.id, email="foreign@controls.example", role="manager")
+    foreign_entity = Entity(organization_id=foreign_org.id, name="Foreign Client", materiality_threshold=Decimal("1000"))
+    session.add_all([foreign_user, foreign_entity])
+    session.flush()
+    foreign_engagement = Engagement(organization_id=foreign_org.id, entity_id=foreign_entity.id, name="Foreign engagement", status="under_review")
+    session.add(foreign_engagement)
+    session.flush()
+    foreign_questionnaire = ControlQuestionnaire(organization_id=foreign_org.id, engagement_id=foreign_engagement.id, title="Foreign")
+    session.add(foreign_questionnaire)
+    session.flush()
+    with pytest.raises(HTTPException) as error:
+        ControlService(session).create_control(foreign_questionnaire.id, code="F-1", title="Foreign", owner_user_id=foreign_user.id, actor_id=partner.id)
+    assert error.value.status_code == 404
+
+    questionnaire = ControlService(session).create_questionnaire(row.id, title="Internal controls", actor_id=partner.id)
+    with pytest.raises(HTTPException) as error:
+        ControlService(session).create_control(questionnaire.id, code="AP-01", title="Owner", owner_user_id=foreign_user.id, actor_id=partner.id)
+    assert error.value.status_code == 404
+
+
+def test_review_point_source_and_assignee_are_scoped(session, engagement):
+    row, partner, _ = engagement
+    foreign_org = Organization(name="Foreign Review Firm")
+    session.add(foreign_org)
+    session.flush()
+    foreign_user = User(organization_id=foreign_org.id, email="foreign-review@controls.example", role="manager")
+    foreign_entity = Entity(organization_id=foreign_org.id, name="Foreign Review Client", materiality_threshold=Decimal("1000"))
+    session.add_all([foreign_user, foreign_entity])
+    session.flush()
+    foreign_engagement = Engagement(organization_id=foreign_org.id, entity_id=foreign_entity.id, name="Foreign review engagement", status="under_review")
+    session.add(foreign_engagement)
+    session.flush()
+    foreign_questionnaire = ControlQuestionnaire(organization_id=foreign_org.id, engagement_id=foreign_engagement.id, title="Foreign")
+    session.add(foreign_questionnaire)
+    session.flush()
+    foreign_control = Control(organization_id=foreign_org.id, engagement_id=foreign_engagement.id, questionnaire_id=foreign_questionnaire.id, code="F-1", title="Foreign")
+    session.add(foreign_control)
+    session.flush()
+    service = ControlService(session)
+    with pytest.raises(HTTPException) as error:
+        service.create_review_point(row.id, title="Foreign source", source_type="control", source_id=foreign_control.id, actor_id=partner.id)
+    assert error.value.status_code == 404
+    with pytest.raises(HTTPException) as error:
+        service.create_review_point(row.id, title="Foreign assignee", assigned_to_user_id=foreign_user.id, actor_id=partner.id)
+    assert error.value.status_code == 404
+
+
+def test_admin_can_approve_and_lock_engagement(session, engagement):
     row, partner, _ = engagement
     admin = User(organization_id=partner.organization_id, email="admin@controls.example", role="admin")
     session.add(admin)
     session.flush()
-    with pytest.raises(HTTPException) as error:
-        ControlService(session).approve_engagement(row.id, actor_id=admin.id)
-    assert error.value.status_code == 403
+    service = ControlService(session)
+    assert service.approve_engagement(row.id, actor_id=admin.id).status == "approved"
+    assert service.lock_engagement(row.id, actor_id=admin.id).status == "locked"
 
 
 def test_locked_engagement_allows_only_workpaper_successor_version(session, engagement):
@@ -173,3 +257,9 @@ def test_locked_engagement_allows_only_workpaper_successor_version(session, enga
     successor = WorkpaperService(session).update(workpaper.id, {"commentary": "refresh"}, actor_id=partner.id)
     assert successor.version == 2
     assert successor.versions[-1].status == "draft"
+    WorkpaperService(session).update(workpaper.id, {"commentary": "refresh again"}, actor_id=partner.id)
+    WorkpaperService(session).transition(workpaper.id, "prepared", actor_id=partner.id)
+    draft_version = successor.versions[-1]
+    draft_version.payload_json = {"tampered": True}
+    with pytest.raises(ValueError, match="locked"):
+        session.commit()
