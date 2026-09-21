@@ -1,5 +1,6 @@
 import json
 import hashlib
+import re
 from typing import Any, Optional, List
 from decimal import Decimal
 from datetime import datetime, date, timezone
@@ -28,6 +29,8 @@ from app.ingestion.limits import (
     read_upload_limited,
 )
 from app.ingestion.schema import GL_REQUIRED_HEADERS, SourceFamily
+from app.ingestion.sap import parse_sap
+from app.ingestion.zoho import AdapterValidationError, parse_zoho, persist_journal_result
 from app.ingestion.tally_parser import parse_tally_xml
 from app.ingestion.tally_http import TallyConnectorError, fetch_trial_balance
 from app.ingestion.tally_normalizer import normalize_tally_data
@@ -183,7 +186,37 @@ def _existing_import_batch(db: Session, entity_id: int, contents: bytes) -> Impo
 def _failure_error(error: BaseException, source_family: str) -> str:
     if source_family == SourceFamily.GL_UPLOAD.value:
         return safe_xlsx_error(error)
+    if source_family in {SourceFamily.ZOHO.value, SourceFamily.SAP.value, SourceFamily.BANK_STATEMENT.value, SourceFamily.CHALLAN.value}:
+        return _safe_source_adapter_error(error)
     return _safe_tally_error(error if isinstance(error, Exception) else Exception())
+
+
+def _safe_source_adapter_error(error: BaseException) -> str:
+    """Keep source-row failures useful without returning source values."""
+    detail = str(error)
+    row_match = re.fullmatch(r"(Row \d+): (.+)", detail)
+    if row_match:
+        row_label, row_detail = row_match.groups()
+        if "outside declared coverage" in row_detail:
+            return f"{row_label}: posting date is outside declared coverage."
+        if "too many columns" in row_detail:
+            return f"{row_label}: too many columns."
+        if "amount" in row_detail or "debit" in row_detail or "credit" in row_detail:
+            return f"{row_label}: amount is invalid."
+        if "account" in row_detail:
+            return f"{row_label}: account is required."
+        if "identifier" in row_detail:
+            return f"{row_label}: source identifier is required."
+        if "date" in row_detail:
+            return f"{row_label}: date is invalid."
+        return f"{row_label}: invalid source row data."
+    if "does not balance" in detail:
+        return "Source adapter import failed validation: document is unbalanced."
+    if "inconsistent dates" in detail:
+        return "Source adapter import failed validation: document has inconsistent dates."
+    if detail.startswith("XLSX") or detail.startswith("CSV"):
+        return detail
+    return "Source adapter import failed validation. Verify the documented export headers, dates, amounts, and balanced documents."
 
 
 def _ingestion_failure_detail(
@@ -892,6 +925,191 @@ async def upload_tally_export(
                 errors=[_safe_tally_error(e)],
             ),
         )
+
+
+@router.post("/entities/{entity_id}/upload-source", response_model=IngestionResponse)
+async def upload_source_adapter(
+    entity_id: int,
+    adapter: str = Form(..., description="zoho or sap file export; live provider APIs are unsupported"),
+    target_period_start: date = Form(...),
+    target_period_end: date = Form(...),
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Ingest a validated Zoho/SAP export through the canonical journal path.
+
+    Bank statements and challans are reconciliation sources, not ledger
+    imports; they are parsed by their typed adapters in the reconciliation
+    workflow.  This route intentionally does not pretend to support provider
+    APIs or promote those source rows into journal data.
+    """
+    adapter_key = str(adapter).strip().lower()
+    parser_by_adapter = {"zoho": parse_zoho, "sap": parse_sap}
+    source_family_by_adapter = {"zoho": SourceFamily.ZOHO.value, "sap": SourceFamily.SAP.value}
+    if adapter_key not in parser_by_adapter:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Only validated Zoho and SAP CSV/XLSX exports are supported; live provider APIs are unavailable.",
+        )
+    filename = file.filename or f"{adapter_key}.csv"
+    if not filename.lower().endswith((".csv", ".xlsx", ".xlsm")):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only CSV and XLSX exports are supported.")
+    if target_period_start > target_period_end:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Target period start must be on or before end.")
+    entity = db.scalar(select(Entity).where(Entity.id == entity_id, Entity.organization_id == current_user.organization_id))
+    if entity is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Entity with ID {entity_id} not found.")
+
+    batch: ImportBatch | None = None
+    try:
+        contents = await read_upload_limited(file, MAX_UPLOAD_BYTES)
+        existing = _existing_import_batch(db, entity.id, contents)
+        if existing is not None and existing.status == "FAILED":
+            batch = retry_failed_import_batch(
+                db,
+                existing,
+                period_start=target_period_start,
+                period_end=target_period_end,
+                source=f"{adapter_key}_export",
+                coverage_start=target_period_start,
+                coverage_end=target_period_end,
+                validation_report={"parser": f"{adapter_key}_export", "source_family": source_family_by_adapter[adapter_key]},
+            )
+        elif existing is not None and existing.status != "ACTIVE":
+            raise _BatchIngestionError(existing, f"Exact duplicate batch {existing.id} is {existing.status}; no active import exists.")
+        else:
+            batch = create_import_batch(
+                db,
+                entity_id=entity.id,
+                period_start=target_period_start,
+                period_end=target_period_end,
+                source=f"{adapter_key}_export",
+                source_family=source_family_by_adapter[adapter_key],
+                coverage_start=target_period_start,
+                coverage_end=target_period_end,
+                original_filename=filename,
+                contents=contents,
+                uploaded_by_user_id=current_user.id,
+                source_metadata={"parser": f"{adapter_key}_export", "source_adapter": adapter_key},
+                validation_report={"parser": f"{adapter_key}_export", "source_family": source_family_by_adapter[adapter_key]},
+                activate=False,
+            )
+
+        duplicate = is_duplicate_import_batch(batch)
+        savepoint = db.begin_nested()
+        try:
+            parsed = parser_by_adapter[adapter_key](
+                contents,
+                target_period_start,
+                target_period_end,
+                filename=filename,
+            )
+            persist_journal_result(
+                contents,
+                parsed,
+                entity.id,
+                db,
+                import_batch_id=batch.id,
+                parser_name=f"{adapter_key}_export",
+            )
+            if not duplicate:
+                batch = activate_import_batch(db, batch, replace=True)
+        except AdapterValidationError as error:
+            savepoint.rollback()
+            safe_error = _safe_source_adapter_error(error)
+            if duplicate:
+                raise _BatchIngestionError(batch, safe_error) from error
+            failure_report = dict(batch.validation_report or {})
+            failure_report.update({
+                "input_rows": error.input_rows,
+                "accepted_rows": error.accepted_rows,
+                "rejected_rows": error.rejected_rows,
+                "skipped_rows": error.skipped_rows,
+                "errors": [safe_error],
+                "readiness": "INVALID",
+            })
+            fail_import_batch(db, batch, errors=[safe_error], validation_report=failure_report)
+            ingestion_error = _BatchIngestionError(batch, safe_error)
+            db.commit()
+            raise ingestion_error from error
+        except ValueError as error:
+            savepoint.rollback()
+            safe_error = _safe_source_adapter_error(error)
+            if duplicate:
+                raise _BatchIngestionError(batch, safe_error) from error
+            failure_report = dict(batch.validation_report or {})
+            failure_report.update({"errors": [safe_error], "readiness": "INVALID"})
+            fail_import_batch(db, batch, errors=[safe_error], validation_report=failure_report)
+            ingestion_error = _BatchIngestionError(batch, safe_error)
+            db.commit()
+            raise ingestion_error from error
+        except Exception as error:
+            savepoint.rollback()
+            if duplicate:
+                raise _BatchIngestionError(batch, "Exact duplicate source import could not be replayed safely.") from error
+            safe_error = "Source adapter import failed before canonical activation."
+            fail_import_batch(db, batch, errors=[safe_error], validation_report={"errors": [safe_error], "readiness": "INVALID"})
+            ingestion_error = _BatchIngestionError(batch, safe_error)
+            db.commit()
+            raise ingestion_error from error
+        else:
+            savepoint.commit()
+        db.commit()
+        return _ingestion_response(db, entity, batch, message=f"{adapter_key.title()} export ingestion successful")
+    except UploadTooLargeError as error:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(error)) from None
+    except _BatchIngestionError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT if error.batch_status == "ACTIVE" else status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=source_family_by_adapter[adapter_key],
+                message=error.safe_message,
+                period_start=target_period_start,
+                failed_batch_id=error.batch_id,
+                failed_batch_status=error.batch_status,
+                failed_batch_report=error.batch_report,
+                errors=[error.safe_message],
+            ),
+        ) from error
+    except AdapterValidationError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=source_family_by_adapter[adapter_key],
+                message=_safe_source_adapter_error(error),
+                period_start=target_period_start,
+                batch=batch,
+                errors=[_safe_source_adapter_error(error)],
+            ),
+        ) from error
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=source_family_by_adapter[adapter_key],
+                message=_safe_source_adapter_error(error),
+                period_start=target_period_start,
+                batch=batch,
+                errors=[_safe_source_adapter_error(error)],
+            ),
+        ) from error
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Source adapter ingestion failed.") from None
 
 
 @router.post("/entities/{entity_id}/upload-xlsx/confirm", response_model=IngestionResponse)
