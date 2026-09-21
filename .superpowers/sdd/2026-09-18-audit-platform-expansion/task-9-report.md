@@ -28,10 +28,13 @@
 - Full backend suite — 399 passed, 9 warnings.
 - Fresh SQLite Alembic `upgrade head`, `downgrade 20260923_workpapers`, `upgrade head` — passed.
 - Review-fix feature commit: `aa7d232` (`fix: harden controls lock and successor invariants`).
+- Nested questionnaire serialization now requires matching organization, engagement, and questionnaire parent IDs; a same-organization cross-engagement/malformed-parent regression is covered.
+- Full backend suite after the serializer fix — 400 passed, 9 warnings; compileall and `git diff --check` passed.
+- Serializer fix commit: `69a83c0` (`fix: scope nested controls by questionnaire`).
 
 ## Commit
 
-`638cf3b` (`feat: add controls and partner signoff`), followed by review fixes in `aa7d232`.
+`638cf3b` (`feat: add controls and partner signoff`), followed by review fixes in `aa7d232` and `69a83c0`.
 
 ## Caveats
 
