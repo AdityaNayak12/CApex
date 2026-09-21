@@ -86,7 +86,13 @@ def _serialize_questionnaire(row: ControlQuestionnaire) -> dict[str, Any]:
         "title": row.title,
         "status": row.status,
         "owner_user_id": row.owner_user_id,
-        "controls": [_serialize_control(control) for control in row.controls if control.organization_id == row.organization_id],
+        "controls": [
+            _serialize_control(control)
+            for control in row.controls
+            if control.organization_id == row.organization_id
+            and control.engagement_id == row.engagement_id
+            and control.questionnaire_id == row.id
+        ],
     }
 
 

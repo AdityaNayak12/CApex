@@ -18,6 +18,7 @@ from app.audit.planning import Engagement
 from app.audit.workpapers import Workpaper, WorkpaperService, WorkpaperVersion
 from app.db.base import Base
 from app.db.models import AuditActivity, Entity, Organization, User
+from app.routers import controls as controls_router
 
 
 @pytest.fixture
@@ -192,6 +193,49 @@ def test_control_review_ids_are_scoped_to_org_and_engagement(session, engagement
     with pytest.raises(HTTPException) as error:
         ControlService(session).create_control(questionnaire.id, code="AP-01", title="Owner", owner_user_id=foreign_user.id, actor_id=partner.id)
     assert error.value.status_code == 404
+
+
+def test_questionnaire_serialization_hides_same_org_cross_engagement_controls(session, engagement):
+    row, partner, _ = engagement
+    service = ControlService(session)
+    questionnaire = service.create_questionnaire(row.id, title="Engagement A controls", actor_id=partner.id)
+    other_entity = Entity(organization_id=row.organization_id, name="Same Firm Client B", materiality_threshold=Decimal("1000"))
+    session.add(other_entity)
+    session.flush()
+    other_engagement = Engagement(
+        organization_id=row.organization_id,
+        entity_id=other_entity.id,
+        name="FY25 controls engagement B",
+        period_start=row.period_start,
+        period_end=row.period_end,
+        status="under_review",
+        created_by_user_id=partner.id,
+    )
+    session.add(other_engagement)
+    session.flush()
+    other_questionnaire = ControlQuestionnaire(organization_id=row.organization_id, engagement_id=other_engagement.id, title="Engagement B controls")
+    session.add(other_questionnaire)
+    session.flush()
+    valid = Control(organization_id=row.organization_id, engagement_id=row.id, questionnaire_id=questionnaire.id, code="A-1", title="Valid")
+    cross_engagement = Control(organization_id=row.organization_id, engagement_id=other_engagement.id, questionnaire_id=questionnaire.id, code="B-1", title="Wrong engagement")
+    session.add_all([valid, cross_engagement])
+    session.flush()
+
+    malformed_parent = Control(id=999, organization_id=row.organization_id, engagement_id=row.id, questionnaire_id=other_questionnaire.id, code="B-2", title="Wrong questionnaire")
+    serialized_questionnaire = ControlQuestionnaire(
+        id=questionnaire.id,
+        organization_id=row.organization_id,
+        engagement_id=row.id,
+        title=questionnaire.title,
+        controls=[
+            Control(id=valid.id, organization_id=valid.organization_id, engagement_id=valid.engagement_id, questionnaire_id=valid.questionnaire_id, code=valid.code, title=valid.title),
+            Control(id=cross_engagement.id, organization_id=cross_engagement.organization_id, engagement_id=cross_engagement.engagement_id, questionnaire_id=cross_engagement.questionnaire_id, code=cross_engagement.code, title=cross_engagement.title),
+            malformed_parent,
+        ],
+    )
+    payload = controls_router._serialize_questionnaire(serialized_questionnaire)
+
+    assert [control["id"] for control in payload["controls"]] == [valid.id]
 
 
 def test_review_point_source_and_assignee_are_scoped(session, engagement):
