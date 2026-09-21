@@ -307,7 +307,7 @@ def _parse_date(value: Any) -> date | None:
         return None
     for pattern in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%m/%d/%Y", "%Y/%m/%d"):
         try:
-            return datetime.strptime(text[:10], pattern).date()
+            return datetime.strptime(text, pattern).date()
         except ValueError:
             continue
     return None
@@ -365,6 +365,10 @@ def _amount(row: Mapping[str, Any], kind: str) -> Decimal:
 
 
 def _identifier(row: Mapping[str, Any], kind: str) -> str:
+    if kind in {ReconciliationKind.PF.value, ReconciliationKind.PT.value, ReconciliationKind.ESI.value}:
+        employee = _norm(row.get("employee_id"))
+        if employee:
+            return employee
     preferred = ("invoice_number", "invoice_no", "document_no", "transaction_id", "certificate_no", "deduction_id", "reference")
     for key in preferred:
         value = _norm(row.get(key))
@@ -403,6 +407,8 @@ def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, An
     available = [i for i in range(len(targets)) if i not in consumed]
     if not available:
         return []
+    if not identifier and kind in {ReconciliationKind.PF.value, ReconciliationKind.PT.value, ReconciliationKind.ESI.value} and not _norm(source.get("employee_id")):
+        return []
     # Unkeyed rows may only fall back to explicit date/amount tolerances.
     candidates = [
         i for i in available
@@ -413,7 +419,8 @@ def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, An
         return candidates
     # For statutory exports that omit row keys, preserve deterministic row-order pairing
     # so field-level PAN/employee/GSTIN discrepancies remain visible as exceptions.
-    if not identifier and index < len(targets) and index not in consumed:
+    employee_only = kind in {ReconciliationKind.PF.value, ReconciliationKind.PT.value, ReconciliationKind.ESI.value} and _norm(source.get("employee_id")) and not _norm(source.get("challan_number") or source.get("payment_reference"))
+    if (not identifier or employee_only) and index < len(targets) and index not in consumed:
         return [index]
     return []
 

@@ -21,3 +21,13 @@ Status: complete.
 ## Deliberate limits
 
 Zoho/SAP support is limited to documented CSV/XLSX file exports; no provider API or live sync is implemented. Bank statements and challans remain reconciliation sources and are not promoted to ledger journals. PDF extraction and government-portal integration remain unsupported and truthful.
+
+## Review-fix round
+
+- Upload activation now uses `replace=False`; scope-mismatched retries are rejected.
+- Source account codes are authoritative; name/code collisions fail closed.
+- XLSX ZIP/worksheet bounds, strict CSV shape/quoting, strict dates/periods, and `Numeric(20,2)` limits are enforced before persistence.
+- Failures conserve input rows, and direct journal normalization rolls back atomically.
+- Bank/challan rows now use canonical semantic keys and persist raw evidence, content hashes, and source-row hashes through reconciliation ingestion; unkeyed statutory rows fail closed.
+
+Verification: adapter/reconciliation 24 passed; ingestion regressions 102 passed; pipeline/fixtures 32 passed; full backend 431 passed; compileall and diff checks passed.
