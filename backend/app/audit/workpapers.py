@@ -187,6 +187,8 @@ class WorkpaperReviewNote(Base):
 
 @event.listens_for(Workpaper, "before_update")
 def _prevent_locked_workpaper_update(mapper, connection, target) -> None:
+    if connection.execute(select(Engagement.status).where(Engagement.id == target.engagement_id)).scalar_one_or_none() == "locked" and not getattr(target, "_allow_successor_creation", False):
+        raise ValueError("locked engagements are immutable; create a successor version")
     history = inspect(target).attrs.status.history
     if getattr(target, "_allow_successor_creation", False):
         delattr(target, "_allow_successor_creation")
@@ -197,6 +199,12 @@ def _prevent_locked_workpaper_update(mapper, connection, target) -> None:
         raise ValueError("locked workpapers are immutable; create a successor version")
 
 
+@event.listens_for(Workpaper, "before_delete")
+def _prevent_locked_workpaper_delete(mapper, connection, target) -> None:
+    if connection.execute(select(Engagement.status).where(Engagement.id == target.engagement_id)).scalar_one_or_none() == "locked" or target.status == "locked":
+        raise ValueError("locked workpapers are immutable; create a successor version")
+
+
 @event.listens_for(WorkpaperVersion, "before_update")
 def _prevent_locked_version_update(mapper, connection, target) -> None:
     history = inspect(target).attrs.status.history
@@ -204,6 +212,42 @@ def _prevent_locked_version_update(mapper, connection, target) -> None:
     transitioning_to_locked = target.status == "locked" and history.has_changes() and previous_status != "locked"
     if previous_status == "locked" or (target.status == "locked" and not transitioning_to_locked):
         raise ValueError("locked workpaper versions are immutable")
+
+
+@event.listens_for(Workpaper, "before_insert")
+def _prevent_locked_workpaper_insert(mapper, connection, target) -> None:
+    if connection.execute(select(Engagement.status).where(Engagement.id == target.engagement_id)).scalar_one_or_none() == "locked":
+        raise ValueError("locked engagements are immutable; create a successor version")
+
+
+@event.listens_for(WorkpaperVersion, "before_insert")
+def _prevent_locked_version_insert(mapper, connection, target) -> None:
+    workpaper_status = connection.execute(select(Workpaper.status).where(Workpaper.id == target.workpaper_id)).scalar_one_or_none()
+    engagement_id = connection.execute(select(Workpaper.engagement_id).where(Workpaper.id == target.workpaper_id)).scalar_one_or_none()
+    parent = getattr(target, "workpaper", None)
+    effective_workpaper_status = parent.status if parent is not None else workpaper_status
+    # Successor creation changes the identity row back to draft before this
+    # insert. Engagement lock is the durable boundary; standalone workpaper
+    # locks retain the existing fixture/bootstrap path for their first row.
+    if connection.execute(select(Engagement.status).where(Engagement.id == engagement_id)).scalar_one_or_none() == "locked" and effective_workpaper_status != "draft":
+        raise ValueError("locked workpaper versions are immutable")
+
+
+def _prevent_locked_workpaper_link_mutation(mapper, connection, target) -> None:
+    workpaper_id = target.workpaper_id
+    status_row = connection.execute(
+        select(Workpaper.status, Engagement.status)
+        .join(Engagement, Engagement.id == Workpaper.engagement_id)
+        .where(Workpaper.id == workpaper_id)
+    ).one_or_none()
+    if status_row is not None and (status_row[0] == "locked" or status_row[1] == "locked"):
+        raise ValueError("locked workpapers are immutable")
+
+
+for _link_model in (WorkpaperEvidenceLink, WorkpaperFindingLink, WorkpaperReviewNote):
+    event.listen(_link_model, "before_insert", _prevent_locked_workpaper_link_mutation)
+    event.listen(_link_model, "before_update", _prevent_locked_workpaper_link_mutation)
+    event.listen(_link_model, "before_delete", _prevent_locked_workpaper_link_mutation)
 
 
 @dataclass(frozen=True)
@@ -341,6 +385,9 @@ class WorkpaperService:
             if not changes:
                 return workpaper
         old_status = workpaper.status
+        engagement = self.db.get(Engagement, workpaper.engagement_id)
+        if engagement is not None and engagement.status == "locked" and old_status != "locked":
+            raise ValueError("Locked engagement cannot be modified")
         if old_status == "locked":
             previous_version = workpaper.version
             previous_version_row = workpaper.versions[-1] if workpaper.versions else None
@@ -412,6 +459,9 @@ class WorkpaperService:
         actor = self.db.get(User, actor_id) if actor_id is not None else None
         if workpaper is None:
             raise ValueError("Workpaper not found")
+        engagement = self.db.get(Engagement, workpaper.engagement_id)
+        if engagement is not None and engagement.status == "locked":
+            raise ValueError("Locked engagement cannot be modified")
         if actor is None or actor.organization_id != workpaper.organization_id:
             raise ValueError("Actor is outside the organization")
         if target_status not in WORKPAPER_STATES:
@@ -459,6 +509,9 @@ class WorkpaperService:
             raise ValueError("Workpaper not found")
         if actor is None or actor.organization_id != workpaper.organization_id:
             raise ValueError("Workpaper is outside the organization")
+        engagement = self.db.get(Engagement, workpaper.engagement_id)
+        if workpaper.status == "locked" or (engagement is not None and engagement.status == "locked"):
+            raise ValueError("locked workpapers are immutable")
         return workpaper, actor
 
     def add_evidence_link(self, workpaper_id: int, *, version_id: int | None, evidence_file_id: int | None = None, evidence_version_id: int | None = None, link_role: str = "supporting", actor_id: int) -> WorkpaperEvidenceLink:

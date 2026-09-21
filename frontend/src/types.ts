@@ -109,6 +109,30 @@ export interface Engagement {
   updated_at: string;
 }
 
+export type ReviewPointStatus = "open" | "in_progress" | "resolved" | "waived";
+
+export interface ReviewPoint {
+  id: number;
+  engagement_id: number;
+  source_type: string;
+  source_id: number | null;
+  title: string;
+  description: string | null;
+  priority: string;
+  blocking: boolean;
+  status: ReviewPointStatus;
+  assigned_to_user_id: number | null;
+  created_by_user_id: number | null;
+  resolution: string | null;
+  resolved_by_user_id: number | null;
+  resolved_at: string | null;
+  reviewer_user_id: number | null;
+  reviewer_decision: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface EngagementCreateInput {
   entity_id: number;
   financial_period_id?: number;

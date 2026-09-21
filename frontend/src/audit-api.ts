@@ -27,6 +27,7 @@ import type {
   ReconciliationStatus,
   Workpaper,
   WorkpaperGenerationResult,
+  ReviewPoint,
 } from "./types";
 
 export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response>;
@@ -127,6 +128,25 @@ export function listReconciliations(baseUrl: string, authFetch: AuthFetch, engag
 
 export function listWorkpapers(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
   return requestJson<Workpaper[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpapers`));
+}
+
+export function listReviewPoints(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<ReviewPoint[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/review-queue`));
+}
+
+export function transitionReviewPoint(baseUrl: string, authFetch: AuthFetch, engagementId: number, reviewPointId: number, status: string, resolution?: string) {
+  return requestJson<ReviewPoint>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/review-queue/${reviewPointId}`), {
+    ...json({ status, resolution }),
+    method: "PATCH",
+  });
+}
+
+export function approveEngagement(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<Pick<Engagement, "id" | "status" | "approved_by_user_id">>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/approve`), json({}));
+}
+
+export function lockEngagement(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<Pick<Engagement, "id" | "status" | "locked_by_user_id">>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/lock`), json({}));
 }
 
 export function createWorkpaper(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { workpaper_type: string; name?: string }) {
