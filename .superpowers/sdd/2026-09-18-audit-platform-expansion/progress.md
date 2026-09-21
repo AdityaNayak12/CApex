@@ -88,3 +88,7 @@ Task 10: review round 1/5 (1 critical, 4 high, 2 medium open; commits 756e6d2..3
 Task 10: fix round 1/5 (7 addressed, 1 critical + 3 high found on re-review; commits 3a1f590..0c6361f)
 Task 10: fix round 2/5 (4 addressed, 0 open; commit 2517259)
 Task 10: complete (commits 756e6d2..2517259, review clean; backend 420 passed, frontend tests/build/lint passed)
+Task 11: review round 1/5 (4 critical, 7 important, 2 minor; commit 793d78e)
+Task 11: fix rounds 1-5 closed replacement safety, identity, parsing/resource limits, numeric/date validation, atomicity, reconciliation provenance/matching, replay idempotency, and conflict-report semantics (commits dd56b2c..af81f83)
+Task 11: complete (commits 793d78e..af81f83, review clean; backend 439 passed, compileall/diff passed)
+STOP CHECKPOINT 2026-09-22: user requested stop after Task 11. Resume with Task 12 (E2E, documentation, release hardening), then whole-branch final review and deferred Task 7 triage. Task 12 untouched.
