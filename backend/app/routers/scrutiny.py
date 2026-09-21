@@ -273,8 +273,11 @@ def _ingestion_failure_detail(
         for error in report.get("errors", ())
         if error
     ]
-    report["errors"] = list(dict.fromkeys(report_errors + safe_errors))
-    report["readiness"] = "INVALID"
+    active_conflict = (failed_batch_status or (batch.status if batch is not None else None)) == "ACTIVE"
+    if not active_conflict or safe_errors:
+        report["errors"] = list(dict.fromkeys(report_errors + safe_errors))
+    if not active_conflict:
+        report["readiness"] = "INVALID"
     active_batch_ids = list(dataset["active_batch_ids"])
     source_batch_ids = list(dataset["source_batch_ids"])
     resolved_source_family = dataset["source_family"] or (

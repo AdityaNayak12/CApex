@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 import app.main  # noqa: F401 - register all foreign-key models for the isolated metadata
 from app.main import app
 from app.audit.reconciliations import match_payroll_challan
+from app.routers.scrutiny import _ingestion_failure_detail
 from app.db.base import Base
 from app.db.models import Entity, ImportBatch, JournalEntry, JournalLine, Organization
 from app.ingestion.batches import activate_import_batch, stage_import_batch
@@ -222,6 +223,72 @@ def test_source_route_retains_failed_batch_without_touching_canonical_rows():
         assert batch.status == "FAILED"
         assert batch.raw_source_bytes.startswith(b"Journal ID")
         assert session.scalars(select(JournalEntry).where(JournalEntry.entity_id == entity_id)).all() == []
+
+
+def test_active_overlap_conflict_preserves_existing_report_and_returns_conflict_reason():
+    auth = client.post(
+        "/auth/register",
+        json={"organization_name": "Overlap Firm", "email": f"overlap.{os.urandom(4).hex()}@integration.com", "password": "Password123"},
+    )
+    headers = {"Authorization": f"Bearer {auth.json()['access_token']}"}
+    entity_id = client.post("/entities", headers=headers, json={"name": "Overlap Entity", "materiality_threshold": "0.00"}).json()["id"]
+    first = b"Journal ID,Date,Account Code,Debit,Credit\nJ-1,2025-04-01,1000,100,\nJ-1,2025-04-01,3000,,100\n"
+    second = b"Journal ID,Date,Account Code,Debit,Credit\nJ-2,2025-04-02,1000,200,\nJ-2,2025-04-02,3000,,200\n"
+    form = {"adapter": "zoho", "target_period_start": "2025-04-01", "target_period_end": "2026-03-31"}
+    created = client.post(f"/entities/{entity_id}/upload-source", headers=headers, data=form, files={"file": ("first.csv", first, "text/csv")})
+    assert created.status_code == 200, created.text
+    with TestingSessionLocal() as session:
+        active = session.scalar(select(ImportBatch).where(ImportBatch.entity_id == entity_id, ImportBatch.status == "ACTIVE"))
+        assert active is not None
+        before = dict(active.validation_report or {})
+        active_id = active.id
+        session.commit()
+    conflict = client.post(f"/entities/{entity_id}/upload-source", headers=headers, data=form, files={"file": ("second.csv", second, "text/csv")})
+    assert conflict.status_code == 409, conflict.text
+    detail = conflict.json()["detail"]
+    assert detail["conflict_reason"] == "active_dataset_overlap"
+    assert detail["failed_batch_id"] == active_id
+    assert detail["failed_batch_status"] == "ACTIVE"
+    assert detail["validation_report"] == before
+
+
+def test_active_failure_detail_does_not_rewrite_persisted_report():
+    with TestingSessionLocal() as session:
+        organization = Organization(name="Report Firm")
+        session.add(organization)
+        session.flush()
+        entity = Entity(organization_id=organization.id, name="Report Entity", materiality_threshold=Decimal("0"))
+        session.add(entity)
+        session.flush()
+        batch = stage_import_batch(
+            session,
+            entity_id=entity.id,
+            period_start=date(2025, 4, 1),
+            period_end=date(2026, 3, 31),
+            source="zoho_export",
+            source_family="zoho",
+            original_filename="journal.csv",
+            contents=b"bytes",
+            uploaded_by_user_id=None,
+            validation_report={"readiness": "READY", "marker": "preserve"},
+        )
+        batch.status = "ACTIVE"
+        session.commit()
+        before = dict(batch.validation_report)
+        detail = _ingestion_failure_detail(
+            session,
+            entity,
+            source_family="zoho",
+            message="Active journal coverage overlaps.",
+            period_start=date(2025, 4, 1),
+            failed_batch_id=batch.id,
+            failed_batch_status="ACTIVE",
+            failed_batch_report=before,
+            errors=[],
+        )
+        assert detail["validation_report"] == before
+        session.refresh(batch)
+        assert batch.validation_report == before
 
 
 def test_zoho_materialization_is_idempotent_and_keeps_import_batch_lineage():
