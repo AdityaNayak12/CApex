@@ -26,6 +26,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 from app.audit.planning import Engagement
 from app.db.base import Base
 from app.db.models import Entity, JournalLine, User
+from app.ingestion import limits
 
 
 class ReconciliationKind(str, Enum):
@@ -404,6 +405,11 @@ def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, An
         # same-identifier row has been consumed.
         if any(_identifier(target, kind) == identifier for target in targets):
             return []
+        # An explicit statutory identity is authoritative; amount/date similarity
+        # cannot silently relabel a different challan or payment reference.
+        explicit = _norm(source.get("challan_number") or source.get("payment_reference") or source.get("transaction_id"))
+        if explicit:
+            return []
     available = [i for i in range(len(targets)) if i not in consumed]
     if not available:
         return []
@@ -554,27 +560,57 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
     if suffix == ".csv":
         try:
             text = content.decode("utf-8-sig")
-            reader = csv.DictReader(io.StringIO(text))
-            if not reader.fieldnames or any(not _text(name) for name in reader.fieldnames):
+            reader = csv.reader(io.StringIO(text), strict=True)
+            headers = next(reader)
+            if not headers or any(not _text(name) for name in headers):
                 raise ValueError("CSV must include a non-empty header row")
-            rows = [dict(row) for row in reader]
+            if len({_norm(name) for name in headers}) != len(headers):
+                raise ValueError("CSV headers must be unique")
+            rows = []
+            for values in reader:
+                if not any(_text(value) for value in values):
+                    continue
+                if len(values) != len(headers):
+                    raise ValueError("CSV rows must have a consistent field count")
+                rows.append(dict(zip(headers, values)))
+        except csv.Error as exc:
+            raise ValueError("CSV has malformed quoting or field structure") from exc
         except UnicodeDecodeError as exc:
             raise ValueError("CSV must be UTF-8 encoded") from exc
         media_type = "text/csv"
-    elif suffix in {".xlsx", ".xlsm"}:
+    elif suffix == ".xlsx":
         from openpyxl import load_workbook
 
+        try:
+            limits.validate_xlsx_zip(content)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
         try:
             workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
         except Exception as exc:
             raise ValueError("XLSX file could not be opened or is corrupt") from exc
-        sheet = workbook.active
-        values = list(sheet.values)
+        try:
+            sheet = workbook.active
+            if (sheet.max_row or 0) > limits.MAX_XLSX_ROWS or (sheet.max_column or 0) > limits.MAX_XLSX_COLUMNS or (sheet.max_row or 0) * (sheet.max_column or 0) > limits.MAX_XLSX_CELLS:
+                raise ValueError("XLSX worksheet exceeds the maximum row, column, or cell limit")
+            values = list(sheet.iter_rows(values_only=True))
+        finally:
+            workbook.close()
         if not values or not values[0] or any(value in (None, "") for value in values[0]):
             raise ValueError("XLSX must include a non-empty header row")
         headers = [str(value).strip() for value in values[0]]
-        rows = [dict(zip(headers, row, strict=False)) for row in values[1:] if any(value not in (None, "") for value in row)]
+        if len({_norm(name) for name in headers}) != len(headers):
+            raise ValueError("XLSX headers must be unique")
+        rows = []
+        for row in values[1:]:
+            if not any(value not in (None, "") for value in row):
+                continue
+            if len(row) != len(headers):
+                raise ValueError("XLSX rows must have a consistent field count")
+            rows.append(dict(zip(headers, row)))
         media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    elif suffix == ".xlsm":
+        raise ValueError("Only CSV, XLSX, and PDF evidence files are supported")
     else:
         raise ValueError("Only CSV, XLSX, and PDF evidence files are supported")
     normalized = [_canonical_row(row, index, "source") for index, row in enumerate(rows)]

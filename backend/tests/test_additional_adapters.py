@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 import app.main  # noqa: F401 - register all foreign-key models for the isolated metadata
 from app.main import app
+from app.audit.reconciliations import match_payroll_challan
 from app.db.base import Base
 from app.db.models import Entity, ImportBatch, JournalEntry, JournalLine, Organization
 from app.ingestion.batches import activate_import_batch, stage_import_batch
@@ -161,6 +162,20 @@ def test_typed_sources_emit_matcher_semantic_keys():
     assert bank.source_rows[0]["transaction_date"] == "2025-04-01"
     assert challan.source_rows[0]["challan_number"] == "C-1"
     assert challan.source_rows[0]["payment_date"] == "2025-04-15"
+
+
+def test_keyed_challan_does_not_fallback_to_same_amount_different_identifier():
+    result = match_payroll_challan(
+        [{"challan_number": "C-1", "payment": "100", "period": "2025-03"}],
+        [{"challan_number": "C-9", "payment": "100", "period": "2025-03"}],
+    )
+    assert not result.matches
+    assert {item.code for item in result.exceptions} == {"MISSING", "EXTRA_BOOK_ROW"}
+
+
+def test_numeric_capacity_rejects_huge_decimal_without_leaking_decimal_error():
+    with pytest.raises(AdapterValidationError):
+        parse_bank_statement(_csv(["Date", "Transaction ID", "Amount"], [["2025-04-01", "TX-1", "1E+100"]]))
 
 
 def test_source_route_retains_failed_batch_without_touching_canonical_rows():

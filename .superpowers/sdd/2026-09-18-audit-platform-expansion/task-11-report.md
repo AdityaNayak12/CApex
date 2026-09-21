@@ -29,5 +29,8 @@ Zoho/SAP support is limited to documented CSV/XLSX file exports; no provider API
 - XLSX ZIP/worksheet bounds, strict CSV shape/quoting, strict dates/periods, and `Numeric(20,2)` limits are enforced before persistence.
 - Failures conserve input rows, and direct journal normalization rolls back atomically.
 - Bank/challan rows now use canonical semantic keys and persist raw evidence, content hashes, and source-row hashes through reconciliation ingestion; unkeyed statutory rows fail closed.
+- Explicit challan/payment identifiers never fall back to amount/date matches when target identifiers differ; direct journal persistence is savepoint-atomic and validates requested period/coverage on replay.
+- Generic reconciliation uploads now use bounded reads, strict CSV parsing, XLSX ZIP/resource limits, and reject `.xlsm`.
+- Active overlap conflicts are rejected before candidate batch creation and return the existing active batch identity/status.
 
-Verification: adapter/reconciliation 24 passed; ingestion regressions 102 passed; pipeline/fixtures 32 passed; full backend 431 passed; compileall and diff checks passed.
+Verification: adapter/reconciliation 26 passed; ingestion regressions 102 passed; pipeline/fixtures 32 passed; full backend 435 passed; compileall and diff checks passed.

@@ -183,6 +183,21 @@ def _existing_import_batch(db: Session, entity_id: int, contents: bytes) -> Impo
     ).scalars().first()
 
 
+def _active_source_overlap(db: Session, entity_id: int, period_start: date, period_end: date) -> ImportBatch | None:
+    for active in db.execute(
+        select(ImportBatch).where(
+            ImportBatch.entity_id == entity_id,
+            ImportBatch.status == "ACTIVE",
+            ImportBatch.kind == "journal",
+        ).order_by(ImportBatch.id.desc())
+    ).scalars():
+        start = active.coverage_start or active.financial_period.period_start
+        end = active.coverage_end or active.financial_period.period_end
+        if start <= period_end and period_start <= end:
+            return active
+    return None
+
+
 def _failure_error(error: BaseException, source_family: str) -> str:
     if source_family == SourceFamily.GL_UPLOAD.value:
         return safe_xlsx_error(error)
@@ -981,6 +996,9 @@ async def upload_source_adapter(
         elif existing is not None and existing.status != "ACTIVE":
             raise _BatchIngestionError(existing, f"Exact duplicate batch {existing.id} is {existing.status}; no active import exists.")
         else:
+            conflict = _active_source_overlap(db, entity.id, target_period_start, target_period_end)
+            if conflict is not None:
+                raise _BatchIngestionError(conflict, f"Active journal coverage overlaps batch {conflict.id}; replacement is not permitted.")
             batch = create_import_batch(
                 db,
                 entity_id=entity.id,

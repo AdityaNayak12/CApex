@@ -56,6 +56,8 @@ class JournalAdapterResult:
     warnings: tuple[str, ...] = ()
     coverage_start: date | None = None
     coverage_end: date | None = None
+    requested_period_start: date | None = None
+    requested_period_end: date | None = None
     content_sha256: str = ""
 
     @property
@@ -150,8 +152,14 @@ def _decimal(value: Any, *, row_number: int, label: str, required: bool = True) 
         raise AdapterValidationError(f"Row {row_number}: {label} must be a valid decimal.", row_number=row_number) from None
     if not parsed.is_finite():
         raise AdapterValidationError(f"Row {row_number}: {label} must be a valid decimal.", row_number=row_number)
-    scaled = parsed.quantize(Decimal("0.01")) if parsed.as_tuple().exponent >= -2 else None
-    if scaled is None or abs(parsed) > Decimal("999999999999999999.99"):
+    try:
+        exponent = parsed.as_tuple().exponent
+        fits_scale = exponent >= -2
+        fits_capacity = abs(parsed) <= Decimal("999999999999999999.99")
+    except (InvalidOperation, ValueError, ArithmeticError):
+        fits_scale = False
+        fits_capacity = False
+    if not fits_scale or not fits_capacity:
         raise AdapterValidationError(f"Row {row_number}: {label} must fit Numeric(20,2).", row_number=row_number)
     return parsed
 
@@ -244,7 +252,10 @@ def read_tabular(content: bytes, filename: str | None = None) -> tuple[list[tupl
                 raise AdapterValidationError(f"Row {row_number}: inconsistent field count.", input_rows=input_rows, skipped_rows=skipped, row_number=row_number)
             result.append((row_number, {headers[index]: values_row[index] for index in range(len(headers))}))
     except csv.Error as exc:
-        raise AdapterValidationError("CSV has malformed quoting or field structure.", input_rows=input_rows, skipped_rows=skipped) from exc
+        # The malformed record is still an input row even though csv.reader
+        # could not yield it; preserve a truthful failure count.
+        malformed_rows = max(input_rows, max(0, text.count("\n") - 1))
+        raise AdapterValidationError("CSV has malformed quoting or field structure.", input_rows=malformed_rows, skipped_rows=skipped) from exc
     return result, input_rows, skipped, "text/csv"
 
 
@@ -335,7 +346,7 @@ def parse_journal_file(
             raise AdapterValidationError(f"Document {source_document_id} does not balance within {DOCUMENT_BALANCE_TOLERANCE}.", input_rows=input_rows, skipped_rows=skipped_rows)
         canonical.append(JournalEntryRecord(source_document_id=source_document_id, posting_date=grouped["posting_date"], document_date=grouped["document_date"], document_type=grouped["document_type"], narration=grouped["narration"], lines=lines, source_family=SourceFamily(source_family)))
     dates = [entry.posting_date for entry in canonical]
-    return JournalAdapterResult(source_family=SourceFamily(source_family), rows=tuple(rows), entries=tuple(canonical), input_rows=input_rows, accepted_rows=len(rows), skipped_rows=skipped_rows, coverage_start=min(dates) if dates else start, coverage_end=max(dates) if dates else end, content_sha256=hashlib.sha256(bytes(content)).hexdigest())
+    return JournalAdapterResult(source_family=SourceFamily(source_family), rows=tuple(rows), entries=tuple(canonical), input_rows=input_rows, accepted_rows=len(rows), skipped_rows=skipped_rows, coverage_start=min(dates) if dates else start, coverage_end=max(dates) if dates else end, requested_period_start=start, requested_period_end=end, content_sha256=hashlib.sha256(bytes(content)).hexdigest())
 
 
 def parse_reconciliation_source(

@@ -83,7 +83,7 @@ def _replay_matches(session: Session, batch: ImportBatch, result: JournalAdapter
     return True
 
 
-def persist_journal_result(
+def _persist_journal_result_impl(
     content: bytes,
     result: JournalAdapterResult,
     entity_id: int,
@@ -106,6 +106,16 @@ def persist_journal_result(
         raise ValueError("Source bytes do not match staged ImportBatch content_sha256.")
     if batch.status not in {BatchStatus.STAGED.value, BatchStatus.ACTIVE.value}:
         raise ValueError(f"Source normalization requires a staged or active batch; batch {batch.id} is {batch.status}.")
+    requested_period = (result.requested_period_start, result.requested_period_end)
+    if all(value is not None for value in requested_period):
+        batch_period = (batch.financial_period.period_start, batch.financial_period.period_end)
+        if requested_period != batch_period:
+            raise ValueError("Source replay requested period does not match the staged ImportBatch.")
+    batch_coverage = (batch.coverage_start, batch.coverage_end)
+    if result.coverage_start and batch_coverage[0] and result.coverage_start < batch_coverage[0]:
+        raise ValueError("Source replay coverage starts before the staged ImportBatch coverage.")
+    if result.coverage_end and batch_coverage[1] and result.coverage_end > batch_coverage[1]:
+        raise ValueError("Source replay coverage ends after the staged ImportBatch coverage.")
 
     if batch.status == BatchStatus.ACTIVE.value or session.scalar(select(JournalEntry.id).where(JournalEntry.import_batch_id == batch.id)) is not None:
         if _replay_matches(session, batch, result, entity_id):
@@ -189,6 +199,27 @@ def persist_journal_result(
     batch.validation_report = report
     session.flush()
     return report
+
+
+def persist_journal_result(
+    content: bytes,
+    result: JournalAdapterResult,
+    entity_id: int,
+    session: Session,
+    *,
+    import_batch_id: int,
+    parser_name: str,
+) -> dict[str, Any]:
+    """Materialize atomically even when called directly by an importer or test."""
+    with session.begin_nested():
+        return _persist_journal_result_impl(
+            content,
+            result,
+            entity_id,
+            session,
+            import_batch_id=import_batch_id,
+            parser_name=parser_name,
+        )
 
 
 def normalize_zoho(

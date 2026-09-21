@@ -30,6 +30,7 @@ from app.db.models import Entity, JournalEntry, JournalLine, User
 from app.db.session import get_db
 from app.ingestion.bank_statement import parse_bank_statement
 from app.ingestion.challan import parse_challan
+from app.ingestion.limits import MAX_UPLOAD_BYTES, read_upload_limited
 
 
 router = APIRouter(tags=["reconciliations"])
@@ -392,7 +393,10 @@ async def import_reconciliation(
     if selected_source is None:
         raise HTTPException(status_code=422, detail="A CSV, XLSX, or PDF evidence file is required")
     normalized_kind = normalize_kind(kind)
-    source_bytes = await selected_source.read()
+    try:
+        source_bytes = await read_upload_limited(selected_source, MAX_UPLOAD_BYTES)
+    except ValueError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
     try:
         adapter_key = adapter.strip().lower()
         if adapter_key == "bank_statement":
@@ -411,7 +415,10 @@ async def import_reconciliation(
     book_rows: list[dict[str, Any]] = []
     selected_book = book_file or book or books
     if selected_book is not None:
-        book_bytes = await selected_book.read()
+        try:
+            book_bytes = await read_upload_limited(selected_book, MAX_UPLOAD_BYTES)
+        except ValueError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         try:
             book_rows, book_media, book_status, book_metadata, book_evidence = parse_reconciliation_file(selected_book.filename or "book", book_bytes)
         except ValueError as exc:
