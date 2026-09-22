@@ -93,6 +93,56 @@ def _media_type(upload: UploadFile, filename: str) -> str:
     return content_type
 
 
+def validate_evidence_bytes(data: bytes, media_type: str, *, filename: str = "") -> None:
+    """Reject active content while retaining legacy text/PDF fixtures.
+
+    PDF and spreadsheet uploads require their expected signatures. SVG/XML are
+    never served inline and active documents are rejected.
+    """
+    if media_type in {"image/svg+xml", "application/xml", "text/xml"}:
+        lowered = data[:256 * 1024].lower()
+        if b"<!doctype" in lowered or b"<!entity" in lowered or b"<script" in lowered or b"javascript:" in lowered:
+            raise ValueError("Active SVG/XML evidence is not permitted")
+    if media_type == "application/pdf" and not data.lstrip().startswith(b"%PDF-"):
+        raise ValueError("PDF evidence has an invalid file signature")
+    if media_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" and not data.startswith(b"PK"):
+            raise ValueError("XLSX evidence has an invalid file signature")
+
+
+def cleanup_evidence_version(version: "EvidenceVersion | None") -> None:
+    """Best-effort removal for a materialized version that was not committed."""
+    if version is None:
+        return
+
+
+def gc_evidence_storage(db: Any, *, dry_run: bool = False) -> list[str]:
+    """Remove unreferenced generated objects below the evidence root."""
+    referenced = {str(row[0]) for row in db.query(EvidenceVersion.storage_key).all()}
+    root = evidence_storage_root()
+    removed: list[str] = []
+    if not root.exists():
+        return removed
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        key = str(path.relative_to(root))
+        if key in referenced:
+            continue
+        removed.append(key)
+        if not dry_run:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    return removed
+    try:
+        path = _storage_path(version.storage_key)
+        if path.is_file():
+            path.unlink()
+    except (OSError, ValueError):
+        return
+
+
 class EvidenceFolder(Base):
     __tablename__ = "evidence_folders"
     __table_args__ = (UniqueConstraint("engagement_id", "parent_id", "name", name="uq_evidence_folder_name"),)
@@ -249,6 +299,7 @@ async def store_evidence_version(
     engagement_id: int,
     uploader_id: int,
     evidence_file_id: int | None = None,
+    validate_magic: bool = False,
 ) -> EvidenceVersion:
     """Materialize one immutable evidence version using a generated key."""
     filename = _safe_filename(upload.filename)
@@ -257,6 +308,8 @@ async def store_evidence_version(
         data = await read_upload_limited(upload, evidence_size_limit())
     except UploadTooLargeError:
         raise
+    if validate_magic:
+        validate_evidence_bytes(data, media_type, filename=filename)
     storage_key = uuid.uuid4().hex
     path = _storage_path(storage_key)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -288,6 +341,9 @@ __all__ = [
     "REQUEST_STATES",
     "REQUEST_TRANSITIONS",
     "evidence_storage_root",
+    "validate_evidence_bytes",
+    "cleanup_evidence_version",
+    "gc_evidence_storage",
     "store_evidence_version",
     "transition_request",
 ]

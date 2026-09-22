@@ -125,7 +125,13 @@ def _xlsx_value(value: Any) -> Any:
         return value
     if isinstance(value, (dict, list, tuple)):
         return _json(value)
-    return str(value)
+    text = str(value)
+    return "'" + text if text[:1] in {"=", "+", "-", "@"} else text
+
+
+def _xlsx_text(value: Any) -> str:
+    text = str(value)
+    return "'" + text if text[:1] in {"=", "+", "-", "@"} else text
 
 
 def export_xlsx(workpaper: Any) -> bytes:
@@ -153,7 +159,7 @@ def export_xlsx(workpaper: Any) -> bytes:
             for index, child in enumerate(value):
                 append_values(f"{label}[{index}]", child)
         else:
-            sheet.append([label, _xlsx_value(value)])
+            sheet.append([_xlsx_text(label), _xlsx_value(value)])
 
     for label, value in _lines(workpaper):
         append_values(label, value)

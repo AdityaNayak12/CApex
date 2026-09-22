@@ -14,10 +14,10 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.audit.activity import append_activity, require_role
 from app.audit.controls import Control, ControlDeficiency, ControlQuestionnaire, ControlTest, ReviewPoint
-from app.audit.evidence import EvidenceFile
+from app.audit.evidence import EvidenceFile, EvidenceLink, EvidenceVersion
 from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx
 from app.audit.planning import Engagement
-from app.audit.reconciliations import Reconciliation
+from app.audit.reconciliations import Reconciliation, ReconciliationException, ReconciliationMatch, ReconciliationSource
 from app.audit.workpapers import Workpaper
 from app.db.base import Base
 from app.db.models import AuditActivity, AuditException, User
@@ -312,13 +312,25 @@ class AuditPackService:
         unresolved_control_tests = [item for item in control_tests if item.result not in {"passed", "not_applicable"}]
         controls_section = {"questionnaires": control_items, "controls": [{"id": item.id, "code": item.code, "title": item.title, "status": item.status} for item in controls], "tests": [item for values in tests_by_control.values() for item in values], "deficiencies": [item for values in deficiencies_by_control.values() for item in values], "status_counts": {"questionnaires": dict(sorted(Counter(item.status for item in questionnaires).items())), "controls": dict(sorted(Counter(item.status for item in controls).items())), "tests": dict(sorted(Counter(item.result for item in control_tests).items())), "deficiencies": dict(sorted(Counter(item.status for item in deficiencies).items()))}}
         audit_rows = self.db.scalars(select(AuditActivity).where(AuditActivity.organization_id == engagement.organization_id, AuditActivity.engagement_id == engagement.id).order_by(AuditActivity.id)).all()
+        finding_lineage: dict[str, list[dict[str, Any]]] = {}
+        if findings:
+            links = self.db.scalars(select(EvidenceLink).where(EvidenceLink.organization_id == engagement.organization_id, EvidenceLink.engagement_id == engagement.id, EvidenceLink.target_type == "exception", EvidenceLink.target_id.in_([item.id for item in findings]))).all()
+            for link in links:
+                versions = self.db.scalars(select(EvidenceVersion).where(EvidenceVersion.evidence_file_id == link.evidence_file_id, EvidenceVersion.organization_id == engagement.organization_id, EvidenceVersion.engagement_id == engagement.id).order_by(EvidenceVersion.version_number)).all()
+                finding_lineage.setdefault(str(link.target_id), []).append({"evidence_link_id": link.id, "evidence_file_id": link.evidence_file_id, "versions": [{"version_id": version.id, "content_sha256": version.content_sha256} for version in versions]})
+        reconciliation_lineage: dict[str, Any] = {}
+        for recon in reconciliations:
+            sources = self.db.scalars(select(ReconciliationSource).where(ReconciliationSource.reconciliation_id == recon.id).order_by(ReconciliationSource.id)).all()
+            matches = self.db.scalars(select(ReconciliationMatch).where(ReconciliationMatch.reconciliation_id == recon.id).order_by(ReconciliationMatch.id)).all()
+            exceptions = self.db.scalars(select(ReconciliationException).where(ReconciliationException.reconciliation_id == recon.id).order_by(ReconciliationException.id)).all()
+            reconciliation_lineage[str(recon.id)] = {"sources": [{"id": source.id, "sha256": source.content_sha256, "row_ids": [str(item.get("row_id")) for item in source.rows or []]} for source in sources], "matches": [{"id": item.id, "source_row_ids": item.source_row_ids or [], "book_row_ids": item.book_row_ids or [], "journal_line_id": item.journal_line_id} for item in matches], "exceptions": [{"id": item.id, "source_row_ids": item.source_row_ids or [], "book_row_ids": item.book_row_ids or [], "journal_line_id": item.journal_line_id, "resolution": item.resolution, "status": item.status} for item in exceptions]}
         workpaper_items = [_workpaper_item(item) for item in workpapers]
         fingerprints = sorted({item["source_dataset_fingerprint"] for item in workpaper_items if item["source_dataset_fingerprint"]})
         source_references = {
             "engagement": {"id": engagement.id, "entity_id": engagement.entity_id, "period_start": engagement.period_start, "period_end": engagement.period_end},
             "workpapers": {str(item["id"]): item["source_references"] for item in workpaper_items if item["source_references"]},
-            "findings": {str(item.id): {"source_reference": item.source_reference or {}, "evidence_reference": item.evidence_reference or {}} for item in findings},
-            "reconciliations": {str(item.id): {"kind": item.kind, "input_fingerprint": item.input_fingerprint} for item in reconciliations},
+            "findings": {str(item.id): {"source_reference": item.source_reference or {}, "evidence_reference": item.evidence_reference or {}, "evidence_links": finding_lineage.get(str(item.id), [])} for item in findings},
+            "reconciliations": {str(item.id): {"kind": item.kind, "input_fingerprint": item.input_fingerprint, **reconciliation_lineage.get(str(item.id), {})} for item in reconciliations},
             "evidence": [{"file_id": item["file_id"], "version_id": item["version_id"], "content_sha256": item["content_sha256"]} for item in evidence_index],
             "controls": {"questionnaires": [item.id for item in questionnaires], "controls": [item.id for item in controls], "tests": {str(item.id): item.evidence_reference or {} for item in control_tests}, "deficiencies": [item.id for item in deficiencies]},
             "dataset_fingerprints": fingerprints,

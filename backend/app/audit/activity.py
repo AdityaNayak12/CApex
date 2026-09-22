@@ -26,6 +26,11 @@ def append_activity(
         entity = db.get(Entity, entity_id)
         if entity is None or entity.organization_id != organization_id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Entity is outside the organization")
+    if engagement_id is not None:
+        from app.audit.planning import Engagement
+        engagement = db.get(Engagement, engagement_id)
+        if engagement is None or engagement.organization_id != organization_id or (entity_id is not None and engagement.entity_id != entity_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Engagement is outside the organization or entity")
 
     row = AuditActivity(
         actor_id=actor_id,
@@ -46,3 +51,8 @@ def require_role(user: Any, *roles: str) -> None:
     user_role = getattr(user, "role", None)
     if user_role not in VALID_ROLES or user_role not in roles:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role")
+
+
+def require_auditor(user: Any) -> None:
+    """Apply the platform-wide evidence-only policy for client users."""
+    require_role(user, "admin", "partner", "manager", "preparer")

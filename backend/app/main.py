@@ -5,7 +5,8 @@ from dotenv import load_dotenv
 # Load environment variables from .env file before app initialization
 load_dotenv()
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from app.routers.auth import router as auth_router
 from app.routers.scrutiny import router as scrutiny_router
@@ -65,6 +66,15 @@ app = FastAPI(
     description="API for Tally XML ingestion and trial balance scrutiny engine with JWT authentication and Google GIS.",
     version="1.0.0"
 )
+
+
+@app.exception_handler(ValueError)
+async def _value_error_handler(request: Request, exc: ValueError):
+    """Map ORM immutability failures to the same public 409 contract."""
+    detail = str(exc)
+    if "locked engagement" in detail.lower() or "immutable" in detail.lower() or "protected" in detail.lower():
+        return JSONResponse(status_code=409, content={"detail": detail})
+    return JSONResponse(status_code=422, content={"detail": detail})
 
 
 @app.get("/health", tags=["operations"])

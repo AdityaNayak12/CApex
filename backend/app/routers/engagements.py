@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.audit.activity import append_activity, require_role
+from app.audit.activity import append_activity, require_auditor, require_role
 from app.audit.planning import (
     PLANNING_STATES,
     AuditTask,
@@ -298,6 +298,7 @@ class PlanningResponse(BaseModel):
 
 
 def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
+    require_auditor(user)
     row = db.scalar(
         select(Engagement).where(
             Engagement.id == engagement_id,
@@ -369,8 +370,10 @@ def create_engagement(
         )
         if period is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Financial period not found")
-        period_start = payload.period_start or period.period_start
-        period_end = payload.period_end or period.period_end
+        if payload.period_start is not None and payload.period_start != period.period_start or payload.period_end is not None and payload.period_end != period.period_end:
+            raise HTTPException(status_code=422, detail="Engagement dates must exactly match the financial period")
+        period_start = period.period_start
+        period_end = period.period_end
     else:
         period_start = payload.period_start
         period_end = payload.period_end
@@ -388,6 +391,8 @@ def create_engagement(
                 db.flush()
             period_id = period.id
 
+    if (period_start is None) != (period_end is None) or (period_start is not None and period_end is not None and period_start > period_end):
+        raise HTTPException(status_code=422, detail="Engagement period_start and period_end must be provided in chronological order")
     row = Engagement(
         organization_id=current_user.organization_id,
         entity_id=entity.id,
@@ -427,7 +432,17 @@ def update_engagement(
     if "engagement_letter_metadata" in changes:
         changes["letter_metadata"] = changes.pop("engagement_letter_metadata")
     if "partner_user_id" in changes and changes["partner_user_id"] is not None:
-        _actor_in_org(db, changes["partner_user_id"], current_user)
+        target = _actor_in_org(db, changes["partner_user_id"], current_user)
+        if target.role not in {"partner", "admin"}:
+            raise HTTPException(status_code=422, detail="partner_user_id must refer to a partner or administrator")
+    final_start = changes.get("period_start", row.period_start)
+    final_end = changes.get("period_end", row.period_end)
+    if (final_start is None) != (final_end is None) or (final_start is not None and final_end is not None and final_start > final_end):
+        raise HTTPException(status_code=422, detail="Engagement period_start and period_end must be provided in chronological order")
+    if row.financial_period_id is not None:
+        period = db.get(FinancialPeriod, row.financial_period_id)
+        if period is not None and (final_start != period.period_start or final_end != period.period_end):
+            raise HTTPException(status_code=422, detail="Engagement dates must exactly match the financial period")
     for key, value in changes.items():
         setattr(row, key, value)
     row.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -507,6 +522,8 @@ def add_member(
     require_role(current_user, "admin", "partner", "manager")
     _mutable(row)
     user = _actor_in_org(db, payload.user_id, current_user)
+    if payload.role in {"admin", "partner"} and user.role not in {"admin", "partner"}:
+        raise HTTPException(status_code=422, detail="Assigned partner/admin role requires a partner or administrator account")
     member = db.scalar(select(EngagementMember).where(EngagementMember.engagement_id == row.id, EngagementMember.user_id == user.id))
     if member is None:
         member = EngagementMember(engagement_id=row.id, user_id=user.id, role=payload.role, member_role=payload.role)

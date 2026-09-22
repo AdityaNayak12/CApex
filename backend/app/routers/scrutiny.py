@@ -12,6 +12,8 @@ from pydantic import BaseModel, ConfigDict
 
 from app.db.session import get_db
 from app.audit.planning import Engagement
+from app.audit.activity import append_activity, require_auditor, require_role
+from app.audit.immutability import require_mutable_engagement
 from app.db.models import AuditException, Entity, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount, ReviewAction, ScrutinyRun, TrialBalanceSnapshot, User
 from app.ingestion.batches import (
     activate_import_batch,
@@ -48,6 +50,17 @@ from app.auth.security import get_current_user
 router = APIRouter(
     tags=["scrutiny"]
 )
+
+
+def _ensure_entity_mutable(db: Session, entity_id: int, period_start: date | None = None, period_end: date | None = None) -> None:
+    query = select(Engagement).where(Engagement.entity_id == entity_id, Engagement.status == "locked")
+    if period_start is not None:
+        query = query.where(Engagement.period_start == period_start)
+    if period_end is not None:
+        query = query.where(Engagement.period_end == period_end)
+    locked = db.scalar(query.limit(1))
+    if locked is not None:
+        require_mutable_engagement(locked)
 
 
 # Pydantic schemas
@@ -610,6 +623,7 @@ def list_entities(
     db: Session = Depends(get_db)
 ):
     """List all business entities belonging to the user's organization."""
+    require_auditor(current_user)
     return db.execute(
         select(Entity).where(Entity.organization_id == current_user.organization_id)
     ).scalars().all()
@@ -622,6 +636,7 @@ def create_entity(
     db: Session = Depends(get_db)
 ):
     """Create a new business entity associated with the user's organization."""
+    require_auditor(current_user)
     if entity_in.rule_pack not in (None, "compliance_v1", "manufacturing_v1", "forensic_v1"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported scrutiny rule pack.")
     if entity_in.rule_pack == "manufacturing_v1" and entity_in.sector != "manufacturing":
@@ -647,6 +662,7 @@ def delete_entity(
     db: Session = Depends(get_db)
 ):
     """Delete a business entity and all its associated data (cascade)."""
+    require_auditor(current_user)
     entity = db.execute(
         select(Entity).where(
             Entity.id == entity_id,
@@ -670,6 +686,7 @@ def list_periods(
     db: Session = Depends(get_db)
 ):
     """List all financial periods with data for this entity."""
+    require_auditor(current_user)
     entity = db.execute(
         select(Entity.id).where(
             Entity.id == entity_id,
@@ -723,6 +740,7 @@ def import_from_tally_connector(
     db: Session = Depends(get_db),
 ):
     """Read a complete TallyPrime journal export through the canonical pipeline."""
+    require_auditor(current_user)
     entity = db.execute(select(Entity).where(
         Entity.id == entity_id,
         Entity.organization_id == current_user.organization_id,
@@ -821,6 +839,8 @@ async def upload_tally_export(
     """
     Upload a Tally XML export for a specific entity, parsing and normalizing it.
     """
+    require_auditor(current_user)
+    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
     if not file.filename.endswith(".xml"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -968,6 +988,8 @@ async def upload_source_adapter(
     workflow.  This route intentionally does not pretend to support provider
     APIs or promote those source rows into journal data.
     """
+    require_auditor(current_user)
+    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
     adapter_key = str(adapter).strip().lower()
     parser_by_adapter = {"zoho": parse_zoho, "sap": parse_sap}
     source_family_by_adapter = {"zoho": SourceFamily.ZOHO.value, "sap": SourceFamily.SAP.value}
@@ -1167,6 +1189,8 @@ async def upload_xlsx_confirm(
     db: Session = Depends(get_db)
 ):
     """Confirm a fixed canonical GL workbook and stage its source-preserving journal."""
+    require_auditor(current_user)
+    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
     fn_lower = file.filename.lower()
     if not fn_lower.endswith(".xlsx"):
         raise HTTPException(
@@ -1418,6 +1442,8 @@ async def upload_xlsx_baseline(
     db: Session = Depends(get_db),
 ):
     """Upload the structured signed opening baseline for the GL workflow."""
+    require_auditor(current_user)
+    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
     if not (file.filename or "").lower().endswith(".xlsx"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1449,6 +1475,8 @@ async def upload_xlsx_baseline(
             if signed_pdf is not None
             else None
         )
+        if signed_pdf_bytes is not None and not signed_pdf_bytes.lstrip().startswith(b"%PDF-"):
+            raise HTTPException(status_code=422, detail="Signed baseline evidence has an invalid PDF signature")
         existing = _existing_import_batch(db, entity.id, contents)
         if existing is not None and existing.status != "ACTIVE":
             raise _BatchIngestionError(
@@ -1622,6 +1650,7 @@ def trigger_scrutiny_run(
     """
     Trigger the rules engine scrutiny run for the specified entity and period.
     """
+    require_auditor(current_user)
     entity = db.execute(
         select(Entity).where(
             Entity.id == entity_id,
@@ -1664,6 +1693,10 @@ def trigger_scrutiny_run(
             })
         if period_matches:
             target_engagement_id = period_matches[0].id
+    if target_engagement_id is not None:
+        target_engagement = db.get(Engagement, target_engagement_id)
+        if target_engagement is not None:
+            require_mutable_engagement(target_engagement)
 
     financial_year = period_start.year if period_start.month >= 4 else period_start.year - 1
     dataset = resolve_active_dataset(db, entity_id, financial_year=financial_year)
@@ -1861,6 +1894,7 @@ def list_exceptions(
     Get the list of scrutiny exceptions persisted for the specified entity and period,
     optionally filtered by severity level.
     """
+    require_auditor(current_user)
     entity_exists = db.execute(
         select(Entity.id).where(
             Entity.id == entity_id,
@@ -1920,6 +1954,7 @@ def update_exception(
     """
     Update the status and review notes of a specific audit exception.
     """
+    require_auditor(current_user)
     entity_exists = db.execute(
         select(Entity.id).where(
             Entity.id == entity_id,
@@ -1944,6 +1979,10 @@ def update_exception(
             detail=f"Exception with ID {exception_id} not found for this entity."
         )
 
+    linked_engagement = db.scalar(select(Engagement).where(Engagement.organization_id == current_user.organization_id, Engagement.entity_id == entity_id, Engagement.period_start == exc.period_start, Engagement.period_end == exc.period_end).order_by(Engagement.id))
+    if linked_engagement is not None:
+        require_mutable_engagement(linked_engagement)
+
     if exception_update.status not in ["PENDING", "CLEARED", "REVIEWED"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1960,6 +1999,8 @@ def update_exception(
     ))
     db.commit()
     db.refresh(exc)
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=entity_id, engagement_id=linked_engagement.id if linked_engagement else None, action="legacy_exception.updated", object_type="exception", object_id=exc.id, metadata={"status": exc.status})
+    db.commit()
 
     return ExceptionResponse(
         id=exc.id,

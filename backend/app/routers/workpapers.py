@@ -7,10 +7,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from app.audit.activity import require_role
+from app.audit.activity import require_auditor, require_role
 from app.audit.analytics import build_schedule_iii
 from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx
 from app.audit.evidence import EvidenceFile, EvidenceVersion
+from app.audit.immutability import require_mutable_engagement
 from app.audit.findings import engagement_finding_scope
 from app.audit.planning import Engagement
 from app.audit.reconciliations import Reconciliation
@@ -65,6 +66,7 @@ class ReviewNoteInput(BaseModel):
 
 
 def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
+    require_auditor(user)
     row = db.scalar(select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == user.organization_id))
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
@@ -221,6 +223,7 @@ def list_workpapers(engagement_id: int, current_user: User = Depends(get_current
 @router.post("/engagements/{engagement_id}/workpapers", status_code=status.HTTP_201_CREATED)
 def create_workpaper(engagement_id: int, payload: WorkpaperCreate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, *WRITE_ROLES)
     if payload.workpaper_type not in WORKPAPER_REGISTRY:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unsupported workpaper type")
@@ -244,6 +247,7 @@ def get_workpaper(engagement_id: int, workpaper_id: int, current_user: User = De
 @router.patch("/engagements/{engagement_id}/workpapers/{workpaper_id}")
 def update_workpaper(engagement_id: int, workpaper_id: int, payload: WorkpaperPatch, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, *WRITE_ROLES)
     row = _workpaper(db, engagement, workpaper_id)
     try:
@@ -260,6 +264,7 @@ def update_workpaper(engagement_id: int, workpaper_id: int, payload: WorkpaperPa
 @router.post("/engagements/{engagement_id}/workpapers/{workpaper_id}/evidence-links", status_code=status.HTTP_201_CREATED)
 def add_evidence_link(engagement_id: int, workpaper_id: int, payload: EvidenceLinkInput, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, *WRITE_ROLES)
     row = _workpaper(db, engagement, workpaper_id)
     try:
@@ -273,6 +278,7 @@ def add_evidence_link(engagement_id: int, workpaper_id: int, payload: EvidenceLi
 @router.post("/engagements/{engagement_id}/workpapers/{workpaper_id}/finding-links", status_code=status.HTTP_201_CREATED)
 def add_finding_link(engagement_id: int, workpaper_id: int, payload: FindingLinkInput, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, *WRITE_ROLES)
     row = _workpaper(db, engagement, workpaper_id)
     try:
@@ -286,6 +292,7 @@ def add_finding_link(engagement_id: int, workpaper_id: int, payload: FindingLink
 @router.post("/engagements/{engagement_id}/workpapers/{workpaper_id}/review-notes", status_code=status.HTTP_201_CREATED)
 def add_review_note(engagement_id: int, workpaper_id: int, payload: ReviewNoteInput, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, *WRITE_ROLES)
     row = _workpaper(db, engagement, workpaper_id)
     try:

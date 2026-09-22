@@ -9,9 +9,12 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.audit.activity import append_activity, require_role
+from app.audit.activity import append_activity, require_auditor, require_role
+from app.audit.immutability import require_mutable_engagement
+from app.audit.lineage import journal_line_scoped
 from app.audit.planning import Engagement
 from app.audit.reconciliations import (
     RECONCILIATION_KINDS,
@@ -153,6 +156,7 @@ class ReconciliationResponse(BaseModel):
 
 
 def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
+    require_auditor(user)
     row = db.scalar(select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == user.organization_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Engagement not found")
@@ -166,8 +170,14 @@ def _row_payload(rows: list[dict[str, Any]], role: str) -> list[dict[str, Any]]:
     return [_canonical_row(row, index, role) for index, row in enumerate(rows)]
 
 
-def _fingerprint(kind: str, source_rows: list[dict[str, Any]], book_rows: list[dict[str, Any]]) -> str:
-    body = json.dumps({"kind": kind, "source": source_rows, "book": book_rows}, sort_keys=True, default=str, separators=(",", ":"))
+def _fingerprint(kind: str, source_rows: list[dict[str, Any]], book_rows: list[dict[str, Any]], *, amount_tolerance: Decimal = Decimal("0.01"), date_tolerance_days: int = 0, timing_tolerance_days: int | None = None, evidence_reference: dict[str, Any] | None = None, source_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, book_file: tuple[str, str, dict[str, Any], bytes | None] | None = None) -> str:
+    def file_identity(value: tuple[str, str, dict[str, Any], bytes | None] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        filename, media_type, metadata, content = value
+        return {"filename": filename, "media_type": media_type, "metadata": metadata, "sha256": hashlib.sha256(content).hexdigest() if content is not None else None}
+    body = {"kind": kind, "source": source_rows, "book": book_rows, "tolerances": {"amount": format(amount_tolerance, "f"), "date_days": date_tolerance_days, "timing_days": timing_tolerance_days}, "evidence_reference": evidence_reference or {}, "source_file": file_identity(source_file), "book_file": file_identity(book_file)}
+    body = json.dumps(body, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(body.encode()).hexdigest()
 
 
@@ -192,7 +202,7 @@ def _journal_line(db: Session, reconciliation: Reconciliation, row: dict[str, An
             Entity.organization_id == reconciliation.organization_id,
         )
     )
-    return line.id if line is not None else None
+    return line.id if line is not None and journal_line_scoped(db, line.id, db.get(Engagement, reconciliation.engagement_id)) else None
 
 
 def _persist_result(db: Session, reconciliation: Reconciliation, result, source_ids: list[int], book_rows: list[dict[str, Any]]) -> None:
@@ -281,12 +291,15 @@ def _response(row: Reconciliation) -> ReconciliationResponse:
 
 def _create(db: Session, engagement: Engagement, user: User, payload: ReconciliationInput, *, source_rows: list[dict[str, Any]] | None = None, book_rows: list[dict[str, Any]] | None = None, source_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, book_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, response: Response | None = None) -> Reconciliation:
     require_role(user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
     source_rows = _row_payload(source_rows if source_rows is not None else payload.source_rows, "source")
     book_rows = _row_payload(book_rows if book_rows is not None else payload.book_rows, "book")
-    fingerprint = _fingerprint(payload.kind, source_rows, book_rows)
+    fingerprint = _fingerprint(payload.kind, source_rows, book_rows, amount_tolerance=payload.amount_tolerance, date_tolerance_days=payload.date_tolerance_days, timing_tolerance_days=payload.timing_tolerance_days, evidence_reference=payload.evidence_reference, source_file=source_file, book_file=book_file)
     if payload.idempotency_key:
         existing = db.scalar(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind == payload.kind, Reconciliation.idempotency_key == payload.idempotency_key))
         if existing is not None:
+            if existing.input_fingerprint != fingerprint:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Idempotency key is already used for a different reconciliation request")
             if response is not None:
                 response.status_code = status.HTTP_200_OK
             return existing
@@ -333,7 +346,7 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
         db.add(source)
         db.flush()
         source_ids.append(source.id)
-    if any(file_data is not None and file_data[3] is not None for file_data in (source_file, book_file)):
+    if any(file_data is not None and str(file_data[2].get("validation_status", "validated")) == "evidence_only" for file_data in (source_file, book_file)):
         reconciliation.status = "imported"
         reconciliation.source_total = Decimal("0")
         reconciliation.matched_total = Decimal("0")
@@ -353,7 +366,22 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
         if not source_rows and not book_rows:
             reconciliation.status = "not_started"
     append_activity(db, actor_id=user.id, organization_id=user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="reconciliation.imported", object_type="reconciliation", object_id=reconciliation.id, metadata={"kind": reconciliation.kind, "status": reconciliation.status})
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # A concurrent request may win the unique idempotency key race.  Roll
+        # back and return the canonical winner only if its full fingerprint is
+        # identical; changed reuse remains a conflict.
+        db.rollback()
+        if payload.idempotency_key:
+            winner = db.scalar(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind == payload.kind, Reconciliation.idempotency_key == payload.idempotency_key))
+            if winner is not None and winner.input_fingerprint == fingerprint:
+                if response is not None:
+                    response.status_code = status.HTTP_200_OK
+                return winner
+            if winner is not None:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Idempotency key is already used for a different reconciliation request")
+        raise
     db.refresh(reconciliation)
     return reconciliation
 
@@ -392,7 +420,10 @@ async def import_reconciliation(
     selected_source = source_file or statutory_file or statutory or file
     if selected_source is None:
         raise HTTPException(status_code=422, detail="A CSV, XLSX, or PDF evidence file is required")
-    normalized_kind = normalize_kind(kind)
+    try:
+        normalized_kind = normalize_kind(kind)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         source_bytes = await read_upload_limited(selected_source, MAX_UPLOAD_BYTES)
     except ValueError as exc:
@@ -423,8 +454,8 @@ async def import_reconciliation(
             book_rows, book_media, book_status, book_metadata, book_evidence = parse_reconciliation_file(selected_book.filename or "book", book_bytes)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        book_data = (selected_book.filename or "book", book_media, book_metadata, book_evidence)
-    payload = ReconciliationInput(kind=normalized_kind, amount_tolerance=amount_tolerance, date_tolerance_days=date_tolerance_days, idempotency_key=idempotency_key)
+        book_data = (selected_book.filename or "book", book_media, {**book_metadata, "validation_status": book_status}, book_evidence)
+    payload = ReconciliationInput(kind=normalized_kind, amount_tolerance=amount_tolerance, date_tolerance_days=date_tolerance_days, idempotency_key=idempotency_key, evidence_reference={"source_sha256": hashlib.sha256(source_evidence).hexdigest() if source_evidence else None})
     row = _create(db, _engagement(db, engagement_id, current_user), current_user, payload, source_rows=source_rows, book_rows=book_rows, source_file=(selected_source.filename or "source", source_media, {**source_metadata, "validation_status": source_status}, source_evidence), book_file=book_data, response=response)
     return _response(row)
 
@@ -442,6 +473,7 @@ def get_reconciliation(engagement_id: int, reconciliation_id: int, db: Session =
 @router.post("/engagements/{engagement_id}/reconciliations/{reconciliation_id}/run", response_model=ReconciliationResponse)
 def run_reconciliation(engagement_id: int, reconciliation_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, *WRITE_ROLES)
     row = db.scalar(select(Reconciliation).where(Reconciliation.id == reconciliation_id, Reconciliation.engagement_id == engagement.id))
     if row is None:
@@ -453,8 +485,8 @@ def run_reconciliation(engagement_id: int, reconciliation_id: int, db: Session =
     if any(source.validation_status == "evidence_only" for source in row.sources):
         row.status = "imported"
     else:
-        db.execute(delete(ReconciliationMatch).where(ReconciliationMatch.reconciliation_id == row.id))
-        db.execute(delete(ReconciliationException).where(ReconciliationException.reconciliation_id == row.id))
+        db.execute(delete(ReconciliationMatch).where(ReconciliationMatch.reconciliation_id == row.id).execution_options(allow_reconciliation_rebuild=True))
+        db.execute(delete(ReconciliationException).where(ReconciliationException.reconciliation_id == row.id).execution_options(allow_reconciliation_rebuild=True))
         result = result_for_kind(
             row.kind,
             statutory,
@@ -473,6 +505,7 @@ def run_reconciliation(engagement_id: int, reconciliation_id: int, db: Session =
 @router.patch("/engagements/{engagement_id}/reconciliations/{reconciliation_id}", response_model=ReconciliationResponse)
 def transition_reconciliation(engagement_id: int, reconciliation_id: int, payload: ReconciliationStatusInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, *WRITE_ROLES)
     row = db.scalar(select(Reconciliation).where(Reconciliation.id == reconciliation_id, Reconciliation.engagement_id == engagement.id))
     if row is None:
@@ -500,6 +533,7 @@ def transition_reconciliation(engagement_id: int, reconciliation_id: int, payloa
 @router.patch("/engagements/{engagement_id}/reconciliations/{reconciliation_id}/exceptions/{exception_id}", response_model=ExceptionResponse)
 def update_reconciliation_exception(engagement_id: int, reconciliation_id: int, exception_id: int, payload: ExceptionUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, *WRITE_ROLES)
     row = db.scalar(select(ReconciliationException).where(ReconciliationException.id == exception_id, ReconciliationException.reconciliation_id == reconciliation_id))
     if row is None or row.reconciliation.engagement_id != engagement.id:
@@ -521,6 +555,7 @@ def update_reconciliation_exception(engagement_id: int, reconciliation_id: int, 
         row.reconciliation.status = "reviewed"
         row.reconciliation.reviewed_by_user_id = current_user.id
         row.reconciliation.reviewed_at = _utcnow()
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="reconciliation.exception_updated", object_type="reconciliation_exception", object_id=row.id, metadata={"status": row.status, "resolution": row.resolution})
     db.commit()
     db.refresh(row)
     return row

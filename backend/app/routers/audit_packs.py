@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit.evidence import EvidenceVersion
+from app.audit.activity import require_auditor
 from app.audit.packs import AuditPack, AuditPackService, export_audit_pack
 from app.audit.planning import Engagement
 from app.auth.security import get_current_user
@@ -29,6 +30,7 @@ class OpinionInput(BaseModel):
 
 
 def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
+    require_auditor(user)
     row = db.scalar(select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == user.organization_id))
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")

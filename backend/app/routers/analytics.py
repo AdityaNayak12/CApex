@@ -10,7 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, joinedload
 
-from app.audit.activity import append_activity, require_role
+from app.audit.activity import append_activity, require_auditor, require_role
+from app.audit.immutability import require_mutable_engagement
 from app.audit.analytics import build_ageing, build_lead_schedule, build_schedule_iii
 from app.audit.planning import Engagement
 from app.auth.security import get_current_user
@@ -18,6 +19,7 @@ from app.db.models import (
     AccountMapping,
     AuditException,
     Entity,
+    ImportBatch,
     JournalEntry,
     LedgerAccount,
     TrialBalanceSnapshot,
@@ -73,6 +75,7 @@ class AccountMappingResponse(BaseModel):
 
 
 def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
+    require_auditor(user)
     row = db.scalar(
         select(Engagement).where(
             Engagement.id == engagement_id,
@@ -95,7 +98,7 @@ def _entity(db: Session, engagement: Engagement, user: User) -> Entity:
 
 def _financial_year(engagement: Engagement) -> int | None:
     if engagement.period_start is not None:
-        return engagement.period_start.year
+        return engagement.period_start.year if engagement.period_start.month >= 4 else engagement.period_start.year - 1
     return None
 
 
@@ -147,10 +150,9 @@ def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, An
         query = query.where(TrialBalanceSnapshot.period_end == engagement.period_end)
     snapshots = db.scalars(query.order_by(TrialBalanceSnapshot.id)).all()
     active_ids = set(resolution.get("active_batch_ids", ())) | set(resolution.get("baseline_batch_ids", ()))
-    if active_ids:
-        selected = [row for row in snapshots if row.import_batch_id in active_ids]
-        if selected:
-            snapshots = selected
+    # Analytics must never resurrect superseded/stale snapshots.  Legacy rows
+    # without an import batch are intentionally excluded from API reports.
+    snapshots = [row for row in snapshots if row.import_batch_id in active_ids]
 
     accounts = db.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id).order_by(LedgerAccount.id)).all()
     account_payload = [
@@ -214,6 +216,9 @@ def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, An
             TrialBalanceSnapshot.period_end == prior_end,
         ).order_by(TrialBalanceSnapshot.id)
     ).all()
+    from app.db.models import FinancialPeriod
+    prior_ids = set(db.scalars(select(ImportBatch.id).join(FinancialPeriod, FinancialPeriod.id == ImportBatch.financial_period_id).where(ImportBatch.entity_id == engagement.entity_id, ImportBatch.status == "ACTIVE", FinancialPeriod.period_start == prior_start, FinancialPeriod.period_end == prior_end)).all())
+    prior = [row for row in prior if row.import_batch_id in prior_ids]
     mapping_rows = db.scalars(
         select(AccountMapping).where(
             AccountMapping.entity_id == engagement.entity_id,
@@ -360,6 +365,7 @@ def save_mapping(
     db: Session = Depends(get_db),
 ):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer")
     account = db.scalar(select(LedgerAccount).where(LedgerAccount.id == payload.ledger_account_id, LedgerAccount.entity_id == engagement.entity_id))
     if account is None:
@@ -394,6 +400,7 @@ def patch_mapping(
     db: Session = Depends(get_db),
 ):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer")
     mapping = db.scalar(select(AccountMapping).where(AccountMapping.id == mapping_id, AccountMapping.entity_id == engagement.entity_id, AccountMapping.engagement_id == engagement.id))
     if mapping is None:

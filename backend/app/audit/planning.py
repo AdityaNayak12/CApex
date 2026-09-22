@@ -42,6 +42,7 @@ class Engagement(Base):
     __tablename__ = "engagements"
     __table_args__ = (
         UniqueConstraint("organization_id", "entity_id", "name", "period_start", "period_end", name="uq_engagement_identity"),
+        CheckConstraint("period_start IS NULL OR period_end IS NULL OR period_start <= period_end", name="ck_engagement_period_order"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)

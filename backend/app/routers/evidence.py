@@ -6,10 +6,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_role
+from app.audit.immutability import require_mutable_engagement
+from app.audit.lineage import journal_entry_scoped, scoped_to_engagement
 from app.audit.evidence import (
     EvidenceTargetType,
     SUPPORTED_LINK_TYPES,
@@ -21,7 +23,9 @@ from app.audit.evidence import (
     EvidenceVersion,
     UploadTooLargeError,
     _storage_path,
+    cleanup_evidence_version,
     store_evidence_version,
+    validate_evidence_bytes,
     transition_request,
 )
 from app.auth.security import get_current_user
@@ -244,6 +248,26 @@ def _activity(db: Session, engagement: Engagement, user: User, action: str, obje
     )
 
 
+def _quota_bytes(name: str, default: int) -> int:
+    import os
+    try:
+        return max(1, int(os.getenv(name, str(default))))
+    except ValueError:
+        return default
+
+
+def _check_quota(db: Session, engagement: Engagement, incoming: int, *, existing_file: EvidenceFile | None = None) -> None:
+    # A file quota prevents one version from consuming the entire tenant; an
+    # organization quota bounds aggregate retained immutable versions.
+    max_file = _quota_bytes("EVIDENCE_MAX_FILE_BYTES", 128 * 1024 * 1024)
+    max_org = _quota_bytes("EVIDENCE_MAX_ORG_BYTES", 512 * 1024 * 1024)
+    if incoming > max_file:
+        raise UploadTooLargeError("Evidence file exceeds the maximum per-file quota")
+    used = db.scalar(select(func.coalesce(func.sum(EvidenceVersion.byte_size), 0)).where(EvidenceVersion.organization_id == engagement.organization_id)) or 0
+    if int(used) + incoming > max_org:
+        raise UploadTooLargeError("Evidence organization quota exceeded")
+
+
 def _version_response(version: EvidenceVersion, engagement_id: int) -> dict[str, Any]:
     return {
         "id": version.id,
@@ -331,6 +355,7 @@ def list_files(engagement_id: int, db: Session = Depends(get_db), current_user: 
 @router.post("/engagements/{engagement_id}/evidence/folders", response_model=EvidenceFolderResponse, status_code=status.HTTP_201_CREATED)
 def create_folder(engagement_id: int, payload: FolderInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer")
     _folder(db, engagement, payload.parent_id)
     row = EvidenceFolder(organization_id=engagement.organization_id, engagement_id=engagement.id, parent_id=payload.parent_id, name=payload.name.strip(), created_by_user_id=current_user.id)
@@ -354,7 +379,13 @@ async def _upload_file(
     existing_file: EvidenceFile | None = None,
 ) -> EvidenceFile:
     folder = _folder(db, engagement, folder_id)
-    version = await store_evidence_version(upload, organization_id=engagement.organization_id, engagement_id=engagement.id, uploader_id=current_user.id)
+    version = None
+    try:
+        version = await store_evidence_version(upload, organization_id=engagement.organization_id, engagement_id=engagement.id, uploader_id=current_user.id, validate_magic=True)
+        _check_quota(db, engagement, version.byte_size, existing_file=existing_file)
+    except Exception:
+        cleanup_evidence_version(version)
+        raise
     normalized_tags = sorted({tag.strip()[:80] for tag in (tags or "").split(",") if tag.strip()})
     normalized_description = _trim_optional(description)
     if existing_file is None:
@@ -392,6 +423,7 @@ async def upload_file(
     current_user: User = Depends(get_current_user),
 ):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer", "client")
     try:
         row = await _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, folder_id=folder_id, tags=tags, description=description)
@@ -421,6 +453,7 @@ async def upload_version(
     current_user: User = Depends(get_current_user),
 ):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer", "client")
     row = _file(db, engagement, file_id)
     try:
@@ -444,7 +477,7 @@ def download_file(engagement_id: int, file_id: int, db: Session = Depends(get_db
     path = _storage_path(version.storage_key)
     if not path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence content not found")
-    return FileResponse(path, media_type=version.media_type, filename=version.original_filename)
+    return FileResponse(path, media_type=version.media_type, filename=version.original_filename, headers={"X-Content-Type-Options": "nosniff", "Content-Disposition": f'attachment; filename="{version.original_filename.replace(chr(34), "")}"'})
 
 
 @router.get("/engagements/{engagement_id}/evidence/versions/{version_id}/download")
@@ -456,7 +489,7 @@ def download_version(engagement_id: int, version_id: int, db: Session = Depends(
     path = _storage_path(version.storage_key)
     if not path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence content not found")
-    return FileResponse(path, media_type=version.media_type, filename=version.original_filename)
+    return FileResponse(path, media_type=version.media_type, filename=version.original_filename, headers={"X-Content-Type-Options": "nosniff", "Content-Disposition": f'attachment; filename="{version.original_filename.replace(chr(34), "")}"'})
 
 
 @router.get("/engagements/{engagement_id}/evidence/requests", response_model=list[EvidenceRequestResponse])
@@ -474,6 +507,7 @@ def get_request(engagement_id: int, request_id: int, db: Session = Depends(get_d
 @router.post("/engagements/{engagement_id}/evidence/requests", response_model=EvidenceRequestResponse, status_code=status.HTTP_201_CREATED)
 def create_request(engagement_id: int, payload: RequestInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer")
     _folder(db, engagement, payload.folder_id)
     if payload.assigned_to_user_id is not None:
@@ -492,6 +526,7 @@ def create_request(engagement_id: int, payload: RequestInput, db: Session = Depe
 @router.patch("/engagements/{engagement_id}/evidence/requests/{request_id}", response_model=EvidenceRequestResponse)
 def update_request(engagement_id: int, request_id: int, payload: RequestUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer")
     row = _request(db, engagement, request_id)
     _folder(db, engagement, payload.folder_id)
@@ -510,6 +545,7 @@ def update_request(engagement_id: int, request_id: int, payload: RequestUpdate, 
 @router.post("/engagements/{engagement_id}/evidence/requests/{request_id}/transition", response_model=EvidenceRequestResponse)
 def change_request_status(engagement_id: int, request_id: int, payload: RequestTransitionInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     row = _request(db, engagement, request_id)
     if payload.status in {"uploaded", "resubmitted"}:
         require_role(current_user, "admin", "partner", "manager", "preparer", "client")
@@ -551,6 +587,7 @@ async def upload_request_evidence(
     current_user: User = Depends(get_current_user),
 ):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer", "client")
     request_row = _request(db, engagement, request_id)
     if request_row.status not in {"requested", "resubmitted", "uploaded"}:
@@ -588,14 +625,17 @@ def _target_exists(db: Session, engagement: Engagement, target_type: str, target
     row = db.scalar(select(model).where(model.id == target_id))
     if row is None:
         return False
-    if target_type in {"exception", "journal_entry"}:
-        return getattr(row, "entity_id", None) == engagement.entity_id
+    if target_type == "exception":
+        return scoped_to_engagement(db, row, engagement)
+    if target_type == "journal_entry":
+        return journal_entry_scoped(db, row, engagement)
     return getattr(row, "engagement_id", None) == engagement.id
 
 
 @router.post("/engagements/{engagement_id}/evidence/files/{file_id}/links", response_model=EvidenceLinkResponse, status_code=status.HTTP_201_CREATED)
 def link_evidence(engagement_id: int, file_id: int, payload: LinkInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer")
     row = _file(db, engagement, file_id)
     if payload.target_type not in SUPPORTED_LINK_TYPES or not _target_exists(db, engagement, payload.target_type, payload.target_id):
@@ -612,9 +652,12 @@ def link_evidence(engagement_id: int, file_id: int, payload: LinkInput, db: Sess
 @router.post("/engagements/{engagement_id}/evidence/files/{file_id}/comments", response_model=EvidenceCommentResponse, status_code=status.HTTP_201_CREATED)
 def comment_on_file(engagement_id: int, file_id: int, payload: CommentInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     _file(db, engagement, file_id)
     if payload.evidence_request_id is not None:
-        _request(db, engagement, payload.evidence_request_id)
+        request_row = _request(db, engagement, payload.evidence_request_id)
+        if request_row.evidence_file_id != file_id:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Evidence request is not attached to this file")
     comment = EvidenceComment(organization_id=engagement.organization_id, engagement_id=engagement.id, evidence_file_id=file_id, evidence_request_id=payload.evidence_request_id, author_id=current_user.id, body=payload.body.strip())
     db.add(comment)
     db.flush()
@@ -627,6 +670,7 @@ def comment_on_file(engagement_id: int, file_id: int, payload: CommentInput, db:
 @router.post("/engagements/{engagement_id}/evidence/requests/{request_id}/comments", response_model=EvidenceCommentResponse, status_code=status.HTTP_201_CREATED)
 def comment_on_request(engagement_id: int, request_id: int, payload: CommentInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
     _request(db, engagement, request_id)
     comment = EvidenceComment(organization_id=engagement.organization_id, engagement_id=engagement.id, evidence_request_id=request_id, author_id=current_user.id, body=payload.body.strip())
     db.add(comment)

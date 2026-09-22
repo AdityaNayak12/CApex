@@ -12,7 +12,9 @@ from fastapi import HTTPException, status
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.audit.activity import append_activity, require_role
+from app.audit.activity import append_activity, require_auditor, require_role
+from app.audit.immutability import require_mutable_engagement
+from app.audit.lineage import scoped_to_engagement
 from app.audit.evidence import EvidenceFile, EvidenceLink
 from app.audit.planning import Engagement
 from app.db.models import AuditException, Entity, ReviewAction, User
@@ -46,6 +48,7 @@ FINDING_TRANSITIONS = {
 
 
 def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
+    require_auditor(user)
     row = db.scalar(select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == user.organization_id))
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
@@ -60,13 +63,10 @@ def engagement_finding_scope(db: Session, engagement: Engagement):
     period_start = Engagement.period_start.is_(None) if engagement.period_start is None else Engagement.period_start == engagement.period_start
     period_end = Engagement.period_end.is_(None) if engagement.period_end is None else Engagement.period_end == engagement.period_end
     same_period = and_(period_start, period_end)
-    count = db.scalar(select(func.count(Engagement.id)).where(
-        Engagement.entity_id == engagement.entity_id,
-        or_(same_period, Engagement.period_start.is_(None), Engagement.period_end.is_(None)),
-    )) or 0
+    count = db.scalar(select(func.count(Engagement.id)).where(Engagement.entity_id == engagement.entity_id, or_(same_period, Engagement.period_start.is_(None), Engagement.period_end.is_(None)))) or 0
     # A NULL engagement_id is only safe to derive while this entity/period has
     # one engagement. Once it is ambiguous, legacy rows stay out of every pack.
-    return explicit if count > 1 else or_(explicit, AuditException.engagement_id.is_(None))
+    return explicit if count != 1 else or_(explicit, AuditException.engagement_id.is_(None))
 
 
 def linked_evidence(db: Session, engagement_id: int, exception_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
@@ -84,7 +84,11 @@ def linked_evidence(db: Session, engagement_id: int, exception_ids: list[int]) -
         )
     ).all()
     result: dict[int, list[dict[str, Any]]] = {}
+    engagement = db.get(Engagement, engagement_id)
     for row in rows:
+        target = db.get(AuditException, row.target_id)
+        if engagement is None or target is None or not scoped_to_engagement(db, target, engagement):
+            continue
         result.setdefault(row.target_id, []).append({"id": row.id, "evidence_file_id": row.evidence_file_id, "target_type": row.target_type, "target_id": row.target_id})
     return result
 
@@ -132,9 +136,10 @@ def update_finding(
     resolution_metadata: dict[str, Any] | None = None,
 ) -> AuditException:
     require_role(actor, "admin", "partner", "manager", "preparer")
+    require_mutable_engagement(engagement)
     if state not in FINDING_STATES:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Unknown finding state: {state}")
-    if exception.entity_id != engagement.entity_id or (exception.engagement_id is not None and exception.engagement_id != engagement.id):
+    if not scoped_to_engagement(db, exception, engagement):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found")
     current_state = LEGACY_FINDING_STATES.get(exception.status, exception.status)
     if state not in FINDING_TRANSITIONS.get(current_state, set()):

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 from app.audit.activity import append_activity
 from app.audit.evidence import EvidenceFile, EvidenceVersion
 from app.audit.planning import Engagement
+from app.audit.lineage import scoped_to_engagement
 from app.db.base import Base
 from app.db.models import AuditException, User
 
@@ -591,11 +592,9 @@ class WorkpaperService:
         workpaper, actor = self._scoped_workpaper(workpaper_id, actor_id)
         version_id = self._scoped_version(workpaper, version_id)
         finding = self.db.get(AuditException, exception_id)
-        if finding is None or finding.entity_id != workpaper.entity_id:
-            raise ValueError("Finding is outside the workpaper entity")
         engagement = workpaper.engagement
-        if finding.period_start != engagement.period_start or finding.period_end != engagement.period_end:
-            raise ValueError("Finding is outside the workpaper engagement period")
+        if finding is None or not scoped_to_engagement(self.db, finding, engagement):
+            raise ValueError("Finding is outside the workpaper engagement period or scope")
         link = WorkpaperFindingLink(workpaper_id=workpaper.id, version_id=version_id, exception_id=exception_id, link_role=link_role)
         if workpaper.version >= 2 and self.db.get(Engagement, workpaper.engagement_id).status == "locked":
             link._allow_locked_successor_mutation = True

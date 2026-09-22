@@ -11,6 +11,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from app.audit.activity import append_activity, require_role
 from app.audit.planning import Engagement
+from app.audit.lineage import scoped_to_engagement
 from app.audit.workpapers import Workpaper, WorkpaperEvidenceLink, WorkpaperFindingLink, WorkpaperReviewNote, WorkpaperVersion
 from app.db.base import Base
 from app.db.models import AuditException, User
@@ -254,6 +255,7 @@ class ControlService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
         if actor is None or actor.organization_id != engagement.organization_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
+        require_role(actor, "admin", "partner", "manager", "preparer")
         if mutable and engagement.status == "locked":
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Locked engagement cannot be modified")
         return engagement, actor
@@ -277,7 +279,7 @@ class ControlService:
             return
         if source_type == "finding":
             finding = self.db.get(AuditException, source_id)
-            if finding is None or finding.entity_id != engagement.entity_id or finding.period_start != engagement.period_start or finding.period_end != engagement.period_end:
+            if finding is None or not scoped_to_engagement(self.db, finding, engagement):
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Review source is outside the engagement")
             return
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown review source type")

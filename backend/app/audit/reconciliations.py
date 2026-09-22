@@ -556,6 +556,8 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
     suffix = PurePath(filename).suffix.lower()
     digest = hashlib.sha256(content).hexdigest()
     if suffix == ".pdf":
+        if not content.lstrip().startswith(b"%PDF-"):
+            raise ValueError("PDF evidence has an invalid file signature")
         return [], "application/pdf", "evidence_only", {"extraction": "not_performed", "content_sha256": digest}, content
     if suffix == ".csv":
         try:
@@ -564,15 +566,23 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
             headers = next(reader)
             if not headers or any(not _text(name) for name in headers):
                 raise ValueError("CSV must include a non-empty header row")
+            if len(headers) > limits.MAX_CSV_COLUMNS:
+                raise ValueError("CSV exceeds the maximum column limit")
             if len({_norm(name) for name in headers}) != len(headers):
                 raise ValueError("CSV headers must be unique")
             rows = []
-            for values in reader:
+            for row_number, values in enumerate(reader, start=2):
                 if not any(_text(value) for value in values):
                     continue
+                if row_number > limits.MAX_CSV_ROWS + 1:
+                    raise ValueError("CSV exceeds the maximum row limit")
                 if len(values) != len(headers):
                     raise ValueError("CSV rows must have a consistent field count")
+                if any(len(value.encode("utf-8")) > limits.MAX_CSV_FIELD_BYTES for value in values):
+                    raise ValueError("CSV field exceeds the maximum field size")
                 rows.append(dict(zip(headers, values)))
+            if len(content) > limits.MAX_CSV_AGGREGATE_BYTES:
+                raise ValueError("CSV exceeds the maximum aggregate size")
         except csv.Error as exc:
             raise ValueError("CSV has malformed quoting or field structure") from exc
         except UnicodeDecodeError as exc:
@@ -614,7 +624,7 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
     else:
         raise ValueError("Only CSV, XLSX, and PDF evidence files are supported")
     normalized = [_canonical_row(row, index, "source") for index, row in enumerate(rows)]
-    return normalized, media_type, "validated", {"row_count": len(normalized), "content_sha256": digest}, None
+    return normalized, media_type, "validated", {"row_count": len(normalized), "content_sha256": digest}, content
 
 
 def result_for_kind(kind: str, source_rows: Iterable[Mapping[str, Any]], book_rows: Iterable[Mapping[str, Any]], **options: Any) -> ReconciliationResult:
