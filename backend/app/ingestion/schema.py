@@ -23,6 +23,10 @@ class SourceFamily(str, Enum):
     TALLY = "tally"
     GL_UPLOAD = "gl_upload"
     GL = "gl_upload"
+    ZOHO = "zoho"
+    SAP = "sap"
+    BANK_STATEMENT = "bank_statement"
+    CHALLAN = "challan"
 
 
 class JournalLineSide(str, Enum):

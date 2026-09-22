@@ -4,12 +4,15 @@ from typing import List
 
 from app.db.models import AuditException, Entity, LedgerAccount, TrialBalanceSnapshot
 from app.rules.compliance import run_compliance_checks, tds_liability_check
+from app.rules.forensics import run_forensic_checks
 from app.rules.manufacturing import manufacturing_gross_margin_shift, manufacturing_low_inventory_movement
 
 CORE_RULE_SET_VERSION = "core-v1"
 
 
 def rule_set_version(rule_pack: str | None) -> str:
+    if rule_pack == "forensic_v1":
+        return f"{CORE_RULE_SET_VERSION}+forensics-v1"
     if rule_pack == "manufacturing_v1":
         return f"{CORE_RULE_SET_VERSION}+compliance-v1+manufacturing-v1"
     if rule_pack == "compliance_v1":
@@ -146,7 +149,17 @@ def filter_by_materiality(entity: Entity, exceptions: List[AuditException]) -> L
     return [exception for exception in exceptions if exception.severity == "critical" or not getattr(exception, "apply_materiality", False) or getattr(exception, "variance", Decimal("0.00")) >= entity.materiality_threshold]
 
 
-def run_scrutiny(entity: Entity, accounts: List[LedgerAccount], snapshots: List[TrialBalanceSnapshot], period_start: date, period_end: date, rule_pack: str | None = None) -> List[AuditException]:
+def run_scrutiny(
+    entity: Entity,
+    accounts: List[LedgerAccount],
+    snapshots: List[TrialBalanceSnapshot],
+    period_start: date,
+    period_end: date,
+    rule_pack: str | None = None,
+    *,
+    entries: list | None = None,
+    settings: dict | None = None,
+) -> List[AuditException]:
     exceptions = (
         check_normal_balance(entity, accounts, snapshots, period_start, period_end)
         + current_account_credit_balance(entity, accounts, snapshots, period_start, period_end)
@@ -165,4 +178,6 @@ def run_scrutiny(entity: Entity, accounts: List[LedgerAccount], snapshots: List[
     if rule_pack == "manufacturing_v1":
         exceptions += manufacturing_low_inventory_movement(entity, accounts, snapshots, period_start, period_end)
         exceptions += manufacturing_gross_margin_shift(entity, accounts, snapshots, period_start, period_end)
+    if entries is not None and rule_pack == "forensic_v1":
+        exceptions += run_forensic_checks(entity, entries, period_start, period_end, settings)
     return filter_by_materiality(entity, exceptions)

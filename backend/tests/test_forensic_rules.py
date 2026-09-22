@@ -1,0 +1,151 @@
+from datetime import date, timedelta
+from decimal import Decimal
+
+import pytest
+
+from app.db.models import Entity, JournalEntry, JournalLine, LedgerAccount
+from app.audit.findings import finding_fingerprint
+from app.rules.forensics import run_forensic_checks
+
+
+START = date(2025, 4, 1)
+END = date(2026, 3, 31)
+
+
+def entry(number, when, *, amount="100", narration="Office supplies", kind="invoice", text=None,
+          reference=None, document_date=None, account_name="Expense", account_group="Expenses",
+          side="debit", user="alice", account_id=1):
+    account = LedgerAccount(id=account_id, entity_id=1, name=account_name, group_name=account_group, normal_balance="debit")
+    line = JournalLine(id=number, journal_entry_id=number, ledger_account_id=account_id,
+                       source_row_number=1, amount=Decimal(amount), side=side, text=text,
+                       reference=reference, ledger_account=account)
+    return JournalEntry(id=number, entity_id=1, import_batch_id=1,
+                        source_document_id=f"DOC-{number}", posting_date=when,
+                        document_date=document_date, document_type=kind,
+                        narration=narration, lines=[line])
+
+
+@pytest.fixture
+def entity():
+    return Entity(id=1, name="Example", materiality_threshold=Decimal("100"))
+
+
+def run_case(entity, entries, settings=None):
+    return run_forensic_checks(entity, entries, START, END, settings or {})
+
+
+@pytest.mark.parametrize(
+    "fixture_name,rule_id",
+    [
+        ("duplicate", "FOR-DUPLICATE"),
+        ("round", "FOR-ROUND"),
+        ("manual", "FOR-MANUAL"),
+        ("period_end", "FOR-PERIOD-END"),
+        ("backdated", "FOR-BACKDATED"),
+        ("weekend", "FOR-WEEKEND"),
+        ("missing_text", "FOR-MISSING-TEXT"),
+        ("reversal", "FOR-REVERSAL"),
+    ],
+)
+def test_forensic_rule_is_reproducible(entity, fixture_name, rule_id):
+    cases = {
+        "duplicate": [entry(1, date(2025, 5, 1)), entry(2, date(2025, 5, 1))],
+        "round": [entry(1, date(2025, 5, 1), amount="1000")],
+        "manual": [entry(1, date(2025, 5, 1), kind="manual")],
+        "period_end": [entry(1, END)],
+        "backdated": [entry(1, date(2025, 5, 1), document_date=date(2025, 3, 1))],
+        "weekend": [entry(1, date(2025, 5, 3))],
+        "missing_text": [entry(1, date(2025, 5, 1), narration=None, text=None, reference=None)],
+        "reversal": [entry(1, date(2025, 5, 1), kind="reversal")],
+    }
+    first = run_case(entity, cases[fixture_name], {"period_end_days": 3, "backdated_days": 30})
+    second = run_case(entity, cases[fixture_name], {"period_end_days": 3, "backdated_days": 30})
+    assert rule_id in {row.rule_name for row in first}
+    assert [row.fingerprint for row in first] == [row.fingerprint for row in second]
+
+
+def test_near_duplicate_requires_exactly_one_normalized_field_difference(entity):
+    first = entry(1, date(2025, 5, 1), narration="Pay rent May")
+    one_difference = entry(2, date(2025, 5, 1), narration="Pay rent June")
+    two_differences = entry(3, date(2025, 5, 2), narration="Pay rent June", account_id=2)
+    findings = run_case(entity, [first, one_difference, two_differences])
+    assert sum(row.rule_name == "FOR-NEAR-DUPLICATE" for row in findings) == 1
+
+
+def test_findings_carry_source_and_reproducibility_metadata(entity):
+    finding = run_case(entity, [entry(1, date(2025, 5, 1), kind="manual")])[0]
+    assert finding.rule_name.startswith("FOR-")
+    assert finding.fingerprint and len(finding.fingerprint) == 64
+    assert finding.entity_id == entity.id
+    assert finding.journal_entry_id == 1
+    assert finding.explanation
+    assert finding.suggested_action
+    assert finding.source_reference["source_document_id"] == "DOC-1"
+
+
+def test_balanced_journal_amount_uses_one_side(entity):
+    debit = entry(1, date(2025, 5, 1), amount="500", account_id=1)
+    credit = entry(2, date(2025, 5, 1), amount="500", account_id=2, side="credit")
+    debit.narration = credit.narration = "Balanced posting"
+    debit.lines.append(credit.lines[0])
+    debit.lines[1].journal_entry_id = debit.id
+    findings = run_case(entity, [debit], {"round_value_min": "1000", "round_value_divisor": "1000"})
+    assert "FOR-ROUND" not in {row.rule_name for row in findings}
+
+
+def test_forensic_fingerprint_keeps_journal_identity(entity):
+    first = run_case(entity, [entry(1, date(2025, 5, 1), kind="manual")])[0]
+    second = run_case(entity, [entry(2, date(2025, 5, 1), kind="manual")])[0]
+    first.fingerprint = finding_fingerprint(first)
+    second.fingerprint = finding_fingerprint(second)
+    assert first.fingerprint != second.fingerprint
+
+    first.message = "Entry amount 200.00 is manual."
+    second.message = "Entry amount 300.00 is manual."
+    assert finding_fingerprint(first) != finding_fingerprint(second)
+
+
+def test_signed_credit_line_drives_negative_debit_balance(entity):
+    row = entry(1, date(2025, 5, 1), amount="200", side="credit")
+    row.lines[0].amount = Decimal("-200")
+    rules = {finding.rule_name for finding in run_case(entity, [row])}
+    assert "FOR-NEGATIVE-BALANCE" in rules
+
+
+def test_period_end_window_includes_configured_boundary(entity):
+    row = entry(1, END - timedelta(days=3))
+    rules = {finding.rule_name for finding in run_case(entity, [row], {"period_end_days": 3})}
+    assert "FOR-PERIOD-END" in rules
+
+
+def test_balanced_reversal_matches_inverted_side_multiset(entity):
+    left = entry(1, date(2025, 5, 1), amount="100", narration="Original", account_id=1, side="debit")
+    left_account = LedgerAccount(id=2, entity_id=1, name="Revenue", group_name="Income", normal_balance="credit")
+    left.lines.append(JournalLine(id=11, journal_entry_id=1, ledger_account_id=2, source_row_number=2, amount=Decimal("100"), side="credit", ledger_account=left_account))
+    right = entry(2, date(2025, 5, 2), amount="100", narration="Reversal", account_id=1, side="credit")
+    right_account = LedgerAccount(id=2, entity_id=1, name="Revenue", group_name="Income", normal_balance="credit")
+    right.lines.append(JournalLine(id=12, journal_entry_id=2, ledger_account_id=2, source_row_number=2, amount=Decimal("100"), side="debit", ledger_account=right_account))
+    rules = {finding.rule_name for finding in run_case(entity, [left, right])}
+    assert "FOR-REVERSAL" in rules
+
+
+def test_reversal_rejects_same_totals_with_different_account_amounts(entity):
+    left = entry(1, date(2025, 5, 1), amount="70", narration="Original", account_id=1, side="debit")
+    left_account = LedgerAccount(id=2, entity_id=1, name="Revenue", group_name="Income", normal_balance="credit")
+    left.lines.append(JournalLine(id=11, journal_entry_id=1, ledger_account_id=2, source_row_number=2, amount=Decimal("30"), side="credit", ledger_account=left_account))
+    right = entry(2, date(2025, 5, 2), amount="30", narration="Counter-entry", account_id=1, side="credit")
+    right_account = LedgerAccount(id=2, entity_id=1, name="Revenue", group_name="Income", normal_balance="credit")
+    right.lines.append(JournalLine(id=12, journal_entry_id=2, ledger_account_id=2, source_row_number=2, amount=Decimal("70"), side="debit", ledger_account=right_account))
+    rules = {finding.rule_name for finding in run_case(entity, [left, right])}
+    assert "FOR-REVERSAL" not in rules
+
+
+def test_account_concentration_uses_total_line_movement(entity):
+    rows = []
+    for number in range(1, 4):
+        row = entry(number, date(2025, 5, number), amount="100", narration=f"Posting {number}", account_id=1, side="debit")
+        counterpart = LedgerAccount(id=2, entity_id=1, name="Revenue", group_name="Income", normal_balance="credit")
+        row.lines.append(JournalLine(id=number + 10, journal_entry_id=number, ledger_account_id=2, source_row_number=2, amount=Decimal("100"), side="credit", ledger_account=counterpart))
+        rows.append(row)
+    rules = {finding.rule_name for finding in run_case(entity, rows, {"account_concentration_share": "0.75"})}
+    assert "FOR-ACCOUNT-CONCENTRATION" not in rules

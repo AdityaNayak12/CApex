@@ -1,0 +1,314 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
+
+from app.audit.activity import require_auditor, require_role
+from app.audit.analytics import build_schedule_iii
+from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx
+from app.audit.evidence import EvidenceFile, EvidenceVersion
+from app.audit.immutability import require_mutable_engagement
+from app.audit.findings import engagement_finding_scope
+from app.audit.planning import Engagement
+from app.audit.reconciliations import Reconciliation
+from app.audit.workpapers import (
+    WORKPAPER_REGISTRY,
+    Workpaper,
+    WorkpaperEvidenceLink,
+    WorkpaperFindingLink,
+    WorkpaperReviewNote,
+    WorkpaperService,
+    WorkpaperVersion,
+    generate_workpaper,
+)
+from app.auth.security import get_current_user
+from app.db.models import AuditActivity, AuditException, User
+from app.db.session import get_db
+from app.routers.analytics import _dataset_for_engagement
+
+
+router = APIRouter(tags=["workpapers"])
+WRITE_ROLES = ("admin", "partner", "manager", "preparer")
+
+
+class WorkpaperCreate(BaseModel):
+    workpaper_type: str
+    name: str | None = Field(default=None, max_length=255)
+    commentary: str | None = None
+
+
+class WorkpaperPatch(BaseModel):
+    name: str | None = Field(default=None, max_length=255)
+    commentary: str | None = None
+    status: str | None = None
+
+
+class EvidenceLinkInput(BaseModel):
+    version_id: int | None = None
+    evidence_file_id: int | None = None
+    evidence_version_id: int | None = None
+    link_role: str = "supporting"
+
+
+class FindingLinkInput(BaseModel):
+    version_id: int | None = None
+    exception_id: int
+    link_role: str = "addressed"
+
+
+class ReviewNoteInput(BaseModel):
+    version_id: int | None = None
+    body: str
+
+
+def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
+    require_auditor(user)
+    row = db.scalar(select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == user.organization_id))
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
+    return row
+
+
+def _workpaper(db: Session, engagement: Engagement, workpaper_id: int) -> Workpaper:
+    row = db.execute(
+        select(Workpaper).options(joinedload(Workpaper.versions)).where(
+            Workpaper.id == workpaper_id,
+            Workpaper.engagement_id == engagement.id,
+            Workpaper.organization_id == engagement.organization_id,
+        )
+    ).unique().scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workpaper not found")
+    return row
+
+
+def _source_data(db: Session, engagement: Engagement, workpaper_type: str) -> dict[str, Any] | None:
+    """Collect only source rows that exist; no source means missing_inputs."""
+    source: dict[str, Any] = {"engagement": {"id": engagement.id, "entity_id": engagement.entity_id}}
+    if workpaper_type == "engagement_planning":
+        source["planning"] = {"status": engagement.status, "scope": engagement.scope or {}}
+        return source
+    if workpaper_type in {"risk_assessment", "materiality_assessment", "sampling_plan"}:
+        relation, source_key = {
+            "risk_assessment": ("risks", "risks"),
+            "materiality_assessment": ("materiality_assessments", "materiality"),
+            "sampling_plan": ("sampling_plans", "sampling"),
+        }[workpaper_type]
+        rows = getattr(engagement, relation, [])
+        if rows:
+            source["planning"] = {source_key: [{"id": row.id, "inputs": getattr(row, "inputs_json", {}) or {}, "result": getattr(row, "calculation_result", {}) or {}} for row in rows]}
+        return source if len(source) > 1 else None
+    if workpaper_type in {"findings_summary", "exception_register"}:
+        findings = db.scalars(
+            select(AuditException).where(
+                AuditException.entity_id == engagement.entity_id,
+                AuditException.period_start == engagement.period_start,
+                AuditException.period_end == engagement.period_end,
+                engagement_finding_scope(db, engagement),
+            ).order_by(AuditException.id)
+        ).all()
+        return {**source, "findings": [{"id": item.id, "rule_id": item.rule_id, "status": item.status, "message": item.message} for item in findings]} if findings else None
+    if workpaper_type == "evidence_index":
+        files = db.scalars(select(EvidenceFile).where(EvidenceFile.engagement_id == engagement.id).order_by(EvidenceFile.id)).all()
+        return {**source, "evidence": [{"id": item.id, "name": item.name} for item in files]} if files else None
+    if workpaper_type == "audit_trail":
+        activities = db.scalars(select(AuditActivity).where(AuditActivity.engagement_id == engagement.id).order_by(AuditActivity.id)).all()
+        return {**source, "audit_activity": [{"id": item.id, "action": item.action, "object_type": item.object_type} for item in activities]} if activities else None
+    if workpaper_type == "workpaper_summary":
+        rows = db.scalars(select(Workpaper).where(Workpaper.engagement_id == engagement.id).order_by(Workpaper.id)).all()
+        return {**source, "workpapers": [{"id": item.id, "type": item.workpaper_type, "status": item.status} for item in rows]} if rows else None
+    recon_types = {key.removesuffix("_reconciliation") for key in ("gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee", "pf_reconciliation", "pt_reconciliation", "esi_reconciliation")}
+    recon_kind = workpaper_type.removesuffix("_reconciliation")
+    if workpaper_type in recon_types or recon_kind in {"gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee", "pf", "pt", "esi"}:
+        rows = db.scalars(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind == recon_kind)).all()
+        return {**source, "reconciliations": {recon_kind: [{"id": row.id, "kind": row.kind, "status": row.status, "source_total": row.source_total, "matched_total": row.matched_total, "exception_total": row.exception_total} for row in rows]}} if rows else None
+    try:
+        dataset = _dataset_for_engagement(db, engagement)
+        if not dataset.get("snapshots") and not dataset.get("journal_entries"):
+            return None
+        report = build_schedule_iii(dataset, entity_id=engagement.entity_id)
+        source["analytics"] = report
+        source["dataset_fingerprint"] = dataset.get("dataset_fingerprint")
+        source["source_batch_ids"] = dataset.get("source_batch_ids", [])
+        return source
+    except Exception:
+        return None
+
+
+def _serialize(row: Workpaper) -> dict[str, Any]:
+    current = row.versions[-1] if row.versions else None
+    return {
+        "id": row.id,
+        "organization_id": row.organization_id,
+        "engagement_id": row.engagement_id,
+        "entity_id": row.entity_id,
+        "workpaper_type": row.workpaper_type,
+        "name": row.name,
+        "commentary": row.commentary,
+        "status": row.status,
+        "version": row.version,
+        "prepared_by_user_id": row.prepared_by_user_id,
+        "reviewed_by_user_id": row.reviewed_by_user_id,
+        "locked_at": row.locked_at,
+        "payload": current.payload_json if current else {},
+        "source_references": current.source_references if current else {},
+        "professional_references": current.professional_references if current else [],
+        "versions": [{"id": item.id, "version_number": item.version_number, "status": item.status, "created_at": item.created_at} for item in row.versions],
+        "evidence_links": [{"id": link.id, "version_id": link.version_id, "evidence_file_id": link.evidence_file_id, "evidence_version_id": link.evidence_version_id, "link_role": link.link_role} for link in row.evidence_links],
+        "finding_links": [{"id": link.id, "version_id": link.version_id, "exception_id": link.exception_id, "link_role": link.link_role} for link in row.finding_links],
+        "review_notes": [{"id": note.id, "version_id": note.version_id, "author_user_id": note.author_user_id, "body": note.body, "created_at": note.created_at} for note in row.review_notes],
+    }
+
+
+def _export_data(db: Session, row: Workpaper) -> dict[str, Any]:
+    current = row.versions[-1] if row.versions else None
+    activities = db.scalars(
+        select(AuditActivity).where(
+            AuditActivity.engagement_id == row.engagement_id,
+            AuditActivity.object_type == "workpaper",
+            AuditActivity.object_id == row.id,
+        ).order_by(AuditActivity.id)
+    ).all()
+    return {
+        **_serialize(row),
+        "payload_json": current.payload_json if current else {},
+        "source_references": current.source_references if current else {},
+        "evidence_links": [{"id": link.id, "version_id": link.version_id, "evidence_file_id": link.evidence_file_id, "evidence_version_id": link.evidence_version_id, "link_role": link.link_role} for link in row.evidence_links],
+        "finding_links": [{"id": link.id, "version_id": link.version_id, "exception_id": link.exception_id, "link_role": link.link_role} for link in row.finding_links],
+        "review_notes": [{"id": note.id, "version_id": note.version_id, "author_user_id": note.author_user_id, "body": note.body} for note in row.review_notes],
+        "audit_trail": [{"id": item.id, "action": item.action, "actor_id": item.actor_id, "metadata": item.metadata_json} for item in activities],
+    }
+
+
+def _evidence_for_export(db: Session, row: Workpaper) -> list[EvidenceVersion]:
+    """Resolve each valid link to one deterministic evidence version for ZIP export."""
+    versions: list[EvidenceVersion] = []
+    seen: set[int] = set()
+    for link in sorted(row.evidence_links, key=lambda item: item.id):
+        if link.evidence_version_id is not None:
+            version = db.scalar(
+                select(EvidenceVersion).where(
+                    EvidenceVersion.id == link.evidence_version_id,
+                    EvidenceVersion.organization_id == row.organization_id,
+                    EvidenceVersion.engagement_id == row.engagement_id,
+                )
+            )
+        elif link.evidence_file_id is not None:
+            version = db.scalar(
+                select(EvidenceVersion).where(
+                    EvidenceVersion.evidence_file_id == link.evidence_file_id,
+                    EvidenceVersion.organization_id == row.organization_id,
+                    EvidenceVersion.engagement_id == row.engagement_id,
+                ).order_by(EvidenceVersion.version_number.desc(), EvidenceVersion.id.desc()).limit(1)
+            )
+        else:
+            version = None
+        if version is not None and version.id not in seen:
+            seen.add(version.id)
+            versions.append(version)
+    return versions
+
+
+@router.get("/engagements/{engagement_id}/workpapers")
+def list_workpapers(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    engagement = _engagement(db, engagement_id, current_user)
+    rows = db.scalars(select(Workpaper).options(joinedload(Workpaper.versions)).where(Workpaper.engagement_id == engagement.id, Workpaper.organization_id == current_user.organization_id).order_by(Workpaper.id)).unique().all()
+    return [_serialize(row) for row in rows]
+
+
+@router.post("/engagements/{engagement_id}/workpapers", status_code=status.HTTP_201_CREATED)
+def create_workpaper(engagement_id: int, payload: WorkpaperCreate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, *WRITE_ROLES)
+    if payload.workpaper_type not in WORKPAPER_REGISTRY:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unsupported workpaper type")
+    result = generate_workpaper(engagement, payload.workpaper_type, _source_data(db, engagement, payload.workpaper_type))
+    if result.status == "missing_inputs":
+        return {**result.to_dict(), "name": payload.name or WORKPAPER_REGISTRY[payload.workpaper_type].title}
+    row = Workpaper(organization_id=current_user.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, workpaper_type=payload.workpaper_type, name=payload.name or WORKPAPER_REGISTRY[payload.workpaper_type].title, commentary=payload.commentary, prepared_by_user_id=current_user.id)
+    db.add(row)
+    db.flush()
+    db.add(WorkpaperVersion(workpaper_id=row.id, version_number=1, status="draft", payload_json=result.payload, source_dataset_fingerprint=result.source_references.get("dataset_fingerprint"), source_references=result.source_references, professional_references=list(result.professional_references), prepared_by_user_id=current_user.id))
+    db.commit()
+    db.refresh(row)
+    return _serialize(row)
+
+
+@router.get("/engagements/{engagement_id}/workpapers/{workpaper_id}")
+def get_workpaper(engagement_id: int, workpaper_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return _serialize(_workpaper(db, _engagement(db, engagement_id, current_user), workpaper_id))
+
+
+@router.patch("/engagements/{engagement_id}/workpapers/{workpaper_id}")
+def update_workpaper(engagement_id: int, workpaper_id: int, payload: WorkpaperPatch, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, *WRITE_ROLES)
+    row = _workpaper(db, engagement, workpaper_id)
+    try:
+        updated = WorkpaperService(db).update(workpaper_id, payload.model_dump(exclude_unset=True), actor_id=current_user.id)
+    except ValueError as exc:
+        detail = str(exc)
+        error_status = status.HTTP_403_FORBIDDEN if "role" in detail.lower() or "outside the organization" in detail.lower() else status.HTTP_409_CONFLICT
+        raise HTTPException(status_code=error_status, detail=detail) from exc
+    db.commit()
+    db.refresh(updated)
+    return _serialize(updated)
+
+
+@router.post("/engagements/{engagement_id}/workpapers/{workpaper_id}/evidence-links", status_code=status.HTTP_201_CREATED)
+def add_evidence_link(engagement_id: int, workpaper_id: int, payload: EvidenceLinkInput, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, *WRITE_ROLES)
+    row = _workpaper(db, engagement, workpaper_id)
+    try:
+        link = WorkpaperService(db).add_evidence_link(workpaper_id, version_id=payload.version_id, evidence_file_id=payload.evidence_file_id, evidence_version_id=payload.evidence_version_id, link_role=payload.link_role, actor_id=current_user.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    db.commit()
+    return {"id": link.id, "workpaper_id": row.id, "version_id": link.version_id, "evidence_file_id": link.evidence_file_id, "evidence_version_id": link.evidence_version_id, "link_role": link.link_role}
+
+
+@router.post("/engagements/{engagement_id}/workpapers/{workpaper_id}/finding-links", status_code=status.HTTP_201_CREATED)
+def add_finding_link(engagement_id: int, workpaper_id: int, payload: FindingLinkInput, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, *WRITE_ROLES)
+    row = _workpaper(db, engagement, workpaper_id)
+    try:
+        link = WorkpaperService(db).add_finding_link(workpaper_id, version_id=payload.version_id, exception_id=payload.exception_id, link_role=payload.link_role, actor_id=current_user.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    db.commit()
+    return {"id": link.id, "workpaper_id": row.id, "version_id": link.version_id, "exception_id": link.exception_id, "link_role": link.link_role}
+
+
+@router.post("/engagements/{engagement_id}/workpapers/{workpaper_id}/review-notes", status_code=status.HTTP_201_CREATED)
+def add_review_note(engagement_id: int, workpaper_id: int, payload: ReviewNoteInput, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, *WRITE_ROLES)
+    row = _workpaper(db, engagement, workpaper_id)
+    try:
+        note = WorkpaperService(db).add_review_note(workpaper_id, version_id=payload.version_id, body=payload.body, actor_id=current_user.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    db.commit()
+    return {"id": note.id, "workpaper_id": row.id, "version_id": note.version_id, "author_user_id": note.author_user_id, "body": note.body, "created_at": note.created_at}
+
+
+@router.get("/engagements/{engagement_id}/workpapers/{workpaper_id}/export/{kind}")
+def export_workpaper(engagement_id: int, workpaper_id: int, kind: Literal["pdf", "xlsx", "zip"], current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = _workpaper(db, _engagement(db, engagement_id, current_user), workpaper_id)
+    export_data = _export_data(db, row)
+    if kind == "pdf":
+        return Response(export_pdf(export_data), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="workpaper-{row.id}.pdf"'})
+    if kind == "xlsx":
+        return Response(export_xlsx(export_data), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f'attachment; filename="workpaper-{row.id}.xlsx"'})
+    return Response(export_evidence_zip(export_data, _evidence_for_export(db, row)), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="workpaper-{row.id}-evidence.zip"'})

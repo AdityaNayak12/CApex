@@ -1,0 +1,233 @@
+import uuid
+from datetime import date
+
+from fastapi.testclient import TestClient
+
+from app.main import app
+from conftest import TestingSessionLocal
+from app.db.models import FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount
+
+
+client = TestClient(app)
+
+
+def _register() -> dict[str, str]:
+    response = client.post(
+        "/auth/register",
+        json={
+            "organization_name": f"Firm {uuid.uuid4().hex}",
+            "email": f"{uuid.uuid4().hex}@example.com",
+            "password": "Password123!",
+        },
+    )
+    assert response.status_code == 201, response.text
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def _entity_and_engagement(headers):
+    entity = client.post("/entities", headers=headers, json={"name": "Client", "materiality_threshold": "100"})
+    assert entity.status_code == 201, entity.text
+    engagement = client.post(
+        "/engagements",
+        headers=headers,
+        json={"entity_id": entity.json()["id"], "name": "FY25", "period_start": "2025-04-01", "period_end": "2026-03-31"},
+    )
+    assert engagement.status_code == 201, engagement.text
+    return engagement.json()["id"]
+
+
+def test_reconciliation_api_is_scoped_conserved_and_idempotent():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    payload = {
+        "kind": "gst_2b_purchases",
+        "idempotency_key": "gst-import-1",
+        "source_rows": [{"row_id": "2b-1", "invoice_number": "INV-1", "amount": "100"}],
+        "book_rows": [{"row_id": "book-1", "invoice_number": "inv-1", "amount": "100"}],
+    }
+    created = client.post(f"/engagements/{engagement_id}/reconciliations", headers=headers, json=payload)
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["status"] == "matched"
+    assert body["source_total"] == "100.00"
+    assert body["source_total"] == body["matched_total"]
+    assert body["conservation_ok"] is True
+    repeated = client.post(f"/engagements/{engagement_id}/reconciliations", headers=headers, json=payload)
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["id"] == body["id"]
+    listed = client.get(f"/engagements/{engagement_id}/reconciliations", headers=headers)
+    assert listed.status_code == 200
+    assert len(listed.json()) == 1
+
+
+def test_reconciliation_api_rejects_foreign_engagement_and_keeps_pdf_opaque():
+    owner = _register()
+    engagement_id = _entity_and_engagement(owner)
+    foreign = _register()
+    assert client.get(f"/engagements/{engagement_id}/reconciliations", headers=foreign).status_code == 404
+    pdf = client.post(
+        f"/engagements/{engagement_id}/reconciliations/import",
+        headers=owner,
+        data={"kind": "tds_26as"},
+        files={"file": ("statement.pdf", b"%PDF-not-extracted", "application/pdf")},
+    )
+    assert pdf.status_code == 201, pdf.text
+    assert pdf.json()["status"] == "imported"
+    assert pdf.json()["sources"][0]["evidence_reference"]["extraction"] == "not_performed"
+    assert pdf.json()["sources"][0]["rows"] == []
+
+
+def test_api_rejects_malformed_numbers_and_corrupt_xlsx():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    malformed = client.post(
+        f"/engagements/{engagement_id}/reconciliations",
+        headers=headers,
+        json={"kind": "gst_2b_purchases", "source_rows": [{"amount": "bad"}], "book_rows": []},
+    )
+    assert malformed.status_code == 422, malformed.text
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    corrupt = client.post(
+        f"/engagements/{engagement_id}/reconciliations/import",
+        headers=headers,
+        data={"kind": "gst_2b_purchases"},
+        files={"file": ("bad.xlsx", b"not-a-zip", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert corrupt.status_code == 422, corrupt.text
+
+
+def test_pdf_on_either_side_stays_evidence_only_without_false_missing_rows():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    source_csv_book_pdf = client.post(
+        f"/engagements/{engagement_id}/reconciliations/import",
+        headers=headers,
+        data={"kind": "gst_2b_purchases"},
+        files={
+            "file": ("source.csv", b"invoice_number,amount\nINV-1,100\n", "text/csv"),
+            "book_file": ("books.pdf", b"%PDF-opaque", "application/pdf"),
+        },
+    )
+    assert source_csv_book_pdf.status_code == 201, source_csv_book_pdf.text
+    assert source_csv_book_pdf.json()["status"] == "imported"
+    assert source_csv_book_pdf.json()["exceptions"] == []
+    source_pdf_book_csv = client.post(
+        f"/engagements/{engagement_id}/reconciliations/import",
+        headers=headers,
+        data={"kind": "gst_2b_purchases"},
+        files={
+            "file": ("source.pdf", b"%PDF-opaque", "application/pdf"),
+            "book_file": ("books.csv", b"invoice_number,amount\nINV-1,100\n", "text/csv"),
+        },
+    )
+    assert source_pdf_book_csv.status_code == 201, source_pdf_book_csv.text
+    assert source_pdf_book_csv.json()["status"] == "imported"
+    assert source_pdf_book_csv.json()["exceptions"] == []
+
+
+def test_tds_csv_import_uses_date_tolerance_without_pdf_extraction():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    response = client.post(
+        f"/engagements/{engagement_id}/reconciliations/import",
+        headers=headers,
+        data={"kind": "tds_26as", "date_tolerance_days": "2"},
+        files={
+            "file": (
+                "tds.csv",
+                b"row_id,pan,section,tds_amount,tds_rate,deduction_date\nsource-1,ABCDE1234F,194C,100,5,2025-05-01\n",
+                "text/csv",
+            ),
+            "book_file": (
+                "books.csv",
+                b"row_id,pan,section,tds_amount,tds_rate,deduction_date\nbook-1,ABCDE1234F,194C,100,5,2025-05-02\n",
+                "text/csv",
+            ),
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["status"] == "matched"
+    assert response.json()["tolerance_config"]["date_tolerance_days"] == 2
+
+
+def test_exception_patch_is_rejected_after_approval():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = client.post(
+        f"/engagements/{engagement_id}/reconciliations",
+        headers=headers,
+        json={
+            "kind": "gst_2b_purchases",
+            "source_rows": [{"row_id": "source-1", "invoice_number": "INV-1", "amount": "100"}],
+            "book_rows": [],
+        },
+    )
+    assert created.status_code == 201, created.text
+    exception_id = created.json()["exceptions"][0]["id"]
+    reviewed = client.patch(
+        f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/exceptions/{exception_id}",
+        headers=headers,
+        json={"status": "reviewed", "resolution": "No book row supplied yet"},
+    )
+    assert reviewed.status_code == 200, reviewed.text
+    from app.audit.reconciliations import Reconciliation
+    from conftest import TestingSessionLocal
+    with TestingSessionLocal() as db:
+        reconciliation = db.get(Reconciliation, created.json()["id"])
+        reconciliation.status = "approved"
+        db.commit()
+    immutable = client.patch(
+        f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/exceptions/{exception_id}",
+        headers=headers,
+        json={"status": "open", "resolution": "late edit"},
+    )
+    assert immutable.status_code == 409, immutable.text
+
+
+def test_api_rejects_cross_period_journal_lineage():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    with TestingSessionLocal() as db:
+        from app.audit.planning import Engagement
+
+        engagement = db.get(Engagement, engagement_id)
+        period = FinancialPeriod(entity_id=engagement.entity_id, period_start=date(2040, 4, 1), period_end=date(2041, 3, 31), source="test")
+        db.add(period)
+        db.flush()
+        batch = ImportBatch(entity_id=engagement.entity_id, financial_period_id=period.id, source="test", original_filename="test.csv", content_sha256="a" * 64)
+        account = LedgerAccount(entity_id=engagement.entity_id, name="Purchases")
+        db.add_all([batch, account])
+        db.flush()
+        entry = JournalEntry(import_batch_id=batch.id, entity_id=engagement.entity_id, source_document_id="DOC-1", posting_date=date(2040, 5, 1))
+        db.add(entry)
+        db.flush()
+        line = JournalLine(journal_entry_id=entry.id, ledger_account_id=account.id, source_row_number=1, amount="100", side="debit")
+        db.add(line)
+        db.commit()
+        line_id = line.id
+    response = client.post(
+        f"/engagements/{engagement_id}/reconciliations",
+        headers=headers,
+        json={
+            "kind": "gst_2b_purchases",
+            "source_rows": [{"row_id": "source-1", "invoice_number": "INV-1", "amount": "100"}],
+            "book_rows": [{"row_id": "book-1", "invoice_number": "INV-1", "amount": "100", "journal_line_id": line_id}],
+        },
+    )
+    assert response.status_code == 201, response.text
+    # The line belongs to the same entity but a different financial period;
+    # exact engagement/entity/period lineage must not retain it.
+    assert response.json()["matches"][0]["journal_line_id"] is None
+    foreign = client.post(
+        f"/engagements/{engagement_id}/reconciliations",
+        headers=headers,
+        json={
+            "kind": "gst_2b_purchases",
+            "source_rows": [{"row_id": "source-2", "invoice_number": "INV-2", "amount": "100"}],
+            "book_rows": [{"row_id": "book-2", "invoice_number": "INV-2", "amount": "100", "journal_line_id": 999999}],
+        },
+    )
+    assert foreign.status_code == 201, foreign.text
+    assert foreign.json()["matches"][0]["journal_line_id"] is None

@@ -1,0 +1,366 @@
+import type {
+  AuditTask,
+  AccountMapping,
+  AnalyticsReport,
+  EvidenceFile,
+  EvidenceComment,
+  EvidenceFolder,
+  EvidenceLink,
+  EvidenceRequest,
+  EvidenceRequestInput,
+  EvidenceRoom,
+  EvidenceTargetType,
+  Finding,
+  Engagement,
+  EngagementCreateInput,
+  EngagementMember,
+  EngagementUpdateInput,
+  MaterialityAssessment,
+  PlanningChecklistItem,
+  PlanningResponse,
+  PlanningRole,
+  PlanningStatus,
+  RiskAssessment,
+  SamplingPlan,
+  Reconciliation,
+  ReconciliationKind,
+  ReconciliationStatus,
+  Workpaper,
+  WorkpaperGenerationResult,
+  AuditPack,
+  ReviewPoint,
+} from "./types";
+
+export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response>;
+
+const RECONCILIATION_KINDS: readonly ReconciliationKind[] = [
+  "gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as",
+  "tds_deductor_deductee", "pf", "pt", "esi",
+];
+
+export const isReconciliationKind = (value: string): value is ReconciliationKind =>
+  RECONCILIATION_KINDS.includes(value as ReconciliationKind);
+
+const PLANNING_TRANSITIONS: Record<PlanningStatus, PlanningStatus[]> = {
+  draft: ["prepared"],
+  prepared: ["under_review"],
+  under_review: ["approved", "draft"],
+  approved: ["locked"],
+  locked: [],
+};
+
+const TRANSITION_ROLES: Record<PlanningStatus, PlanningRole[]> = {
+  prepared: ["admin", "partner", "manager", "preparer"],
+  under_review: ["admin", "partner", "manager", "preparer"],
+  approved: ["admin", "partner"],
+  draft: ["admin", "partner", "manager"],
+  locked: ["admin", "partner"],
+};
+
+export function nextPlanningActions(status: string, role: string): PlanningStatus[] {
+  const transitions = PLANNING_TRANSITIONS[status as PlanningStatus] || [];
+  return transitions.filter((target) => TRANSITION_ROLES[target].includes(role as PlanningRole));
+}
+
+export const isLatestPlanningRequest = (requestId: number, currentRequestId: number) => requestId === currentRequestId;
+
+export function engagementUpdatePayload(form: { name: string; period_start: string; period_end: string }): EngagementUpdateInput {
+  return {
+    name: form.name.trim(),
+    period_start: form.period_start || null,
+    period_end: form.period_end || null,
+  };
+}
+
+export const planningActionPath = (target: PlanningStatus) => ({
+  prepared: "prepare",
+  under_review: "submit",
+  approved: "approve",
+  draft: "reject",
+  locked: "lock",
+}[target]);
+
+const EVIDENCE_REQUEST_ACTIONS: Record<string, string[]> = {
+  requested: ["uploaded"],
+  uploaded: ["under_review", "rejected"],
+  under_review: ["accepted", "rejected"],
+  rejected: ["resubmitted"],
+  resubmitted: ["under_review"],
+  accepted: [],
+};
+
+export const nextEvidenceRequestActions = (status: string) => EVIDENCE_REQUEST_ACTIONS[status] || [];
+
+export function canStartEvidenceReview(request: EvidenceRequest, file: EvidenceFile | undefined): boolean {
+  const latest = file?.versions.at(-1);
+  if (!latest || request.evidence_file_id !== file?.id) return false;
+  if (request.status === "uploaded") return true;
+  return request.status === "resubmitted"
+    && request.rejected_version_id !== null
+    && latest.id !== request.rejected_version_id
+    && latest.version_number > (file.versions.find((version) => version.id === request.rejected_version_id)?.version_number ?? 0);
+}
+
+const endpoint = (baseUrl: string, path: string) => `${baseUrl.replace(/\/$/, "")}${path}`;
+
+async function requestJson<T>(authFetch: AuthFetch, url: string, options?: RequestInit): Promise<T> {
+  const response = await authFetch(url, options);
+  if (response.ok) return response.json() as Promise<T>;
+  const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+  const detail = body?.detail;
+  const message = typeof detail === "string" ? detail : `Request failed (HTTP ${response.status})`;
+  throw new Error(message);
+}
+
+const json = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+export function listEngagements(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<Engagement[]>(authFetch, endpoint(baseUrl, "/engagements"));
+}
+
+export function listFindings(baseUrl: string, authFetch: AuthFetch, engagementId: number, status?: string) {
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  return requestJson<Finding[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings${query}`));
+}
+
+export function getAnalytics(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AnalyticsReport>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics`));
+}
+
+export function listReconciliations(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<Reconciliation[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations`));
+}
+
+export function listWorkpapers(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<Workpaper[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpapers`));
+}
+
+export function listReviewPoints(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<ReviewPoint[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/review-queue`));
+}
+
+export function transitionReviewPoint(baseUrl: string, authFetch: AuthFetch, engagementId: number, reviewPointId: number, status: string, resolution?: string) {
+  return requestJson<ReviewPoint>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/review-queue/${reviewPointId}`), {
+    ...json({ status, resolution }),
+    method: "PATCH",
+  });
+}
+
+export function approveEngagement(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<Pick<Engagement, "id" | "status" | "approved_by_user_id">>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/approve`), json({}));
+}
+
+export function lockEngagement(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<Pick<Engagement, "id" | "status" | "locked_by_user_id">>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/lock`), json({}));
+}
+
+export function createWorkpaper(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { workpaper_type: string; name?: string }) {
+  return requestJson<Workpaper | WorkpaperGenerationResult>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpapers`), json(payload));
+}
+
+export function listAuditPacks(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AuditPack[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/audit-packs`));
+}
+
+export function buildAuditPack(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AuditPack>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/audit-packs`), json({}));
+}
+
+export function setAuditPackOpinion(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number, payload: { opinion_type: string; metadata?: Record<string, unknown>; sa_700?: Record<string, unknown>; sa_705?: Record<string, unknown>; sa_706?: Record<string, unknown>; udin?: Record<string, unknown> }) {
+  return requestJson<AuditPack>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/opinion`), { ...json(payload), method: "PATCH" });
+}
+
+export function approveAuditPack(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number) {
+  return requestJson<AuditPack>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/approve`), json({}));
+}
+
+export function issueAuditPack(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number) {
+  return requestJson<AuditPack>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/issue`), json({}));
+}
+
+export function lockAuditPack(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number) {
+  return requestJson<AuditPack>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/lock`), json({}));
+}
+
+export type AuditPackExportKind = "pdf" | "xlsx" | "zip";
+
+export async function exportAuditPack(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number, kind: AuditPackExportKind): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/export/${kind}`));
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+  }
+  return response.blob();
+}
+
+export function createReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { kind: ReconciliationKind; source_rows: Array<Record<string, unknown>>; book_rows: Array<Record<string, unknown>>; idempotency_key?: string }) {
+  return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations`), json(payload));
+}
+
+export function importReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: ReconciliationKind, sourceFile: File, bookFile?: File | null, idempotencyKey?: string) {
+  const form = new FormData();
+  form.append("kind", kind);
+  form.append("file", sourceFile);
+  if (bookFile) form.append("book_file", bookFile);
+  if (idempotencyKey?.trim()) form.append("idempotency_key", idempotencyKey.trim());
+  return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/import`), { method: "POST", body: form });
+}
+
+export function transitionReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, status: ReconciliationStatus, note?: string) {
+  return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}`), {
+    ...json({ status, note }),
+    method: "PATCH",
+  });
+}
+
+export function listAccountMappings(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AccountMapping[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics/mappings`));
+}
+
+export type AccountMappingInput = {
+  ledger_account_id: number;
+  statement_section?: "balance_sheet" | "profit_loss" | null;
+  schedule?: string;
+  line_item?: string | null;
+  review_state?: string;
+  mapping_source?: string | null;
+  confidence?: number | null;
+  reviewer_notes?: string | null;
+  source_reference?: Record<string, unknown>;
+};
+
+export function createAccountMapping(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: AccountMappingInput) {
+  return requestJson<AccountMapping>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics/mappings`), json(payload));
+}
+
+export function updateAccountMapping(baseUrl: string, authFetch: AuthFetch, engagementId: number, mappingId: number, payload: Partial<Omit<AccountMappingInput, "ledger_account_id">>) {
+  return requestJson<AccountMapping>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics/mappings/${mappingId}`), {
+    ...json(payload),
+    method: "PATCH",
+  });
+}
+
+export function updateFinding(baseUrl: string, authFetch: AuthFetch, engagementId: number, findingId: number, payload: { status: string; auditor_notes?: string | null; assignee_id?: number | null }) {
+  return requestJson<Finding>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings/${findingId}`), {
+    ...json(payload),
+    method: "PATCH",
+  });
+}
+
+export function createEngagement(baseUrl: string, authFetch: AuthFetch, payload: EngagementCreateInput) {
+  return requestJson<Engagement>(authFetch, endpoint(baseUrl, "/engagements"), json(payload));
+}
+
+export function updateEngagement(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: EngagementUpdateInput) {
+  return requestJson<Engagement>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}`), {
+    ...json(payload),
+    method: "PATCH",
+  });
+}
+
+export function addMember(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { user_id: number; role: PlanningRole }) {
+  return requestJson<EngagementMember>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/members`), json(payload));
+}
+
+export function getPlanning(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<PlanningResponse>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning`));
+}
+
+export function transitionPlanning(baseUrl: string, authFetch: AuthFetch, engagementId: number, target: PlanningStatus, note?: string) {
+  const path = planningActionPath(target);
+  return requestJson<Engagement>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/${path}`), json(note ? { note } : {}));
+}
+
+export function saveChecklist(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { item_key: string; title: string; is_complete: boolean; notes?: string }) {
+  return requestJson<PlanningChecklistItem>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/checklist`), json(payload));
+}
+
+export function saveRisk(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: Record<string, unknown>) {
+  return requestJson<RiskAssessment>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/risks`), json(payload));
+}
+
+export function saveMateriality(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: Record<string, unknown>) {
+  return requestJson<MaterialityAssessment>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/materiality`), json(payload));
+}
+
+export function saveSampling(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: Record<string, unknown>) {
+  return requestJson<SamplingPlan>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/sampling`), json(payload));
+}
+
+export function createTask(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: Record<string, unknown>) {
+  return requestJson<AuditTask>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/tasks`), json(payload));
+}
+
+export function updateTask(baseUrl: string, authFetch: AuthFetch, engagementId: number, taskId: number, payload: Record<string, unknown>) {
+  return requestJson<AuditTask>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/tasks/${taskId}`), {
+    ...json(payload),
+    method: "PATCH",
+  });
+}
+
+export function getEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<EvidenceRoom>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence`));
+}
+
+export function createEvidenceFolder(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { name: string; parent_id?: number | null }) {
+  return requestJson<EvidenceFolder>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/folders`), json(payload));
+}
+
+export function createEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: EvidenceRequestInput) {
+  return requestJson<EvidenceRequest>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests`), json(payload));
+}
+
+export function updateEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number, payload: Partial<EvidenceRequestInput>) {
+  return requestJson<EvidenceRequest>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}`), {
+    ...json(payload),
+    method: "PATCH",
+  });
+}
+
+export function uploadEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, file: File, folderId?: number | null, tags?: string, description?: string) {
+  const form = new FormData();
+  form.append("file", file);
+  if (folderId !== undefined && folderId !== null) form.append("folder_id", String(folderId));
+  if (tags?.trim()) form.append("tags", tags.trim());
+  if (description?.trim()) form.append("description", description.trim());
+  return requestJson<EvidenceFile>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/files`), { method: "POST", body: form });
+}
+
+export function uploadEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number, file: File, tags?: string, description?: string) {
+  const form = new FormData();
+  form.append("file", file);
+  if (tags?.trim()) form.append("tags", tags.trim());
+  if (description?.trim()) form.append("description", description.trim());
+  return requestJson<EvidenceFile>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}/upload`), { method: "POST", body: form });
+}
+
+export function transitionEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number, status: string, note?: string) {
+  return requestJson<EvidenceRequest>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}/transition`), json({ status, note }));
+}
+
+export function linkEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, fileId: number, payload: { target_type: EvidenceTargetType; target_id: number }) {
+  return requestJson<EvidenceLink>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/files/${fileId}/links`), json(payload));
+}
+
+export function commentOnEvidenceFile(baseUrl: string, authFetch: AuthFetch, engagementId: number, fileId: number, body: string, requestId?: number | null) {
+  return requestJson<EvidenceComment>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/files/${fileId}/comments`), json({ body, evidence_request_id: requestId ?? null }));
+}
+
+export function commentOnEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number, body: string) {
+  return requestJson<EvidenceComment>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}/comments`), json({ body }));
+}
+
+export async function downloadEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, fileId: number): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/files/${fileId}/download`));
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+  }
+  return response.blob();
+}
+
+export type { AuditTask, Engagement, EngagementMember, PlanningResponse, PlanningStatus };

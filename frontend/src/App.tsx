@@ -3,13 +3,37 @@ import AddEntityModal from "./components/AddEntityModal";
 import AddPeriodModal from "./components/AddPeriodModal";
 import AppHeader from "./components/AppHeader";
 import AuthScreen from "./components/AuthScreen";
+import EngagementDashboard from "./components/EngagementDashboard";
 import EntitySidebar from "./components/EntitySidebar";
 import ErrorNotice from "./components/ErrorNotice";
 import ExceptionDrawer from "./components/ExceptionDrawer";
+import FindingsInbox from "./components/FindingsInbox";
+import EvidenceWorkspace from "./components/EvidenceWorkspace";
+import AnalyticsWorkspace from "./components/AnalyticsWorkspace";
+import ReconciliationWorkspace from "./components/ReconciliationWorkspace";
+import WorkpaperWorkspace from "./components/WorkpaperWorkspace";
+import PlanningWorkspace from "./components/PlanningWorkspace";
+import ReviewQueue from "./components/ReviewQueue";
+import PartnerApproval from "./components/PartnerApproval";
+import AuditPackWorkspace from "./components/AuditPackWorkspace";
 import ScrutinyWorkspace from "./components/ScrutinyWorkspace";
 import XlsxUploadModal from "./components/XlsxUploadModal";
+import { listEngagements, updateFinding } from "./audit-api";
 import type { AuthUser, Entity, Exception, IngestionResult, NewEntityForm, Period, PeriodDates, UploadSource } from "./types";
 import { BASE_URL, requestErrorMessage, responseError } from "./utils";
+
+type WorkspaceId = "scrutiny" | "planning" | "analytics" | "evidence" | "reconciliations" | "workpapers" | "review" | "audit-packs";
+
+const workspaceTabs: Array<{ id: WorkspaceId; label: string }> = [
+  { id: "scrutiny", label: "Scrutiny" },
+  { id: "planning", label: "Engagement planning" },
+  { id: "analytics", label: "Analytics" },
+  { id: "evidence", label: "Evidence room" },
+  { id: "reconciliations", label: "Reconciliations" },
+  { id: "workpapers", label: "Workpapers" },
+  { id: "review", label: "Review & sign-off" },
+  { id: "audit-packs", label: "Final audit pack" },
+];
 
 export default function App() {
   const [token, setToken] = useState<string | null>(() => {
@@ -35,6 +59,7 @@ export default function App() {
     setExceptions([]);
     setSelectedException(null);
     setIngestionResult(null);
+    setSelectedEngagementId(null);
   }, []);
 
   const handleAuthSuccess = (newToken: string, userInfo: AuthUser) => {
@@ -65,6 +90,9 @@ export default function App() {
 
   const [entities, setEntities] = useState<Entity[]>([]);
   const [selectedEntityId, setSelectedEntityId] = useState<number | null>(null);
+  const [selectedEngagementId, setSelectedEngagementId] = useState<number | null>(null);
+  const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceId>("scrutiny");
+  const workspaceTabRefs = useRef<Partial<Record<WorkspaceId, HTMLButtonElement | null>>>({});
   const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -370,23 +398,40 @@ export default function App() {
     if (selectedEntityId === null) return;
     setUpdatingExcId(exceptionId);
     try {
-      const res = await authFetch(BASE_URL + "/entities/" + selectedEntityId + "/exceptions/" + exceptionId, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          status: status,
-          auditor_notes: notes,
-        }),
-      });
-      if (!res.ok) throw await responseError(res, "Failed to update exception review state");
-      const updated = await res.json();
+      const updated = selectedException?.rule_name.startsWith("FOR-")
+        ? await (async () => {
+          const engagements = await listEngagements(BASE_URL, authFetch);
+          const matchingEngagement = engagements.find((engagement) => (
+            engagement.entity_id === selectedEntityId
+            && (!selectedPeriod
+              || (engagement.period_start === selectedPeriod.period_start && engagement.period_end === selectedPeriod.period_end))
+          ));
+          if (!matchingEngagement) throw new Error("No engagement matches this forensic finding.");
+          setSelectedEngagementId(matchingEngagement.id);
+          return updateFinding(BASE_URL, authFetch, matchingEngagement.id, exceptionId, {
+            status,
+            auditor_notes: notes,
+          });
+        })()
+        : await (async () => {
+          const res = await authFetch(BASE_URL + "/entities/" + selectedEntityId + "/exceptions/" + exceptionId, {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              status: status,
+              auditor_notes: notes,
+            }),
+          });
+          if (!res.ok) throw await responseError(res, "Failed to update exception review state");
+          return res.json();
+        })();
       setExceptions((prev) =>
-        prev.map((exc) => (exc.id === exceptionId ? updated : exc))
+        prev.map((exc) => (exc.id === exceptionId ? { ...exc, ...updated } : exc))
       );
       setSelectedException((prev) =>
-        prev && prev.id === exceptionId ? updated : prev
+        prev && prev.id === exceptionId ? { ...prev, ...updated } : prev
       );
     } catch (err: unknown) {
       setErrorMsg("Failed to save review: " + requestErrorMessage(err));
@@ -396,6 +441,29 @@ export default function App() {
   };
 
   const selectedEntity = entities.find((e) => e.id === selectedEntityId);
+
+  const moveWorkspaceTab = (index: number) => {
+    const tab = workspaceTabs[(index + workspaceTabs.length) % workspaceTabs.length];
+    setActiveWorkspace(tab.id);
+    requestAnimationFrame(() => workspaceTabRefs.current[tab.id]?.focus());
+  };
+
+  const handleWorkspaceKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, tabId: WorkspaceId) => {
+    const index = workspaceTabs.findIndex((tab) => tab.id === tabId);
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      event.preventDefault();
+      moveWorkspaceTab(index + 1);
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      event.preventDefault();
+      moveWorkspaceTab(index - 1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      moveWorkspaceTab(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      moveWorkspaceTab(workspaceTabs.length - 1);
+    }
+  };
 
   const severityWeight: Record<string, number> = { critical: 3, error: 3, warning: 2, info: 1 };
 
@@ -450,61 +518,117 @@ export default function App() {
       <ErrorNotice message={errorMsg} onDismiss={() => setErrorMsg(null)} />
 
       {/* MAIN CONTAINER WORKSPACE */}
-      <main className="flex-1 flex overflow-hidden">
-        <EntitySidebar
-          entities={entities}
-          selectedEntityId={selectedEntityId}
-          isLoadingEntities={isLoadingEntities}
-          onAddClient={() => {
-            resetNewEntityForm();
-            setShowAddModal(true);
-          }}
-          onSelectEntity={setSelectedEntityId}
-        />
+      <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <nav aria-label="Workspace views" role="tablist" className="flex shrink-0 gap-1 border-b border-slate-800 bg-slate-950/40 px-4 py-2 md:px-6">
+          {workspaceTabs.map((tab) => (
+            <button
+              key={tab.id}
+              id={`workspace-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              aria-selected={activeWorkspace === tab.id}
+              aria-controls={`workspace-panel-${tab.id}`}
+              tabIndex={activeWorkspace === tab.id ? 0 : -1}
+              onClick={() => setActiveWorkspace(tab.id)}
+              onKeyDown={(event) => handleWorkspaceKeyDown(event, tab.id)}
+              ref={(element) => { workspaceTabRefs.current[tab.id] = element; }}
+              className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === tab.id ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </nav>
 
-        <ScrutinyWorkspace
-          selectedEntity={selectedEntity}
-          periods={periods}
-          selectedPeriod={selectedPeriod}
-          ingestionResult={ingestionResult}
-          isUploading={isUploading}
-          isScrutinizing={isScrutinizing}
-          isLoadingExceptions={isLoadingExceptions}
-          processedExceptions={processedExceptions}
-          exceptionCount={exceptions.length}
-          criticalFindings={criticalFindings}
-          reviewedFindings={reviewedFindings}
-          reviewProgress={reviewProgress}
-          hasRunScrutiny={hasRunScrutiny}
-          severityFilter={severityFilter}
-          statusFilter={statusFilter}
-          sortBy={sortBy}
-          fileInputRef={fileInputRef}
-          onDeleteEntity={handleDeleteEntity}
-          onSelectPeriod={(period) => {
-            setSelectedPeriod(period);
-            setIngestionResult(null);
-          }}
-          onAddPeriod={(event) => {
-            setXlsxOpener(event.currentTarget);
-            setShowAddPeriodModal(true);
-          }}
-          onReuploadXlsx={(event) => {
-            if (!selectedPeriod) return;
-            setXlsxOpener(event.currentTarget);
-            setXlsxInitialPeriod({ start: selectedPeriod.period_start, end: selectedPeriod.period_end });
-            setShowXlsxModal(true);
-          }}
-          onReuploadXml={handleReuploadFile}
-          onTriggerScrutiny={handleTriggerScrutiny}
-          onSeverityFilterChange={setSeverityFilter}
-          onStatusFilterChange={setStatusFilter}
-          onSortByChange={setSortBy}
-          onReviewException={(exception) => {
-            setSelectedException(exception);
-            setNoteText(exception.auditor_notes || "");
-          }}
-        />
+        {workspaceTabs.map((tab) => <div
+          key={tab.id}
+          role="tabpanel"
+          id={`workspace-panel-${tab.id}`}
+          aria-labelledby={`workspace-tab-${tab.id}`}
+          hidden={activeWorkspace !== tab.id}
+          tabIndex={activeWorkspace === tab.id ? 0 : -1}
+          className="min-h-0 flex-1"
+        >
+        {activeWorkspace === tab.id && (activeWorkspace === "scrutiny" ? (
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            <EntitySidebar
+              entities={entities}
+              selectedEntityId={selectedEntityId}
+              isLoadingEntities={isLoadingEntities}
+              onAddClient={() => {
+                resetNewEntityForm();
+                setShowAddModal(true);
+              }}
+              onSelectEntity={setSelectedEntityId}
+            />
+
+            <ScrutinyWorkspace
+              selectedEntity={selectedEntity}
+              periods={periods}
+              selectedPeriod={selectedPeriod}
+              ingestionResult={ingestionResult}
+              isUploading={isUploading}
+              isScrutinizing={isScrutinizing}
+              isLoadingExceptions={isLoadingExceptions}
+              processedExceptions={processedExceptions}
+              exceptionCount={exceptions.length}
+              criticalFindings={criticalFindings}
+              reviewedFindings={reviewedFindings}
+              reviewProgress={reviewProgress}
+              hasRunScrutiny={hasRunScrutiny}
+              severityFilter={severityFilter}
+              statusFilter={statusFilter}
+              sortBy={sortBy}
+              fileInputRef={fileInputRef}
+              onDeleteEntity={handleDeleteEntity}
+              onSelectPeriod={(period) => {
+                setSelectedPeriod(period);
+                setIngestionResult(null);
+              }}
+              onAddPeriod={(event) => {
+                setXlsxOpener(event.currentTarget);
+                setShowAddPeriodModal(true);
+              }}
+              onReuploadXlsx={(event) => {
+                if (!selectedPeriod) return;
+                setXlsxOpener(event.currentTarget);
+                setXlsxInitialPeriod({ start: selectedPeriod.period_start, end: selectedPeriod.period_end });
+                setShowXlsxModal(true);
+              }}
+              onReuploadXml={handleReuploadFile}
+              onTriggerScrutiny={handleTriggerScrutiny}
+              onSeverityFilterChange={setSeverityFilter}
+              onStatusFilterChange={setStatusFilter}
+              onSortByChange={setSortBy}
+              onReviewException={(exception) => {
+                setSelectedException(exception);
+                setNoteText(exception.auditor_notes || "");
+              }}
+            />
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+            <div className="mx-auto flex max-w-[1600px] flex-col gap-6">
+              <EngagementDashboard
+                baseUrl={BASE_URL}
+                authFetch={authFetch}
+                entities={entities}
+                selectedEngagementId={selectedEngagementId}
+                onSelectEngagement={setSelectedEngagementId}
+                role={user?.role ?? null}
+              />
+              {activeWorkspace === "planning" ? <>
+                <FindingsInbox baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} />
+                <PlanningWorkspace
+                  baseUrl={BASE_URL}
+                  authFetch={authFetch}
+                  engagementId={selectedEngagementId}
+                  role={user?.role ?? null}
+                />
+              </> : activeWorkspace === "analytics" ? <AnalyticsWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /> : activeWorkspace === "reconciliations" ? <ReconciliationWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /> : activeWorkspace === "workpapers" ? <WorkpaperWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /> : activeWorkspace === "review" ? <><ReviewQueue baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /><PartnerApproval baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /></> : activeWorkspace === "audit-packs" ? <AuditPackWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /> : <EvidenceWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} />}
+            </div>
+          </div>
+        ))}
+        </div>)}
       </main>
 
       <AddEntityModal
@@ -542,6 +666,7 @@ export default function App() {
         onClose={() => setSelectedException(null)}
         onNoteChange={setNoteText}
         onUpdateStatus={updateExceptionStatus}
+        role={user?.role ?? null}
       />
 
       {/* XLSX UPLOAD MODAL */}

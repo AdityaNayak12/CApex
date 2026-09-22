@@ -1,6 +1,6 @@
-import re
 import json
 import hashlib
+import re
 from typing import Any, Optional, List
 from decimal import Decimal
 from datetime import datetime, date, timezone
@@ -11,6 +11,9 @@ from sqlalchemy import func, inspect, or_, select, delete
 from pydantic import BaseModel, ConfigDict
 
 from app.db.session import get_db
+from app.audit.planning import Engagement
+from app.audit.activity import append_activity, require_auditor, require_role
+from app.audit.immutability import require_mutable_engagement
 from app.db.models import AuditException, Entity, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount, ReviewAction, ScrutinyRun, TrialBalanceSnapshot, User
 from app.ingestion.batches import (
     activate_import_batch,
@@ -28,6 +31,8 @@ from app.ingestion.limits import (
     read_upload_limited,
 )
 from app.ingestion.schema import GL_REQUIRED_HEADERS, SourceFamily
+from app.ingestion.sap import parse_sap
+from app.ingestion.zoho import AdapterValidationError, parse_zoho, persist_journal_result
 from app.ingestion.tally_parser import parse_tally_xml
 from app.ingestion.tally_http import TallyConnectorError, fetch_trial_balance
 from app.ingestion.tally_normalizer import normalize_tally_data
@@ -38,12 +43,24 @@ from app.ingestion.xlsx_normalizer import (
     validate_gl_xlsx_replay,
 )
 from app.rules.engine import rule_set_version, run_scrutiny
+from app.audit.findings import finding_fingerprint
 from app.auth.security import get_current_user
 
 # Router without prefix to match the exact URL layout
 router = APIRouter(
     tags=["scrutiny"]
 )
+
+
+def _ensure_entity_mutable(db: Session, entity_id: int, period_start: date | None = None, period_end: date | None = None) -> None:
+    query = select(Engagement).where(Engagement.entity_id == entity_id, Engagement.status == "locked")
+    if period_start is not None:
+        query = query.where(Engagement.period_start == period_start)
+    if period_end is not None:
+        query = query.where(Engagement.period_end == period_end)
+    locked = db.scalar(query.limit(1))
+    if locked is not None:
+        require_mutable_engagement(locked)
 
 
 # Pydantic schemas
@@ -124,13 +141,6 @@ class ScrutinyRunSummary(BaseModel):
     scrutiny_run_id: Optional[int] = None
 
 
-def finding_fingerprint(exception: AuditException) -> str:
-    """Stable identity across reruns while allowing amounts in messages to change."""
-    canonical_message = re.sub(r"[-+]?\d[\d,]*(?:\.\d+)?", "#", exception.message.lower())
-    material = f"{exception.rule_name}|{exception.ledger_account_id or 'entity'}|{canonical_message}"
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()
-
-
 def _json_safe(value: Any) -> Any:
     if isinstance(value, (date, datetime)):
         return value.isoformat()
@@ -167,13 +177,14 @@ def _safe_tally_error(error: Exception) -> str:
 class _BatchIngestionError(ValueError):
     """Safe route-facing error that retains the failed batch for response metadata."""
 
-    def __init__(self, batch: ImportBatch, message: str) -> None:
+    def __init__(self, batch: ImportBatch, message: str, *, conflict_reason: str | None = None) -> None:
         super().__init__(message)
         self.batch = batch
         self.safe_message = message
         self.batch_id = batch.id
         self.batch_status = batch.status
         self.batch_report = dict(batch.validation_report or {})
+        self.conflict_reason = conflict_reason
 
 
 def _existing_import_batch(db: Session, entity_id: int, contents: bytes) -> ImportBatch | None:
@@ -186,10 +197,55 @@ def _existing_import_batch(db: Session, entity_id: int, contents: bytes) -> Impo
     ).scalars().first()
 
 
+def _active_source_overlap(db: Session, entity_id: int, period_start: date, period_end: date) -> ImportBatch | None:
+    for active in db.execute(
+        select(ImportBatch).where(
+            ImportBatch.entity_id == entity_id,
+            ImportBatch.status == "ACTIVE",
+            ImportBatch.kind == "journal",
+        ).order_by(ImportBatch.id.desc())
+    ).scalars():
+        start = active.coverage_start or active.financial_period.period_start
+        end = active.coverage_end or active.financial_period.period_end
+        if start <= period_end and period_start <= end:
+            return active
+    return None
+
+
 def _failure_error(error: BaseException, source_family: str) -> str:
     if source_family == SourceFamily.GL_UPLOAD.value:
         return safe_xlsx_error(error)
+    if source_family in {SourceFamily.ZOHO.value, SourceFamily.SAP.value, SourceFamily.BANK_STATEMENT.value, SourceFamily.CHALLAN.value}:
+        return _safe_source_adapter_error(error)
     return _safe_tally_error(error if isinstance(error, Exception) else Exception())
+
+
+def _safe_source_adapter_error(error: BaseException) -> str:
+    """Keep source-row failures useful without returning source values."""
+    detail = str(error)
+    row_match = re.fullmatch(r"(Row \d+): (.+)", detail)
+    if row_match:
+        row_label, row_detail = row_match.groups()
+        if "outside declared coverage" in row_detail:
+            return f"{row_label}: posting date is outside declared coverage."
+        if "too many columns" in row_detail:
+            return f"{row_label}: too many columns."
+        if "amount" in row_detail or "debit" in row_detail or "credit" in row_detail:
+            return f"{row_label}: amount is invalid."
+        if "account" in row_detail:
+            return f"{row_label}: account is required."
+        if "identifier" in row_detail:
+            return f"{row_label}: source identifier is required."
+        if "date" in row_detail:
+            return f"{row_label}: date is invalid."
+        return f"{row_label}: invalid source row data."
+    if "does not balance" in detail:
+        return "Source adapter import failed validation: document is unbalanced."
+    if "inconsistent dates" in detail:
+        return "Source adapter import failed validation: document has inconsistent dates."
+    if detail.startswith("XLSX") or detail.startswith("CSV"):
+        return detail
+    return "Source adapter import failed validation. Verify the documented export headers, dates, amounts, and balanced documents."
 
 
 def _ingestion_failure_detail(
@@ -230,12 +286,20 @@ def _ingestion_failure_detail(
         for error in report.get("errors", ())
         if error
     ]
-    report["errors"] = list(dict.fromkeys(report_errors + safe_errors))
-    report["readiness"] = "INVALID"
+    active_conflict = (failed_batch_status or (batch.status if batch is not None else None)) == "ACTIVE"
+    if not active_conflict or safe_errors:
+        report["errors"] = list(dict.fromkeys(report_errors + safe_errors))
+    if not active_conflict:
+        report["readiness"] = "INVALID"
     active_batch_ids = list(dataset["active_batch_ids"])
     source_batch_ids = list(dataset["source_batch_ids"])
     resolved_source_family = dataset["source_family"] or (
         batch.source_family if batch is not None else source_family
+    )
+    response_readiness = (
+        report.get("readiness")
+        if (failed_batch_status or (batch.status if batch is not None else None)) == "ACTIVE" and report.get("readiness")
+        else dataset["readiness"] if active_batch_ids else "INVALID"
     )
     return _json_safe({
         "message": message,
@@ -245,7 +309,7 @@ def _ingestion_failure_detail(
         "failed_batch_status": failed_batch_status if failed_batch_status is not None else batch.status if batch is not None else None,
         "status": failed_batch_status if failed_batch_status is not None else batch.status if batch is not None else "FAILED",
         "validation_report": report,
-        "readiness": dataset["readiness"] if active_batch_ids else "INVALID",
+        "readiness": response_readiness,
         "source_family": resolved_source_family,
         "active_batch_ids": active_batch_ids,
         "source_batch_ids": source_batch_ids,
@@ -559,6 +623,7 @@ def list_entities(
     db: Session = Depends(get_db)
 ):
     """List all business entities belonging to the user's organization."""
+    require_auditor(current_user)
     return db.execute(
         select(Entity).where(Entity.organization_id == current_user.organization_id)
     ).scalars().all()
@@ -571,7 +636,8 @@ def create_entity(
     db: Session = Depends(get_db)
 ):
     """Create a new business entity associated with the user's organization."""
-    if entity_in.rule_pack not in (None, "compliance_v1", "manufacturing_v1"):
+    require_auditor(current_user)
+    if entity_in.rule_pack not in (None, "compliance_v1", "manufacturing_v1", "forensic_v1"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported scrutiny rule pack.")
     if entity_in.rule_pack == "manufacturing_v1" and entity_in.sector != "manufacturing":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Manufacturing v1 requires the manufacturing sector.")
@@ -596,6 +662,7 @@ def delete_entity(
     db: Session = Depends(get_db)
 ):
     """Delete a business entity and all its associated data (cascade)."""
+    require_auditor(current_user)
     entity = db.execute(
         select(Entity).where(
             Entity.id == entity_id,
@@ -619,6 +686,7 @@ def list_periods(
     db: Session = Depends(get_db)
 ):
     """List all financial periods with data for this entity."""
+    require_auditor(current_user)
     entity = db.execute(
         select(Entity.id).where(
             Entity.id == entity_id,
@@ -672,6 +740,7 @@ def import_from_tally_connector(
     db: Session = Depends(get_db),
 ):
     """Read a complete TallyPrime journal export through the canonical pipeline."""
+    require_auditor(current_user)
     entity = db.execute(select(Entity).where(
         Entity.id == entity_id,
         Entity.organization_id == current_user.organization_id,
@@ -770,6 +839,8 @@ async def upload_tally_export(
     """
     Upload a Tally XML export for a specific entity, parsing and normalizing it.
     """
+    require_auditor(current_user)
+    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
     if not file.filename.endswith(".xml"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -900,6 +971,211 @@ async def upload_tally_export(
         )
 
 
+@router.post("/entities/{entity_id}/upload-source", response_model=IngestionResponse)
+async def upload_source_adapter(
+    entity_id: int,
+    adapter: str = Form(..., description="zoho or sap file export; live provider APIs are unsupported"),
+    target_period_start: date = Form(...),
+    target_period_end: date = Form(...),
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Ingest a validated Zoho/SAP export through the canonical journal path.
+
+    Bank statements and challans are reconciliation sources, not ledger
+    imports; they are parsed by their typed adapters in the reconciliation
+    workflow.  This route intentionally does not pretend to support provider
+    APIs or promote those source rows into journal data.
+    """
+    require_auditor(current_user)
+    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
+    adapter_key = str(adapter).strip().lower()
+    parser_by_adapter = {"zoho": parse_zoho, "sap": parse_sap}
+    source_family_by_adapter = {"zoho": SourceFamily.ZOHO.value, "sap": SourceFamily.SAP.value}
+    if adapter_key not in parser_by_adapter:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Only validated Zoho and SAP CSV/XLSX exports are supported; live provider APIs are unavailable.",
+        )
+    filename = file.filename or f"{adapter_key}.csv"
+    if not filename.lower().endswith((".csv", ".xlsx")):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only CSV and XLSX exports are supported.")
+    if target_period_start > target_period_end:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Target period start must be on or before end.")
+    entity = db.scalar(select(Entity).where(Entity.id == entity_id, Entity.organization_id == current_user.organization_id))
+    if entity is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Entity with ID {entity_id} not found.")
+
+    batch: ImportBatch | None = None
+    try:
+        contents = await read_upload_limited(file, MAX_UPLOAD_BYTES)
+        existing = _existing_import_batch(db, entity.id, contents)
+        if existing is not None and existing.status == "FAILED":
+            if (existing.source_family != source_family_by_adapter[adapter_key] or existing.financial_period.period_start != target_period_start or existing.financial_period.period_end != target_period_end):
+                raise _BatchIngestionError(existing, "The exact source bytes already have a failed import with a different source scope.")
+            batch = retry_failed_import_batch(
+                db,
+                existing,
+                period_start=target_period_start,
+                period_end=target_period_end,
+                source=f"{adapter_key}_export",
+                coverage_start=target_period_start,
+                coverage_end=target_period_end,
+                validation_report={"parser": f"{adapter_key}_export", "source_family": source_family_by_adapter[adapter_key]},
+            )
+        elif existing is not None and existing.status != "ACTIVE":
+            raise _BatchIngestionError(existing, f"Exact duplicate batch {existing.id} is {existing.status}; no active import exists.")
+        elif existing is not None and existing.status == "ACTIVE":
+            # Hash-identical, scope-identical active uploads are idempotent.
+            # The parser/persistence replay below still rejects changed scope metadata.
+            batch = existing
+        else:
+            conflict = _active_source_overlap(db, entity.id, target_period_start, target_period_end)
+            if conflict is not None:
+                raise _BatchIngestionError(
+                    conflict,
+                    f"Active journal coverage overlaps batch {conflict.id}; replacement is not permitted.",
+                    conflict_reason="active_dataset_overlap",
+                )
+            batch = create_import_batch(
+                db,
+                entity_id=entity.id,
+                period_start=target_period_start,
+                period_end=target_period_end,
+                source=f"{adapter_key}_export",
+                source_family=source_family_by_adapter[adapter_key],
+                coverage_start=target_period_start,
+                coverage_end=target_period_end,
+                original_filename=filename,
+                contents=contents,
+                uploaded_by_user_id=current_user.id,
+                source_metadata={"parser": f"{adapter_key}_export", "source_adapter": adapter_key},
+                validation_report={"parser": f"{adapter_key}_export", "source_family": source_family_by_adapter[adapter_key]},
+                activate=False,
+            )
+
+        duplicate = is_duplicate_import_batch(batch) or (existing is not None and existing.status == "ACTIVE")
+        savepoint = db.begin_nested()
+        try:
+            parsed = parser_by_adapter[adapter_key](
+                contents,
+                target_period_start,
+                target_period_end,
+                filename=filename,
+            )
+            persist_journal_result(
+                contents,
+                parsed,
+                entity.id,
+                db,
+                import_batch_id=batch.id,
+                parser_name=f"{adapter_key}_export",
+            )
+            if not duplicate:
+                batch = activate_import_batch(db, batch, replace=False)
+        except AdapterValidationError as error:
+            savepoint.rollback()
+            safe_error = _safe_source_adapter_error(error)
+            if duplicate:
+                replay_scope = "active_replay_scope_mismatch" if batch.status == "ACTIVE" and "outside declared coverage" in str(error) else None
+                raise _BatchIngestionError(batch, safe_error, conflict_reason=replay_scope) from error
+            failure_report = dict(batch.validation_report or {})
+            failure_report.update({
+                "input_rows": error.input_rows,
+                "accepted_rows": 0,
+                "rejected_rows": max(0, error.input_rows - error.skipped_rows),
+                "skipped_rows": error.skipped_rows,
+                "errors": [safe_error],
+                "readiness": "INVALID",
+            })
+            fail_import_batch(db, batch, errors=[safe_error], validation_report=failure_report)
+            ingestion_error = _BatchIngestionError(batch, safe_error)
+            db.commit()
+            raise ingestion_error from error
+        except ValueError as error:
+            savepoint.rollback()
+            safe_error = _safe_source_adapter_error(error)
+            if duplicate:
+                replay_scope = "active_replay_scope_mismatch" if batch.status == "ACTIVE" and ("requested period" in str(error) or "replay coverage" in str(error)) else None
+                raise _BatchIngestionError(batch, safe_error, conflict_reason=replay_scope) from error
+            failure_report = dict(batch.validation_report or {})
+            failure_report.update({"errors": [safe_error], "readiness": "INVALID"})
+            fail_import_batch(db, batch, errors=[safe_error], validation_report=failure_report)
+            ingestion_error = _BatchIngestionError(batch, safe_error)
+            db.commit()
+            raise ingestion_error from error
+        except Exception as error:
+            savepoint.rollback()
+            if duplicate:
+                raise _BatchIngestionError(batch, "Exact duplicate source import could not be replayed safely.") from error
+            safe_error = "Source adapter import failed before canonical activation."
+            fail_import_batch(db, batch, errors=[safe_error], validation_report={"errors": [safe_error], "readiness": "INVALID"})
+            ingestion_error = _BatchIngestionError(batch, safe_error)
+            db.commit()
+            raise ingestion_error from error
+        else:
+            savepoint.commit()
+        db.commit()
+        return _ingestion_response(db, entity, batch, message=f"{adapter_key.title()} export ingestion successful")
+    except UploadTooLargeError as error:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(error)) from None
+    except _BatchIngestionError as error:
+        db.rollback()
+        detail = _ingestion_failure_detail(
+            db,
+            entity,
+            source_family=source_family_by_adapter[adapter_key],
+            message=error.safe_message,
+            period_start=target_period_start,
+            failed_batch_id=error.batch_id,
+            failed_batch_status=error.batch_status,
+            failed_batch_report=error.batch_report,
+            errors=[] if error.conflict_reason else [error.safe_message],
+        )
+        if error.conflict_reason:
+            detail["conflict_reason"] = error.conflict_reason
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT if error.batch_status == "ACTIVE" else status.HTTP_400_BAD_REQUEST,
+            detail=detail,
+        ) from error
+    except AdapterValidationError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=source_family_by_adapter[adapter_key],
+                message=_safe_source_adapter_error(error),
+                period_start=target_period_start,
+                batch=batch,
+                errors=[_safe_source_adapter_error(error)],
+            ),
+        ) from error
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=source_family_by_adapter[adapter_key],
+                message=_safe_source_adapter_error(error),
+                period_start=target_period_start,
+                batch=batch,
+                errors=[_safe_source_adapter_error(error)],
+            ),
+        ) from error
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Source adapter ingestion failed.") from None
+
+
 @router.post("/entities/{entity_id}/upload-xlsx/confirm", response_model=IngestionResponse)
 async def upload_xlsx_confirm(
     entity_id: int,
@@ -913,6 +1189,8 @@ async def upload_xlsx_confirm(
     db: Session = Depends(get_db)
 ):
     """Confirm a fixed canonical GL workbook and stage its source-preserving journal."""
+    require_auditor(current_user)
+    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
     fn_lower = file.filename.lower()
     if not fn_lower.endswith(".xlsx"):
         raise HTTPException(
@@ -1164,6 +1442,8 @@ async def upload_xlsx_baseline(
     db: Session = Depends(get_db),
 ):
     """Upload the structured signed opening baseline for the GL workflow."""
+    require_auditor(current_user)
+    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
     if not (file.filename or "").lower().endswith(".xlsx"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1195,6 +1475,8 @@ async def upload_xlsx_baseline(
             if signed_pdf is not None
             else None
         )
+        if signed_pdf_bytes is not None and not signed_pdf_bytes.lstrip().startswith(b"%PDF-"):
+            raise HTTPException(status_code=422, detail="Signed baseline evidence has an invalid PDF signature")
         existing = _existing_import_batch(db, entity.id, contents)
         if existing is not None and existing.status != "ACTIVE":
             raise _BatchIngestionError(
@@ -1361,12 +1643,14 @@ def trigger_scrutiny_run(
     entity_id: int,
     period_start: date = Query(...),
     period_end: date = Query(...),
+    engagement_id: int | None = Query(None, description="Explicit engagement scope when the entity has overlapping or periodless engagements."),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
     Trigger the rules engine scrutiny run for the specified entity and period.
     """
+    require_auditor(current_user)
     entity = db.execute(
         select(Entity).where(
             Entity.id == entity_id,
@@ -1378,6 +1662,41 @@ def trigger_scrutiny_run(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Entity with ID {entity_id} not found."
         )
+
+    target_engagement_id: int | None = None
+    entity_engagements = db.scalars(select(Engagement).where(
+        Engagement.organization_id == current_user.organization_id,
+        Engagement.entity_id == entity_id,
+    ).order_by(Engagement.id)).all()
+    if engagement_id is not None:
+        selected_engagement = next((item for item in entity_engagements if item.id == engagement_id), None)
+        if selected_engagement is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found for this entity.")
+        if (
+            (selected_engagement.period_start is not None and selected_engagement.period_start != period_start)
+            or (selected_engagement.period_end is not None and selected_engagement.period_end != period_end)
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Scrutiny period does not match the requested engagement.")
+        target_engagement_id = selected_engagement.id
+    else:
+        period_matches = [item for item in entity_engagements if item.period_start == period_start and item.period_end == period_end]
+        periodless = [item for item in entity_engagements if item.period_start is None or item.period_end is None]
+        if periodless:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
+                "message": "An explicit engagement_id is required because this entity has a periodless engagement.",
+                "engagement_ids": [item.id for item in periodless],
+            })
+        if len(period_matches) > 1:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
+                "message": "An explicit engagement_id is required because multiple engagements share this entity and period.",
+                "engagement_ids": [item.id for item in period_matches],
+            })
+        if period_matches:
+            target_engagement_id = period_matches[0].id
+    if target_engagement_id is not None:
+        target_engagement = db.get(Engagement, target_engagement_id)
+        if target_engagement is not None:
+            require_mutable_engagement(target_engagement)
 
     financial_year = period_start.year if period_start.month >= 4 else period_start.year - 1
     dataset = resolve_active_dataset(db, entity_id, financial_year=financial_year)
@@ -1464,6 +1783,17 @@ def trigger_scrutiny_run(
     snapshots = _canonical_period_snapshots(
         db, entity, dataset, accounts, period_start, period_end
     )
+    entries = []
+    if entity.rule_pack == "forensic_v1":
+        entries = db.execute(
+            select(JournalEntry)
+            .options(joinedload(JournalEntry.lines).joinedload(JournalLine.ledger_account))
+            .where(
+                JournalEntry.entity_id == entity.id,
+                JournalEntry.import_batch_id.in_(dataset["source_batch_ids"] or {-1}),
+            )
+            .order_by(JournalEntry.posting_date, JournalEntry.id)
+        ).scalars().unique().all()
 
     previous_run = db.execute(select(ScrutinyRun).where(
         ScrutinyRun.financial_period_id == financial_period.id,
@@ -1478,8 +1808,18 @@ def trigger_scrutiny_run(
     preserve_map = {}
     for old_exc in existing_exceptions:
         key = old_exc.fingerprint or finding_fingerprint(old_exc)
-        if old_exc.status != "PENDING" or old_exc.auditor_notes:
-            preserve_map[key] = (old_exc.status, old_exc.auditor_notes)
+        if (
+            old_exc.status != "PENDING"
+            or old_exc.auditor_notes
+            or old_exc.assignee_id is not None
+            or old_exc.resolution_metadata
+        ):
+            preserve_map[key] = {
+                "status": old_exc.status,
+                "auditor_notes": old_exc.auditor_notes,
+                "assignee_id": old_exc.assignee_id,
+                "resolution_metadata": dict(old_exc.resolution_metadata or {}),
+            }
 
     scrutiny_run = ScrutinyRun(
         entity_id=entity_id,
@@ -1493,21 +1833,31 @@ def trigger_scrutiny_run(
     )
     db.add(scrutiny_run)
     db.flush()
-
-    exceptions = run_scrutiny(entity, accounts, snapshots, period_start, period_end, entity.rule_pack)
+    if entity.rule_pack == "forensic_v1":
+        exceptions = run_scrutiny(
+            entity, accounts, snapshots, period_start, period_end, entity.rule_pack,
+            entries=entries, settings=getattr(entity, "forensic_settings", None),
+        )
+    else:
+        exceptions = run_scrutiny(entity, accounts, snapshots, period_start, period_end, entity.rule_pack)
 
     for exc in exceptions:
         exc.period_start = period_start
         exc.period_end = period_end
+        exc.engagement_id = target_engagement_id
         exc.scrutiny_run_id = scrutiny_run.id
         exc.rule_version = scrutiny_run.rule_set_version
-        exc.fingerprint = finding_fingerprint(exc)
+        # Forensic rules already derive a source-linked fingerprint; legacy
+        # rules retain the historical message-based carry-forward identity.
+        exc.fingerprint = exc.fingerprint or finding_fingerprint(exc)
         
         key = exc.fingerprint
         if key in preserve_map:
-            old_status, old_notes = preserve_map[key]
-            exc.status = old_status
-            exc.auditor_notes = old_notes
+            preserved = preserve_map[key]
+            exc.status = preserved["status"]
+            exc.auditor_notes = preserved["auditor_notes"]
+            exc.assignee_id = preserved["assignee_id"]
+            exc.resolution_metadata = preserved["resolution_metadata"]
         else:
             exc.status = "PENDING"
             exc.auditor_notes = None
@@ -1521,6 +1871,7 @@ def trigger_scrutiny_run(
         "rule_pack": entity.rule_pack,
         "dataset_fingerprint": dataset["dataset_fingerprint"],
         "source_batch_ids": dataset["source_batch_ids"],
+        "engagement_id": target_engagement_id,
     }
     db.commit()
 
@@ -1543,6 +1894,7 @@ def list_exceptions(
     Get the list of scrutiny exceptions persisted for the specified entity and period,
     optionally filtered by severity level.
     """
+    require_auditor(current_user)
     entity_exists = db.execute(
         select(Entity.id).where(
             Entity.id == entity_id,
@@ -1602,6 +1954,7 @@ def update_exception(
     """
     Update the status and review notes of a specific audit exception.
     """
+    require_auditor(current_user)
     entity_exists = db.execute(
         select(Entity.id).where(
             Entity.id == entity_id,
@@ -1626,6 +1979,10 @@ def update_exception(
             detail=f"Exception with ID {exception_id} not found for this entity."
         )
 
+    linked_engagement = db.scalar(select(Engagement).where(Engagement.organization_id == current_user.organization_id, Engagement.entity_id == entity_id, Engagement.period_start == exc.period_start, Engagement.period_end == exc.period_end).order_by(Engagement.id))
+    if linked_engagement is not None:
+        require_mutable_engagement(linked_engagement)
+
     if exception_update.status not in ["PENDING", "CLEARED", "REVIEWED"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1642,6 +1999,8 @@ def update_exception(
     ))
     db.commit()
     db.refresh(exc)
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=entity_id, engagement_id=linked_engagement.id if linked_engagement else None, action="legacy_exception.updated", object_type="exception", object_id=exc.id, metadata={"status": exc.status})
+    db.commit()
 
     return ExceptionResponse(
         id=exc.id,

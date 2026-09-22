@@ -1,10 +1,12 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, JSON, LargeBinary, Numeric, String, UniqueConstraint, false, func
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, JSON, LargeBinary, Numeric, String, Text, UniqueConstraint, event, false, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.db.base import Base
+
+VALID_ROLES = frozenset({"admin", "partner", "manager", "preparer", "client"})
 
 
 class Organization(Base):
@@ -29,6 +31,12 @@ class User(Base):
     Represents an auditor / user belonging to an Organization.
     """
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('admin', 'partner', 'manager', 'preparer', 'client')",
+            name="ck_users_role",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
@@ -36,12 +44,19 @@ class User(Base):
     hashed_password: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     google_sub: Mapped[Optional[str]] = mapped_column(String(255), unique=True, nullable=True, index=True)
     email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="preparer", server_default="preparer")
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(), default=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
     )
 
     # Relationships
     organization: Mapped["Organization"] = relationship("Organization", back_populates="users")
+
+    @validates("role")
+    def validate_role(self, key: str, value: str) -> str:
+        if value not in VALID_ROLES:
+            raise ValueError(f"Invalid user role: {value}")
+        return value
 
 
 class Entity(Base):
@@ -57,6 +72,7 @@ class Entity(Base):
     gstin: Mapped[Optional[str]] = mapped_column(String(15), nullable=True)
     sector: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     rule_pack: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    forensic_settings: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
 
     # Relationships
     organization: Mapped["Organization"] = relationship("Organization", back_populates="entities")
@@ -77,6 +93,9 @@ class Entity(Base):
     )
     exceptions: Mapped[list["AuditException"]] = relationship(
         "AuditException", back_populates="entity", cascade="all, delete-orphan"
+    )
+    account_mappings: Mapped[list["AccountMapping"]] = relationship(
+        "AccountMapping", back_populates="entity", cascade="all, delete-orphan"
     )
 
 class FinancialPeriod(Base):
@@ -180,6 +199,49 @@ class LedgerAccount(Base):
     balance_checkpoints: Mapped[list["BalanceCheckpoint"]] = relationship(
         "BalanceCheckpoint", back_populates="ledger_account", cascade="all, delete-orphan"
     )
+    account_mappings: Mapped[list["AccountMapping"]] = relationship(
+        "AccountMapping", back_populates="ledger_account", cascade="all, delete-orphan"
+    )
+
+
+class AccountMapping(Base):
+    """Reviewer-owned Schedule III classification for an existing ledger account."""
+
+    __tablename__ = "account_mappings"
+    __table_args__ = (
+        UniqueConstraint(
+            "entity_id", "ledger_account_id", "engagement_id", "financial_year",
+            name="uq_account_mapping_scope",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    ledger_account_id: Mapped[int] = mapped_column(
+        ForeignKey("ledger_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Engagements are phase-owned records; keeping the identity as a scalar
+    # avoids importing the planning module into the canonical model registry.
+    engagement_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    financial_year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    statement_section: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    schedule: Mapped[str] = mapped_column(String(100), nullable=False, default="Schedule III", server_default="Schedule III")
+    line_item: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    review_state: Mapped[str] = mapped_column(String(30), nullable=False, default="PENDING", server_default="PENDING")
+    mapping_source: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    confidence: Mapped[Optional[Decimal]] = mapped_column(Numeric(8, 4), nullable=True)
+    reviewer_notes: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
+    reviewed_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    source_reference: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None), server_default=func.now()
+    )
+
+    entity: Mapped["Entity"] = relationship("Entity", back_populates="account_mappings")
+    ledger_account: Mapped["LedgerAccount"] = relationship("LedgerAccount", back_populates="account_mappings")
+    reviewer: Mapped[Optional["User"]] = relationship("User", foreign_keys=[reviewed_by_user_id])
 
 
 class JournalEntry(Base):
@@ -362,12 +424,14 @@ class AuditException(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     scrutiny_run_id: Mapped[Optional[int]] = mapped_column(ForeignKey("scrutiny_runs.id", ondelete="CASCADE"), nullable=True, index=True)
+    engagement_id: Mapped[Optional[int]] = mapped_column(ForeignKey("engagements.id", ondelete="SET NULL"), nullable=True, index=True)
     fingerprint: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     rule_version: Mapped[str] = mapped_column(String(50), nullable=False, default="1")
     entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id", ondelete="CASCADE"), nullable=False)
     period_start: Mapped[date] = mapped_column(Date, nullable=False)
     period_end: Mapped[date] = mapped_column(Date, nullable=False)
     rule_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    rule_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
     ledger_account_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("ledger_accounts.id", ondelete="CASCADE"), nullable=True
     )
@@ -375,6 +439,18 @@ class AuditException(Base):
     message: Mapped[str] = mapped_column(String(1000), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, server_default="PENDING", default="PENDING")
     auditor_notes: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
+    explanation: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    suggested_action: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    professional_reference: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    assignee_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    journal_entry_id: Mapped[Optional[int]] = mapped_column(ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True, index=True)
+    account_refs: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    journal_refs: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    source_reference: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    evidence_reference: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    materiality_behavior: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    apply_materiality: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    resolution_metadata: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(), default=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
     )
@@ -383,6 +459,9 @@ class AuditException(Base):
     entity: Mapped["Entity"] = relationship("Entity", back_populates="exceptions")
     ledger_account: Mapped[Optional["LedgerAccount"]] = relationship("LedgerAccount", back_populates="exceptions")
     scrutiny_run: Mapped[Optional["ScrutinyRun"]] = relationship("ScrutinyRun", back_populates="findings")
+    engagement: Mapped[Optional["Engagement"]] = relationship("Engagement")
+    assignee: Mapped[Optional["User"]] = relationship("User", foreign_keys=[assignee_id])
+    journal_entry: Mapped[Optional["JournalEntry"]] = relationship("JournalEntry", foreign_keys=[journal_entry_id])
     review_actions: Mapped[list["ReviewAction"]] = relationship("ReviewAction", back_populates="exception", cascade="all, delete-orphan")
 
 
@@ -398,3 +477,38 @@ class ReviewAction(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
 
     exception: Mapped["AuditException"] = relationship("AuditException", back_populates="review_actions")
+
+
+class AuditActivity(Base):
+    """Immutable audit/security activity entry."""
+
+    __tablename__ = "audit_activities"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    actor_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    entity_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("entities.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    engagement_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("engagements.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    action: Mapped[str] = mapped_column(String(100), nullable=False)
+    object_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    object_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    metadata_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+@event.listens_for(AuditActivity, "before_update")
+def _prevent_audit_activity_update(mapper, connection, target) -> None:
+    raise ValueError("AuditActivity rows are immutable")
+
+
+@event.listens_for(AuditActivity, "before_delete")
+def _prevent_audit_activity_delete(mapper, connection, target) -> None:
+    raise ValueError("AuditActivity rows are immutable")

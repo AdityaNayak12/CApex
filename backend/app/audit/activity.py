@@ -1,0 +1,58 @@
+from typing import Any
+
+from fastapi import HTTPException, status
+from sqlalchemy.orm import Session
+
+from app.db.models import AuditActivity, Entity, User, VALID_ROLES
+
+
+def append_activity(
+    db: Session,
+    *,
+    actor_id: int,
+    organization_id: int,
+    action: str,
+    object_type: str,
+    object_id: int,
+    entity_id: int | None = None,
+    engagement_id: int | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> AuditActivity:
+    actor = db.get(User, actor_id)
+    if actor is None or actor.organization_id != organization_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Actor is outside the organization")
+
+    if entity_id is not None:
+        entity = db.get(Entity, entity_id)
+        if entity is None or entity.organization_id != organization_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Entity is outside the organization")
+    if engagement_id is not None:
+        from app.audit.planning import Engagement
+        engagement = db.get(Engagement, engagement_id)
+        if engagement is None or engagement.organization_id != organization_id or (entity_id is not None and engagement.entity_id != entity_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Engagement is outside the organization or entity")
+
+    row = AuditActivity(
+        actor_id=actor_id,
+        organization_id=organization_id,
+        action=action,
+        object_type=object_type,
+        object_id=object_id,
+        entity_id=entity_id,
+        engagement_id=engagement_id,
+        metadata_json=dict(metadata or {}),
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def require_role(user: Any, *roles: str) -> None:
+    user_role = getattr(user, "role", None)
+    if user_role not in VALID_ROLES or user_role not in roles:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role")
+
+
+def require_auditor(user: Any) -> None:
+    """Apply the platform-wide evidence-only policy for client users."""
+    require_role(user, "admin", "partner", "manager", "preparer")

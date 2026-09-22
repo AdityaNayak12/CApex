@@ -1,0 +1,362 @@
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from app.audit.analytics import (
+    build_account_rollforward,
+    build_ageing,
+    build_lead_schedule,
+    build_schedule_iii,
+)
+
+
+@pytest.fixture
+def dataset():
+    return {
+        "entity_id": 1,
+        "financial_year": 2025,
+        "dataset_fingerprint": "d" * 64,
+        "accounts": [
+            {"id": 1, "external_code": "1000", "name": "Cash", "group_name": "Bank Accounts"},
+            {"id": 2, "external_code": "4000", "name": "Sales", "group_name": "Sales Accounts"},
+            {"id": 3, "external_code": "1200", "name": "Customer A", "group_name": "Sundry Debtors"},
+        ],
+        "mappings": [
+            {"id": 1, "ledger_account_id": 1, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Bank Accounts"},
+            {"id": 2, "ledger_account_id": 2, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "profit_loss", "line_item": "Revenue"},
+            {"id": 3, "ledger_account_id": 3, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Trade receivables"},
+        ],
+        "snapshots": [
+            {
+                "ledger_account_id": 1,
+                "opening_balance": "100.00",
+                "total_debits": "50.00",
+                "total_credits": "20.00",
+                "closing_balance": "130.00",
+                "period_start": "2025-04-01",
+                "period_end": "2026-03-31",
+            },
+            {
+                "ledger_account_id": 2,
+                "opening_balance": "0.00",
+                "total_debits": "0.00",
+                "total_credits": "75.00",
+                "closing_balance": "-75.00",
+                "period_start": "2025-04-01",
+                "period_end": "2026-03-31",
+            },
+            {
+                "ledger_account_id": 3,
+                "opening_balance": "200.00",
+                "total_debits": "0.00",
+                "total_credits": "25.00",
+                "closing_balance": "175.00",
+                "period_start": "2025-04-01",
+                "period_end": "2026-03-31",
+            },
+        ],
+    }
+
+
+def test_rollforward_uses_canonical_balance_identity(dataset):
+    row = build_account_rollforward(dataset)[0]
+
+    assert row.closing_balance == row.opening_balance + row.period_movement
+    assert row.source_refs[0]["kind"] == "trial_balance_snapshot"
+
+
+def test_lead_schedule_groups_balance_sheet_and_profit_loss(dataset):
+    balance_sheet = build_lead_schedule(dataset, statement="balance_sheet")
+    profit_loss = build_lead_schedule(dataset, statement="profit_loss")
+
+    assert {row.line_item for row in balance_sheet} == {"Bank Accounts", "Trade receivables"}
+    assert [row.closing_balance for row in profit_loss] == [Decimal("-75.00")]
+
+
+def test_ageing_uses_due_dates_and_buckets(dataset):
+    rows = [
+        {"account": "Customer A", "amount": "100", "due_date": date(2026, 3, 1), "source_ref": "JL-1"},
+        {"account": "Customer A", "amount": "200", "due_date": date(2025, 10, 1), "source_ref": "JL-2"},
+    ]
+
+    result = build_ageing(rows, as_of=date(2026, 3, 31))
+
+    assert result["status"] == "ready"
+    assert result["buckets"]["0-30"] == Decimal("100")
+    assert result["buckets"]["151-365"] == Decimal("200")
+
+
+def test_ageing_explicitly_reports_missing_due_date():
+    result = build_ageing([{"account": "Customer A", "amount": "100"}], as_of=date(2026, 3, 31))
+
+    assert result["status"] == "unsupported"
+    assert "due_date" in result["missing_inputs"]
+
+
+def test_ageing_reads_canonical_journal_line_party_and_due_date():
+    result = build_ageing(
+        {
+            "journal_entries": [
+                {
+                    "id": 12,
+                    "lines": [
+                        {
+                            "id": 31,
+                            "customer": "Customer A",
+                            "amount": "125",
+                            "side": "debit",
+                            "dimensions": {"invoice_due_date": "2026-03-01"},
+                        }
+                    ],
+                }
+            ]
+        },
+        as_of=date(2026, 3, 31),
+        kind="receivables",
+    )
+
+    assert result["status"] == "ready"
+    assert result["buckets"]["0-30"] == Decimal("125.00")
+    assert result["rows"][0]["source_ref"] == 31
+
+
+def test_ageing_with_empty_active_batches_does_not_use_stale_journal_lines():
+    result = build_ageing(
+        {
+            "active_batch_ids": [],
+            "journal_entries": [{"lines": [{"id": 99, "customer": "Stale", "amount": "500", "dimensions": {"due_date": "2026-03-01"}}]}],
+        },
+        as_of=date(2026, 3, 31),
+        kind="receivables",
+    )
+
+    assert result["status"] == "unsupported"
+    assert "active_source_batches" in result["missing_inputs"]
+    assert result["rows"] == []
+
+
+def test_mapping_precedence_ignores_older_year_mapping(dataset):
+    dataset["engagement_id"] = 77
+    dataset["mappings"] = [
+        {"id": 1, "ledger_account_id": 1, "engagement_id": None, "financial_year": 2024, "review_state": "APPROVED", "statement_section": "profit_loss", "line_item": "Old year"},
+        {"id": 2, "ledger_account_id": 1, "engagement_id": 88, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Foreign engagement"},
+        {"id": 3, "ledger_account_id": 1, "engagement_id": 77, "financial_year": None, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Yearless engagement"},
+        {"id": 4, "ledger_account_id": 1, "engagement_id": None, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Global current year"},
+        {"id": 5, "ledger_account_id": 1, "engagement_id": 77, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": "Engagement current year"},
+    ]
+
+    rows = build_account_rollforward(dataset)
+
+    assert rows[0].line_item == "Engagement current year"
+    dataset["mappings"] = [dataset["mappings"][0], dataset["mappings"][1], dataset["mappings"][2]]
+    assert build_account_rollforward(dataset)[0].line_item is None
+
+
+def test_legacy_group_name_requires_reviewed_mapping(dataset):
+    dataset.pop("mappings")
+
+    report = build_schedule_iii(dataset)
+
+    assert report["balance_sheet"] == []
+    assert len(report["mapping_exceptions"]) == 3
+    assert "account_mappings" in report["missing_inputs"]
+
+
+def test_trend_missing_inputs_are_propagated_to_top_level(dataset):
+    report = build_schedule_iii(dataset)
+
+    assert "journal_entries" in report["missing_inputs"]
+    assert report["monthly_trends"]["status"] == "unsupported"
+    assert report["quarterly_trends"]["status"] == "unsupported"
+
+
+def test_schedule_iii_exposes_missing_mapping_without_inventing_group(dataset):
+    dataset["accounts"].append({"id": 4, "external_code": "9999", "name": "Unmapped", "group_name": None})
+    dataset["snapshots"].append(
+        {
+            "ledger_account_id": 4,
+            "opening_balance": "10",
+            "total_debits": "0",
+            "total_credits": "0",
+            "closing_balance": "10",
+        }
+    )
+
+    report = build_schedule_iii(dataset)
+
+    assert report["status"] == "partial"
+    assert report["missing_inputs"]
+    assert report["mapping_exceptions"][0]["account_id"] == 4
+
+
+def test_schedule_iii_variance_finding_keeps_dataset_lineage(dataset):
+    dataset["prior_snapshots"] = [
+        {
+            "ledger_account_id": 1,
+            "opening_balance": "100",
+            "total_debits": "0",
+            "total_credits": "0",
+            "closing_balance": "100",
+        }
+    ]
+    dataset["variance_threshold"] = Decimal("1")
+
+    report = build_schedule_iii(dataset)
+
+    assert report["variance_findings"]
+    finding = report["variance_findings"][0]
+    assert finding["source_reference"]["dataset_fingerprint"] == "d" * 64
+    assert finding["rule_name"] == "analytics_variance"
+
+
+def test_schedule_iii_preserves_entity_scope(dataset):
+    dataset["entity_id"] = 7
+
+    report = build_schedule_iii(dataset, entity_id=7)
+
+    assert report["entity_id"] == 7
+
+    with pytest.raises(ValueError, match="entity"):
+        build_schedule_iii(dataset, entity_id=8)
+
+
+def test_analytics_route_is_organization_scoped(db_session_fixture):
+    from conftest import TestingSessionLocal
+    from app.auth.security import create_access_token, hash_password
+    from app.audit.planning import Engagement
+    from app.db.models import Entity, Organization, User
+    from app.main import app
+    from fastapi.testclient import TestClient
+
+    db = TestingSessionLocal()
+    first_org = Organization(name="First firm")
+    second_org = Organization(name="Second firm")
+    db.add_all([first_org, second_org])
+    db.flush()
+    first_user = User(
+        organization_id=first_org.id,
+        email="first-analytics@example.com",
+        hashed_password=hash_password("password-123"),
+        email_verified=True,
+    )
+    first_entity = Entity(organization_id=first_org.id, name="First client", materiality_threshold=Decimal("100"))
+    second_entity = Entity(organization_id=second_org.id, name="Second client", materiality_threshold=Decimal("100"))
+    db.add_all([first_user, first_entity, second_entity])
+    db.flush()
+    foreign_engagement = Engagement(organization_id=second_org.id, entity_id=second_entity.id, name="Foreign engagement")
+    db.add(foreign_engagement)
+    db.commit()
+    token = create_access_token(first_user.id, first_org.id)
+    response = TestClient(app).get(
+        f"/engagements/{foreign_engagement.id}/analytics",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 404
+
+
+def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_fixture):
+    from conftest import TestingSessionLocal
+    from app.auth.security import create_access_token, hash_password
+    from app.audit.planning import Engagement
+    from app.db.models import AuditException, Entity, FinancialPeriod, ImportBatch, LedgerAccount, Organization, ScrutinyRun, TrialBalanceSnapshot, User
+    from app.main import app
+    from fastapi.testclient import TestClient
+
+    db = TestingSessionLocal()
+    organization = Organization(name="Analytics firm")
+    db.add(organization)
+    db.flush()
+    user = User(
+        organization_id=organization.id,
+        email="analytics@example.com",
+        hashed_password=hash_password("password-123"),
+        email_verified=True,
+    )
+    entity = Entity(organization_id=organization.id, name="Analytics client", materiality_threshold=Decimal("100"))
+    db.add_all([user, entity])
+    db.flush()
+    engagement = Engagement(
+        organization_id=organization.id,
+        entity_id=entity.id,
+        name="FY25 analytics",
+        period_start=date(2025, 4, 1),
+        period_end=date(2026, 3, 31),
+    )
+    account = LedgerAccount(entity_id=entity.id, external_code="1100", name="Cash", group_name="Bank Accounts")
+    db.add_all([engagement, account])
+    db.flush()
+    period = FinancialPeriod(entity_id=entity.id, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31), source="xlsx_trial_balance")
+    db.add(period)
+    db.flush()
+    batch = ImportBatch(entity_id=entity.id, financial_period_id=period.id, source="xlsx_trial_balance", original_filename="analytics.xlsx", content_sha256="a" * 64, status="ACTIVE")
+    db.add(batch)
+    db.flush()
+    db.add(TrialBalanceSnapshot(
+        import_batch_id=batch.id,
+        entity_id=entity.id,
+        ledger_account_id=account.id,
+        period_start=date(2025, 4, 1),
+        period_end=date(2026, 3, 31),
+        opening_balance=Decimal("100"),
+        total_debits=Decimal("25"),
+        total_credits=Decimal("5"),
+        closing_balance=Decimal("120"),
+    ))
+    db.add(ScrutinyRun(entity_id=entity.id, financial_period_id=period.id, status="COMPLETED"))
+    stale = AuditException(
+        entity_id=entity.id,
+        period_start=date(2025, 4, 1),
+        period_end=date(2026, 3, 31),
+        rule_name="MANUAL-NULL-RUN",
+        rule_id="MANUAL-NULL-RUN",
+        rule_version="1",
+        severity="warning",
+        message="stale null-run exception",
+        status="open",
+    )
+    db.add(stale)
+    db.commit()
+    token = create_access_token(user.id, organization.id)
+    client = TestClient(app)
+    response = client.get(f"/engagements/{engagement.id}/analytics", headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 200
+    assert response.json()["balance_sheet"] == []
+
+    pnl_endpoint = client.get(f"/engagements/{engagement.id}/analytics/lead-schedule?statement=profit_loss", headers={"Authorization": f"Bearer {token}"})
+    assert pnl_endpoint.status_code == 200
+    assert pnl_endpoint.json()["rows"] == []
+
+    findings = client.get(f"/engagements/{engagement.id}/findings", headers={"Authorization": f"Bearer {token}"})
+    assert findings.status_code == 200
+    assert all(row["rule_id"] != "MANUAL-NULL-RUN" for row in findings.json())
+    analytics_finding = next(row for row in findings.json() if row["rule_id"] == "ANALYTICS-MAPPING")
+    reviewed = client.patch(
+        f"/engagements/{engagement.id}/findings/{analytics_finding['id']}",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"status": "investigating"},
+    )
+    assert reviewed.status_code == 200
+    assert reviewed.json()["status"] == "investigating"
+    findings_after_review = client.get(f"/engagements/{engagement.id}/findings", headers={"Authorization": f"Bearer {token}"})
+    assert sum(row["id"] == analytics_finding["id"] for row in findings_after_review.json()) == 1
+    assert next(row for row in findings_after_review.json() if row["id"] == analytics_finding["id"])["status"] == "investigating"
+    stale_update = client.patch(
+        f"/engagements/{engagement.id}/findings/{stale.id}",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"status": "investigating"},
+    )
+    assert stale_update.status_code == 404
+
+    mapping = client.post(
+        f"/engagements/{engagement.id}/analytics/mappings",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"ledger_account_id": account.id, "statement_section": "balance_sheet", "line_item": "Cash and cash equivalents", "review_state": "APPROVED"},
+    )
+    assert mapping.status_code == 201
+    assert mapping.json()["review_state"] == "APPROVED"
+    refreshed = client.get(f"/engagements/{engagement.id}/analytics", headers={"Authorization": f"Bearer {token}"})
+    assert refreshed.status_code == 200
+    assert refreshed.json()["balance_sheet"][0]["closing_balance"] == 120.0
