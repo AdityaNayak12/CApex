@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { createAccountMapping, getAnalytics, listAccountMappings, updateAccountMapping, type AuthFetch } from "../audit-api";
-import type { AccountMapping, AnalyticsReport, AnalyticsRow } from "../types";
+import type { AccountMapping, AnalyticsReport, AnalyticsRow, PlanningRole } from "../types";
+import { canWriteAudit } from "../permissions";
 import { requestErrorMessage } from "../utils";
 
 interface AnalyticsWorkspaceProps {
   baseUrl: string;
   authFetch: AuthFetch;
   engagementId: number | null;
+  role: PlanningRole | null;
 }
 
 const money = (value: unknown) => {
@@ -48,7 +50,7 @@ function LeadSchedule({ title, rows }: { title: string; rows: AnalyticsRow[] }) 
   );
 }
 
-export default function AnalyticsWorkspace({ baseUrl, authFetch, engagementId }: AnalyticsWorkspaceProps) {
+export default function AnalyticsWorkspace({ baseUrl, authFetch, engagementId, role }: AnalyticsWorkspaceProps) {
   const [report, setReport] = useState<AnalyticsReport | null>(null);
   const [mappings, setMappings] = useState<AccountMapping[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -60,6 +62,7 @@ export default function AnalyticsWorkspace({ baseUrl, authFetch, engagementId }:
   const [draftLineItem, setDraftLineItem] = useState("");
   const [draftStatement, setDraftStatement] = useState<"balance_sheet" | "profit_loss">("balance_sheet");
   const [savingMappingId, setSavingMappingId] = useState<number | null>(null);
+  const canWrite = canWriteAudit(role);
 
   const load = useCallback(async () => {
     if (engagementId === null) {
@@ -99,6 +102,7 @@ export default function AnalyticsWorkspace({ baseUrl, authFetch, engagementId }:
   if (!report) return null;
 
   const saveNewMapping = async (accountId: number) => {
+    if (!canWrite) return;
     if (!draftLineItem.trim()) {
       setMappingError("Enter a Schedule III line item before saving.");
       return;
@@ -123,6 +127,7 @@ export default function AnalyticsWorkspace({ baseUrl, authFetch, engagementId }:
   };
 
   const updateReviewState = async (mapping: AccountMapping, reviewState: string) => {
+    if (!canWrite) return;
     setSavingMappingId(mapping.id);
     setMappingError(null);
     try {
@@ -136,6 +141,7 @@ export default function AnalyticsWorkspace({ baseUrl, authFetch, engagementId }:
   };
 
   const saveEditedMapping = async (mapping: AccountMapping, lineItem: string, statement: "balance_sheet" | "profit_loss") => {
+    if (!canWrite) return;
     if (!lineItem.trim()) {
       setMappingError("Enter a Schedule III line item before saving.");
       return;
@@ -190,7 +196,7 @@ export default function AnalyticsWorkspace({ baseUrl, authFetch, engagementId }:
           <table className="w-full min-w-[42rem] text-left text-sm">
             <thead className="text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-2 py-2">Account</th><th className="px-2 py-2">Statement</th><th className="px-2 py-2">Line item</th><th className="px-2 py-2">Review</th><th className="px-2 py-2">Actions</th></tr></thead>
             <tbody>
-              {mappings.map((mapping) => <MappingRow key={mapping.id} mapping={mapping} editing={editingMappingId === mapping.id} saving={savingMappingId === mapping.id} onEdit={() => setEditingMappingId(mapping.id)} onCancel={() => setEditingMappingId(null)} onSave={saveEditedMapping} onReview={updateReviewState} />)}
+              {mappings.map((mapping) => <MappingRow key={mapping.id} mapping={mapping} canWrite={canWrite} editing={editingMappingId === mapping.id} saving={savingMappingId === mapping.id} onEdit={() => setEditingMappingId(mapping.id)} onCancel={() => setEditingMappingId(null)} onSave={saveEditedMapping} onReview={updateReviewState} />)}
             </tbody>
           </table>
         </div>}
@@ -200,8 +206,8 @@ export default function AnalyticsWorkspace({ baseUrl, authFetch, engagementId }:
             const accountId = Number(row.account_id ?? row.ledger_account_id);
             const open = creatingAccountId === accountId;
             return <div key={`${String(row.account_id)}-${index}`} className="rounded-md border border-amber-900/60 bg-amber-950/20 p-3 text-sm text-amber-100">
-              <div className="flex flex-wrap items-center justify-between gap-2"><span>{String(row.account_name || row.account_id || "Unmapped account")}</span><button type="button" className="min-h-10 rounded-md border border-amber-700 px-3 text-xs font-bold hover:bg-amber-900/50" onClick={() => { setCreatingAccountId(open ? null : accountId); setDraftLineItem(""); }}>Create mapping</button></div>
-              {open && <form className="mt-3 grid gap-2 sm:grid-cols-[10rem_1fr_auto]" onSubmit={(event) => { event.preventDefault(); void saveNewMapping(accountId); }}>
+              <div className="flex flex-wrap items-center justify-between gap-2"><span>{String(row.account_name || row.account_id || "Unmapped account")}</span>{canWrite ? <button type="button" className="min-h-10 rounded-md border border-amber-700 px-3 text-xs font-bold hover:bg-amber-900/50" onClick={() => { setCreatingAccountId(open ? null : accountId); setDraftLineItem(""); }}>Create mapping</button> : <span className="text-xs text-amber-300">Read-only for this role</span>}</div>
+              {open && canWrite && <form className="mt-3 grid gap-2 sm:grid-cols-[10rem_1fr_auto]" onSubmit={(event) => { event.preventDefault(); void saveNewMapping(accountId); }}>
                 <label className="flex flex-col gap-1 text-xs text-amber-200">Statement<select aria-label="New mapping statement" value={draftStatement} onChange={(event) => setDraftStatement(event.target.value as "balance_sheet" | "profit_loss")} className="min-h-10 rounded-md border border-amber-800 bg-slate-950 px-2 text-sm text-slate-100"><option value="balance_sheet">Balance sheet</option><option value="profit_loss">Profit and loss</option></select></label>
                 <label className="flex flex-col gap-1 text-xs text-amber-200">Schedule III line item<input aria-label="New mapping line item" value={draftLineItem} onChange={(event) => setDraftLineItem(event.target.value)} className="min-h-10 rounded-md border border-amber-800 bg-slate-950 px-2 text-sm text-slate-100" /></label>
                 <button type="submit" disabled={savingMappingId === accountId} className="min-h-10 self-end rounded-md bg-amber-700 px-3 text-xs font-bold text-white hover:bg-amber-600 disabled:opacity-60">{savingMappingId === accountId ? "Saving…" : "Save pending"}</button>
@@ -224,8 +230,9 @@ export default function AnalyticsWorkspace({ baseUrl, authFetch, engagementId }:
   );
 }
 
-function MappingRow({ mapping, editing, saving, onEdit, onCancel, onSave, onReview }: {
+function MappingRow({ mapping, canWrite, editing, saving, onEdit, onCancel, onSave, onReview }: {
   mapping: AccountMapping;
+  canWrite: boolean;
   editing: boolean;
   saving: boolean;
   onEdit: () => void;
@@ -239,9 +246,9 @@ function MappingRow({ mapping, editing, saving, onEdit, onCancel, onSave, onRevi
   useEffect(() => { setLineItem(mapping.line_item || ""); setStatement(mapping.statement_section || "balance_sheet"); }, [mapping.line_item, mapping.statement_section]);
   return <tr className="border-t border-slate-800 align-top">
     <td className="px-2 py-2 text-slate-200">{mapping.ledger_account_id}</td>
-    <td className="px-2 py-2 text-slate-300">{editing ? <select aria-label={`Statement for mapping ${mapping.id}`} value={statement} onChange={(event) => setStatement(event.target.value as "balance_sheet" | "profit_loss")} className="min-h-9 rounded border border-slate-700 bg-slate-950 px-2"><option value="balance_sheet">Balance sheet</option><option value="profit_loss">Profit and loss</option></select> : mapping.statement_section || "—"}</td>
-    <td className="px-2 py-2 text-slate-300">{editing ? <input aria-label={`Line item for mapping ${mapping.id}`} value={lineItem} onChange={(event) => setLineItem(event.target.value)} className="min-h-9 rounded border border-slate-700 bg-slate-950 px-2" /> : mapping.line_item || "—"}</td>
+    <td className="px-2 py-2 text-slate-300">{editing && canWrite ? <select aria-label={`Statement for mapping ${mapping.id}`} value={statement} onChange={(event) => setStatement(event.target.value as "balance_sheet" | "profit_loss")} className="min-h-9 rounded border border-slate-700 bg-slate-950 px-2"><option value="balance_sheet">Balance sheet</option><option value="profit_loss">Profit and loss</option></select> : mapping.statement_section || "—"}</td>
+    <td className="px-2 py-2 text-slate-300">{editing && canWrite ? <input aria-label={`Line item for mapping ${mapping.id}`} value={lineItem} onChange={(event) => setLineItem(event.target.value)} className="min-h-9 rounded border border-slate-700 bg-slate-950 px-2" /> : mapping.line_item || "—"}</td>
     <td className="px-2 py-2"><span className="rounded-full border border-slate-700 px-2 py-1 text-xs uppercase text-slate-300">{mapping.review_state}</span></td>
-    <td className="px-2 py-2"><div className="flex flex-wrap gap-2">{isGlobal ? <span className="text-xs text-slate-500">Global · read-only</span> : editing ? <><button type="button" disabled={saving} onClick={() => void onSave(mapping, lineItem, statement)} className="min-h-9 rounded bg-indigo-700 px-2 text-xs font-bold text-white disabled:opacity-60">Save</button><button type="button" onClick={onCancel} className="min-h-9 rounded border border-slate-700 px-2 text-xs">Cancel</button></> : <button type="button" onClick={onEdit} className="min-h-9 rounded border border-slate-700 px-2 text-xs">Edit</button>}{!isGlobal && mapping.review_state.toUpperCase() !== "APPROVED" && <button type="button" disabled={saving} onClick={() => void onReview(mapping, "APPROVED")} className="min-h-9 rounded bg-emerald-800 px-2 text-xs font-bold text-white disabled:opacity-60">Approve</button>}{!isGlobal && mapping.review_state.toUpperCase() !== "REJECTED" && <button type="button" disabled={saving} onClick={() => void onReview(mapping, "REJECTED")} className="min-h-9 rounded bg-rose-900 px-2 text-xs font-bold text-white disabled:opacity-60">Reject</button>}</div></td>
+    <td className="px-2 py-2"><div className="flex flex-wrap gap-2">{isGlobal || !canWrite ? <span className="text-xs text-slate-500">{isGlobal ? "Global · read-only" : "Read-only for this role"}</span> : editing ? <><button type="button" disabled={saving} onClick={() => void onSave(mapping, lineItem, statement)} className="min-h-9 rounded bg-indigo-700 px-2 text-xs font-bold text-white disabled:opacity-60">Save</button><button type="button" onClick={onCancel} className="min-h-9 rounded border border-slate-700 px-2 text-xs">Cancel</button></> : <button type="button" onClick={onEdit} className="min-h-9 rounded border border-slate-700 px-2 text-xs">Edit</button>}{!isGlobal && canWrite && mapping.review_state.toUpperCase() !== "APPROVED" && <button type="button" disabled={saving} onClick={() => void onReview(mapping, "APPROVED")} className="min-h-9 rounded bg-emerald-800 px-2 text-xs font-bold text-white disabled:opacity-60">Approve</button>}{!isGlobal && canWrite && mapping.review_state.toUpperCase() !== "REJECTED" && <button type="button" disabled={saving} onClick={() => void onReview(mapping, "REJECTED")} className="min-h-9 rounded bg-rose-900 px-2 text-xs font-bold text-white disabled:opacity-60">Reject</button>}</div></td>
   </tr>;
 }

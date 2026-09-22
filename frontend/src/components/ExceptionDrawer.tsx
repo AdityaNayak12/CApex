@@ -1,4 +1,6 @@
-import type { Exception } from "../types";
+import { useEffect, useRef } from "react";
+import type { Exception, PlanningRole } from "../types";
+import { canWriteAudit } from "../permissions";
 import { formatSeverity, ruleLabel } from "../utils";
 
 interface ExceptionDrawerProps {
@@ -8,6 +10,7 @@ interface ExceptionDrawerProps {
   onClose: () => void;
   onNoteChange: (value: string) => void;
   onUpdateStatus: (exceptionId: number, status: string, notes: string | null) => void;
+  role: PlanningRole | null;
 }
 
 export default function ExceptionDrawer({
@@ -17,21 +20,42 @@ export default function ExceptionDrawer({
   onClose,
   onNoteChange,
   onUpdateStatus,
+  role,
 }: ExceptionDrawerProps) {
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const canWrite = canWriteAudit(role);
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    closeButtonRef.current?.focus();
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onCloseRef.current();
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      previous?.focus();
+    };
+  }, [selectedException?.id]);
+
   if (!selectedException) return null;
 
   return (
-    <div className="workpaper-backdrop fixed inset-0 z-50 flex justify-end">
-      <div className="w-full max-w-xl bg-slate-900 border-l border-slate-800 h-full flex flex-col p-6 shadow-2xl overflow-y-auto">
+    <div className="workpaper-backdrop fixed inset-0 z-50 flex justify-end" role="presentation">
+      <div className="w-full max-w-xl bg-slate-900 border-l border-slate-800 h-full flex flex-col p-6 shadow-2xl overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="exception-drawer-title">
         <div className="flex justify-between items-center pb-4 border-b border-slate-800 mb-6">
           <div>
             <span className="text-xxs font-bold uppercase tracking-wider text-indigo-400 bg-indigo-950 border border-indigo-800/60 px-2.5 py-0.5 rounded-full">
               Audit Workpaper Review
             </span>
-            <h3 className="text-xl font-bold text-white mt-2 m-0">Exception #{selectedException.id}</h3>
+            <h3 id="exception-drawer-title" className="text-xl font-bold text-white mt-2 m-0">Exception #{selectedException.id}</h3>
           </div>
           <button
+            ref={closeButtonRef}
+            type="button"
             onClick={onClose}
+            aria-label="Close exception drawer"
             className="text-slate-400 hover:text-slate-200 text-2xl font-bold focus:outline-none cursor-pointer"
           >
             &times;
@@ -91,6 +115,8 @@ export default function ExceptionDrawer({
               rows={4}
               value={noteText}
               onChange={(e) => onNoteChange(e.target.value)}
+              disabled={!canWrite}
+              aria-readonly={!canWrite}
               placeholder="Enter auditor review notes, justification, or board resolution details..."
               className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 transition-colors"
             />
@@ -100,7 +126,7 @@ export default function ExceptionDrawer({
           <div>
             <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Update Review State</h4>
             <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-              {(selectedException.rule_name.startsWith("FOR-")
+              {canWrite && (selectedException.rule_name.startsWith("FOR-")
                 ? [["open", "Open"], ["assigned", "Assign"], ["investigating", "Investigate"], ["client_query", "Client query"], ["resolved", "Resolve"], ["accepted_risk", "Accept risk"], ["false_positive", "False positive"]]
                 : [["PENDING", "Set pending"], ["REVIEWED", "Mark reviewed"], ["CLEARED", "Clear exception"]]
               ).map(([state, label]) => (
@@ -113,6 +139,7 @@ export default function ExceptionDrawer({
                   {label}
                 </button>
               ))}
+              {!canWrite && <p className="col-span-full m-0 text-xs text-slate-500">Read-only for this role · Current state: {selectedException.status}</p>}
             </div>
           </div>
 

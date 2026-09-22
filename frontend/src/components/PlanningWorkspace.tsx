@@ -21,6 +21,7 @@ import type {
   PlanningResponse,
   PlanningRole,
 } from "../types";
+import { canWriteAudit } from "../permissions";
 import { requestErrorMessage } from "../utils";
 
 interface PlanningWorkspaceProps {
@@ -55,6 +56,7 @@ export default function PlanningWorkspace({ baseUrl, authFetch, engagementId, ro
   const [task, setTask] = useState(initialTask);
   const [member, setMember] = useState(initialMember);
   const requestSequence = useRef(0);
+  const canWrite = canWriteAudit(role);
 
   const loadPlanning = useCallback(async () => {
     const requestId = ++requestSequence.current;
@@ -342,6 +344,7 @@ export default function PlanningWorkspace({ baseUrl, authFetch, engagementId, ro
         </div>
       </div>
 
+      <fieldset disabled={!canWrite} className="contents">
       <div className="grid gap-4 xl:grid-cols-2">
         <article className="rounded-lg border border-slate-700 bg-slate-900/60 p-4">
           <h3 className="m-0 text-base font-bold text-slate-100">Checklist</h3>
@@ -422,6 +425,7 @@ export default function PlanningWorkspace({ baseUrl, authFetch, engagementId, ro
           </div>
         </article>
       </div>
+      </fieldset>
     </section>
   );
 }

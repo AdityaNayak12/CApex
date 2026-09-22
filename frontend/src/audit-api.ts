@@ -33,6 +33,14 @@ import type {
 
 export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response>;
 
+const RECONCILIATION_KINDS: readonly ReconciliationKind[] = [
+  "gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as",
+  "tds_deductor_deductee", "pf", "pt", "esi",
+];
+
+export const isReconciliationKind = (value: string): value is ReconciliationKind =>
+  RECONCILIATION_KINDS.includes(value as ReconciliationKind);
+
 const PLANNING_TRANSITIONS: Record<PlanningStatus, PlanningStatus[]> = {
   draft: ["prepared"],
   prepared: ["under_review"],

@@ -54,6 +54,20 @@ return `404`.
 | `preparer` | Engagement setup, planning preparation/submission, evidence upload, deterministic finding updates, reconciliation preparation/review, and workpaper preparation. |
 | `client` | Evidence upload/review participation where permitted; no planning, finding, reconciliation, workpaper, or final-pack approval. |
 
+There is no separate `evidence-only` role in the backend contract. The
+frontend treats `client` as the least-privilege evidence participant: it can
+read engagement-scoped planning, findings, analytics, reconciliations,
+workpapers, controls, and packs; upload evidence or upload a requested
+evidence version; add evidence comments; and download evidence. It cannot
+create or edit planning/engagement records, update findings, import or review
+reconciliations, generate workpapers or packs, create evidence folders or
+requests, create evidence links, or author/approve/issue/lock a final pack.
+The UI hides or disables those write and pack-export affordances, while the
+API remains authoritative for every authorization decision. Operational roles
+(`admin`, `partner`, `manager`, and `preparer`) retain the write controls
+allowed by their route-level guards; final-pack opinion and transitions remain
+partner-only.
+
 Approval and lock operations append an immutable `AuditActivity` row. Activity
 metadata is safe operational metadata only; credentials, document contents,
 and raw tax rows are not copied into the activity table.
@@ -131,11 +145,23 @@ All routes require the existing bearer-token authentication unless noted.
 - Evidence is a logical `EvidenceFile` with immutable `EvidenceVersion` rows.
   Files are written below `EVIDENCE_STORAGE_ROOT` (default `.evidence-storage`)
   under generated UUID keys; API responses never expose storage paths or keys.
-  The default evidence/upload ceiling is 32 MiB and media types are allowlisted.
+  The default evidence/upload ceiling is 32 MiB and media types are allowlisted
+  to PDF, BMP/GIF/JPEG/PNG/SVG/TIFF/WEBP images, CSV, legacy XLS, XLSX, and
+  XML media types. Filename and content type are normalized before storage;
+  unsupported MIME types are rejected and raw bytes are retained only as the
+  immutable evidence version behind the generated key.
+- Reconciliation imports accept UTF-8 CSV, XLSX, or signed PDF evidence. PDF
+  uploads require a `%PDF-` signature, are retained as opaque evidence with
+  `extraction: not_performed`, and produce no synthetic rows. XLSM is rejected;
+  the frontend does not advertise it. CSV/XLSX parsing applies the backend
+  row, cell, field, and aggregate limits before validated rows are persisted.
 - Identity, state, scope, links, and query-critical fields are relational.
   Variable analytics, report, workpaper, and pack payloads are typed JSON.
-- Every final pack carries source references, evidence hashes, audit activity,
-  a canonical manifest, and a manifest SHA-256.
+- Every final pack carries source references, source dataset fingerprints,
+  workpaper/finding/reconciliation sections, an evidence index of linked
+  evidence versions, evidence hashes, audit activity, a canonical manifest,
+  and a manifest SHA-256. The pack is a lineage snapshot; it does not copy
+  hidden storage paths or infer unsupported schedules/opinions.
 
 ## Workpaper registry (32 supported keys)
 

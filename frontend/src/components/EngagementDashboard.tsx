@@ -7,7 +7,8 @@ import {
   updateEngagement,
   type AuthFetch,
 } from "../audit-api";
-import type { Engagement, EngagementCreateInput, Entity } from "../types";
+import type { Engagement, EngagementCreateInput, Entity, PlanningRole } from "../types";
+import { canWriteAudit } from "../permissions";
 import { requestErrorMessage } from "../utils";
 
 interface EngagementDashboardProps {
@@ -16,6 +17,7 @@ interface EngagementDashboardProps {
   entities: Entity[];
   selectedEngagementId: number | null;
   onSelectEngagement: (engagementId: number) => void;
+  role: PlanningRole | null;
 }
 
 interface EngagementForm {
@@ -45,6 +47,7 @@ export default function EngagementDashboard({
   entities,
   selectedEngagementId,
   onSelectEngagement,
+  role,
 }: EngagementDashboardProps) {
   const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -53,6 +56,7 @@ export default function EngagementDashboard({
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState<EngagementForm>(blankForm);
   const [isSaving, setIsSaving] = useState(false);
+  const canWrite = canWriteAudit(role);
 
   const loadEngagements = useCallback(async () => {
     setIsLoading(true);
@@ -125,14 +129,14 @@ export default function EngagementDashboard({
           <h2 id="engagement-dashboard-title" className="mt-1 text-2xl font-bold text-slate-100">Engagements</h2>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">Select an engagement to prepare its audit plan, ownership, risks, and review path.</p>
         </div>
-        <button
+        {canWrite && <button
           type="button"
           onClick={openCreate}
           disabled={entities.length === 0}
           className="min-h-11 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
         >
           New engagement
-        </button>
+        </button>}
       </div>
 
       {error && <div role="alert" className="rounded-lg border border-rose-800 bg-rose-950/50 p-3 text-sm text-rose-200">{error}</div>}
@@ -195,7 +199,7 @@ export default function EngagementDashboard({
                     <span className="block truncate text-sm font-bold text-slate-100">{engagement.name}</span>
                     <span className="mt-1 block text-xs text-slate-400">{entity?.name || `Entity #${engagement.entity_id}`}</span>
                   </button>
-                  <button type="button" onClick={() => openEdit(engagement)} className="min-h-11 rounded-md px-2 text-xs font-bold text-indigo-300 hover:bg-slate-800 hover:text-indigo-200">Edit</button>
+                  {canWrite && <button type="button" onClick={() => openEdit(engagement)} className="min-h-11 rounded-md px-2 text-xs font-bold text-indigo-300 hover:bg-slate-800 hover:text-indigo-200">Edit</button>}
                 </div>
                 <div className="mt-3 flex items-center justify-between gap-2 text-xs text-slate-400">
                   <span>{engagement.period_start || "No start"} → {engagement.period_end || "No end"}</span>

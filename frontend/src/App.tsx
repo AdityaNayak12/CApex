@@ -22,6 +22,19 @@ import { listEngagements, updateFinding } from "./audit-api";
 import type { AuthUser, Entity, Exception, IngestionResult, NewEntityForm, Period, PeriodDates, UploadSource } from "./types";
 import { BASE_URL, requestErrorMessage, responseError } from "./utils";
 
+type WorkspaceId = "scrutiny" | "planning" | "analytics" | "evidence" | "reconciliations" | "workpapers" | "review" | "audit-packs";
+
+const workspaceTabs: Array<{ id: WorkspaceId; label: string }> = [
+  { id: "scrutiny", label: "Scrutiny" },
+  { id: "planning", label: "Engagement planning" },
+  { id: "analytics", label: "Analytics" },
+  { id: "evidence", label: "Evidence room" },
+  { id: "reconciliations", label: "Reconciliations" },
+  { id: "workpapers", label: "Workpapers" },
+  { id: "review", label: "Review & sign-off" },
+  { id: "audit-packs", label: "Final audit pack" },
+];
+
 export default function App() {
   const [token, setToken] = useState<string | null>(() => {
     return localStorage.getItem("ledger_scrutiny_token");
@@ -78,7 +91,8 @@ export default function App() {
   const [entities, setEntities] = useState<Entity[]>([]);
   const [selectedEntityId, setSelectedEntityId] = useState<number | null>(null);
   const [selectedEngagementId, setSelectedEngagementId] = useState<number | null>(null);
-  const [activeWorkspace, setActiveWorkspace] = useState<"scrutiny" | "planning" | "analytics" | "reconciliations" | "evidence" | "workpapers" | "review" | "audit-packs">("scrutiny");
+  const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceId>("scrutiny");
+  const workspaceTabRefs = useRef<Partial<Record<WorkspaceId, HTMLButtonElement | null>>>({});
   const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -428,6 +442,29 @@ export default function App() {
 
   const selectedEntity = entities.find((e) => e.id === selectedEntityId);
 
+  const moveWorkspaceTab = (index: number) => {
+    const tab = workspaceTabs[(index + workspaceTabs.length) % workspaceTabs.length];
+    setActiveWorkspace(tab.id);
+    requestAnimationFrame(() => workspaceTabRefs.current[tab.id]?.focus());
+  };
+
+  const handleWorkspaceKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, tabId: WorkspaceId) => {
+    const index = workspaceTabs.findIndex((tab) => tab.id === tabId);
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      event.preventDefault();
+      moveWorkspaceTab(index + 1);
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      event.preventDefault();
+      moveWorkspaceTab(index - 1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      moveWorkspaceTab(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      moveWorkspaceTab(workspaceTabs.length - 1);
+    }
+  };
+
   const severityWeight: Record<string, number> = { critical: 3, error: 3, warning: 2, info: 1 };
 
   const processedExceptions = exceptions
@@ -483,81 +520,35 @@ export default function App() {
       {/* MAIN CONTAINER WORKSPACE */}
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <nav aria-label="Workspace views" role="tablist" className="flex shrink-0 gap-1 border-b border-slate-800 bg-slate-950/40 px-4 py-2 md:px-6">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeWorkspace === "scrutiny"}
-            onClick={() => setActiveWorkspace("scrutiny")}
-            className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "scrutiny" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
-          >
-            Scrutiny
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeWorkspace === "planning"}
-            onClick={() => setActiveWorkspace("planning")}
-            className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "planning" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
-          >
-            Engagement planning
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeWorkspace === "analytics"}
-            onClick={() => setActiveWorkspace("analytics")}
-            className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "analytics" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
-          >
-            Analytics
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeWorkspace === "evidence"}
-            onClick={() => setActiveWorkspace("evidence")}
-            className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "evidence" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
-          >
-            Evidence room
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeWorkspace === "reconciliations"}
-            onClick={() => setActiveWorkspace("reconciliations")}
-            className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "reconciliations" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
-          >
-            Reconciliations
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeWorkspace === "workpapers"}
-            onClick={() => setActiveWorkspace("workpapers")}
-            className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "workpapers" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
-          >
-            Workpapers
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeWorkspace === "review"}
-            onClick={() => setActiveWorkspace("review")}
-            className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "review" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
-          >
-            Review & sign-off
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeWorkspace === "audit-packs"}
-            onClick={() => setActiveWorkspace("audit-packs")}
-            className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === "audit-packs" ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
-          >
-            Final audit pack
-          </button>
+          {workspaceTabs.map((tab) => (
+            <button
+              key={tab.id}
+              id={`workspace-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              aria-selected={activeWorkspace === tab.id}
+              aria-controls={`workspace-panel-${tab.id}`}
+              tabIndex={activeWorkspace === tab.id ? 0 : -1}
+              onClick={() => setActiveWorkspace(tab.id)}
+              onKeyDown={(event) => handleWorkspaceKeyDown(event, tab.id)}
+              ref={(element) => { workspaceTabRefs.current[tab.id] = element; }}
+              className={`min-h-11 rounded-md px-4 py-2 text-sm font-bold transition-colors ${activeWorkspace === tab.id ? "bg-indigo-600 text-white" : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"}`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </nav>
 
-        {activeWorkspace === "scrutiny" ? (
+        {workspaceTabs.map((tab) => <div
+          key={tab.id}
+          role="tabpanel"
+          id={`workspace-panel-${tab.id}`}
+          aria-labelledby={`workspace-tab-${tab.id}`}
+          hidden={activeWorkspace !== tab.id}
+          tabIndex={activeWorkspace === tab.id ? 0 : -1}
+          className="min-h-0 flex-1"
+        >
+        {activeWorkspace === tab.id && (activeWorkspace === "scrutiny" ? (
           <div className="flex min-h-0 flex-1 overflow-hidden">
             <EntitySidebar
               entities={entities}
@@ -623,19 +614,21 @@ export default function App() {
                 entities={entities}
                 selectedEngagementId={selectedEngagementId}
                 onSelectEngagement={setSelectedEngagementId}
+                role={user?.role ?? null}
               />
               {activeWorkspace === "planning" ? <>
-                <FindingsInbox baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} />
+                <FindingsInbox baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} />
                 <PlanningWorkspace
                   baseUrl={BASE_URL}
                   authFetch={authFetch}
                   engagementId={selectedEngagementId}
                   role={user?.role ?? null}
                 />
-              </> : activeWorkspace === "analytics" ? <AnalyticsWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : activeWorkspace === "reconciliations" ? <ReconciliationWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : activeWorkspace === "workpapers" ? <WorkpaperWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /> : activeWorkspace === "review" ? <><ReviewQueue baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} /><PartnerApproval baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /></> : activeWorkspace === "audit-packs" ? <AuditPackWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /> : <EvidenceWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} />}
+              </> : activeWorkspace === "analytics" ? <AnalyticsWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /> : activeWorkspace === "reconciliations" ? <ReconciliationWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /> : activeWorkspace === "workpapers" ? <WorkpaperWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /> : activeWorkspace === "review" ? <><ReviewQueue baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /><PartnerApproval baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /></> : activeWorkspace === "audit-packs" ? <AuditPackWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} /> : <EvidenceWorkspace baseUrl={BASE_URL} authFetch={authFetch} engagementId={selectedEngagementId} role={user?.role ?? null} />}
             </div>
           </div>
-        )}
+        ))}
+        </div>)}
       </main>
 
       <AddEntityModal
@@ -673,6 +666,7 @@ export default function App() {
         onClose={() => setSelectedException(null)}
         onNoteChange={setNoteText}
         onUpdateStatus={updateExceptionStatus}
+        role={user?.role ?? null}
       />
 
       {/* XLSX UPLOAD MODAL */}
