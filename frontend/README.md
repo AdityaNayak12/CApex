@@ -53,9 +53,10 @@ The frontend calls the following engagement-scoped resources:
 ```
 
 The backend remains authoritative for role checks. Roles are exactly
-`admin`, `partner`, `manager`, `preparer`, and `client`; partner approval,
-issuance, and locking are not inferred from UI state. Foreign organization
-records are expected to return `404`.
+`admin`, `partner`, `manager`, `preparer`, and `client`; engagement controls
+approval and lock accept `admin` or `partner`, while final-pack opinion,
+approval, issuance, and lock are partner-only and are not inferred from UI
+state. Foreign organization records are expected to return `404`.
 
 ## Source and export boundaries
 

@@ -11,14 +11,21 @@ public HTTP API:
 
 1. Upload a canonical Tally XML export and verify an `ACTIVE`, `READY` dataset.
 2. Create an engagement and move planning from `draft` through `approved`.
-3. Create an evidence request, upload a PDF, and accept it.
-4. Run the deterministic `forensic_v1` scrutiny pack, resolve every returned
+3. Create a controls questionnaire, control, passing control test, and
+   remediable deficiency through the public controls API.
+4. Create a blocking review point, prove that it blocks engagement approval,
+   transition it through `in_progress` to `resolved` with a resolution, and
+   complete partner engagement sign-off.
+5. Create an evidence request, upload a PDF, and accept it.
+6. Run the deterministic `forensic_v1` scrutiny pack, resolve every returned
    finding, and link accepted evidence to a finding.
-5. Import and match a GST 2B purchase reconciliation, review it, and approve
+7. Import and match a GST 2B purchase reconciliation, review it, and approve
    it as a partner.
-6. Generate a findings-summary workpaper and move it through prepared,
+8. Generate a findings-summary workpaper and move it through prepared,
    manager review, partner review, and approved.
-7. Build a pack, author a partner opinion, approve it, and issue it.
+9. Build a pack, author a partner opinion, approve it, issue it, and lock it.
+   Finally lock the approved engagement; manager and admin pack/sign-off
+   attempts are rejected by the same public API role guards.
 
 The test also asserts that preparers and managers cannot perform partner-only
 actions and that a foreign organization receives `404` for engagement,
@@ -41,7 +48,7 @@ return `404`.
 
 | Role | Implemented responsibility |
 | --- | --- |
-| `admin` | Organization-wide operational access; partner-equivalent approval and lock actions. |
+| `admin` | Organization-wide operational access; engagement controls approval and lock are admin-equivalent, but final-pack opinion, approval, issuance, and lock remain partner-only. |
 | `partner` | Planning/engagement approval and lock, reconciliation approval, partner workpaper/final-pack approval, opinion authorship, issuance, and lock. |
 | `manager` | Planning preparation/review, findings and reconciliation review, workpaper manager/partner review, controls, and review queue. |
 | `preparer` | Engagement setup, planning preparation/submission, evidence upload, deterministic finding updates, reconciliation preparation/review, and workpaper preparation. |
@@ -61,8 +68,8 @@ and raw tax rows are not copied into the activity table.
 | Reconciliation | `not_started → imported → matched` or `exceptions → reviewed → approved`. Approved rows and exceptions are immutable. |
 | Workpaper | `draft → prepared → manager_review → partner_review → approved → issued → locked`; a locked workpaper is edited by creating a successor version. The existing `PATCH /engagements/{id}/workpapers/{workpaper_id}` accepts a status-only payload for these transitions. |
 | Review point | `open → in_progress → resolved` or `waived`; waiving requires a resolution. |
-| Engagement controls/sign-off | `under_review → approved → locked`; partner/admin approval is required, and unresolved blocking review points prevent approval. |
-| Audit pack | `draft → approved → issued → locked`; a partner-authored opinion and partner approval are required before issuance. |
+| Engagement controls/sign-off | `under_review → approved → locked`; partner/admin approval and lock are allowed, and unresolved blocking review points prevent approval. Review points use `open → in_progress → resolved` or `waived`; waiving requires a resolution. |
+| Audit pack | `draft → approved → issued → locked`; pack generation is available to operational roles, while a partner-authored opinion and partner approval are required before partner-only issuance and lock. |
 
 ## API surface
 
@@ -105,10 +112,14 @@ All routes require the existing bearer-token authentication unless noted.
 - `GET/POST /engagements/{id}/workpapers`, `GET/PATCH /.../{workpaper_id}`,
   evidence/finding links, review notes, and `/export/{pdf|xlsx|zip}`.
 - Controls and review queue routes are under `/engagements/{id}/controls` and
-  `/review-queue`; engagement approval and lock are
-  `POST /engagements/{id}/approve` and `/lock`.
-- Audit packs use `GET/POST /engagements/{id}/audit-packs`, opinion PATCH,
-  partner `approve`, `issue`, `lock`, and `/export/{pdf|xlsx|zip}`.
+  `/review-queue`; questionnaire, control, test, and deficiency routes are
+  nested below `/controls`, deficiency status uses PATCH, and review points
+  use GET/POST/PATCH on `/review-queue`. Engagement approval and lock are
+  `POST /engagements/{id}/approve` and `/lock` (admin or partner).
+- Audit packs use `GET/POST /engagements/{id}/audit-packs`, an opinion PATCH
+  (partner only), partner-only `approve`, `issue`, and `lock`, and
+  `/export/{pdf|xlsx|zip}`. Pack generation itself accepts the operational
+  pack-write roles.
 
 ## Storage and lineage
 

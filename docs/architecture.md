@@ -229,8 +229,10 @@ with deterministic rule IDs, lineage, evidence links, and the states `open`,
 `not_started`, `imported`, `matched`, `exceptions`, `reviewed`, and `approved`.
 Workpapers use versioned `draft`, `prepared`, `manager_review`,
 `partner_review`, `approved`, `issued`, and `locked` rows. Audit packs use
-`draft`, `approved`, `issued`, and `locked`; issuance requires an explicit
-partner-authored opinion and partner approval.
+`draft`, `approved`, `issued`, and `locked`; engagement controls approval and
+lock accept `admin` or `partner`, while final-pack opinion, approval, issuance,
+and lock are partner-only. Issuance requires an explicit partner-authored
+opinion and partner approval.
 
 Evidence versions are stored below the configured local
 `EVIDENCE_STORAGE_ROOT` using generated UUID keys. Raw accounting imports stay

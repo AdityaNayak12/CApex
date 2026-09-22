@@ -59,6 +59,7 @@ def _assert_ok(response, expected: int = 200):
 def test_complete_audit_journey_is_scoped_and_partner_issued(tmp_path, monkeypatch):
     monkeypatch.setenv("EVIDENCE_STORAGE_ROOT", str(tmp_path))
     preparer_headers, owner = _register()
+    admin_headers, _ = _same_org_user(owner, "admin")
     partner_headers, partner_id = _same_org_user(owner, "partner")
     manager_headers, manager_id = _same_org_user(owner, "manager")
     foreign_headers, _ = _register()
@@ -103,6 +104,90 @@ def test_complete_audit_journey_is_scoped_and_partner_issued(tmp_path, monkeypat
     _assert_ok(client.post(f"/engagements/{engagement_id}/planning/submit", headers=preparer_headers))
     assert client.post(f"/engagements/{engagement_id}/planning/approve", headers=preparer_headers).status_code == 403
     assert _assert_ok(client.post(f"/engagements/{engagement_id}/planning/approve", headers=partner_headers))["status"] == "approved"
+
+    questionnaire = _assert_ok(
+        client.post(
+            f"/engagements/{engagement_id}/controls",
+            headers=manager_headers,
+            json={"title": "Financial close controls"},
+        ),
+        201,
+    )
+    control = _assert_ok(
+        client.post(
+            f"/engagements/{engagement_id}/controls/questionnaires/{questionnaire['id']}/controls",
+            headers=preparer_headers,
+            json={"code": "CLOSE-001", "title": "Review manual journal entries", "frequency": "monthly"},
+        ),
+        201,
+    )
+    control_test = _assert_ok(
+        client.post(
+            f"/engagements/{engagement_id}/controls/{control['id']}/tests",
+            headers=preparer_headers,
+            json={"procedure": "Inspect the monthly close review evidence", "result": "passed", "sample_size": 3},
+        ),
+        201,
+    )
+    assert control_test["result"] == "passed"
+    deficiency = _assert_ok(
+        client.post(
+            f"/engagements/{engagement_id}/controls/{control['id']}/deficiencies",
+            headers=preparer_headers,
+            json={"title": "Close review evidence was incomplete", "severity": "moderate", "remediation_plan": "Add a signed review checklist"},
+        ),
+        201,
+    )
+    assert deficiency["status"] == "open"
+    review_point = _assert_ok(
+        client.post(
+            f"/engagements/{engagement_id}/review-queue",
+            headers=manager_headers,
+            json={
+                "title": "Resolve close review deficiency",
+                "description": "The partner sign-off is blocked until the deficiency is remediated.",
+                "source_type": "control_deficiency",
+                "source_id": deficiency["id"],
+                "priority": "high",
+                "blocking": True,
+                "assigned_to_user_id": manager_id,
+            },
+        ),
+        201,
+    )
+    assert review_point["status"] == "open"
+    assert client.patch(
+        f"/engagements/{engagement_id}/review-queue/{review_point['id']}",
+        headers=preparer_headers,
+        json={"status": "open"},
+    ).status_code == 403
+    assert client.post(f"/engagements/{engagement_id}/approve", headers=manager_headers).status_code == 403
+    assert client.post(f"/engagements/{engagement_id}/approve", headers=admin_headers).status_code == 409
+    assert client.post(f"/engagements/{engagement_id}/approve", headers=partner_headers).status_code == 409
+    _assert_ok(
+        client.patch(
+            f"/engagements/{engagement_id}/review-queue/{review_point['id']}",
+            headers=preparer_headers,
+            json={"status": "in_progress"},
+        )
+    )
+    resolved_review_point = _assert_ok(
+        client.patch(
+            f"/engagements/{engagement_id}/review-queue/{review_point['id']}",
+            headers=preparer_headers,
+            json={"status": "resolved", "resolution": "Checklist owner assigned and evidence refreshed."},
+        )
+    )
+    assert resolved_review_point["status"] == "resolved"
+    assert _assert_ok(
+        client.patch(
+            f"/engagements/{engagement_id}/controls/deficiencies/{deficiency['id']}",
+            headers=preparer_headers,
+            json={"status": "remediated", "remediation_plan": "Signed monthly close checklist retained."},
+        )
+    )["status"] == "remediated"
+    assert client.post(f"/engagements/{engagement_id}/approve", headers=manager_headers).status_code == 403
+    assert _assert_ok(client.post(f"/engagements/{engagement_id}/approve", headers=partner_headers))["status"] == "approved"
 
     request = _assert_ok(
         client.post(
@@ -204,13 +289,24 @@ def test_complete_audit_journey_is_scoped_and_partner_issued(tmp_path, monkeypat
 
     pack = _assert_ok(client.post(f"/engagements/{engagement_id}/audit-packs", headers=partner_headers), 201)
     assert pack["status"] == "draft"
+    assert client.patch(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/opinion", headers=admin_headers, json={"opinion_type": "qualified"}).status_code == 403
     assert client.patch(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/opinion", headers=manager_headers, json={"opinion_type": "qualified"}).status_code == 403
     _assert_ok(client.patch(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/opinion", headers=partner_headers, json={"opinion_type": "qualified", "metadata": {"basis": "Partner-authored"}}))
+    assert client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/approve", headers=admin_headers).status_code == 403
     assert client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/approve", headers=manager_headers).status_code == 403
     approved = _assert_ok(client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/approve", headers=partner_headers))
+    assert client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/issue", headers=admin_headers).status_code == 403
     issued = _assert_ok(client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/issue", headers=partner_headers))
+    assert client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/lock", headers=admin_headers).status_code == 403
+    locked_pack = _assert_ok(client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/lock", headers=partner_headers))
     assert approved["partner_approved_by_user_id"] == partner_id
     assert issued["status"] == "issued"
     assert issued["opinion_type"] == "qualified"
     assert issued["engagement_id"] == engagement_id
+    assert locked_pack["status"] == "locked"
+    assert client.post(f"/engagements/{engagement_id}/lock", headers=manager_headers).status_code == 403
+    locked_engagement = _assert_ok(client.post(f"/engagements/{engagement_id}/lock", headers=partner_headers))
+    assert locked_engagement["status"] == "locked"
+    assert _assert_ok(client.get(f"/engagements/{engagement_id}/workpapers/{workpaper_id}", headers=preparer_headers))["status"] == "approved"
+    assert _assert_ok(client.get(f"/engagements/{engagement_id}/audit-packs/{pack['id']}", headers=partner_headers))["status"] == "locked"
     assert client.get(f"/engagements/{engagement_id}/audit-packs/{pack['id']}", headers=foreign_headers).status_code == 404

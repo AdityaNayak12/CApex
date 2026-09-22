@@ -6,18 +6,24 @@ Status: complete.
 
 - Added `backend/tests/test_audit_journey.py`, a real public-API journey from
   canonical import through planning, accepted evidence, deterministic forensic
-  findings, reconciliation approval, workpaper lifecycle, partner opinion,
-  pack approval, and issued pack.
-- Added role assertions for preparer/manager/partner gates and foreign-org
-  `404` scoping for engagement, evidence, and final-pack reads.
+  findings, controls/review resolution, engagement sign-off, reconciliation
+  approval, workpaper lifecycle, partner opinion, pack approval/issuance/lock,
+  and engagement lock.
+- Added role assertions for preparer/manager/partner/admin gates, including
+  blocking review-point approval, legal review-point transitions, engagement
+  approval/lock, and partner-only final-pack opinion/approval/issuance/lock;
+  foreign-org `404` scoping remains covered for engagement, evidence, and
+  final-pack reads.
 - Added `docs/audit-platform-workflows.md` with verified endpoints, lifecycle
   states, roles, storage/lineage, all 32 workpaper keys, adapters, exports,
   phase ledger, simplifications, and explicit unsupported live portal/PDF
   extraction claims.
 - Updated `docs/architecture.md` and `frontend/README.md` with the same
   truthful release boundaries.
-- No production integration glue was required: the existing workpaper PATCH
-  contract already delegates status-only updates to `WorkpaperService`.
+- The journey consumes the existing public controls/review-queue and
+  engagement sign-off endpoints; no production integration glue was required.
+  The existing workpaper PATCH contract already delegates status-only updates
+  to `WorkpaperService`.
 
 ## RED/GREEN evidence
 
@@ -25,7 +31,8 @@ Status: complete.
   strict closing-balance tags. The existing canonical test helper was reused
   to normalize that fixture; no ingestion behavior was weakened.
 - `PYTHONPATH=. .venv/bin/pytest tests/test_audit_journey.py -q` — 1 passed,
-  4 pre-existing deprecation warnings.
+  4 pre-existing deprecation warnings after the Phase 7 and role-guard
+  assertions were added.
 
 ## Release verification
 
