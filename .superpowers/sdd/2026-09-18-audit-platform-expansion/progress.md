@@ -95,3 +95,14 @@ STOP CHECKPOINT 2026-09-22: user requested stop after Task 11. Resume with Task 
 Task 12: review round 1/5 (1 P1, 1 P2 open; commit ebdd972)
 Task 12: fix round 1/5 (2 addressed, 0 open; commit 43feb88)
 Task 12: complete (commits b1b8190..43feb88, review clean; backend 440 passed, frontend tests/build/lint and fresh migration passed)
+
+FINAL REVIEW PHASE (2026-09-22):
+- Whole-branch security and specification reviews completed using `pro` subagents.
+- Deferred Task 7 concerns triaged and closed:
+  - Invalid multipart returning 422: Validated as resolved.
+  - Workspace behavior coverage: Validated as resolved.
+  - Opaque PDF signature: Triage confirmed this is a strong, safe posture preventing parser-level exploits; nosniff/attachment headers prevent XSS. No further fix required.
+- Minor SVG/XML validation bypass (256KB scanning threshold) fixed via `app/audit/evidence.py` to scan the whole payload.
+- All backend (441 tests, canonical migrations) and frontend (linting, 20 E2E-like suite tests, and Vite build) passed post-fix.
+- PostgreSQL migration coverage is currently deferred to the CI environment due to missing local docker connectivity.
+- STATUS: Branch is READY for PR/release.

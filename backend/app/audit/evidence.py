@@ -100,7 +100,7 @@ def validate_evidence_bytes(data: bytes, media_type: str, *, filename: str = "")
     never served inline and active documents are rejected.
     """
     if media_type in {"image/svg+xml", "application/xml", "text/xml"}:
-        lowered = data[:256 * 1024].lower()
+        lowered = data.lower()
         if b"<!doctype" in lowered or b"<!entity" in lowered or b"<script" in lowered or b"javascript:" in lowered:
             raise ValueError("Active SVG/XML evidence is not permitted")
     if media_type == "application/pdf" and not data.lstrip().startswith(b"%PDF-"):
