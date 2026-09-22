@@ -186,7 +186,7 @@ def test_exception_patch_is_rejected_after_approval():
     assert immutable.status_code == 409, immutable.text
 
 
-def test_api_persists_only_entity_scoped_journal_lineage():
+def test_api_rejects_cross_period_journal_lineage():
     headers = _register()
     engagement_id = _entity_and_engagement(headers)
     with TestingSessionLocal() as db:
@@ -217,7 +217,9 @@ def test_api_persists_only_entity_scoped_journal_lineage():
         },
     )
     assert response.status_code == 201, response.text
-    assert response.json()["matches"][0]["journal_line_id"] == line_id
+    # The line belongs to the same entity but a different financial period;
+    # exact engagement/entity/period lineage must not retain it.
+    assert response.json()["matches"][0]["journal_line_id"] is None
     foreign = client.post(
         f"/engagements/{engagement_id}/reconciliations",
         headers=headers,

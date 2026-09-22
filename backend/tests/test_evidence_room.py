@@ -84,12 +84,12 @@ def test_rejected_request_must_be_resubmitted_before_review():
 
 def test_store_evidence_version_uses_uuid_key_and_hashes_content(tmp_path, monkeypatch):
     monkeypatch.setenv("EVIDENCE_STORAGE_ROOT", str(tmp_path))
-    upload = UploadFile(filename="../bank statement.pdf", file=io.BytesIO(b"pdf-content"), headers={"content-type": "application/pdf"})
+    upload = UploadFile(filename="../bank statement.pdf", file=io.BytesIO(b"%PDF-1.7 evidence"), headers={"content-type": "application/pdf"})
     version = asyncio.run(store_evidence_version(upload, organization_id=7, engagement_id=11, uploader_id=3))
     assert version.storage_key != "../bank statement.pdf"
-    assert Path(version.storage_path).read_bytes() == b"pdf-content"
+    assert Path(version.storage_path).read_bytes() == b"%PDF-1.7 evidence"
     assert "/" not in version.storage_key
-    assert version.content_sha256 == "3c41d3835155c97d51a836c887be9c0063b7b45f61e14017a9d653fa4c655802"
+    assert version.content_sha256 == "9e8c0ceac32564d501b881dee18a9324aa8ab6c2b4d47c777f3d5ecdd0b18952"
 
 
 def test_upload_list_and_download_do_not_expose_storage_path():
@@ -179,7 +179,7 @@ def test_evidence_text_fields_reject_whitespace_and_links_are_typed():
     upload = client.post(
         f"/engagements/{engagement_id}/evidence/files",
         headers=headers,
-        files={"file": ("note.pdf", b"x", "application/pdf")},
+        files={"file": ("note.pdf", b"%PDF-1.7 note", "application/pdf")},
     )
     file_id = upload.json()["id"]
     blank_comment = client.post(f"/engagements/{engagement_id}/evidence/files/{file_id}/comments", headers=headers, json={"body": "  "})
@@ -200,10 +200,22 @@ def test_upload_rejects_traversal_size_and_type():
     traversal = client.post(
         f"/engagements/{engagement_id}/evidence/files",
         headers=headers,
-        files={"file": ("../../secret.pdf", b"x", "application/pdf")},
+        files={"file": ("../../secret.pdf", b"%PDF-1.7 traversal", "application/pdf")},
     )
     assert traversal.status_code == 201
     assert "secret.pdf" in traversal.json()["versions"][0]["original_filename"]
+
+
+def test_upload_rejects_pdf_with_invalid_magic_signature():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    response = client.post(
+        f"/engagements/{engagement_id}/evidence/files",
+        headers=headers,
+        files={"file": ("invalid.pdf", b"not-a-pdf", "application/pdf")},
+    )
+    assert response.status_code == 415
+    assert "signature" in response.json()["detail"].lower()
 
 
 def test_foreign_engagement_and_file_access_is_hidden():
@@ -257,7 +269,7 @@ def test_rejection_records_version_and_resubmission_requires_new_version():
     first_upload = client.post(
         f"/engagements/{engagement_id}/evidence/requests/{request_id}/upload",
         headers=headers,
-        files={"file": ("confirmation.pdf", b"first", "application/pdf")},
+        files={"file": ("confirmation.pdf", b"%PDF-1.7 first", "application/pdf")},
     )
     assert first_upload.status_code == 201, first_upload.text
     file_id = first_upload.json()["id"]
@@ -287,7 +299,7 @@ def test_rejection_records_version_and_resubmission_requires_new_version():
     second_upload = client.post(
         f"/engagements/{engagement_id}/evidence/files/{file_id}/versions",
         headers=headers,
-        files={"file": ("confirmation.pdf", b"second", "application/pdf")},
+        files={"file": ("confirmation.pdf", b"%PDF-1.7 second", "application/pdf")},
     )
     assert second_upload.status_code == 201, second_upload.text
     reviewed = client.post(

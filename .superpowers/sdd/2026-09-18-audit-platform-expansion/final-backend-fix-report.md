@@ -20,8 +20,8 @@ Date: 2026-09-22
 
 - `PYTHONPATH=. .venv/bin/python -m compileall -q app alembic` — passed.
 - `PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_canonical_migration.py` — 11 passed.
-- Full backend suite before final strict PDF enforcement: 432 passed, 8 failures. The remaining failures were legacy assertions that conflict with the requested behavior (stale unbatched analytics rows, cross-period journal-line acceptance, opaque invalid PDF upload, and related legacy wording/status assertions).
-- Targeted lock/reconciliation/workpaper tests pass after the final fixes; the pre-existing traversal test intentionally fails because it uploads a one-byte body as `application/pdf`, which is now rejected by the required magic validation.
+- Full backend suite: **441 passed, 9 warnings**.
+- Targeted regression coverage includes active-batch analytics, invalid PDF magic rejection, sanitized traversal filenames, and cross-period journal-line rejection.
 
 ## Caveats
 

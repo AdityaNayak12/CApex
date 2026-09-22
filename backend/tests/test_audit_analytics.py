@@ -260,7 +260,7 @@ def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_f
     from conftest import TestingSessionLocal
     from app.auth.security import create_access_token, hash_password
     from app.audit.planning import Engagement
-    from app.db.models import AuditException, Entity, FinancialPeriod, LedgerAccount, Organization, ScrutinyRun, TrialBalanceSnapshot, User
+    from app.db.models import AuditException, Entity, FinancialPeriod, ImportBatch, LedgerAccount, Organization, ScrutinyRun, TrialBalanceSnapshot, User
     from app.main import app
     from fastapi.testclient import TestClient
 
@@ -287,7 +287,14 @@ def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_f
     account = LedgerAccount(entity_id=entity.id, external_code="1100", name="Cash", group_name="Bank Accounts")
     db.add_all([engagement, account])
     db.flush()
+    period = FinancialPeriod(entity_id=entity.id, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31), source="xlsx_trial_balance")
+    db.add(period)
+    db.flush()
+    batch = ImportBatch(entity_id=entity.id, financial_period_id=period.id, source="xlsx_trial_balance", original_filename="analytics.xlsx", content_sha256="a" * 64, status="ACTIVE")
+    db.add(batch)
+    db.flush()
     db.add(TrialBalanceSnapshot(
+        import_batch_id=batch.id,
         entity_id=entity.id,
         ledger_account_id=account.id,
         period_start=date(2025, 4, 1),
@@ -297,9 +304,6 @@ def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_f
         total_credits=Decimal("5"),
         closing_balance=Decimal("120"),
     ))
-    period = FinancialPeriod(entity_id=entity.id, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31), source="xlsx_trial_balance")
-    db.add(period)
-    db.flush()
     db.add(ScrutinyRun(entity_id=entity.id, financial_period_id=period.id, status="COMPLETED"))
     stale = AuditException(
         entity_id=entity.id,
