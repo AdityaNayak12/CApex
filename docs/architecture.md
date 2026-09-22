@@ -203,3 +203,46 @@ legacy snapshot consumers regardless of source family.
 
 Scrutiny rules consume canonical records and period dates. They do not know
 Tally XML, GL headers, source signs, provider details, or file parsing rules.
+
+## Engagement audit platform
+
+The canonical ingestion path feeds an organization-scoped engagement workflow:
+
+```text
+ImportBatch -> canonical journals/readiness -> engagement planning
+          -> evidence requests/versions -> deterministic findings
+          -> analytics/reconciliations -> source-backed workpapers
+          -> controls/review -> partner-authored audit pack -> issued/locked
+```
+
+The workflow is synchronous. `AuditActivity` is the append-only activity
+ledger for transitions, approvals, links, and exports. Engagement-owned
+routers scope through the current user's organization and the engagement's
+entity; a foreign organization's record is a `404`.
+
+Planning states are `draft`, `prepared`, `under_review`, `approved`, and
+`locked`. Evidence requests use `requested`, `uploaded`, `under_review`,
+`accepted`, `rejected`, and `resubmitted`. Findings extend `AuditException`
+with deterministic rule IDs, lineage, evidence links, and the states `open`,
+`assigned`, `investigating`, `client_query`, `resolved`, `accepted_risk`, and
+`false_positive`. Reconciliations use
+`not_started`, `imported`, `matched`, `exceptions`, `reviewed`, and `approved`.
+Workpapers use versioned `draft`, `prepared`, `manager_review`,
+`partner_review`, `approved`, `issued`, and `locked` rows. Audit packs use
+`draft`, `approved`, `issued`, and `locked`; issuance requires an explicit
+partner-authored opinion and partner approval.
+
+Evidence versions are stored below the configured local
+`EVIDENCE_STORAGE_ROOT` using generated UUID keys. Raw accounting imports stay
+on immutable `ImportBatch` provenance rows. Paths and storage keys never leave
+the protected service. Relational tables hold identity, state, scope, and
+links; variable analytics/workpaper/pack payloads use typed JSON. Final pack
+exports are deterministic PDF, XLSX, or evidence ZIP artifacts with a
+manifest SHA-256.
+
+The complete endpoint, role, state, workpaper registry, adapter, export, and
+unsupported-claim matrix is maintained in
+[`audit-platform-workflows.md`](audit-platform-workflows.md). In particular,
+Zoho/SAP support means validated CSV/XLSX exports only; bank/challan inputs are
+reconciliation sources; arbitrary PDF extraction/OCR, live government/provider
+portals, background jobs, and automatic audit opinions are not implemented.
