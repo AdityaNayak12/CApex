@@ -413,7 +413,7 @@ def test_locked_pack_pdf_is_extractable_with_large_manifest(session, engagement)
     session.flush()
     service = AuditPackService(session)
     pack = service.build(row.id, actor=partner)
-    service.set_opinion(pack.id, actor=partner, opinion_type="qualified")
+    service.set_opinion(pack.id, actor=partner, opinion_type="qualified", udin={"udin": "24123456ABCDEF1234"})
     service.approve(pack.id, actor=partner)
     service.issue(pack.id, actor=partner)
     service.lock(pack.id, actor=partner)
@@ -425,3 +425,67 @@ def test_locked_pack_pdf_is_extractable_with_large_manifest(session, engagement)
     assert text
     assert len(reader.pages) > 1
     assert pack.manifest_sha256 in text
+
+def _setup_valid_pack(session, row, partner):
+    workpaper = Workpaper(organization_id=row.organization_id, engagement_id=row.id, entity_id=row.entity_id, workpaper_type="engagement_planning", name="Planning", status="approved", version=1, prepared_by_user_id=partner.id)
+    evidence_file = EvidenceFile(organization_id=row.organization_id, engagement_id=row.id, name="support.pdf", created_by_user_id=partner.id)
+    session.add_all([workpaper, evidence_file])
+    session.flush()
+    session.add_all([
+        WorkpaperVersion(workpaper_id=workpaper.id, version_number=1, status="approved", payload_json={"amount": 1250.5}, prepared_by_user_id=partner.id),
+        EvidenceVersion(organization_id=row.organization_id, engagement_id=row.id, evidence_file_id=evidence_file.id, version_number=1, storage_key="support.pdf", content_sha256="a" * 64, original_filename="support.pdf", media_type="application/pdf", byte_size=1, uploader_id=partner.id),
+    ])
+    session.flush()
+
+def test_export_rejects_missing_or_malformed_udin_on_issued_pack(session, engagement):
+    row, partner, _ = engagement
+    _setup_valid_pack(session, row, partner)
+    service = AuditPackService(session)
+    pack = service.build(row.id, actor=partner)
+    service.set_opinion(pack.id, actor=partner, opinion_type="unmodified", udin={"udin": "INVALID"})
+    service.approve(pack.id, actor=partner)
+    service.issue(pack.id, actor=partner)
+    
+    with pytest.raises(ValueError, match="UDIN is missing or malformed"):
+        export_audit_pack(pack, "pdf")
+
+    # Fix it with a valid 18-character alphanumeric UDIN
+    pack._allow_transition = True
+    pack.status = "draft"
+    service.set_opinion(pack.id, actor=partner, opinion_type="unmodified", udin={"udin": "24123456ABCDEF1234"})
+    service.approve(pack.id, actor=partner)
+    service.issue(pack.id, actor=partner)
+    
+    # Should not raise
+    export_audit_pack(pack, "pdf")
+
+
+def test_udin_persists_through_exports(session, engagement, monkeypatch, tmp_path):
+    row, partner, _ = engagement
+    _setup_valid_pack(session, row, partner)
+    monkeypatch.setenv("EVIDENCE_STORAGE_ROOT", str(tmp_path))
+    service = AuditPackService(session)
+    pack = service.build(row.id, actor=partner)
+    
+    valid_udin = "24123456ABCDEF1234"
+    service.set_opinion(pack.id, actor=partner, opinion_type="unmodified", udin={"udin": valid_udin})
+    service.approve(pack.id, actor=partner)
+    service.issue(pack.id, actor=partner)
+    
+    # Test PDF
+    pdf_bytes = export_audit_pack(pack, "pdf")
+    assert valid_udin.encode() in pdf_bytes
+    
+    # Test XLSX
+    xlsx_bytes = export_audit_pack(pack, "xlsx")
+    workbook = load_workbook(io.BytesIO(xlsx_bytes), data_only=True)
+    assert len(xlsx_bytes) > 0
+    
+    # Test ZIP
+    zip_bytes = export_audit_pack(pack, "zip")
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
+        assert "manifest.json" in archive.namelist()
+        manifest = json.loads(archive.read("manifest.json"))
+        assert "udin" in manifest.get("audit_pack_manifest", {}).get("udin_metadata", {})
+        assert manifest["audit_pack_manifest"]["udin_metadata"]["udin"] == valid_udin
+

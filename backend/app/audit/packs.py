@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -519,6 +520,12 @@ def build_audit_pack(db: Session, engagement_id: int, actor: User | int) -> Audi
 
 def export_audit_pack(pack: AuditPack, kind: str, evidence: list[Any] | None = None) -> bytes:
     """Reuse the deterministic workpaper exporters for final pack artifacts."""
+    if pack.status in ("issued", "locked"):
+        udin_meta = pack.udin_metadata_json or {}
+        udin = str(udin_meta.get("udin", "")).strip()
+        if not udin or not re.match(r"^[A-Z0-9]{18}$", udin, re.IGNORECASE):
+            raise ValueError("UDIN is missing or malformed on partner-signed document")
+
     data = {
         "id": pack.id,
         "name": f"Final audit pack v{pack.version}",
@@ -536,6 +543,7 @@ def export_audit_pack(pack: AuditPack, kind: str, evidence: list[Any] | None = N
         "finding_links": pack.unresolved_items_json,
         "review_notes": [{"status": pack.completeness_status, "blocking_reasons": pack.blocking_reasons_json}],
         "audit_trail": pack.audit_trail_json,
+        "udin": pack.udin_metadata_json.get("udin") if pack.udin_metadata_json else None,
     }
     if kind == "pdf":
         return export_pdf(data)
