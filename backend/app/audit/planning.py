@@ -261,11 +261,9 @@ def calculate_sample_size(data: dict[str, Any]) -> dict[str, Any]:
     confidence = Decimal(str(data.get("confidence_level", 95)))
     tolerable_error = Decimal(str(data.get("tolerable_error", 5)))
     expected_error = Decimal(str(data.get("expected_error", 0)))
-    explicit = data.get("sample_size")
-    if explicit is not None:
-        sample = max(0, min(population, int(explicit)))
-    elif population == 0:
-        sample = 0
+    
+    if population == 0:
+        minimum_sample = 0
     else:
         # Fixed planning constants keep the calculation reproducible without a statistics dependency.
         z = Decimal("1.96") if confidence >= 95 else Decimal("1.645") if confidence >= 90 else Decimal("1.282")
@@ -273,7 +271,20 @@ def calculate_sample_size(data: dict[str, Any]) -> dict[str, Any]:
         expected = min(Decimal("0.5"), max(Decimal("0.01"), expected_error / Decimal("100")))
         numerator = Decimal(population) * z * z * expected * (Decimal("1") - expected)
         denominator = error * error * Decimal(max(population - 1, 1)) + z * z * expected * (Decimal("1") - expected)
-        sample = max(1, min(population, int((numerator / denominator).to_integral_value(rounding=ROUND_CEILING))))
+        minimum_sample = max(1, min(population, int((numerator / denominator).to_integral_value(rounding=ROUND_CEILING))))
+        
+    explicit = data.get("sample_size")
+    if explicit is not None:
+        sample = max(0, min(population, int(explicit)))
+        if sample < minimum_sample:
+            raise ValueError(f"SA 530 violation: Sample size {sample} is below the statistically required minimum {minimum_sample} for the given risk/materiality inputs.")
+    else:
+        sample = minimum_sample
+
+    method = data.get("method", "random")
+    if method not in ("random", "systematic"):
+        raise ValueError(f"SA 530 violation: Sampling method '{method}' does not provide each unit a chance of selection.")
+
     return {
         "population_size": population,
         "confidence_level": format(confidence, "f"),

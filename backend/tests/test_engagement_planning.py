@@ -172,3 +172,38 @@ def test_sample_size_rounds_decimal_ratio_up_at_boundary():
         }
     )
     assert result["sample_size"] == 98
+
+def test_sa530_sample_size_validity():
+    # SA 530 requirement: sample size must be sufficient to reduce sampling risk
+    # This should be accepted as sample_size >= minimum_sample
+    result = calculate_sample_size({
+        "population_size": 1000,
+        "confidence_level": "95",
+        "tolerable_error": "5",
+        "expected_error": "0",
+        "method": "random",
+        "sample_size": 100
+    })
+    assert result["sample_size"] == 100
+
+    # This should be rejected because sample size is too small (undersized)
+    with pytest.raises(ValueError, match="SA 530 violation: Sample size 10 is below the statistically required minimum"):
+        calculate_sample_size({
+            "population_size": 1000,
+            "confidence_level": "95",
+            "tolerable_error": "5",
+            "expected_error": "0",
+            "method": "random",
+            "sample_size": 10
+        })
+
+def test_sa530_selection_method_validity():
+    # SA 530 requirement: selection method must provide each unit a chance of selection
+    with pytest.raises(ValueError, match="SA 530 violation: Sampling method 'haphazard' does not provide each unit a chance of selection"):
+        calculate_sample_size({
+            "population_size": 1000,
+            "confidence_level": "95",
+            "tolerable_error": "5",
+            "expected_error": "0",
+            "method": "haphazard"
+        })
