@@ -509,6 +509,11 @@ class WorkpaperService:
         allowed_roles = WORKPAPER_TRANSITION_ROLES[target_status]
         if actor.role not in allowed_roles:
             raise ValueError("Insufficient role for workpaper transition")
+
+        # SA 220: Segregation of duties - preparer cannot be reviewer/approver
+        if target_status in ("manager_review", "partner_review", "approved") and workpaper.prepared_by_user_id == actor.id:
+            raise ValueError("SA 220: Preparer cannot be reviewer/approver")
+
         if engagement_locked:
             workpaper._allow_locked_successor_mutation = True
         workpaper.status = target_status

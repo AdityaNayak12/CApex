@@ -393,3 +393,43 @@ def test_workpaper_api_is_engagement_scoped_and_exposes_missing_inputs():
     assert missing.json()["status"] == "missing_inputs"
     foreign = _headers()
     assert client.get(f"/engagements/{engagement_id}/workpapers", headers=foreign).status_code == 404
+
+def test_sa_220_segregation_of_duties_preparer_cannot_review(session, engagement):
+    """
+    Test SA 220 Segregation of Duties:
+    Asserts that the same user cannot be both preparer and reviewer/approver on the same workpaper.
+    Also covers the case where a role change mid-engagement attempts to collapse this separation.
+    """
+    row, preparer = engagement
+    workpaper = Workpaper(
+        organization_id=row.organization_id,
+        engagement_id=row.id,
+        entity_id=row.entity_id,
+        workpaper_type="account_rollforward",
+        name="Segregation of Duties Test", prepared_by_user_id=preparer.id
+    )
+    session.add(workpaper)
+    session.add(WorkpaperVersion(workpaper=workpaper, version_number=1, status="draft", payload_json={}))
+    session.flush()
+
+    service = WorkpaperService(session)
+    
+    # 1. Preparer prepares the workpaper
+    service.transition(workpaper.id, "prepared", actor_id=preparer.id)
+    assert workpaper.status == "prepared"
+    assert workpaper.prepared_by_user_id == preparer.id
+
+    # 2. Preparer attempts to review it as a manager (role change to manager/partner shouldn't bypass the SA 220 check)
+    preparer.role = "partner" # Simulate role change mid-engagement
+    session.flush()
+
+    with pytest.raises(ValueError, match="SA 220: Preparer cannot be reviewer/approver"):
+        service.transition(workpaper.id, "manager_review", actor_id=preparer.id)
+        
+    # 3. Different user (reviewer) can review and approve it
+    reviewer = User(organization_id=row.organization_id, email="reviewer@sa220.example", role="partner")
+    session.add(reviewer)
+    session.flush()
+    
+    service.transition(workpaper.id, "manager_review", actor_id=reviewer.id)
+    assert workpaper.status == "manager_review"
