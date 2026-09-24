@@ -14,31 +14,36 @@
         <TALLYMESSAGE>
           <LEDGER NAME="Cash-in-hand">
             <PARENT>Cash-in-hand</PARENT>
-            <OPENINGBALANCE>10000.00</OPENINGBALANCE>
+            <OPENINGBALANCE>10000.00 Dr</OPENINGBALANCE>
+            <CLOSINGBALANCE>60000.00 Dr</CLOSINGBALANCE>
           </LEDGER>
         </TALLYMESSAGE>
         <TALLYMESSAGE>
           <LEDGER NAME="Owner Capital">
             <PARENT>Capital Account</PARENT>
-            <OPENINGBALANCE>0.00</OPENINGBALANCE>
+            <OPENINGBALANCE>160000.00 Cr</OPENINGBALANCE>
+            <CLOSINGBALANCE>210000.00 Cr</CLOSINGBALANCE>
           </LEDGER>
         </TALLYMESSAGE>
         <TALLYMESSAGE>
           <LEDGER NAME="Machinery">
             <PARENT>Fixed Assets</PARENT>
-            <OPENINGBALANCE>150000.00</OPENINGBALANCE>
+            <OPENINGBALANCE>150000.00 Dr</OPENINGBALANCE>
+            <CLOSINGBALANCE>150000.00 Dr</CLOSINGBALANCE>
           </LEDGER>
         </TALLYMESSAGE>
         <TALLYMESSAGE>
           <LEDGER NAME="Sales Account">
             <PARENT>Sales Accounts</PARENT>
-            <OPENINGBALANCE>0.00</OPENINGBALANCE>
+            <OPENINGBALANCE>0.00 Cr</OPENINGBALANCE>
+            <CLOSINGBALANCE>20000.00 Cr</CLOSINGBALANCE>
           </LEDGER>
         </TALLYMESSAGE>
         <TALLYMESSAGE>
           <LEDGER NAME="ACME Debtors">
             <PARENT>Sundry Debtors</PARENT>
-            <OPENINGBALANCE>0.00</OPENINGBALANCE>
+            <OPENINGBALANCE>0.00 Dr</OPENINGBALANCE>
+            <CLOSINGBALANCE>20000.00 Dr</CLOSINGBALANCE>
           </LEDGER>
         </TALLYMESSAGE>
         <!-- Voucher Transactions -->

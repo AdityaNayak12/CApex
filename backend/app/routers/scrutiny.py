@@ -170,8 +170,8 @@ def _safe_tally_endpoint_metadata(endpoint: str) -> dict[str, Any]:
 def _safe_tally_error(error: Exception) -> str:
     """Keep connector and source failures free of URLs, credentials, and payloads."""
     if isinstance(error, TallyConnectorError):
-        return "Tally import failed validation: a complete export with closing balances and balanced vouchers is required."
-    return "Tally import failed validation: a complete export with closing balances and balanced vouchers is required."
+        return f"Tally import failed validation: {str(error)}"
+    return "Tally import failed validation: An unexpected system error occurred during processing."
 
 
 class _BatchIngestionError(ValueError):

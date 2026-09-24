@@ -1,0 +1,159 @@
+<ENVELOPE>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>All Ledger Entries</REPORTNAME>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        <COMPANY>
+          <RENAME>Acme Audited Corp</RENAME>
+          <BOOKSFROM>20250401</BOOKSFROM>
+          <BOOKSTO>20260331</BOOKSTO>
+        </COMPANY>
+        <!-- Ledger Accounts -->
+        <TALLYMESSAGE>
+          <LEDGER NAME="Cash-in-hand">
+            <PARENT>Cash-in-hand</PARENT>
+            <OPENINGBALANCE>10000.00 Dr</OPENINGBALANCE>
+            <CLOSINGBALANCE>10000.00 Cr</CLOSINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+        <TALLYMESSAGE>
+          <LEDGER NAME="Owner Capital">
+            <PARENT>Capital Account</PARENT>
+            <OPENINGBALANCE>160000.00 Cr</OPENINGBALANCE>
+            <CLOSINGBALANCE>210000.00 Cr</CLOSINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+        <TALLYMESSAGE>
+          <LEDGER NAME="Suspense Account">
+            <PARENT>Suspense Account</PARENT>
+            <OPENINGBALANCE>0.00 Dr</OPENINGBALANCE>
+            <CLOSINGBALANCE>10000.00 Dr</CLOSINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+        <TALLYMESSAGE>
+          <LEDGER NAME="Machinery">
+            <PARENT>Fixed Assets</PARENT>
+            <OPENINGBALANCE>150000.00 Dr</OPENINGBALANCE>
+            <CLOSINGBALANCE>200000.00 Dr</CLOSINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+        <TALLYMESSAGE>
+          <LEDGER NAME="Sales Account">
+            <PARENT>Sales Accounts</PARENT>
+            <OPENINGBALANCE>0.00 Cr</OPENINGBALANCE>
+            <CLOSINGBALANCE>20000.00 Cr</CLOSINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+        <TALLYMESSAGE>
+          <LEDGER NAME="ACME Debtors">
+            <PARENT>Sundry Debtors</PARENT>
+            <OPENINGBALANCE>0.00 Dr</OPENINGBALANCE>
+            <CLOSINGBALANCE>20000.00 Dr</CLOSINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+        <TALLYMESSAGE>
+          <LEDGER NAME="Odd Creditors">
+            <PARENT>Sundry Creditors</PARENT>
+            <OPENINGBALANCE>0.00 Cr</OPENINGBALANCE>
+            <CLOSINGBALANCE>10000.00 Dr</CLOSINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+
+        <!-- Voucher Transactions -->
+        
+        <TALLYMESSAGE>
+          <VOUCHER VCHTYPE="Receipt">
+            <DATE>20250518</DATE>
+            <VOUCHERNUMBER>VCH-0001</VOUCHERNUMBER>
+            <NARRATION>Capital introduced by owner</NARRATION>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Cash-in-hand</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <AMOUNT>-50000.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Owner Capital</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <AMOUNT>50000.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+          </VOUCHER>
+        </TALLYMESSAGE>
+        
+        <TALLYMESSAGE>
+          <VOUCHER VCHTYPE="Journal">
+            <DATE>20250601</DATE>
+            <VOUCHERNUMBER>VCH-0002</VOUCHERNUMBER>
+            <NARRATION>Reversal of previous entry</NARRATION>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Machinery</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <AMOUNT>-50000.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Cash-in-hand</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <AMOUNT>50000.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+          </VOUCHER>
+        </TALLYMESSAGE>
+        
+        <TALLYMESSAGE>
+          <VOUCHER VCHTYPE="Payment">
+            <DATE>20250702</DATE>
+            <VOUCHERNUMBER>VCH-0003</VOUCHERNUMBER>
+            <NARRATION></NARRATION>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Suspense Account</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <AMOUNT>-10000.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Cash-in-hand</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <AMOUNT>10000.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+          </VOUCHER>
+        </TALLYMESSAGE>
+
+        <TALLYMESSAGE>
+          <VOUCHER VCHTYPE="Sales">
+            <DATE>20250812</DATE>
+            <VOUCHERNUMBER>VCH-0004</VOUCHERNUMBER>
+            <NARRATION>Service sales</NARRATION>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>ACME Debtors</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <AMOUNT>-20000.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Sales Account</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <AMOUNT>20000.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+          </VOUCHER>
+        </TALLYMESSAGE>
+
+        <TALLYMESSAGE>
+          <VOUCHER VCHTYPE="Payment">
+            <DATE>20250915</DATE>
+            <VOUCHERNUMBER>VCH-0005</VOUCHERNUMBER>
+            <NARRATION>Abnormal payment</NARRATION>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Odd Creditors</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <AMOUNT>-10000.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Cash-in-hand</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <AMOUNT>10000.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+          </VOUCHER>
+        </TALLYMESSAGE>
+
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>
