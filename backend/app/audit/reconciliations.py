@@ -393,18 +393,21 @@ def _date_gap(source: Mapping[str, Any], target: Mapping[str, Any], kind: str) -
     return abs((left - right).days) if left and right else None
 
 
-def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, Any]], index: int, kind: str, amount_tolerance: Decimal, date_tolerance_days: int, consumed: set[int]) -> list[int]:
+def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, Any]], index: int, kind: str, amount_tolerance: Decimal, date_tolerance_days: int, consumed: set[int], target_identifiers: dict[str, list[int]] = None) -> list[int]:
     identifier = _identifier(source, kind)
     if identifier:
-        exact = [i for i, target in enumerate(targets) if i not in consumed and _identifier(target, kind) == identifier]
-        if exact:
-            return exact
-        # Once an identifier has appeared on the target side, do not relabel
-        # another target as this source row merely because its amount/date fits.
-        # This preserves duplicate/missing identity evidence after the first
-        # same-identifier row has been consumed.
-        if any(_identifier(target, kind) == identifier for target in targets):
-            return []
+        if target_identifiers is not None:
+            exact = [i for i in target_identifiers.get(identifier, []) if i not in consumed]
+            if exact:
+                return exact
+            if identifier in target_identifiers:
+                return []
+        else:
+            exact = [i for i, target in enumerate(targets) if i not in consumed and _identifier(target, kind) == identifier]
+            if exact:
+                return exact
+            if any(_identifier(target, kind) == identifier for target in targets):
+                return []
         # An explicit statutory identity is authoritative; amount/date similarity
         # cannot silently relabel a different challan or payment reference.
         explicit = _norm(source.get("challan_number") or source.get("payment_reference") or source.get("transaction_id") or source.get("reference"))
@@ -453,6 +456,16 @@ def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *,
             differences.append(("RATE_MISMATCH", "Tax rate differs; exact normalized rate comparison failed."))
         if source.get("itc") is not None and target.get("itc") is not None and _norm(source.get("itc")) != _norm(target.get("itc")):
             differences.append(("ITC_MISMATCH", "Input tax credit eligibility differs between source rows."))
+        source_irn, target_irn = _text(source.get("irn")), _text(target.get("irn"))
+        if source_irn or target_irn:
+            if source_irn and len(source_irn) != 64:
+                differences.append(("IRN_INVALID", "e-Invoice IRN is missing or malformed."))
+            elif target_irn and len(target_irn) != 64:
+                differences.append(("IRN_INVALID", "e-Invoice IRN is missing or malformed."))
+            elif source_irn and target_irn and source_irn != target_irn:
+                differences.append(("IRN_MISMATCH", "e-Invoice IRN differs between statutory and book rows."))
+            elif (source_irn and not target_irn) or (target_irn and not source_irn):
+                differences.append(("IRN_MISSING", "e-Invoice IRN is missing on one of the rows."))
     elif kind in {ReconciliationKind.TDS_26AS.value, ReconciliationKind.TDS_DEDUCTOR_DEDUCTEE.value}:
         if source.get("pan") and target.get("pan") and _norm(source.get("pan")) != _norm(target.get("pan")):
             differences.append(("PAN_MISMATCH", "Normalized PAN differs between deductor and deductee rows."))
@@ -488,6 +501,13 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
     target = tuple(_canonical_row(row, index, "book") for index, row in enumerate(target_rows))
     for row in (*source, *target):
         _validate_numeric_fields(row)
+        
+    target_identifiers = defaultdict(list)
+    for i, target_row in enumerate(target):
+        identifier = _identifier(target_row, kind)
+        if identifier:
+            target_identifiers[identifier].append(i)
+            
     consumed: set[int] = set()
     matches: list[MatchItem] = []
     exceptions: list[ExceptionItem] = []
@@ -496,7 +516,7 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
     exception_total = Decimal("0")
     for index, row in enumerate(source):
         amount = _amount(row, kind)
-        candidates = _candidate_rows(row, target, index, kind, amount_tolerance, date_tolerance_days, consumed)
+        candidates = _candidate_rows(row, target, index, kind, amount_tolerance, date_tolerance_days, consumed, target_identifiers)
         if len(candidates) > 1:
             exceptions.append(ExceptionItem("DUPLICATE", (row["row_id"],), tuple(target[i]["row_id"] for i in candidates), amount, "More than one target row has the same normalized identity." , dict(evidence_reference or {})))
             exception_total += amount

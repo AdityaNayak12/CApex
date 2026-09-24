@@ -176,3 +176,112 @@ def test_payroll_checks_employee_base_period_payment_and_late_challan():
 
     assert {item.code for item in result.exceptions} == {"EMPLOYEE_MISMATCH", "BASE_MISMATCH", "PERIOD_MISMATCH", "LIABILITY_MISMATCH", "LATE_PAYMENT"}
     assert result.source_total == result.matched_total + result.exception_total
+
+def test_gst_three_way_reconciliation_gstr1_gstr3b_gstr2b():
+    # Simulate a three-way recon by combining a couple of pairwise matches
+    gstr1 = [{"row_id": "r1", "invoice_number": "INV-100", "amount": "5000", "itc": "ELIGIBLE"}]
+    gstr2b = [{"row_id": "r2b", "invoice_number": "INV-100", "amount": "5000", "itc": "INELIGIBLE"}]
+    gstr3b = [{"row_id": "r3b", "invoice_number": "INV-100", "amount": "5000", "itc": "ELIGIBLE"}]
+    
+    # GSTR-1 vs GSTR-3B
+    res1 = match_gst(gstr1, gstr3b)
+    assert not res1.exceptions
+    assert len(res1.matches) == 1
+
+    # GSTR-2B vs GSTR-3B
+    res2 = match_gst(gstr2b, gstr3b)
+    assert len(res2.exceptions) == 1
+    assert res2.exceptions[0].code == "ITC_MISMATCH"
+
+
+def test_gst_itc_eligibility_flagging():
+    result = match_gst(
+        [{"row_id": "s1", "invoice_number": "INV-200", "amount": "1000", "itc": "ELIGIBLE"}],
+        [{"row_id": "b1", "invoice_number": "INV-200", "amount": "1000", "itc": "INELIGIBLE"}],
+    )
+    assert result.exceptions
+    assert any(e.code == "ITC_MISMATCH" for e in result.exceptions)
+
+
+def test_gst_einvoice_irn_validation():
+    # Valid IRN is 64 hex chars
+    valid_irn = "a" * 64
+    invalid_irn = "short-irn"
+    
+    # Test valid IRN on both sides
+    res_valid = match_gst(
+        [{"row_id": "s1", "invoice_number": "INV-300", "amount": "1000", "irn": valid_irn}],
+        [{"row_id": "b1", "invoice_number": "INV-300", "amount": "1000", "irn": valid_irn}],
+    )
+    assert not res_valid.exceptions
+
+    # Test missing IRN on one side
+    res_missing = match_gst(
+        [{"row_id": "s1", "invoice_number": "INV-300", "amount": "1000", "irn": valid_irn}],
+        [{"row_id": "b1", "invoice_number": "INV-300", "amount": "1000"}],
+    )
+    assert any(e.code == "IRN_MISSING" for e in res_missing.exceptions)
+
+    # Test invalid IRN
+    res_invalid = match_gst(
+        [{"row_id": "s1", "invoice_number": "INV-300", "amount": "1000", "irn": invalid_irn}],
+        [{"row_id": "b1", "invoice_number": "INV-300", "amount": "1000"}],
+    )
+    assert any(e.code == "IRN_INVALID" for e in res_invalid.exceptions)
+
+
+def test_gst_rounding_tolerance():
+    """
+    Test GST reconciliation with sub-rupee rounding differences.
+    Values within tolerance should match, values outside should raise an exception.
+    """
+    result = match_gst(
+        [
+            # Within 1.00 tolerance (diff is 0.50)
+            {"row_id": "src-1", "invoice_number": "INV-1", "invoice_date": "2025-05-01", "amount": "100.00"},
+            # Outside 1.00 tolerance (diff is 1.50)
+            {"row_id": "src-2", "invoice_number": "INV-2", "invoice_date": "2025-05-01", "amount": "200.00"},
+        ],
+        [
+            {"row_id": "book-1", "invoice_number": "INV-1", "invoice_date": "2025-05-01", "amount": "100.50"},
+            {"row_id": "book-2", "invoice_number": "INV-2", "invoice_date": "2025-05-01", "amount": "201.50"},
+        ],
+        amount_tolerance=Decimal("1.00")
+    )
+
+    # 1st pair matches perfectly despite diff 0.50 <= 1.00
+    assert len(result.matches) == 1
+    assert result.matches[0].source_row_ids == ("src-1",)
+    assert result.matches[0].book_row_ids == ("book-1",)
+
+    # 2nd pair fails because diff 1.50 > 1.00
+    exception_codes = [exc.code for exc in result.exceptions]
+    assert "AMOUNT_MISMATCH" in exception_codes
+    assert any(exc.code == "AMOUNT_MISMATCH" and exc.source_row_ids == ("src-2",) for exc in result.exceptions)
+
+
+def test_tds_rounding_tolerance():
+    """
+    Test TDS reconciliation with sub-rupee rounding differences.
+    Values within tolerance should match, values outside should raise an exception.
+    """
+    result = match_tds(
+        [
+            # Within 0.50 tolerance (diff is 0.25)
+            {"row_id": "src-1", "pan": "ABCDE1234F", "section": "194C", "tds_amount": "100.00", "deduction_date": "2025-05-01"},
+            # Outside 0.50 tolerance (diff is 0.75)
+            {"row_id": "src-2", "pan": "FGHIJ5678K", "section": "194J", "tds_amount": "200.00", "deduction_date": "2025-05-01"},
+        ],
+        [
+            {"row_id": "book-1", "pan": "ABCDE1234F", "section": "194C", "tds_amount": "100.25", "deduction_date": "2025-05-01"},
+            {"row_id": "book-2", "pan": "FGHIJ5678K", "section": "194J", "tds_amount": "200.75", "deduction_date": "2025-05-01"},
+        ],
+        amount_tolerance=Decimal("0.50")
+    )
+
+    # 1st pair matches
+    assert len(result.matches) == 1
+    assert result.matches[0].source_row_ids == ("src-1",)
+
+    # 2nd pair fails
+    assert any(exc.code == "PAYABLE_MISMATCH" and exc.source_row_ids == ("src-2",) for exc in result.exceptions)
