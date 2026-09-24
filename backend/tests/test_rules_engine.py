@@ -88,3 +88,33 @@ def test_compliance_dispatch_is_explicit(monkeypatch, pack, expected_calls):
     assert len(calls) == expected_calls
     if calls:
         assert calls[0] == (entity, [], [], start, end)
+
+def test_opening_balance_continuity_mismatch():
+    period_start, period_end = date(2025, 4, 1), date(2026, 3, 31)
+    prior_start, prior_end = date(2024, 4, 1), date(2025, 3, 31)
+    
+    entity = Entity(id=1, name="Continuity Test Company", materiality_threshold=Decimal("0.00"))
+    accounts = [
+        LedgerAccount(id=1, entity_id=1, name="Bank A", group_name="Bank Accounts", normal_balance="debit"),
+    ]
+    snapshots = [
+        TrialBalanceSnapshot(
+            entity_id=1, ledger_account_id=1,
+            period_start=prior_start, period_end=prior_end,
+            opening_balance=Decimal("0"), total_debits=Decimal("100"), total_credits=Decimal("0"),
+            closing_balance=Decimal("100") # Prior year closing is 100
+        ),
+        TrialBalanceSnapshot(
+            entity_id=1, ledger_account_id=1,
+            period_start=period_start, period_end=period_end,
+            opening_balance=Decimal("90"), # Deliberate mismatch: Current year opening is 90
+            total_debits=Decimal("50"), total_credits=Decimal("0"),
+            closing_balance=Decimal("140")
+        ),
+    ]
+
+    exceptions = engine.check_opening_balance_continuity(entity, accounts, snapshots, period_start, period_end)
+    
+    assert len(exceptions) == 1
+    assert exceptions[0].rule_name == "opening_balance_continuity"
+    assert "opening balance (90) does not match prior period closing balance (100)" in exceptions[0].message

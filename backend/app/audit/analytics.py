@@ -446,22 +446,44 @@ def _prior_comparison(dataset: Any, current: list[AnalyticsRow], mappings: Any =
     prior_dataset = {"accounts": _field(dataset, "accounts", ()), "snapshots": prior, "mappings": mappings}
     previous = {row.account_id: row for row in build_account_rollforward(prior_dataset, mappings=mappings)}
     rows: list[AnalyticsRow] = []
+    continuity_exceptions: list[dict[str, Any]] = []
+    fingerprint = _field(dataset, "dataset_fingerprint")
     for row in current:
         old = previous.get(row.account_id)
         if old is None:
             continue
+        if row.opening_balance != old.closing_balance:
+            continuity_exceptions.append({
+                "rule_name": "opening_balance_continuity",
+                "rule_id": "ANALYTICS-CONTINUITY",
+                "severity": "error",
+                "account_id": row.account_id,
+                "ledger_account_id": row.account_id,
+                "message": f"Account {row.account_name} opening balance ({row.opening_balance}) does not match prior period closing balance ({old.closing_balance}).",
+                "source_reference": {"dataset_fingerprint": fingerprint, "source_refs": row.source_refs},
+                "explanation": "Prior period closing balance does not roll forward to current period opening balance.",
+                "suggested_action": "Post a prior period adjustment or fix the trial balance import.",
+            })
         variance = _money(row.closing_balance - old.closing_balance)
         percentage = None if old.closing_balance == 0 else _money(variance / abs(old.closing_balance) * 100)
         rows.append(AnalyticsRow(
             account_id=row.account_id,
             account_name=row.account_name,
+            current_opening=row.opening_balance,
             current_closing=row.closing_balance,
             prior_closing=old.closing_balance,
             variance=variance,
             variance_percentage=percentage,
             source_refs=row.source_refs + old.source_refs,
         ))
-    return AnalyticsResult({"status": "ready", "report": "prior_period_comparison", "missing_inputs": [], "unsupported": [], "rows": rows})
+    return AnalyticsResult({
+        "status": "ready",
+        "report": "prior_period_comparison",
+        "missing_inputs": [],
+        "unsupported": [],
+        "rows": rows,
+        "continuity_exceptions": continuity_exceptions
+    })
 
 
 def _trends(dataset: Any, period: str) -> dict[str, Any]:
@@ -586,6 +608,7 @@ def build_schedule_iii(
     })
     report["variance_findings"] = _variance_findings(dataset, comparison, threshold)
     report["variance_commentary"] = [finding["explanation"] for finding in report["variance_findings"]]
+    report["continuity_findings"] = comparison.get("continuity_exceptions", [])
     return report
 
 

@@ -360,3 +360,35 @@ def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_f
     refreshed = client.get(f"/engagements/{engagement.id}/analytics", headers={"Authorization": f"Bearer {token}"})
     assert refreshed.status_code == 200
     assert refreshed.json()["balance_sheet"][0]["closing_balance"] == 120.0
+
+def test_opening_balance_continuity_mismatch_in_analytics(dataset):
+    dataset["prior_snapshots"] = [
+        {
+            "ledger_account_id": 1,
+            "opening_balance": "100",
+            "total_debits": "0",
+            "total_credits": "0",
+            "closing_balance": "100", # Prior closing = 100
+        }
+    ]
+    # Deliberate mismatch
+    dataset["snapshots"] = [
+        {
+            "ledger_account_id": 1,
+            "opening_balance": "90",  # Current opening = 90
+            "total_debits": "10",
+            "total_credits": "0",
+            "closing_balance": "100",
+        }
+    ]
+    
+    # Run analytics
+    report = build_schedule_iii(dataset)
+    
+    # It should flag the mismatch. Let's see if it outputs a finding for opening_balance_continuity.
+    # Currently, `build_schedule_iii` generates `variance_findings` based on closing balance variance.
+    # If the analytics module is supposed to flag opening balance mismatch, we need to assert it here.
+    # Let's run this test to see if it fails.
+    assert "continuity_findings" in report
+    assert len(report["continuity_findings"]) == 1
+    assert report["continuity_findings"][0]["rule_name"] == "opening_balance_continuity"
