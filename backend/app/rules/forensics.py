@@ -225,24 +225,51 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
             for row in group[1:]:
                 findings.append(_finding(entity, "FOR-DUPLICATE", row, period_start, period_end, "Journal entry duplicates another entry on normalized date, amount, account set, and narration.", action="Confirm the source document and remove or explain the duplicate.", key=("duplicate", _field_key(row)), related=(group[0],)))
 
-    for index, left in enumerate(rows):
-        left_key = _field_key(left)
-        for right in rows[index + 1:]:
-            right_key = _field_key(right)
-            differences = sum(a != b for a, b in zip(left_key, right_key))
-            if differences == 1:
-                findings.append(_finding(entity, "FOR-NEAR-DUPLICATE", right, period_start, period_end, "Journal entry matches another entry on three of four normalized fields and differs on exactly one field.", action="Compare source documents and obtain support for the differing field.", key=("near", left_key, right_key), related=(left,)))
+    partial_keys = defaultdict(list)
+    line_multisets = defaultdict(list)
+    for row in rows:
+        key = _field_key(row)
+        for i in range(4):
+            partial = tuple(key[j] if j != i else None for j in range(4))
+            partial_keys[partial].append((key, row))
+        line_multisets[_line_multiset(row)].append(row)
 
-            left_date, right_date = _date(_value(left, "posting_date")), _date(_value(right, "posting_date"))
-            reversed_right_lines = tuple(sorted(
-                (account, "credit" if side == "debit" else "debit", amount)
-                for account, side, amount in _line_multiset(right)
-            ))
+    # Near duplicates
+    seen_near_dupes = set()
+    for partial, group in partial_keys.items():
+        if len(group) > 1:
+            for i, (left_key, left) in enumerate(group):
+                for right_key, right in group[i + 1:]:
+                    if sum(a != b for a, b in zip(left_key, right_key)) == 1:
+                        pair_key = frozenset([_value(left, "id", id(left)), _value(right, "id", id(right))])
+                        if pair_key not in seen_near_dupes:
+                            seen_near_dupes.add(pair_key)
+                            findings.append(_finding(entity, "FOR-NEAR-DUPLICATE", right, period_start, period_end, "Journal entry matches another entry on three of four normalized fields and differs on exactly one field.", action="Compare source documents and obtain support for the differing field.", key=("near", left_key, right_key), related=(left,)))
+
+    # Reversals
+    reversal_seen = set()
+    for left in rows:
+        left_date = _date(_value(left, "posting_date"))
+        left_multiset = _line_multiset(left)
+        if not left_multiset:
+            continue
+        reversed_left_lines = tuple(sorted(
+            (account, "credit" if side == "debit" else "debit", amount)
+            for account, side, amount in left_multiset
+        ))
+        for right in line_multisets.get(reversed_left_lines, []):
+            if _value(left, "id") == _value(right, "id"):
+                continue
+            # to preserve order logic (left before right in original iteration)
+            if _entry_sort_key(left) >= _entry_sort_key(right):
+                continue
+            right_date = _date(_value(right, "posting_date"))
             if (_amount(left) == _amount(right) and _account_set(left) == _account_set(right)
-                    and _line_multiset(left) and _line_multiset(left) == reversed_right_lines
-                    and left_date and right_date and abs((right_date - left_date).days) <= 7
-                    and not any(row.rule_name == "FOR-REVERSAL" and row.journal_entry_id == _value(right, "id") for row in findings)):
-                findings.append(_finding(entity, "FOR-REVERSAL", right, period_start, period_end, "Entry reverses an equal and opposite entry within the configured reversal window.", action="Confirm the original entry, reversal reason, and authorization.", key=("pair-reversal", _value(left, "id"), _value(right, "id")), related=(left,)))
+                    and left_date and right_date and abs((right_date - left_date).days) <= 7):
+                right_id = _value(right, "id")
+                if right_id not in reversal_seen:
+                    reversal_seen.add(right_id)
+                    findings.append(_finding(entity, "FOR-REVERSAL", right, period_start, period_end, "Entry reverses an equal and opposite entry within the configured reversal window.", action="Confirm the original entry, reversal reason, and authorization.", key=("pair-reversal", _value(left, "id"), right_id), related=(left,)))
 
     round_min = _decimal(_setting(configured, "round_value_min"))
     divisor = _decimal(_setting(configured, "round_value_divisor"), Decimal("1"))
@@ -282,6 +309,14 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
             name = f"{_account_name(line)} {_account_group(line)}".lower()
             if "suspense" in name:
                 findings.append(_finding(entity, "FOR-SUSPENSE", row, period_start, period_end, "Entry moves an amount through a suspense account.", action="Clear suspense promptly and document the final account classification.", account_id=_account_id(line)))
+
+    for row in rows:
+        for line in _lines(row):
+            group = _account_group(line).lower()
+            if "related party" in group or "related parties" in group:
+                line_amount = _decimal(_value(line, "amount")).copy_abs()
+                if line_amount >= _decimal(_value(entity, "materiality_threshold")):
+                    findings.append(_finding(entity, "SA-550-RELATED-PARTY", row, period_start, period_end, f"Related party transaction exceeds materiality threshold.", action="Review terms for arm's length pricing and disclose under SA 550.", account_id=_account_id(line), professional_reference="SA 550 Related Parties"))
 
     high_threshold = configured.get("high_value_threshold")
     if high_threshold is None:

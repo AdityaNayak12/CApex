@@ -37,6 +37,48 @@ def tds_liability_check(entity: Entity, accounts: List[LedgerAccount], snapshots
     return []
 
 
+def sa_570_going_concern_check(entity: Entity, accounts: List[LedgerAccount], snapshots: List[TrialBalanceSnapshot], period_start: date, period_end: date) -> List[AuditException]:
+    snapshots_by_account = {s.ledger_account_id: s for s in snapshots if s.entity_id == entity.id and s.period_start == period_start}
+
+    current_assets = Decimal("0.00")
+    current_liabilities = Decimal("0.00")
+
+    for account in accounts:
+        snapshot = snapshots_by_account.get(account.id)
+        if not snapshot:
+            continue
+        
+        group_lower = (account.group_name or "").lower()
+        # simplified check based on common group names
+        if "asset" in group_lower and "current" in group_lower:
+            current_assets += snapshot.closing_balance
+        elif "debtor" in group_lower or "bank" in group_lower or "cash" in group_lower:
+            current_assets += snapshot.closing_balance
+        
+        if "liabilit" in group_lower and "current" in group_lower:
+            # liabilities usually have negative closing balances in trial balance
+            current_liabilities += abs(snapshot.closing_balance)
+        elif "creditor" in group_lower or "payable" in group_lower:
+            current_liabilities += abs(snapshot.closing_balance)
+
+    working_capital = current_assets - current_liabilities
+
+    if working_capital < 0 and abs(working_capital) > entity.materiality_threshold:
+        exception = AuditException(
+            entity_id=entity.id,
+            period_start=period_start,
+            period_end=period_end,
+            rule_name="SA-570-GOING-CONCERN",
+            severity="critical",
+            message=f"Negative working capital of {working_capital:.2f} identified. SA 570 requires partner judgment on going concern.",
+            professional_reference="SA 570 Going Concern",
+            status="open"
+        )
+        return [exception]
+    
+    return []
+
+
 def run_compliance_checks(
     entity: Entity,
     accounts: list[LedgerAccount],
@@ -44,4 +86,7 @@ def run_compliance_checks(
     period_start: date,
     period_end: date,
 ) -> list[AuditException]:
-    return tds_liability_check(entity, accounts, snapshots, period_start, period_end)
+    findings = []
+    findings.extend(tds_liability_check(entity, accounts, snapshots, period_start, period_end))
+    findings.extend(sa_570_going_concern_check(entity, accounts, snapshots, period_start, period_end))
+    return findings
