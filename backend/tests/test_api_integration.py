@@ -28,7 +28,7 @@ from app.db.models import (
 )
 from app.ingestion import baseline as baseline_module
 from app.ingestion.datasets import resolve_active_dataset
-from app.ingestion.tally_parser import TallyConnectorError, parse_tally_xml
+from app.ingestion.tally_parser import TallyConnectorError, parse_tally_amount, parse_tally_xml
 from app.ingestion.xlsx_normalizer import validate_gl_xlsx_replay
 from conftest import TestingSessionLocal
 
@@ -60,10 +60,10 @@ def _canonical_tally_xml(contents: bytes, *, add_voucher_if_missing: bool = Fals
                 (child.text.strip() for child in entry if _local_name(child.tag) == "AMOUNT" and child.text),
                 "0",
             )
-            amount = abs(Decimal(amount_text.replace(",", "")))
+            amount = abs(parse_tally_amount(amount_text))
             deemed = next(
                 (child.text.strip().lower() for child in entry if _local_name(child.tag) == "ISDEEMEDPOSITIVE" and child.text),
-                "yes" if Decimal(amount_text) >= 0 else "no",
+                "yes" if parse_tally_amount(amount_text) >= 0 else "no",
             )
             movements[ledger_name] = movements.get(ledger_name, Decimal("0")) + (amount if deemed in {"yes", "y", "true", "1"} else -amount)
 
@@ -73,9 +73,10 @@ def _canonical_tally_xml(contents: bytes, *, add_voucher_if_missing: bool = Fals
         name = ledger.attrib.get("NAME") or next(
             (child.text.strip() for child in ledger if _local_name(child.tag) == "NAME" and child.text), ""
         )
-        opening = Decimal(next(
-            (child.text.strip() for child in ledger if _local_name(child.tag) == "OPENINGBALANCE" and child.text), "0"
-        ).replace(",", ""))
+        opening_node = next((child for child in ledger if _local_name(child.tag) == "OPENINGBALANCE"), None)
+        opening = parse_tally_amount(opening_node.text) if opening_node is not None and opening_node.text else Decimal("0")
+        if opening_node is not None and opening_node.text:
+            opening_node.text = format(opening, "f")
         opening_by_name[name] = opening
         closing_node = next((child for child in ledger if _local_name(child.tag) == "CLOSINGBALANCE"), None)
         if closing_node is None:
@@ -83,7 +84,9 @@ def _canonical_tally_xml(contents: bytes, *, add_voucher_if_missing: bool = Fals
             closing_node = ET.SubElement(ledger, "CLOSINGBALANCE")
             closing_node.text = format(closing, "f")
         else:
-            closing = Decimal((closing_node.text or "0").replace(",", ""))
+            closing = parse_tally_amount(closing_node.text) if closing_node.text else Decimal("0")
+            if closing_node.text:
+                closing_node.text = format(closing, "f")
         closing_by_name[name] = closing
 
     if add_voucher_if_missing and not vouchers:
@@ -413,14 +416,13 @@ def test_api_entities_lifecycle_flow():
     assert run_res.status_code == 200
     summary = run_res.json()
     assert summary["status"] == "success"
-    assert summary["exceptions_count"] == 1  # trial_balance_balances exception
+    assert summary["exceptions_count"] == 0
 
     # 5. Check exceptions endpoint
     list_exceptions_res = client.get(f"/entities/{entity_id}/exceptions?period_start=2025-04-01&period_end=2026-03-31", headers=headers)
     assert list_exceptions_res.status_code == 200
     exceptions = list_exceptions_res.json()
-    assert len(exceptions) == 1
-    assert exceptions[0]["rule_name"] == "trial_balance_balances"
+    assert exceptions == []
 
 
 def test_duplicate_tally_upload_is_idempotent_for_child_records():

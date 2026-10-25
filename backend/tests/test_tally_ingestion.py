@@ -110,12 +110,12 @@ def test_tally_ingestion_end_to_end():
         assert cash_snap.period_start == date(2025, 4, 1)
         assert cash_snap.period_end == date(2026, 3, 31)
 
-        # Owner Capital: opening=0, debit=0, credit=50000, closing=-50000 (Cr)
+        # Owner Capital: opening=-160000 (Cr), debit=0, credit=50000, closing=-210000 (Cr)
         capital_snap = snap_map["Owner Capital"]
-        assert capital_snap.opening_balance == Decimal("0.00")
+        assert capital_snap.opening_balance == Decimal("-160000.00")
         assert capital_snap.total_debits == Decimal("0.00")
         assert capital_snap.total_credits == Decimal("50000.00")
-        assert capital_snap.closing_balance == Decimal("-50000.00")
+        assert capital_snap.closing_balance == Decimal("-210000.00")
 
         # Machinery: opening=150000 (Dr), debit=0, credit=0, closing=150000 (Dr)
         machinery_snap = snap_map["Machinery"]
