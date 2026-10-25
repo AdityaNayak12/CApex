@@ -170,7 +170,8 @@ def _safe_tally_endpoint_metadata(endpoint: str) -> dict[str, Any]:
 def _safe_tally_error(error: Exception) -> str:
     """Keep connector and source failures free of URLs, credentials, and payloads."""
     if isinstance(error, TallyConnectorError):
-        return f"Tally import failed validation: {str(error)}"
+        redacted = re.sub(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://\S+", "[redacted endpoint]", str(error))
+        return f"Tally import failed validation: {redacted}"
     return "Tally import failed validation: An unexpected system error occurred during processing."
 
 
