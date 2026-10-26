@@ -10,6 +10,7 @@ import type {
   EvidenceRequestInput,
   EvidenceRoom,
   EvidenceTargetType,
+  Exception,
   Finding,
   Engagement,
   Entity,
@@ -265,6 +266,31 @@ export function updateAccountMapping(baseUrl: string, authFetch: AuthFetch, enga
 
 export function updateFinding(baseUrl: string, authFetch: AuthFetch, engagementId: number, findingId: number, payload: { status: string; auditor_notes?: string | null; assignee_id?: number | null }) {
   return requestJson<Finding>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings/${findingId}`), {
+    ...json(payload),
+    method: "PATCH",
+  });
+}
+
+// Returns the raw Response so callers can surface structured readiness errors via responseError.
+export function runScrutiny(baseUrl: string, authFetch: AuthFetch, entityId: number, periodStart: string, periodEnd: string, engagementId?: number): Promise<Response> {
+  const params = new URLSearchParams({ period_start: periodStart, period_end: periodEnd });
+  if (engagementId !== undefined) params.set("engagement_id", String(engagementId));
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/scrutiny-run?${params.toString()}`), { method: "POST" });
+}
+
+export function listExceptions(baseUrl: string, authFetch: AuthFetch, entityId: number, periodStart?: string, periodEnd?: string) {
+  const params = new URLSearchParams();
+  if (periodStart && periodEnd) {
+    params.set("period_start", periodStart);
+    params.set("period_end", periodEnd);
+  }
+  const query = params.toString();
+  return requestJson<Exception[]>(authFetch, endpoint(baseUrl, `/entities/${entityId}/exceptions${query ? `?${query}` : ""}`));
+}
+
+// Legacy entity-scoped review PATCH; the backend only accepts PENDING / REVIEWED / CLEARED here.
+export function updateException(baseUrl: string, authFetch: AuthFetch, entityId: number, exceptionId: number, payload: { status: string; auditor_notes?: string | null }) {
+  return requestJson<Exception>(authFetch, endpoint(baseUrl, `/entities/${entityId}/exceptions/${exceptionId}`), {
     ...json(payload),
     method: "PATCH",
   });

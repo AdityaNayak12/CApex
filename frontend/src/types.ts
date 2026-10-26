@@ -42,6 +42,12 @@ export interface Exception {
 
 export type Finding = Exception;
 
+export interface ScrutinyRunSummary {
+  status: string;
+  exceptions_count: number;
+  scrutiny_run_id?: number | null;
+}
+
 export interface IngestionResult {
   message?: string;
   import_batch_id?: number | null;

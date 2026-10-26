@@ -1,53 +1,95 @@
 import { useState } from "react";
 import { Link, useParams } from "wouter";
 import { Shell } from "../components/shell";
-import { Avatar, Card, Chip, FlowRail, Pill, SeverityDot, StateFlow, Th, Td } from "../components/ui/bits";
-import { evidence, findings, inr, journalLines, users } from "../lib/mock";
+import { useSession } from "../components/session";
+import { useToast } from "../components/toast";
+import { useFindingsData } from "../components/use-findings";
+import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, StateFlow, Th, Td } from "../components/ui/bits";
+import { evidence, inr, journalLines, users } from "../lib/mock";
+import { updateException, updateFinding } from "../audit-api";
+import { canWriteAudit } from "../permissions";
+import { BASE_URL, requestErrorMessage } from "../utils";
+import { allowedTransitions, appendNote, parseNotes } from "../lib/live/findings";
 import { cn } from "@/lib/utils";
 import { SegTabs } from "../components/module";
 import { ArrowLeft, Check, ExternalLink, FileText, Fingerprint, Link2, MessageSquare, Paperclip, Send, ShieldAlert, UserPlus } from "lucide-react";
 
-type Status = (typeof findings)[number]["status"];
+type Status = string;
 const mainFlow: Status[] = ["open", "assigned", "investigating", "client_query", "resolved"];
 const branches: Status[] = ["accepted_risk", "false_positive"];
 
-const next: Record<Status, { to: Status; label: string; role?: string }[]> = {
-  open: [{ to: "assigned", label: "Assign" }],
-  assigned: [{ to: "investigating", label: "Start investigating" }],
-  investigating: [
-    { to: "client_query", label: "Raise client query" },
-    { to: "resolved", label: "Mark resolved" },
-    { to: "accepted_risk", label: "Accept risk", role: "Partner" },
-    { to: "false_positive", label: "False positive", role: "Manager+" },
-  ],
-  client_query: [
-    { to: "investigating", label: "Back to investigating" },
-    { to: "resolved", label: "Mark resolved" },
-  ],
-  resolved: [],
-  accepted_risk: [],
-  false_positive: [],
-};
-
 export default function FindingDetailPage() {
   const params = useParams<{ id: string }>();
-  const f = findings.find((x) => x.id === params.id) ?? findings[0];
-  const [status, setStatus] = useState<Status>(f.status);
+  const { authFetch, user, activeEngagement, activeEntity, loading: sessionLoading } = useSession();
+  const { toast } = useToast();
+  const { views: findings, loading, loaded, applyUpdate } = useFindingsData();
   const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
   const [tab, setTab] = useState<"explain" | "journal" | "notes" | "evidence" | "provenance">("explain");
-  const [notes, setNotes] = useState([
-    { who: "Aditya Nayak", at: "25 Sep, 14:20", text: "Both UTRs visible in HDFC statement (IB-0410). Requested bank advices from client for each." },
-    { who: "Priya Nair", at: "25 Sep, 17:02", text: "If confirmed duplicate, this goes to WP-12 as a reportable item and we assess recovery post year-end." },
-    { who: "Sunil Arvind", at: "26 Sep, 18:41", text: "Uploaded advice for 1187. Second advice being sourced from the bank branch." },
-  ]);
-  const ev = evidence.filter((e) => e.linked === f.id);
+  const canWrite = canWriteAudit(user?.role ?? null);
+  const f = findings.find((x) => x.id === params.id);
+
+  if (!activeEngagement || !f) {
+    return (
+      <Shell>
+        <FlowRail active="findings" />
+        <PageHeader eyebrow="Finding" title="Finding detail" />
+        {sessionLoading || loading || (activeEngagement && !loaded) ? (
+          <div className="text-sm text-muted-foreground">Loading finding…</div>
+        ) : !activeEngagement ? (
+          <>
+            <Empty text="No engagement yet. Create one in Setup to see findings." />
+            <Link to="/setup" className="mt-3 inline-block text-[12px] text-teal hover:underline">
+              Go to setup →
+            </Link>
+          </>
+        ) : (
+          <>
+            <Empty text="This finding is not part of the current engagement and period." />
+            <Link to="/app/findings" className="mt-3 inline-block text-[12px] text-teal hover:underline">
+              Back to findings queue →
+            </Link>
+          </>
+        )}
+      </Shell>
+    );
+  }
+
+  const status = f.status;
+  const transitions = allowedTransitions(status, f.source);
+  const notes = parseNotes(f.notes).map((text) => ({ who: "Auditor note", at: "", text }));
+  // Evidence rows without an API source stay mock; the API only reports how many links exist.
+  const ev = evidence.filter((e) => e.linked === f.code);
   const idx = findings.findIndex((x) => x.id === f.id);
   const prev = findings[idx - 1];
   const nxt = findings[idx + 1];
 
-  const addNote = () => {
-    if (!note.trim()) return;
-    setNotes((n) => [...n, { who: "Priya Nair", at: "28 Sep, now", text: note.trim() }]);
+  // Engagement findings go through PATCH /engagements/{id}/findings/{id}; rows outside that scope use the
+  // legacy entity exception PATCH, exactly as the old ExceptionDrawer did.
+  const save = async (apiStatus: string, notesText: string | null, done?: string) => {
+    if (!canWrite || saving) return;
+    setSaving(true);
+    try {
+      const id = Number(f.id);
+      if (f.source === "finding") {
+        applyUpdate(await updateFinding(BASE_URL, authFetch, activeEngagement.id, id, { status: apiStatus, auditor_notes: notesText }), "finding");
+      } else {
+        if (!activeEntity) throw new Error("No entity selected.");
+        applyUpdate(await updateException(BASE_URL, authFetch, activeEntity.id, id, { status: apiStatus, auditor_notes: notesText }), "exception");
+      }
+      if (done) toast(done);
+    } catch (err: unknown) {
+      toast("Could not save finding", requestErrorMessage(err), "info");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const addNote = async () => {
+    const next = appendNote(f.notes, note);
+    if (!note.trim() || !canWrite) return;
+    const keep = f.source === "exception" ? (status === "open" ? "PENDING" : status === "investigating" ? "REVIEWED" : "CLEARED") : status;
+    await save(keep, next, "Note added");
     setNote("");
   };
 
@@ -61,12 +103,12 @@ export default function FindingDetailPage() {
         <div className="flex items-center gap-2">
           {prev && (
             <Link to={`/app/findings/${prev.id}`} className="rounded-md border px-2 py-1 hover:bg-elevated">
-              ← {prev.id}
+              ← {prev.code}
             </Link>
           )}
           {nxt && (
             <Link to={`/app/findings/${nxt.id}`} className="rounded-md border px-2 py-1 hover:bg-elevated">
-              {nxt.id} →
+              {nxt.code} →
             </Link>
           )}
         </div>
@@ -75,7 +117,7 @@ export default function FindingDetailPage() {
       <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="mb-1 flex items-center gap-2">
-            <span className="mono text-[12px] text-muted-foreground">{f.id}</span>
+            <span className="mono text-[12px] text-muted-foreground">{f.code}</span>
             <Chip>{f.rule}</Chip>
             <Chip>{f.pack} pack</Chip>
             <span className="flex items-center gap-1.5 text-[12px] font-semibold">
@@ -89,8 +131,8 @@ export default function FindingDetailPage() {
         </div>
         <div className="text-right">
           <div className="caps">Amount</div>
-          <div className="mono text-2xl font-semibold">{inr(f.amount)}</div>
-          <div className="text-[11px] text-muted-foreground">{f.amount >= 1250000 ? "Above materiality" : f.amount >= 937500 ? "Above performance materiality" : "Above trivial threshold"}</div>
+          <div className="mono text-2xl font-semibold">{f.amount === null ? "—" : inr(f.amount)}</div>
+          {f.amount !== null && <div className="text-[11px] text-muted-foreground">{f.amount >= 1250000 ? "Above materiality" : f.amount >= 937500 ? "Above performance materiality" : "Above trivial threshold"}</div>}
         </div>
       </div>
 
@@ -101,34 +143,31 @@ export default function FindingDetailPage() {
             <StateFlow states={mainFlow} current={status} branches={branches} />
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {next[status].length === 0 && (
+            {!canWrite && (
+              <span className="flex items-center gap-1.5 text-[12px] text-muted-foreground">Read-only for your role</span>
+            )}
+            {canWrite && transitions.length === 0 && (
               <span className="flex items-center gap-1.5 text-[12px] text-success">
                 <Check className="size-4" /> Terminal state · fingerprint keeps it on rerun
               </span>
             )}
-            {next[status].map((n) => (
+            {canWrite && transitions.map((n) => (
               <button
                 key={n.to}
-                onClick={() => setStatus(n.to)}
+                onClick={() => void save(n.apiStatus, f.notes, `Finding moved to ${n.to.replace(/_/g, " ")}`)}
+                disabled={saving}
                 className={cn(
-                  "flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] font-medium hover:bg-elevated",
+                  "flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] font-medium hover:bg-elevated disabled:opacity-60",
                   n.to === "resolved" && "border-success/40 text-success",
                   n.to === "accepted_risk" && "border-low/40",
                   n.to === "assigned" && "bg-teal text-ink-900 border-teal hover:bg-teal/90",
                 )}
-                title={n.role ? `Requires ${n.role}` : undefined}
               >
                 {n.to === "assigned" && <UserPlus className="size-3.5" />}
                 {n.to === "accepted_risk" && <ShieldAlert className="size-3.5" />}
                 {n.label}
-                {n.role && <span className="ml-1 rounded bg-elevated px-1 text-[10px] text-muted-foreground">{n.role}</span>}
               </button>
             ))}
-            {status !== f.status && (
-              <button onClick={() => setStatus(f.status)} className="text-[12px] text-muted-foreground underline-offset-2 hover:underline">
-                reset demo
-              </button>
-            )}
           </div>
         </div>
       </Card>
@@ -160,7 +199,7 @@ export default function FindingDetailPage() {
               </div>
               <div>
                 <div className="caps">Thresholds applied</div>
-                <div className="mt-0.5 text-foreground">Materiality {inr(1250000)} · trivial {inr(62500)}</div>
+                <div className="mt-0.5 text-foreground">Materiality {inr(activeEntity?.materiality_threshold ?? 1250000)} · trivial {inr(62500)}</div>
               </div>
               <div>
                 <div className="caps">Pack version</div>
@@ -185,17 +224,17 @@ export default function FindingDetailPage() {
                 </tr>
               </thead>
               <tbody>
-                {(f.id === "F-0031" ? ["PMT/2025-26/1187", "PMT/2025-26/1191"] : [f.voucher.split(",")[0]]).map((v, vi) =>
+                {(f.voucher === "—" ? [f.voucher] : f.voucher.split(", ")).map((v) =>
                   journalLines.map((l, li) => (
                     <tr key={`${v}-${li}`} className="border-b last:border-0 hover:bg-elevated/60">
                       <Td mono>{li === 0 ? v : ""}</Td>
-                      <Td>{li === 0 ? (vi === 0 ? "14 Nov 2025" : "17 Nov 2025") : ""}</Td>
+                      <Td>{li === 0 ? f.date : ""}</Td>
                       <Td>{l.ledger}</Td>
                       <Td right mono>
-                        {l.dr ? inr(f.id === "F-0031" ? l.dr : f.amount) : ""}
+                        {l.dr ? inr(l.dr) : ""}
                       </Td>
                       <Td right mono>
-                        {l.cr ? inr(f.id === "F-0031" ? l.cr : f.amount) : ""}
+                        {l.cr ? inr(l.cr) : ""}
                       </Td>
                       <Td>
                         <Link to="/app/import" className="flex items-center gap-1 text-[12px] text-teal hover:underline">
@@ -232,8 +271,8 @@ export default function FindingDetailPage() {
             </ul>
             <div className="mt-4 flex items-start gap-2 rounded-md border bg-elevated p-2">
               <MessageSquare className="mt-2 size-4 text-muted-foreground" />
-              <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} placeholder="Add a note. Notes are part of the audit trail and appear in the final pack." className="flex-1 resize-none bg-transparent py-1.5 text-[13px] outline-none placeholder:text-muted-foreground" />
-              <button onClick={addNote} className="mt-1 flex items-center gap-1 rounded-md bg-teal px-2.5 py-1.5 text-[12px] font-semibold text-ink-900">
+              <textarea value={note} onChange={(e) => setNote(e.target.value)} disabled={!canWrite} rows={2} placeholder="Add a note. Notes are part of the audit trail and appear in the final pack." className="flex-1 resize-none bg-transparent py-1.5 text-[13px] outline-none placeholder:text-muted-foreground" />
+              <button onClick={() => void addNote()} disabled={!canWrite || saving} className="mt-1 flex items-center gap-1 rounded-md bg-teal px-2.5 py-1.5 text-[12px] font-semibold text-ink-900 disabled:opacity-60">
                 <Send className="size-3.5" /> Post
               </button>
             </div>
@@ -286,7 +325,7 @@ export default function FindingDetailPage() {
               <Row k="Last seen" v="Run #7 · 28 Sep 2026" />
               <Row k="Status retained on rerun" v="Yes (2×)" />
               <Row k="Workpaper" v="WP-12 · Findings summary" link="/app/workpapers" />
-              <Row k="Reconciliation" v={f.id === "F-0031" ? "RC-01 · exception row" : "—"} link={f.id === "F-0031" ? "/app/reconciliations/RC-01" : undefined} />
+              <Row k="Reconciliation" v="—" />
             </dl>
           </Card>
           )}
@@ -299,10 +338,10 @@ export default function FindingDetailPage() {
               <Avatar initials={(f.assignee ?? "—").split(" ").map((x) => x[0]).slice(-2).join("")} size={9} />
               <div>
                 <div className="text-[13px] font-semibold">{f.assignee ?? "Unassigned"}</div>
-                <div className="text-[12px] text-muted-foreground">{users.find((u) => u.name === f.assignee)?.role ?? "Assign to start"}</div>
+                <div className="text-[12px] text-muted-foreground">{f.assignee ? "Assigned" : "Assign to start"}</div>
               </div>
             </div>
-            <select className="mt-3 w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px]" defaultValue={f.assignee ?? ""}>
+            <select disabled title="No member directory is available to reassign" className="mt-3 w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] disabled:opacity-60" defaultValue={f.assignee ?? ""}>
               <option value="">Reassign…</option>
               {users.slice(0, 3).map((u) => (
                 <option key={u.name}>{u.name}</option>

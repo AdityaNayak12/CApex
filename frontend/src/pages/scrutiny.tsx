@@ -1,8 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { Shell } from "../components/shell";
-import { Card, Chip, FlowRail, PageHeader, Pill, Progress, Stat } from "../components/ui/bits";
-import { entity, findings, inr } from "../lib/mock";
+import { useSession } from "../components/session";
+import { useToast } from "../components/toast";
+import { useFindingsData } from "../components/use-findings";
+import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Stat } from "../components/ui/bits";
+import { entity, inr } from "../lib/mock";
+import { runScrutiny } from "../audit-api";
+import { canWriteAudit } from "../permissions";
+import { BASE_URL, requestErrorMessage, responseError } from "../utils";
+import { datasetPillState, ingestionMatchesPeriod, periodKey } from "../lib/live/dataset";
+import { nextProgress, scrutinyBlocked, stageFor } from "../lib/live/findings";
+import type { ScrutinyRunSummary } from "../types";
 import { cn } from "@/lib/utils";
 import { ArrowRight, Check, Play, RotateCcw } from "lucide-react";
 
@@ -49,36 +58,109 @@ const packs = [
   },
 ];
 
-const history = [
-  { run: 7, at: "28 Sep 2026, 09:58", by: "System (rerun after IB-0412)", findings: 12, retained: 9, ds: "ds:7fa2c19e…4b03" },
-  { run: 6, at: "24 Sep 2026, 12:10", by: "Aditya Nayak", findings: 14, retained: 8, ds: "ds:51b0e8d7…c2a1" },
-  { run: 5, at: "19 Sep 2026, 10:04", by: "Aditya Nayak", findings: 11, retained: 0, ds: "ds:0c9d4f1a…e77b" },
-];
+// The backend exposes no run-history endpoint, so history lists only runs triggered from this browser session.
+type RunRecord = { run: number; at: string; by: string; findings: number };
 
 export default function ScrutinyPage() {
   const [, nav] = useLocation();
+  const { authFetch, user, activeEngagement, activeEntity, activePeriod, lastIngestion, loading: sessionLoading } = useSession();
+  const { toast } = useToast();
+  const { views: findings, loading: findingsLoading, reload } = useFindingsData();
   const [running, setRunning] = useState(false);
   const [pct, setPct] = useState(0);
-  const [stage, setStage] = useState(0);
+  const [lastRun, setLastRun] = useState<{ summary: ScrutinyRunSummary; at: string } | null>(null);
+  const [history, setHistory] = useState<RunRecord[]>([]);
   const total = packs.reduce((a, p) => a + p.rules.length, 0);
+  const stage = stageFor(pct);
+  const mounted = useRef(true);
+  const navTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const runSeq = useRef(0);
+  const canWrite = canWriteAudit(user?.role ?? null);
+  const datasetState = datasetPillState(activePeriod, lastIngestion);
+  const blocked = activePeriod ? ingestionMatchesPeriod(lastIngestion, activePeriod) && scrutinyBlocked(datasetState) : false;
+  const entityId = activeEntity?.id ?? null;
+  const activeKey = activePeriod ? periodKey(activePeriod) : null;
 
   useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (navTimer.current) clearTimeout(navTimer.current);
+    };
+  }, []);
+
+  // A different entity / period invalidates any run still in flight and its recorded result.
+  useEffect(() => {
+    runSeq.current += 1;
+    setRunning(false);
+    setPct(0);
+    setLastRun(null);
+    setHistory([]);
+  }, [entityId, activeKey]);
+
+  // Animate while the request is in flight; the response handler completes the bar.
+  useEffect(() => {
     if (!running) return;
-    const t = setInterval(() => {
-      setPct((p) => {
-        const n = p + 3;
-        setStage(Math.min(3, Math.floor(n / 25)));
-        if (n >= 100) {
-          clearInterval(t);
-          setTimeout(() => nav("/app/findings"), 500);
-        }
-        return Math.min(100, n);
-      });
-    }, 70);
+    const t = setInterval(() => setPct((p) => (p >= 100 ? p : nextProgress(p))), 120);
     return () => clearInterval(t);
-  }, [running, nav]);
+  }, [running]);
+
+  const start = async () => {
+    if (!activeEntity || !activePeriod || running) return;
+    const mine = ++runSeq.current;
+    setPct(0);
+    setRunning(true);
+    try {
+      const res = await runScrutiny(BASE_URL, authFetch, activeEntity.id, activePeriod.period_start, activePeriod.period_end, activeEngagement?.id);
+      if (!res.ok) throw await responseError(res, "Scrutiny run failed");
+      const summary = (await res.json()) as ScrutinyRunSummary;
+      if (mine !== runSeq.current) return;
+      setPct(100);
+      const at = new Date().toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+      setLastRun({ summary, at });
+      setHistory((h) => [{ run: summary.scrutiny_run_id ?? h.length + 1, at, by: user?.email ?? "—", findings: summary.exceptions_count }, ...h]);
+      await reload();
+      if (mine !== runSeq.current || !mounted.current) return;
+      toast("Scrutiny complete", `${summary.exceptions_count} findings`);
+      navTimer.current = setTimeout(() => {
+        if (mounted.current) nav("/app/findings");
+      }, 500);
+    } catch (err: unknown) {
+      if (mine !== runSeq.current) return;
+      setRunning(false);
+      setPct(0);
+      toast("Scrutiny run failed", requestErrorMessage(err), "info");
+    }
+  };
 
   const bySev = (s: string) => findings.filter((f) => f.severity === s).length;
+  const runLabel = lastRun?.summary.scrutiny_run_id ?? null;
+
+  if (!activeEngagement || !activePeriod) {
+    return (
+      <Shell>
+        <FlowRail active="scrutiny" />
+        <PageHeader eyebrow="Step 5 of the flow" title="Pre-audit scrutiny" />
+        {sessionLoading ? (
+          <div className="text-sm text-muted-foreground">Loading engagement…</div>
+        ) : !activeEngagement ? (
+          <>
+            <Empty text="No engagement yet. Create one in Setup to run scrutiny." />
+            <Link to="/setup" className="mt-3 inline-block text-[12px] text-teal hover:underline">
+              Go to setup →
+            </Link>
+          </>
+        ) : (
+          <>
+            <Empty text="No dataset period yet. Import a ledger before running scrutiny." />
+            <Link to="/app/import" className="mt-3 inline-block text-[12px] text-teal hover:underline">
+              Go to import →
+            </Link>
+          </>
+        )}
+      </Shell>
+    );
+  }
 
   return (
     <Shell>
@@ -93,15 +175,12 @@ export default function ScrutinyPage() {
               Findings queue <ArrowRight className="size-4" />
             </Link>
             <button
-              onClick={() => {
-                setPct(0);
-                setStage(0);
-                setRunning(true);
-              }}
-              disabled={running}
+              onClick={() => void start()}
+              disabled={running || !canWrite || blocked}
+              title={blocked ? "Dataset is not ready for scrutiny" : !canWrite ? "Your role cannot run scrutiny" : undefined}
               className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-60"
             >
-              {running ? <RotateCcw className="size-4 animate-spin" /> : <Play className="size-4" />} {running ? "Running…" : "Run scrutiny #8"}
+              {running ? <RotateCcw className="size-4 animate-spin" /> : <Play className="size-4" />} {running ? "Running…" : "Run scrutiny"}
             </button>
           </>
         }
@@ -110,8 +189,8 @@ export default function ScrutinyPage() {
       {running && (
         <div className="card rise mb-4 p-5">
           <div className="flex items-center justify-between text-[13px]">
-            <div className="font-semibold">Run #8 · {entity.fy} · ds:7fa2c19e…4b03</div>
-            <span className="mono text-muted-foreground">{pct}%</span>
+            <div className="font-semibold">Run · {entity.fy} · {activePeriod.period_start} → {activePeriod.period_end}</div>
+            <span className="mono text-muted-foreground">{Math.round(pct)}%</span>
           </div>
           <Progress value={pct} className="mt-3" />
           <ol className="mt-3 grid grid-cols-4 gap-2 text-[12px]">
@@ -126,14 +205,14 @@ export default function ScrutinyPage() {
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
         <Stat label="Rules in scope" value={total} sub={`${packs.length} packs · versions recorded`} />
-        <Stat label="Last run" value="#7" sub="28 Sep 2026, 09:58 · 4.2 s" tone="teal" />
-        <Stat label="Critical" value={bySev("Critical")} tone="critical" sub={`${inr(findings.filter((f) => f.severity === "Critical").reduce((a, f) => a + f.amount, 0))} exposed`} />
-        <Stat label="High" value={bySev("High")} tone="high" sub="Above performance materiality" />
-        <Stat label="Medium / Low" value={`${bySev("Medium")} / ${bySev("Low")}`} sub="Above trivial threshold" />
+        <Stat label="Last run" value={runLabel !== null ? `#${runLabel}` : "—"} sub={lastRun ? `${lastRun.at} · ${lastRun.summary.exceptions_count} findings` : findingsLoading ? "Loading findings…" : "Not run in this session"} tone="teal" />
+        <Stat label="Critical" value={bySev("Critical")} tone="critical" sub="Error / critical severity" />
+        <Stat label="High" value={bySev("High")} tone="high" sub="Warning severity" />
+        <Stat label="Medium / Low" value={`${bySev("Medium")} / ${bySev("Low")}`} sub="Informational severity" />
       </div>
 
       <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_360px]">
-        <Card title="Rule packs" action={<span className="text-[12px] text-muted-foreground">Materiality {inr(entity.materiality)} · trivial {inr(entity.trivial)}</span>}>
+        <Card title="Rule packs" action={<span className="text-[12px] text-muted-foreground">Materiality {inr(activeEntity?.materiality_threshold ?? entity.materiality)} · trivial {inr(entity.trivial)}</span>}>
           <div className="grid gap-4 md:grid-cols-2">
             {packs.map((p) => (
               <div key={p.name} className="rounded-lg border p-3">
@@ -143,7 +222,7 @@ export default function ScrutinyPage() {
                 </div>
                 <ul className="mt-2 grid gap-1 text-[12px] text-muted-foreground">
                   {p.rules.map((r) => {
-                    const hit = findings.some((f) => f.title.toLowerCase().includes(r.split(" ")[0].toLowerCase()) && f.pack === p.name);
+                    const hit = findings.some((f) => `${f.title} ${f.rule}`.toLowerCase().includes(r.split(" ")[0].toLowerCase()) && f.pack === p.name);
                     return (
                       <li key={r} className="flex items-center gap-2">
                         <span className={cn("size-1.5 rounded-full", hit ? "bg-high" : "bg-success/60")} />
@@ -159,6 +238,7 @@ export default function ScrutinyPage() {
 
         <div className="space-y-4">
           <Card title="Run history" pad={false}>
+            {history.length === 0 && <div className="px-4 py-4 text-[12px] text-muted-foreground">No runs in this session.</div>}
             <ul>
               {history.map((h) => (
                 <li key={h.run} className="border-b px-4 py-3 text-[12px] last:border-0">
@@ -169,9 +249,7 @@ export default function ScrutinyPage() {
                   <div className="text-muted-foreground">{h.by}</div>
                   <div className="mt-1 flex items-center gap-2">
                     <Pill state="teal">{h.findings} findings</Pill>
-                    <Pill state="success">{h.retained} status retained</Pill>
                   </div>
-                  <div className="mono mt-1 text-[11px] text-muted-foreground">{h.ds}</div>
                 </li>
               ))}
             </ul>
