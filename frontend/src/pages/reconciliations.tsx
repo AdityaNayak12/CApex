@@ -500,7 +500,10 @@ export function ReconDetailPage() {
               </button>
             ))}
             {canWrite && status !== "approved" && (
-              <button disabled={saving} onClick={() => void run(() => runReconciliation(BASE_URL, authFetch, engagementId!, recon.id), "Re-matched")} className="rounded-md border px-2 py-1 hover:bg-elevated disabled:opacity-50">
+              <button disabled={saving} onClick={() => {
+                  if (!window.confirm("Re-matching rebuilds exceptions and clears explanations and review status. Continue?")) return;
+                  void run(() => runReconciliation(BASE_URL, authFetch, engagementId!, recon.id), "Re-matched");
+                }} className="rounded-md border px-2 py-1 hover:bg-elevated disabled:opacity-50">
                 Re-match
               </button>
             )}
@@ -630,7 +633,7 @@ export function ReconDetailPage() {
                 </li>
               </ul>
               <div className="mt-3 flex items-center gap-2 rounded-md border border-dashed p-2 text-[11px] text-muted-foreground">
-                <GitCompareArrows className="size-4" /> Re-uploading a source file creates a new input batch; the recon reruns and keeps explanations by reference key.
+                <GitCompareArrows className="size-4" /> Re-uploading a source file creates a new input batch; the recon reruns and its exceptions are rebuilt.
               </div>
             </div>
           )}
