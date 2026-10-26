@@ -26,7 +26,6 @@ test("cleared engagement dates are sent as explicit nulls", () => {
 });
 
 test("forensic exception review uses the engagement findings endpoint", async () => {
-
   let request;
   const authFetch = async (url, options) => {
     request = { url, options };
