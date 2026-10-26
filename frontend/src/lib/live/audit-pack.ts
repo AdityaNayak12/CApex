@@ -1,5 +1,6 @@
 // Pure view-model helpers for the Audit pack page. No React / browser imports so node --test can load this file.
 import type { AuditPack, PlanningRole } from "../../types";
+import { canApproveFinalPack, canWriteAudit } from "../../permissions.ts";
 
 export const OPINIONS = ["Unmodified", "Qualified", "Adverse", "Disclaimer"] as const;
 export type Opinion = (typeof OPINIONS)[number];
@@ -70,8 +71,8 @@ export function sectionRows(sections: Record<string, unknown> | null | undefined
 
 /** UI affordances only; the backend stays authoritative (partner-only final steps). */
 export function packActions(pack: Pick<AuditPack, "status" | "completeness_status"> | null, role: PlanningRole | null) {
-  const writer = role === "admin" || role === "partner" || role === "manager" || role === "preparer";
-  const partner = role === "partner";
+  const writer = canWriteAudit(role);
+  const partner = canApproveFinalPack(role);
   return {
     build: writer,
     saveOpinion: partner && pack?.status === "draft",
@@ -81,13 +82,17 @@ export function packActions(pack: Pick<AuditPack, "status" | "completeness_statu
   };
 }
 
-/** Opinion is explicit partner input; nothing is selected by default. */
-export function opinionPayload(opinion: Opinion | null, note: string): { opinion_type: string; metadata: Record<string, unknown> } | null {
+// Same pattern as backend/app/audit/packs.py export_audit_pack.
+const UDIN_PATTERN = /^[A-Z0-9]{18}$/i;
+export const isValidUdin = (value: string) => UDIN_PATTERN.test(value.trim());
+
+/** Opinion is explicit partner input; nothing is selected by default. The backend resets UDIN on every opinion save, so it is always sent. */
+export function opinionPayload(opinion: Opinion | null, note: string, udin = ""): { opinion_type: string; metadata: Record<string, unknown>; udin: Record<string, unknown> } | null {
   if (!opinion) return null;
   const trimmed = note.trim();
-  return { opinion_type: opinion, metadata: trimmed ? { partner_note: trimmed } : {} };
+  const id = udin.trim();
+  return { opinion_type: opinion, metadata: trimmed ? { partner_note: trimmed } : {}, udin: id ? { udin: id.toUpperCase() } : {} };
 }
-
 export function exportFilename(contentDisposition: string | null | undefined, packId: number, kind: string): string {
   const fallback = `audit-pack-${packId}.${kind}`;
   if (!contentDisposition) return fallback;

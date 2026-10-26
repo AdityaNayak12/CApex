@@ -6,6 +6,10 @@ export const WORKPAPER_FLOW = ["draft", "prepared", "manager_review", "partner_r
 
 // Verbatim from backend/app/audit/workpapers.py WORKPAPER_REGISTRY (key, title).
 export const WORKPAPER_TYPES: ReadonlyArray<{ key: string; title: string }> = [
+  { key: "engagement_planning", title: "Engagement planning" },
+  { key: "risk_assessment", title: "Risk assessment" },
+  { key: "materiality_assessment", title: "Materiality assessment" },
+  { key: "sampling_plan", title: "Sampling plan" },
   { key: "schedule_iii_balance_sheet", title: "Schedule III balance sheet" },
   { key: "schedule_iii_profit_loss", title: "Schedule III profit and loss" },
   { key: "lead_schedule", title: "Lead schedule" },

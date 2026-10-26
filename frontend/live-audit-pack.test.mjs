@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { OPINIONS, exportFilename, latestPack, opinionPayload, packActions, packState, packStats, readinessRows, sectionRows } from "./src/lib/live/audit-pack.ts";
+import { OPINIONS, isValidUdin, exportFilename, latestPack, opinionPayload, packActions, packState, packStats, readinessRows, sectionRows } from "./src/lib/live/audit-pack.ts";
 
 const pack = (extra = {}) => ({
   id: 9, version: 2, status: "draft", completeness_status: "incomplete", missing_inputs: [], blocking_reasons: [], unresolved_items: [], evidence_index: [],
@@ -70,8 +70,8 @@ test("packActions are partner-only for final steps", () => {
 test("opinion is explicit: no default, payload carries the partner note", () => {
   assert.deepEqual(OPINIONS, ["Unmodified", "Qualified", "Adverse", "Disclaimer"]);
   assert.equal(opinionPayload(null, "x"), null);
-  assert.deepEqual(opinionPayload("Qualified", "  note  "), { opinion_type: "Qualified", metadata: { partner_note: "note" } });
-  assert.deepEqual(opinionPayload("Qualified", "  "), { opinion_type: "Qualified", metadata: {} });
+  assert.deepEqual(opinionPayload("Qualified", "  note  "), { opinion_type: "Qualified", metadata: { partner_note: "note" }, udin: {} });
+  assert.deepEqual(opinionPayload("Qualified", "  "), { opinion_type: "Qualified", metadata: {}, udin: {} });
 });
 
 test("exportFilename prefers Content-Disposition", () => {
@@ -91,4 +91,13 @@ test("manifestSummary exposes real fields only", async () => {
   assert.deepEqual(m.sections, [{ section: "findings", items: 1 }]);
   assert.equal(m.evidence_items, 1);
   assert.ok(!JSON.stringify(m).match(/storage|path/i));
+});
+
+test("udin is validated with the backend regex and sent as {udin}", () => {
+  assert.equal(isValidUdin("12345678ABCDEFGHI"), false);
+  assert.equal(isValidUdin("24123456ABCDEFGH12"), true);
+  assert.equal(isValidUdin(" 24123456abcdefgh12 "), true);
+  assert.equal(isValidUdin("short"), false);
+  assert.equal(isValidUdin(""), false);
+  assert.deepEqual(opinionPayload("Adverse", "", " 24123456abcdefgh12 "), { opinion_type: "Adverse", metadata: {}, udin: { udin: "24123456ABCDEFGH12" } });
 });

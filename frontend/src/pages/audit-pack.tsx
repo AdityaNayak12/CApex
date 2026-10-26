@@ -6,11 +6,13 @@ import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat } from "../components/ui/bits";
 import { approveAuditPack, buildAuditPack, exportAuditPackFile, issueAuditPack, listAuditPacks, lockAuditPack, setAuditPackOpinion, type AuditPackExportKind } from "../audit-api";
+import { canApproveFinalPack } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { displayNameFromEmail } from "../lib/live/session";
 import {
   OPINIONS,
   exportFilename,
+  isValidUdin,
   latestPack,
   manifestSummary,
   opinionPayload,
@@ -25,6 +27,7 @@ import type { AuditPack } from "../types";
 import { cn } from "@/lib/utils";
 import { AlertTriangle, Download, FileText, Lock, PenLine, ShieldCheck } from "lucide-react";
 
+const UDIN_WARNING = "No UDIN is recorded on this pack. It cannot be added after approval, and exports of an issued or locked pack fail without a valid UDIN. Continue anyway?";
 const when = (iso: string | null) => (iso ? iso.replace("T", " ").slice(0, 16) : null);
 const asOpinion = (value: string | null): Opinion | null => OPINIONS.find((o) => o.toLowerCase() === (value ?? "").toLowerCase()) ?? null;
 
@@ -40,6 +43,7 @@ export default function AuditPackPage() {
   const [downloading, setDownloading] = useState<AuditPackExportKind | null>(null);
   const [opinion, setOpinion] = useState<Opinion | null>(null);
   const [note, setNote] = useState("");
+  const [udin, setUdin] = useState("");
   const [tab, setTab] = useState<"gate" | "contents" | "manifest">("gate");
   const currentEngagement = useRef<number | null>(engagementId);
   currentEngagement.current = engagementId;
@@ -66,18 +70,20 @@ export default function AuditPackPage() {
   const pack = useMemo(() => latestPack(packs), [packs]);
   const packId = pack?.id ?? null;
   const packOpinion = pack?.opinion_type ?? null;
+  const packUdin = typeof pack?.udin?.udin === "string" ? (pack.udin.udin as string) : "";
   const packNote = typeof pack?.opinion_metadata?.partner_note === "string" ? (pack.opinion_metadata.partner_note as string) : "";
   useEffect(() => {
     setOpinion(asOpinion(packOpinion));
     setNote(packNote);
-  }, [packId, packOpinion, packNote]);
+    setUdin(packUdin);
+  }, [packId, packOpinion, packNote, packUdin]);
 
   const state = packState(pack);
   const actions = packActions(pack, role);
   const stats = packStats(pack);
   const gate = readinessRows(pack);
   const sections = sectionRows(pack?.sections);
-  const isPartner = role === "partner";
+  const isPartner = canApproveFinalPack(role);
   const draft = pack?.status === "draft";
 
   const mutate = async (title: string, run: (engagement: number) => Promise<AuditPack>) => {
@@ -119,8 +125,12 @@ export default function AuditPackPage() {
   };
 
   const saveOpinion = () => {
-    const payload = opinionPayload(opinion, note);
+    const payload = opinionPayload(opinion, note, udin);
     if (!payload || !pack) return;
+    if (udin.trim() && !isValidUdin(udin)) {
+      toast("UDIN is malformed", "A UDIN is 18 letters or digits.", "info");
+      return;
+    }
     void mutate("Opinion saved", (id) => setAuditPackOpinion(BASE_URL, authFetch, id, pack.id, payload));
   };
 
@@ -283,6 +293,20 @@ export default function AuditPackPage() {
                   />
                 </div>
 
+                <div className="mt-4">
+                  <div className="caps mb-1.5">UDIN</div>
+                  <input
+                    disabled={!actions.saveOpinion}
+                    value={udin}
+                    onChange={(e) => setUdin(e.target.value)}
+                    placeholder="18-character UDIN (optional until issue)"
+                    aria-label="UDIN"
+                    className="w-full rounded-md border bg-elevated p-2 text-[12px] outline-none placeholder:text-muted-foreground disabled:opacity-70"
+                  />
+                  {udin.trim() && !isValidUdin(udin) && <div className="mt-1 text-[11px] text-critical">UDIN must be 18 letters or digits.</div>}
+                  {!pack.udin?.udin && <div className="mt-1 text-[11px] text-muted-foreground">Saved with the opinion; it cannot be added once the pack is approved.</div>}
+                </div>
+
                 <div className="mt-4 rounded-md border p-3 text-[12px]">
                   <div className="flex items-center gap-2">
                     <span className="flex size-8 items-center justify-center rounded-full bg-teal/20 font-semibold text-teal">{displayNameFromEmail(user?.email).slice(0, 2).toUpperCase()}</span>
@@ -302,14 +326,14 @@ export default function AuditPackPage() {
 
                 <div className="mt-4 space-y-2">
                   {actions.saveOpinion && (
-                    <button disabled={busy || !opinion} onClick={saveOpinion} className="flex w-full items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-[13px] font-medium hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40">
+                    <button disabled={busy || !opinion || (udin.trim() !== "" && !isValidUdin(udin))} onClick={saveOpinion} className="flex w-full items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-[13px] font-medium hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40">
                       <PenLine className="size-4" /> Save opinion
                     </button>
                   )}
                   {isPartner && draft && (
                     <button
                       disabled={busy || !actions.approve}
-                      onClick={() => void mutate("Audit pack approved", (id) => approveAuditPack(BASE_URL, authFetch, id, pack.id))}
+                      onClick={() => { if (!pack.udin?.udin && !window.confirm(UDIN_WARNING)) return; void mutate("Audit pack approved", (id) => approveAuditPack(BASE_URL, authFetch, id, pack.id)); }}
                       className="flex w-full items-center justify-center gap-1.5 rounded-md bg-teal px-3 py-2.5 text-[13px] font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <PenLine className="size-4" /> Approve pack
@@ -318,7 +342,7 @@ export default function AuditPackPage() {
                   {isPartner && pack.status === "approved" && (
                     <button
                       disabled={busy}
-                      onClick={() => void mutate("Audit pack issued", (id) => issueAuditPack(BASE_URL, authFetch, id, pack.id))}
+                      onClick={() => { if (!pack.udin?.udin && !window.confirm(UDIN_WARNING)) return; void mutate("Audit pack issued", (id) => issueAuditPack(BASE_URL, authFetch, id, pack.id)); }}
                       className="flex w-full items-center justify-center gap-1.5 rounded-md bg-success px-3 py-2.5 text-[13px] font-semibold text-ink-900 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <ShieldCheck className="size-4" /> Issue to client
