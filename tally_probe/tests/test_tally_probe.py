@@ -14,13 +14,16 @@ import tally_probe  # noqa: E402
 
 COMPANIES_XML = (
     b'<ENVELOPE><BODY><DATA><COLLECTION>'
-    b'<COMPANY NAME="ABC &amp; Sons Pvt Ltd"><NAME>ABC &amp; Sons Pvt Ltd</NAME></COMPANY>'
+    b'<COMPANY><BOOKSFROM>20240401</BOOKSFROM><NAME>ABC &amp; Sons Pvt Ltd</NAME></COMPANY>'
     b'</COLLECTION></DATA></BODY></ENVELOPE>'
 )
-DAYBOOK_UTF16 = (
-    '<ENVELOPE><BODY><DATA><TALLYMESSAGE><VOUCHER VCHTYPE="Sales">'
-    '<DATE>20250402</DATE><NARRATION>Rs. 1,000 ₹</NARRATION></VOUCHER>'
-    '</TALLYMESSAGE></DATA></BODY></ENVELOPE>'
+VOUCHERS_UTF16 = (
+    '<ENVELOPE><BODY><DATA><COLLECTION><VOUCHER VCHTYPE="Sales">'
+    '<DATE TYPE="Date">20250402</DATE><NARRATION>Rs. 1,000 ₹</NARRATION>'
+    '<GSTCLASS>&#4; Not Applicable</GSTCLASS>'
+    '<ALLLEDGERENTRIES.LIST><LEDGERNAME>Cash</LEDGERNAME><AMOUNT>-1000.00</AMOUNT></ALLLEDGERENTRIES.LIST>'
+    '<ALLLEDGERENTRIES.LIST><LEDGERNAME>Sales</LEDGERNAME><AMOUNT>1000.00</AMOUNT></ALLLEDGERENTRIES.LIST>'
+    '</VOUCHER></COLLECTION></DATA></BODY></ENVELOPE>'
 ).encode("utf-16")
 LINEERROR_XML = b"<ENVELOPE><LINEERROR>Could not find Report 'Profit and Loss'!</LINEERROR></ENVELOPE>"
 GENERIC_XML = b"<ENVELOPE><BODY><DATA><TALLYMESSAGE><LEDGER NAME=\"Cash\"/></TALLYMESSAGE></DATA></BODY></ENVELOPE>"
@@ -28,6 +31,7 @@ GENERIC_XML = b"<ENVELOPE><BODY><DATA><TALLYMESSAGE><LEDGER NAME=\"Cash\"/></TAL
 
 class FakeTally(http.server.BaseHTTPRequestHandler):
     bodies = []
+    raw_bodies = []
 
     def log_message(self, *args):
         pass
@@ -36,13 +40,16 @@ class FakeTally(http.server.BaseHTTPRequestHandler):
         self._reply(b"<RESPONSE>TallyPrime Server is Running</RESPONSE>")
 
     def do_POST(self):
-        body = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8")
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        charset = self.headers["Content-Type"].split("charset=")[-1]
+        body = raw.decode(charset)
         FakeTally.bodies.append(body)
+        FakeTally.raw_bodies.append(raw)
         report_id = re.search(r"<ID>(.*?)</ID>", body).group(1)
-        if report_id == "List of Companies":
+        if report_id == "ProbeCompanies":
             self._reply(COMPANIES_XML)
-        elif report_id == "Day Book":
-            self._reply(DAYBOOK_UTF16)
+        elif report_id == "ProbeVouchers":
+            self._reply(VOUCHERS_UTF16)
         elif report_id == "Profit and Loss":
             self._reply(LINEERROR_XML)
         elif report_id == "Balance Sheet":
@@ -60,6 +67,7 @@ class FakeTally(http.server.BaseHTTPRequestHandler):
 @pytest.fixture
 def fake_tally():
     FakeTally.bodies = []
+    FakeTally.raw_bodies = []
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeTally)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -82,53 +90,94 @@ def run_probe(port, out, *extra):
     return tally_probe.run(args)
 
 
+def read_manifest(zip_path):
+    with zipfile.ZipFile(zip_path) as archive:
+        return json.loads(archive.read([n for n in archive.namelist() if n.endswith("manifest.json")][0]))
+
+
 def test_dump_saves_raw_bytes_untouched(fake_tally, tmp_path):
     zip_path = run_probe(fake_tally, tmp_path)
     with zipfile.ZipFile(zip_path) as archive:
         names = archive.namelist()
-        daybook = [n for n in names if n.endswith("responses/daybook_202504.xml")][0]
-        assert archive.read(daybook) == DAYBOOK_UTF16
-        companies = [n for n in names if n.endswith("responses/companies.xml")][0]
+        vouchers = [n for n in names if n.endswith("responses/vouchers_202504.xml")][0]
+        assert archive.read(vouchers) == VOUCHERS_UTF16
+        companies = [n for n in names if n.endswith("responses/companies_collection.xml")][0]
         assert archive.read(companies) == COMPANIES_XML
         assert any(n.endswith("probe.log") for n in names)
-        manifest = json.loads(archive.read([n for n in names if n.endswith("manifest.json")][0]))
+    manifest = read_manifest(zip_path)
+    assert manifest["probe_version"] == "0.2.0"
     assert manifest["company"] == "ABC & Sons Pvt Ltd"
+    assert manifest["companies_seen"] == ["ABC &amp; Sons Pvt Ltd"]
     assert manifest["tally_banner"] == "<RESPONSE>TallyPrime Server is Running</RESPONSE>"
-    by_name = {e["name"]: e for e in manifest["requests"]}
-    assert by_name["daybook_202504"]["encoding"].startswith("utf-16")
-    assert by_name["daybook_202504"]["tag_counts"] == {"TALLYMESSAGE": 1, "VOUCHER": 1}
+    v = {e["name"]: e for e in manifest["requests"]}["vouchers_202504"]
+    assert v["encoding"].startswith("utf-16")
+    assert v["tag_counts"] == {"VOUCHER": 1, "ALLLEDGERENTRIES.LIST": 2}
+    assert v["voucher_date_range"] == ["20250402", "20250402"]
+    assert v["control_char_refs"] == 1
+    assert v["has_rupee_sign"] is True
 
 
 def test_only_export_requests_reach_tally(fake_tally, tmp_path):
     run_probe(fake_tally, tmp_path)
     assert FakeTally.bodies
     for body in FakeTally.bodies:
-        assert "<TALLYREQUEST>Export</TALLYREQUEST>" in body
+        assert "<TALLYREQUEST>EXPORT</TALLYREQUEST>" in body.upper()
         for word in ("Import", "Alter", "Create", "Delete"):
             assert "<TALLYREQUEST>{}".format(word) not in body
 
 
-def test_day_book_is_split_by_month(fake_tally, tmp_path):
+def test_vouchers_split_by_month_with_tdl_filter(fake_tally, tmp_path):
     run_probe(fake_tally, tmp_path)
-    daybook = [b for b in FakeTally.bodies if "<ID>Day Book</ID>" in b and 'TYPE="Date">2025' in b]
-    periods = [re.findall(r'TYPE="Date">(\d+)<', b) for b in daybook]
-    assert periods == [["20250401", "20250430"], ["20250501", "20250531"], ["20250601", "20250630"]]
+    filtered = [b for b in FakeTally.bodies if "<FILTER>ProbeVouchersFilter</FILTER>" in b]
+    periods = [re.findall(r'TYPE="Date">(\d+)<', b) for b in filtered]
+    # three months, then the first month again as the UTF-16 check
+    assert periods == [["20250401", "20250430"], ["20250501", "20250531"],
+                       ["20250601", "20250630"], ["20250401", "20250430"]]
+    for body in filtered:
+        assert "$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate" in body
+        assert "AllLedgerEntries.*" in body
 
 
-def test_company_name_is_escaped(fake_tally, tmp_path):
+def test_dropped_requests_are_not_sent(fake_tally, tmp_path):
     run_probe(fake_tally, tmp_path)
-    assert all("ABC &amp; Sons" in b for b in FakeTally.bodies if "SVCURRENTCOMPANY" in b)
+    ids = [re.search(r"<ID>(.*?)</ID>", b).group(1) for b in FakeTally.bodies]
+    assert "Day Book" not in ids and "List of Companies" not in ids
+    vouchers = [b for b in FakeTally.bodies if "<TYPE>Voucher</TYPE>" in b]
+    assert vouchers and all("<FETCH>*</FETCH>" not in b for b in vouchers)
+
+
+def test_ledgers_fetch_balances_explicitly(fake_tally, tmp_path):
+    run_probe(fake_tally, tmp_path)
+    ledgers = [b for b in FakeTally.bodies if "<ID>ProbeLedgers</ID>" in b]
+    assert len(ledgers) == 1
+    assert "OpeningBalance, ClosingBalance" in ledgers[0]
+
+
+def test_utf16_request_is_sent_as_utf16(fake_tally, tmp_path):
+    run_probe(fake_tally, tmp_path)
+    utf16 = [raw for raw in FakeTally.raw_bodies if raw.startswith((b"\xff\xfe", b"\xfe\xff"))]
+    assert len(utf16) == 1
+
+
+def test_backend_request_matches_backend_builder():
+    backend = os.path.join(os.path.dirname(__file__), "..", "..", "backend")
+    sys.path.insert(0, backend)
+    try:
+        from app.ingestion.tally_http import build_ledger_request
+    except Exception as exc:
+        pytest.skip("backend not importable here: {}".format(exc))
+    import datetime as dt
+    expected = build_ledger_request("ABC & Sons", dt.date(2025, 4, 1), dt.date(2026, 3, 31)).decode("utf-8")
+    assert tally_probe.backend_ledger_request("ABC & Sons", "20250401", "20260331") == expected
 
 
 def test_failures_are_recorded_and_do_not_stop_the_run(fake_tally, tmp_path):
-    zip_path = run_probe(fake_tally, tmp_path)
-    with zipfile.ZipFile(zip_path) as archive:
-        manifest = json.loads(archive.read([n for n in archive.namelist() if n.endswith("manifest.json")][0]))
+    manifest = read_manifest(run_probe(fake_tally, tmp_path))
     by_name = {e["name"]: e for e in manifest["requests"]}
     assert "error" in by_name["balance_sheet"]
     assert "Could not find Report" in by_name["profit_and_loss"]["lineerror"]
     assert manifest["failed_requests"] == ["balance_sheet"]
-    assert "trial_balance" in by_name and "error" not in by_name["trial_balance"]
+    assert "error" not in by_name["vouchers_fullperiod_unfiltered"]
 
 
 def test_unreachable_tally_gives_exact_fix(tmp_path):
@@ -139,12 +188,6 @@ def test_unreachable_tally_gives_exact_fix(tmp_path):
 def test_write_requests_are_refused():
     with pytest.raises(tally_probe.ProbeError):
         tally_probe.assert_read_only("<ENVELOPE><HEADER><TALLYREQUEST>Import</TALLYREQUEST></HEADER></ENVELOPE>")
-
-
-def test_company_names_extracted_from_reply(tmp_path):
-    path = tmp_path / "c.xml"
-    path.write_bytes(COMPANIES_XML)
-    assert tally_probe.extract_company_names(str(path)) == ["ABC &amp; Sons Pvt Ltd"]
 
 
 def test_month_ranges_and_default_period():

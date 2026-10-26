@@ -17,6 +17,7 @@ import http.client
 import json
 import os
 import platform
+import re
 import socket
 import sys
 import time
@@ -25,7 +26,7 @@ import urllib.request
 import zipfile
 from xml.sax.saxutils import escape
 
-PROBE_VERSION = "0.1.0"
+PROBE_VERSION = "0.2.0"
 DEFAULT_HOST = "localhost"
 DEFAULT_PORT = 9000
 REQUEST_TIMEOUT_SECONDS = 600
@@ -63,18 +64,31 @@ def _period_vars(date_from, date_to):
     ).format(escape(date_from), escape(date_to))
 
 
-def _collection_tdl(name, object_type, fetch="*"):
+def _collection_tdl(name, object_type, fetch="*", filter_formula=None):
+    # Probe 0.1 showed Tally ignores SVFROMDATE/SVTODATE for voucher
+    # collections, so date filtering is done with an explicit TDL filter.
+    filter_tag = system = ""
+    if filter_formula:
+        filter_tag = "<FILTER>{}Filter</FILTER>".format(name)
+        system = '<SYSTEM TYPE="Formulae" NAME="{}Filter">{}</SYSTEM>'.format(name, filter_formula)
     return (
         "<TDL><TDLMESSAGE>"
         '<COLLECTION NAME="{name}" ISINITIALIZE="Yes">'
-        "<TYPE>{type}</TYPE><FETCH>{fetch}</FETCH>"
-        "</COLLECTION>"
+        "<TYPE>{type}</TYPE><FETCH>{fetch}</FETCH>{filter}"
+        "</COLLECTION>{system}"
         "</TDLMESSAGE></TDL>"
-    ).format(name=name, type=object_type, fetch=fetch)
+    ).format(name=name, type=object_type, fetch=fetch, filter=filter_tag, system=system)
 
 
-def companies_request():
-    return _envelope("Data", "List of Companies")
+# FETCH * skips sub-collections (no ledger lines in probe 0.1), so fields are named.
+VOUCHER_FETCH = (
+    "GUID, MasterID, AlterID, VoucherKey, VoucherNumber, Date, EffectiveDate, "
+    "VoucherTypeName, PartyLedgerName, PartyName, Narration, Reference, ReferenceDate, "
+    "IsCancelled, IsOptional, IsDeleted, IsInvoice, PersistedView, "
+    "AllLedgerEntries.*, AllInventoryEntries.*"
+)
+LEDGER_FETCH = "Name, Parent, GUID, MasterID, AlterID, OpeningBalance, ClosingBalance"
+IN_PERIOD_FORMULA = "$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate"
 
 
 def company_collection_request():
@@ -92,11 +106,46 @@ def report_request(report_id, company, date_from=None, date_to=None, extra_vars=
     return _envelope("Data", report_id, variables + extra_vars)
 
 
-def collection_request(name, object_type, company, date_from=None, date_to=None):
+def collection_request(name, object_type, company, date_from=None, date_to=None,
+                       fetch="*", filter_formula=None):
     variables = _company_var(company)
     if date_from and date_to:
         variables += _period_vars(date_from, date_to)
-    return _envelope("Collection", name, variables, _collection_tdl(name, object_type))
+    return _envelope("Collection", name, variables,
+                     _collection_tdl(name, object_type, fetch, filter_formula))
+
+
+def backend_ledger_request(company, date_from, date_to):
+    """Same body as backend/app/ingestion/tally_http.py build_ledger_request."""
+    return """<ENVELOPE>
+  <HEADER><VERSION>1</VERSION><TALLYREQUEST>EXPORT</TALLYREQUEST><TYPE>COLLECTION</TYPE><ID>LedgerScrutinyCollection</ID></HEADER>
+  <BODY><DESC>
+    <STATICVARIABLES>
+      <SVCURRENTCOMPANY>{company}</SVCURRENTCOMPANY>
+      <SVFROMDATE TYPE="Date">{date_from}</SVFROMDATE>
+      <SVTODATE TYPE="Date">{date_to}</SVTODATE>
+      <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+    </STATICVARIABLES>
+    <TDL><TDLMESSAGE>
+      <COLLECTION NAME="LedgerScrutinyCollection" ISINITIALIZE="Yes">
+        <COLLECTION>LedgerScrutinyLedgers, LedgerScrutinyGroups, LedgerScrutinyVouchers</COLLECTION>
+      </COLLECTION>
+      <COLLECTION NAME="LedgerScrutinyGroups" ISINITIALIZE="Yes">
+        <TYPE>Group</TYPE>
+        <FETCH>Name, GUID, MasterID, Parent</FETCH>
+      </COLLECTION>
+      <COLLECTION NAME="LedgerScrutinyLedgers" ISINITIALIZE="Yes">
+        <TYPE>Ledger</TYPE>
+        <FETCH>Name, GUID, MasterID, Parent, OpeningBalance, ClosingBalance</FETCH>
+      </COLLECTION>
+      <COLLECTION NAME="LedgerScrutinyVouchers" ISINITIALIZE="Yes">
+        <TYPE>Voucher</TYPE>
+        <FETCH>GUID, VCHKEY, MasterID, VoucherNumber, Date, VoucherTypeName, Narration, AllLedgerEntries.*</FETCH>
+      </COLLECTION>
+    </TDLMESSAGE></TDL>
+  </DESC></BODY>
+</ENVELOPE>""".format(company=escape(company), date_from=tally_long_date(date_from),
+                      date_to=tally_long_date(date_to))
 
 
 def assert_read_only(body):
@@ -127,13 +176,13 @@ def server_banner(host, port):
         return "unavailable: {}".format(type(exc).__name__)
 
 
-def post_to_file(host, port, body, out_path):
+def post_to_file(host, port, body, out_path, encoding="utf-8"):
     """POST body to Tally and stream the raw response bytes to out_path."""
     assert_read_only(body)
     request = urllib.request.Request(
         "http://{}:{}/".format(host, port),
-        data=body.encode("utf-8"),
-        headers={"Content-Type": "text/xml;charset=utf-8"},
+        data=body.encode(encoding),
+        headers={"Content-Type": "text/xml;charset={}".format(encoding)},
     )
     started = time.time()
     size = 0
@@ -188,11 +237,18 @@ def summarize(path):
     original = _decode_for_counting(raw, encoding)
     text = original.upper()
     counts = {}
-    for tag in ("TALLYMESSAGE", "VOUCHER", "LEDGER", "GROUP", "STOCKITEM", "COMPANY"):
+    for tag in ("TALLYMESSAGE", "VOUCHER", "ALLLEDGERENTRIES.LIST", "ALLINVENTORYENTRIES.LIST",
+                "LEDGER", "GROUP", "STOCKITEM", "COMPANY"):
         n = text.count("<{} ".format(tag)) + text.count("<{}>".format(tag))
         if n:
             counts[tag] = n
     summary = {"encoding": encoding, "tag_counts": counts}
+    dates = sorted(re.findall(r"<DATE[^>]*>(\d{8})</DATE>", text))
+    if dates:
+        summary["voucher_date_range"] = [dates[0], dates[-1]]
+    summary["control_char_refs"] = len(re.findall(r"&#(?:X0*[0-8BCEF]|X0*1[0-9A-F]|0*(?:[0-8]|1[124-9]|2[0-9]|3[01]));", text))
+    if "₹" in original:
+        summary["has_rupee_sign"] = True
     if "<LINEERROR>" in text:
         start = text.index("<LINEERROR>") + len("<LINEERROR>")
         summary["lineerror"] = original[start:text.find("</LINEERROR>", start)][:300]
@@ -201,7 +257,6 @@ def summarize(path):
 
 def extract_company_names(path):
     """Best-effort list for the company prompt. Raw file stays authoritative."""
-    import re
     with open(path, "rb") as handle:
         raw = handle.read()
     text = _decode_for_counting(raw, detect_encoding(raw[:4096]))
@@ -237,46 +292,54 @@ def tally_long_date(yyyymmdd):
     return "{}-{}-{}".format(d.day, d.strftime("%b"), d.year)
 
 
+def voucher_request(company, date_from, date_to):
+    return collection_request("ProbeVouchers", "Voucher", company, date_from, date_to,
+                              fetch=VOUCHER_FETCH, filter_formula=IN_PERIOD_FORMULA)
+
+
 def build_plan(company, date_from, date_to):
-    """Ordered list of (name, description, body)."""
+    """Ordered list of (name, description, body, request encoding)."""
     plan = [
         ("masters_all", "List of Accounts, All Masters",
          report_request("List of Accounts", company,
-                        extra_vars="<ACCOUNTTYPE>All Masters</ACCOUNTTYPE>")),
-        ("masters_ledgers_collection", "Ledger collection, all fields",
-         collection_request("ProbeLedgers", "Ledger", company)),
+                        extra_vars="<ACCOUNTTYPE>All Masters</ACCOUNTTYPE>"), "utf-8"),
+        ("masters_ledgers", "Ledgers with opening and closing balances",
+         collection_request("ProbeLedgers", "Ledger", company, date_from, date_to,
+                            fetch=LEDGER_FETCH), "utf-8"),
         ("masters_groups_collection", "Group collection, all fields",
-         collection_request("ProbeGroups", "Group", company)),
+         collection_request("ProbeGroups", "Group", company), "utf-8"),
         ("masters_stockitems_collection", "Stock item collection, all fields",
-         collection_request("ProbeStockItems", "StockItem", company)),
+         collection_request("ProbeStockItems", "StockItem", company), "utf-8"),
         ("masters_vouchertypes_collection", "Voucher type collection, all fields",
-         collection_request("ProbeVoucherTypes", "VoucherType", company)),
-        ("trial_balance", "Trial Balance for the period",
+         collection_request("ProbeVoucherTypes", "VoucherType", company), "utf-8"),
+        ("trial_balance", "Trial Balance for the period (cross-check)",
          report_request("Trial Balance", company, date_from, date_to,
-                        "<EXPLODEFLAG>Yes</EXPLODEFLAG>")),
-        ("balance_sheet", "Balance Sheet for the period",
-         report_request("Balance Sheet", company, date_from, date_to)),
-        ("profit_and_loss", "Profit and Loss for the period",
-         report_request("Profit and Loss", company, date_from, date_to)),
+                        "<EXPLODEFLAG>Yes</EXPLODEFLAG>"), "utf-8"),
+        ("balance_sheet", "Balance Sheet for the period (cross-check)",
+         report_request("Balance Sheet", company, date_from, date_to), "utf-8"),
+        ("profit_and_loss", "Profit and Loss for the period (cross-check)",
+         report_request("Profit and Loss", company, date_from, date_to), "utf-8"),
     ]
     months = month_ranges(date_from, date_to)
     for m_from, m_to in months:
         plan.append((
-            "daybook_{}".format(m_from[:6]), "Day Book {} to {}".format(m_from, m_to),
-            report_request("Day Book", company, m_from, m_to,
-                           "<EXPLODEFLAG>Yes</EXPLODEFLAG>"),
+            "vouchers_{}".format(m_from[:6]), "Vouchers with ledger lines {} to {}".format(m_from, m_to),
+            voucher_request(company, m_from, m_to), "utf-8",
         ))
     first_from, first_to = months[0]
     plan.append((
-        "vouchers_collection_{}".format(first_from[:6]),
-        "Voucher collection, all fields, first month only",
-        collection_request("ProbeVouchers", "Voucher", company, first_from, first_to),
+        "vouchers_{}_utf16".format(first_from[:6]),
+        "Vouchers {} to {} again, UTF-16 request (special character check)".format(first_from, first_to),
+        voucher_request(company, first_from, first_to), "utf-16",
     ))
     plan.append((
-        "daybook_{}_dateformat_check".format(first_from[:6]),
-        "Day Book first month with D-Mon-YYYY dates (date format check)",
-        report_request("Day Book", company, tally_long_date(first_from),
-                       tally_long_date(first_to), "<EXPLODEFLAG>Yes</EXPLODEFLAG>"),
+        "backend_ledger_request", "Backend's own server-side pull request, full period",
+        backend_ledger_request(company, date_from, date_to), "utf-8",
+    ))
+    plan.append((
+        "vouchers_fullperiod_unfiltered", "Vouchers with ledger lines, full period, no filter (fallback)",
+        collection_request("ProbeVouchers", "Voucher", company, date_from, date_to,
+                           fetch=VOUCHER_FETCH), "utf-8",
     ))
     return plan
 
@@ -297,17 +360,17 @@ class Logger:
         self.handle.close()
 
 
-def fetch_one(host, port, name, description, body, out_dir, log):
+def fetch_one(host, port, name, description, body, out_dir, log, encoding="utf-8"):
     requests_dir = os.path.join(out_dir, "requests")
     responses_dir = os.path.join(out_dir, "responses")
     with open(os.path.join(requests_dir, name + ".xml"), "w", encoding="utf-8") as handle:
         handle.write(body)
     response_path = os.path.join(responses_dir, name + ".xml")
     entry = {"name": name, "description": description,
-             "request_file": "requests/{}.xml".format(name)}
+             "request_file": "requests/{}.xml".format(name), "request_encoding": encoding}
     log("Pulling {} ...".format(description))
     try:
-        entry.update(post_to_file(host, port, body, response_path))
+        entry.update(post_to_file(host, port, body, response_path, encoding))
         entry["response_file"] = "responses/{}.xml".format(name)
         entry.update(summarize(response_path))
         note = ", ".join("{} {}".format(v, k) for k, v in entry["tag_counts"].items())
@@ -387,11 +450,8 @@ def run(args):
     }
     log("Tally says: {}".format(manifest["tally_banner"]))
 
-    for name, description, body in (
-        ("companies", "List of Companies", companies_request()),
-        ("companies_collection", "Company collection", company_collection_request()),
-    ):
-        manifest["requests"].append(fetch_one(host, port, name, description, body, work_dir, log))
+    manifest["requests"].append(fetch_one(
+        host, port, "companies_collection", "Company list", company_collection_request(), work_dir, log))
 
     companies = []
     for entry in manifest["requests"]:
@@ -436,8 +496,8 @@ def run(args):
         log("WARNING: '{}' is not in Tally's company list. Continuing anyway.".format(company))
 
     log("Exporting '{}' for {} to {}".format(company, date_from, date_to))
-    for name, description, body in build_plan(company, date_from, date_to):
-        manifest["requests"].append(fetch_one(host, port, name, description, body, work_dir, log))
+    for name, description, body, encoding in build_plan(company, date_from, date_to):
+        manifest["requests"].append(fetch_one(host, port, name, description, body, work_dir, log, encoding))
         with open(os.path.join(work_dir, "manifest.json"), "w", encoding="utf-8") as handle:
             json.dump(manifest, handle, indent=2)
 
