@@ -1,6 +1,8 @@
 // Pure helpers behind the Overview page. No React / browser imports so node --test can load this file.
 import { fiscalYearLabel } from "./session.ts";
 import { inr } from "../mock.ts";
+import { reviewPointRow } from "./review.ts";
+import type { ReviewPoint } from "../../types";
 
 export function settledValue<T>(result: PromiseSettledResult<T>): T | null {
   return result.status === "fulfilled" ? result.value : null;
@@ -59,4 +61,10 @@ export function overviewDescription(input: { sector: string | null | undefined; 
   if (fy) parts.push(fy);
   if (input.materiality !== null && input.materiality !== undefined) parts.push(`Materiality ${inr(input.materiality)}`);
   return parts.join(" · ");
+}
+
+// Open review points (open or in progress) for the Overview card, as real rows.
+export function summarizeReviewPoints(rows: readonly ReviewPoint[]) {
+  const open = rows.filter((r) => r.status === "open" || r.status === "in_progress").map(reviewPointRow);
+  return { total: open.length, rows: open };
 }

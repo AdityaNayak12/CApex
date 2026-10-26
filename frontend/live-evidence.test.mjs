@@ -118,3 +118,12 @@ test("filters and stats", () => {
   assert.deepEqual(filterEvidenceRows(rows, "all", 3).map((r) => r.key), ["file-6"]);
   assert.deepEqual(evidenceStats(rows), { requested: 1, review: 1, accepted: 0, rejected: 0 });
 });
+
+import { downloadFilename } from "./src/lib/live/evidence.ts";
+
+test("downloadFilename prefers the latest version's original filename", () => {
+  const v = (n, f) => ({ id: n, version_number: n, original_filename: f });
+  assert.equal(downloadFilename({ name: "bank", versions: [v(1, "a.pdf"), v(3, "c.pdf"), v(2, "b.pdf")] }), "c.pdf");
+  assert.equal(downloadFilename({ name: "bank", versions: [] }), "bank");
+  assert.equal(downloadFilename({ name: "bank", versions: [v(1, "")] }), "bank");
+});

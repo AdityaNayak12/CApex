@@ -159,3 +159,10 @@ export function evidenceStats(rows: ReadonlyArray<{ status: string }>) {
     rejected: n((s) => s === "rejected"),
   };
 }
+
+// Filename for a file download: the latest version's original filename, falling back to the display name.
+export function downloadFilename(file: { name: string; versions: Array<{ version_number: number; original_filename: string }> }): string {
+  let latest: { version_number: number; original_filename: string } | null = null;
+  for (const v of file.versions) if (!latest || v.version_number > latest.version_number) latest = v;
+  return latest?.original_filename || file.name;
+}

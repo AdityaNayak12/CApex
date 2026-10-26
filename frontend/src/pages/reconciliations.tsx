@@ -48,6 +48,8 @@ export default function ReconciliationsPage() {
   const { authFetch, user, activeEngagement, loading: sessionLoading } = useSession();
   const { toast } = useToast();
   const engagementId = activeEngagement?.id ?? null;
+  const engagementRef = useRef(engagementId);
+  engagementRef.current = engagementId;
   const canWrite = canWriteAudit(user?.role ?? null);
 
   const [recons, setRecons] = useState<Reconciliation[]>([]);
@@ -138,7 +140,7 @@ export default function ReconciliationsPage() {
       setBookJson("");
       setFileInputs((n) => n + 1);
       setIdempotencyKey(newIdempotencyKey());
-      if (engagementAtStart === engagementId) await load();
+      if (engagementRef.current === engagementAtStart) await load();
     } catch (err: unknown) {
       toast("Reconciliation failed", requestErrorMessage(err), "info");
     } finally {
@@ -358,6 +360,8 @@ export function ReconDetailPage() {
   const { authFetch, user, activeEngagement, loading: sessionLoading } = useSession();
   const { toast } = useToast();
   const engagementId = activeEngagement?.id ?? null;
+  const engagementRef = useRef(engagementId);
+  engagementRef.current = engagementId;
   const role = user?.role ?? null;
   const canWrite = canWriteAudit(role);
 
@@ -402,7 +406,7 @@ export function ReconDetailPage() {
     try {
       await action();
       toast(done);
-      if (engagementAtStart === engagementId) await load();
+      if (engagementRef.current === engagementAtStart) await load();
       return true;
     } catch (err: unknown) {
       toast("Reconciliation update failed", requestErrorMessage(err), "info");

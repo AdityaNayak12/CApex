@@ -22,11 +22,11 @@ const roleDesc: Record<string, string> = {
 };
 
 // Fields wired to the backend pass onChange (controlled); the rest stay uncontrolled mock values.
-function Field({ label, value, mono, hint, onChange }: { label: string; value: string; mono?: boolean; hint?: string; onChange?: (v: string) => void }) {
+function Field({ label, value, mono, hint, placeholder, onChange }: { label: string; value: string; mono?: boolean; hint?: string; placeholder?: string; onChange?: (v: string) => void }) {
   return (
     <div>
       <label className="caps">{label}</label>
-      <input {...(onChange ? { value, onChange: (e: React.ChangeEvent<HTMLInputElement>) => onChange(e.target.value) } : { defaultValue: value })} className={cn("mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal/50", mono && "mono")} />
+      <input placeholder={placeholder} {...(onChange ? { value, onChange: (e: React.ChangeEvent<HTMLInputElement>) => onChange(e.target.value) } : { defaultValue: value })} className={cn("mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal/50", mono && "mono")} />
       {hint && <div className="mt-1 text-[11px] text-muted-foreground">{hint}</div>}
     </div>
   );
@@ -37,16 +37,21 @@ export default function SetupPage() {
   const [, nav] = useLocation();
   const { user: authUser, authFetch, setActiveEngagementId, refresh } = useSession();
   const { toast } = useToast();
-  const [entityName, setEntityName] = useState(entity.name);
-  const [gstin, setGstin] = useState(entity.gstin);
+  const [entityName, setEntityName] = useState("");
+  const [gstin, setGstin] = useState("");
   const [sector, setSector] = useState("Manufacturing");
-  const [materiality, setMateriality] = useState(inr(entity.materiality));
+  const [materiality, setMateriality] = useState("");
   const [fy, setFy] = useState("FY 2025-26");
   const [periodStart, setPeriodStart] = useState(entity.periodStart);
   const [periodEnd, setPeriodEnd] = useState(entity.periodEnd);
   const [submitting, setSubmitting] = useState(false);
   // Reused when a retry follows a failed engagement create, so the entity is not duplicated.
   const createdEntityId = useRef<number | null>(null);
+  // Editing any entity field invalidates an entity created by an earlier failed attempt.
+  const editEntity = (set: (v: string) => void) => (v: string) => {
+    createdEntityId.current = null;
+    set(v);
+  };
 
   const finish = async () => {
     const entityPayload = buildEntityPayload({ name: entityName, materiality, gstin, sector });
@@ -55,16 +60,19 @@ export default function SetupPage() {
       setStep(entityName.trim() ? 4 : 2);
       return;
     }
+    if (!buildEngagementPayload(0, { name: "", periodStart, periodEnd })) {
+      toast("Check the engagement period", "Use dates like 01 Apr 2025 or 2025-04-01.", "info");
+      setStep(3);
+      return;
+    }
     setSubmitting(true);
     try {
       if (createdEntityId.current === null) {
         createdEntityId.current = (await createEntity(BASE_URL, authFetch, entityPayload)).id;
       }
-      const engagement = await createEngagement(
-        BASE_URL,
-        authFetch,
-        buildEngagementPayload(createdEntityId.current, { name: `${entityPayload.name} · ${fy.trim()}`, periodStart, periodEnd }),
-      );
+      const engagementPayload = buildEngagementPayload(createdEntityId.current, { name: `${entityPayload.name} · ${fy.trim()}`, periodStart, periodEnd });
+      if (!engagementPayload) throw new Error("Check the engagement period.");
+      const engagement = await createEngagement(BASE_URL, authFetch, engagementPayload);
       createdEntityId.current = null;
       setActiveEngagementId(engagement.id);
       await refresh();
@@ -160,14 +168,14 @@ export default function SetupPage() {
             <Card title="Client entity">
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="md:col-span-2">
-                  <Field label="Legal name" value={entityName} onChange={setEntityName} />
+                  <Field label="Legal name" value={entityName} placeholder={entity.name} onChange={editEntity(setEntityName)} />
                 </div>
                 <Field label="CIN" value={entity.cin} mono />
                 <Field label="PAN" value={entity.pan} mono />
-                <Field label="GSTIN (principal)" value={gstin} mono onChange={setGstin} />
+                <Field label="GSTIN (principal)" value={gstin} mono placeholder={entity.gstin} onChange={editEntity(setGstin)} />
                 <div>
                   <label className="caps">Sector</label>
-                  <select value={sector} onChange={(e) => setSector(e.target.value)} className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm">
+                  <select value={sector} onChange={(e) => editEntity(setSector)(e.target.value)} className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm">
                     <option>Manufacturing</option>
                     <option>Trading</option>
                     <option>Services</option>
@@ -202,7 +210,7 @@ export default function SetupPage() {
             <>
               <Card title="Materiality thresholds">
                 <div className="grid gap-4 md:grid-cols-3">
-                  <Field label="Overall materiality" value={materiality} mono onChange={setMateriality} hint="0.5% of revenue (₹25.0 Cr)" />
+                  <Field label="Overall materiality" value={materiality} mono placeholder={inr(entity.materiality)} onChange={editEntity(setMateriality)} hint="0.5% of revenue (₹25.0 Cr)" />
                   <Field label="Performance materiality" value={inr(entity.performanceMateriality)} mono hint="75% of overall" />
                   <Field label="Clearly trivial" value={inr(entity.trivial)} mono hint="5% of overall" />
                 </div>
@@ -240,13 +248,13 @@ export default function SetupPage() {
               <dl className="grid gap-x-8 gap-y-3 text-[13px] md:grid-cols-2">
                 {[
                   ["Organisation", authUser?.organization_name ?? `${firm.name}, ${firm.suffix}`],
-                  ["Users", "5 (1 Admin · 1 Partner · 1 Manager · 1 Preparer · 1 Client)"],
-                  ["Entity", entityName],
+                  ["Users", "—"],
+                  ["Entity", entityName.trim() || "—"],
                   ["Sector", sector],
                   ["Period", `${periodStart} → ${periodEnd}`],
-                  ["Materiality", `${inr(entity.materiality)} / ${inr(entity.performanceMateriality)} / ${inr(entity.trivial)}`],
+                  ["Materiality", `${materiality.trim() || "—"} / — / —`],
                   ["Rule packs", Object.entries(packs).filter(([, v]) => v).map(([k]) => k).join(", ")],
-                  ["Engagement", entity.engagementId],
+                  ["Engagement", `${entityName.trim() || "—"} · ${fy.trim()}`],
                 ].map(([k, v]) => (
                   <div key={k} className="flex justify-between gap-4 border-b py-2">
                     <dt className="text-muted-foreground">{k}</dt>

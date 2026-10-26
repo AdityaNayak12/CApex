@@ -61,12 +61,12 @@ const groups = [
   {
     label: "Audit workspaces",
     items: [
-      { to: "/app/scrutiny", icon: ScanSearch, label: "Pre-audit scrutiny", badge: "12" },
+      { to: "/app/scrutiny", icon: ScanSearch, label: "Pre-audit scrutiny" },
       { to: "/app/analytics", icon: LineChart, label: "Analytics" },
-      { to: "/app/evidence", icon: FolderOpen, label: "Evidence room", badge: "3" },
+      { to: "/app/evidence", icon: FolderOpen, label: "Evidence room" },
       { to: "/app/reconciliations", icon: GitCompareArrows, label: "Reconciliations" },
       { to: "/app/workpapers", icon: FileStack, label: "Workpapers" },
-      { to: "/app/review", icon: ShieldCheck, label: "Review & controls", badge: "3" },
+      { to: "/app/review", icon: ShieldCheck, label: "Review & controls" },
       { to: "/app/audit-pack", icon: Package, label: "Final audit pack" },
     ],
   },

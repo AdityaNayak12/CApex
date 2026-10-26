@@ -31,7 +31,7 @@ Put them in `frontend/.env`. Every authenticated request sends
 ## Routes
 
 Defined in `src/App.tsx`. All `/app/*` and `/setup` routes require login;
-unknown paths show a not-found page. After login the app lands on `/setup`
+unknown paths redirect to `/`. After login the app lands on `/setup`
 when the user has no engagement, otherwise `/app`.
 
 | Route | Page | Data |
@@ -56,8 +56,8 @@ when the user has no engagement, otherwise `/app`.
 | `/app/modules` | module index | sample |
 | `/app/modules/tds`, `gst-details`, `gst-recon`, `income-tax`, `income-tax-fetch`, `gst-booked`, `tds-challans`, `tb-documents`, `pf-esic`, `customs` | tax modules | sample (no backend) |
 
-Sample-data pages read from `src/lib/mock-*.ts`. Live pages never attach sample
-values to real records; missing fields show "—" or a muted "not available".
+Sample-data pages read from `src/lib/mock-*.ts`. Live pages mark any remaining sample
+decoration with a "Sample data" chip; fields the API cannot supply show "—" or a muted "not available".
 
 ## Live-data pattern
 

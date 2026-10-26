@@ -3,14 +3,14 @@ import { Link } from "wouter";
 import { Shell, moduleLinks } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, SeverityDot, Stat } from "../components/ui/bits";
+import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, Stat } from "../components/ui/bits";
 import { SegTabs } from "../components/module";
-import { activity, reviewPoints, users } from "../lib/mock";
-import { getEvidence, listFindings, listReconciliations, listWorkpapers } from "../audit-api";
-import { displayCount, overviewDescription, settledValue, severityLabel, summarizeEvidence, summarizeFindings, summarizeReconciliations, summarizeWorkpapers } from "../lib/live/overview";
+import { activity, users } from "../lib/mock";
+import { getEvidence, listFindings, listReconciliations, listReviewPoints, listWorkpapers } from "../audit-api";
+import { displayCount, overviewDescription, settledValue, severityLabel, summarizeEvidence, summarizeFindings, summarizeReconciliations, summarizeReviewPoints, summarizeWorkpapers } from "../lib/live/overview";
 import { engagementCode } from "../lib/live/session";
 import { BASE_URL } from "../utils";
-import type { EvidenceRoom, Finding, Reconciliation, Workpaper } from "../types";
+import type { EvidenceRoom, Finding, Reconciliation, ReviewPoint, Workpaper } from "../types";
 import { ArrowRight, Grid2X2, Play } from "lucide-react";
 
 const moduleFlags: Record<string, number> = { M3: 9, M10: 4, M6: 2, M7: 4, M4: 5, M5: 9, M9: 6, M12: 4, M13: 5, M11: 7, M8: 0 };
@@ -21,6 +21,7 @@ interface OverviewData {
   evidence: EvidenceRoom | null;
   recons: Reconciliation[] | null;
   workpapers: Workpaper[] | null;
+  reviewPoints: ReviewPoint[] | null;
 }
 
 export default function OverviewPage() {
@@ -40,9 +41,10 @@ export default function OverviewPage() {
       getEvidence(BASE_URL, authFetch, engagementId),
       listReconciliations(BASE_URL, authFetch, engagementId),
       listWorkpapers(BASE_URL, authFetch, engagementId),
-    ]).then(([f, e, r, w]) => {
+      listReviewPoints(BASE_URL, authFetch, engagementId),
+    ]).then(([f, e, r, w, rv]) => {
       if (requestId !== requestSeq.current) return;
-      const next = { findings: settledValue(f), evidence: settledValue(e), recons: settledValue(r), workpapers: settledValue(w) };
+      const next = { findings: settledValue(f), evidence: settledValue(e), recons: settledValue(r), workpapers: settledValue(w), reviewPoints: settledValue(rv) };
       setData(next);
       if (Object.values(next).some((v) => v === null)) toast("Some counts could not load", "Unavailable figures are shown as —.", "info");
     });
@@ -69,9 +71,9 @@ export default function OverviewPage() {
   const rc = data?.recons ? summarizeReconciliations(data.recons) : null;
   const wp = data?.workpapers ? summarizeWorkpapers(data.workpapers) : null;
   const open = fs?.open ?? [];
-  const pct = 62;
   const totalModuleFlags = Object.values(moduleFlags).reduce((a, b) => a + b, 0);
-  const openPoints = reviewPoints.filter((r) => r.status === "open");
+  const rv = data?.reviewPoints ? summarizeReviewPoints(data.reviewPoints) : null;
+  const openPoints = rv?.rows ?? [];
 
   return (
     <Shell>
@@ -99,7 +101,7 @@ export default function OverviewPage() {
 
       {data === null && <div className="mb-3 text-xs text-muted-foreground">Loading engagement figures…</div>}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <Stat label="Engagement progress" value={`${pct}%`} sub={<Progress value={pct} />} tone="teal" />
+        <Stat label="Engagement progress" value="—" sub="Not available from API" tone="teal" />
         <Stat label="Open findings" value={displayCount(fs ? open.length : null)} sub={`${fs ? fs.critical : "—"} critical`} tone="critical" />
         <Stat label="Evidence pending" value={displayCount(ev ? ev.pending : null)} sub={`${ev ? ev.awaitingClient : "—"} awaiting client`} tone="high" />
         <Stat label="Compliance flags" value={totalModuleFlags} sub={`across ${moduleLinks.length} modules · M3–M13`} tone="high" />
@@ -171,7 +173,7 @@ export default function OverviewPage() {
               tabs={[
                 { key: "status", label: "Status" },
                 { key: "activity", label: "Activity" },
-                { key: "team", label: "Team", count: users.length },
+                { key: "team", label: "Team" },
               ]}
               cur={tab}
               set={setTab}
@@ -182,11 +184,11 @@ export default function OverviewPage() {
             <div className="grid grid-cols-2 gap-3 text-[13px] md:grid-cols-3">
               {[
                 ["Planning", activeEngagement.status.replace(/_/g, " "), "/app/planning"],
-                ["Dataset", "READY_WITH_WARNINGS", "/app/dataset"],
+                ["Dataset", "—", "/app/dataset"],
                 ["Evidence", `${displayCount(ev ? ev.pending : null)} pending`, "/app/evidence"],
                 ["Recons", `${displayCount(rc ? rc.withExceptions : null)} with exceptions`, "/app/reconciliations"],
                 ["Workpapers", `${wp ? wp.approved : "—"}/${wp ? wp.total : "—"} approved`, "/app/workpapers"],
-                ["Audit pack", "blocked · 4 items", "/app/audit-pack"],
+                ["Audit pack", "—", "/app/audit-pack"],
               ].map(([k, v, to]) => (
                 <Link key={k} to={to} className="rounded-md border p-3 hover:border-teal/50">
                   <div className="caps">{k}</div>
@@ -196,7 +198,9 @@ export default function OverviewPage() {
             </div>
           )}
           {tab === "activity" && (
-            <ul className="space-y-2.5">
+            <>
+              <Chip>Sample data</Chip>
+              <ul className="mt-2.5 space-y-2.5">
               {activity.slice(0, 6).map((a, i) => (
                 <li key={i} className="flex gap-3 text-[12px]">
                   <span className="mono w-24 shrink-0 text-muted-foreground">{a.at}</span>
@@ -205,10 +209,13 @@ export default function OverviewPage() {
                   </span>
                 </li>
               ))}
-            </ul>
+              </ul>
+            </>
           )}
           {tab === "team" && (
-            <ul className="grid gap-2 md:grid-cols-2">
+            <>
+              <Chip>Sample data</Chip>
+              <ul className="mt-2.5 grid gap-2 md:grid-cols-2">
               {users.map((u) => (
                 <li key={u.email} className="flex items-center gap-2.5 text-[13px]">
                   <Avatar initials={u.initials} size={6} />
@@ -216,26 +223,29 @@ export default function OverviewPage() {
                   <span className="text-[11px] text-muted-foreground">{u.role}</span>
                 </li>
               ))}
-            </ul>
+              </ul>
+            </>
           )}
         </Card>
 
         <Card title="Open review points" action={<Link to="/app/review" className="text-[12px] text-teal hover:underline">Review →</Link>}>
-          <ul className="space-y-3">
-            {openPoints.slice(0, 3).map((r) => (
-              <li key={r.id} className="text-[12px]">
-                <div className="flex items-center gap-2">
-                  <Chip>{r.id}</Chip>
-                  <span className="text-muted-foreground">
-                    {r.raised} → {r.to}
-                  </span>
-                  <span className="ml-auto text-muted-foreground">{r.at}</span>
-                </div>
-                <p className="mt-1 line-clamp-2">{r.text}</p>
-              </li>
-            ))}
-            {openPoints.length > 3 && <li className="text-[12px] text-muted-foreground">+{openPoints.length - 3} more in Review & controls</li>}
-          </ul>
+          {openPoints.length === 0 ? (
+            <Empty text={rv ? "No open review points." : data === null ? "Loading review points…" : "Review points could not be loaded."} />
+          ) : (
+            <ul className="space-y-3">
+              {openPoints.slice(0, 3).map((r) => (
+                <li key={r.id} className="text-[12px]">
+                  <div className="flex items-center gap-2">
+                    <Chip>{r.ref}</Chip>
+                    <span className="text-muted-foreground">{r.on}</span>
+                    <span className="ml-auto text-muted-foreground">{r.at}</span>
+                  </div>
+                  <p className="mt-1 line-clamp-2">{r.text}</p>
+                </li>
+              ))}
+              {openPoints.length > 3 && <li className="text-[12px] text-muted-foreground">+{openPoints.length - 3} more in Review & controls</li>}
+            </ul>
+          )}
         </Card>
       </div>
     </Shell>

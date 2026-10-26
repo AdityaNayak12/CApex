@@ -64,6 +64,8 @@ export interface SetupEngagementInput {
 export function buildEngagementPayload(entityId: number, input: SetupEngagementInput) {
   const start = parseDisplayDate(input.periodStart);
   const end = parseDisplayDate(input.periodEnd);
+  // A non-blank date that does not parse must stop the submit, not be silently dropped.
+  if ((input.periodStart.trim() && !start) || (input.periodEnd.trim() && !end)) return null;
   return {
     entity_id: entityId,
     name: input.name.trim() || "Audit engagement",

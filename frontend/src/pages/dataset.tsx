@@ -6,7 +6,7 @@ import { useSession } from "../components/session";
 import { SegTabs } from "../components/module";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Td, Th } from "../components/ui/bits";
 import { readinessChecks as mockChecks } from "../lib/mock";
-import { buildImportRows, datasetPillState, formatCoverage, ingestionMatchesPeriod, monthCoverage, periodKey, readinessChecksFor, sourceFamily, summarizeIngestion, supersededBatchIds } from "../lib/live/dataset";
+import { buildImportRows, datasetPillState, formatCoverage, ingestionMatchesPeriod, monthCoverage, periodKey, readinessChecksFor, sourceFamily, summarizeChecks, summarizeIngestion, supersededBatchIds } from "../lib/live/dataset";
 import { fiscalYearLabel } from "../lib/live/session";
 import { cn } from "@/lib/utils";
 import { AlertTriangle, ArrowRight, CheckCircle2, Lock } from "lucide-react";
@@ -33,7 +33,7 @@ export default function DatasetPage() {
   const importBatches = buildImportRows(activePeriod ? [activePeriod] : [], ing);
   const state = datasetPillState(activePeriod, lastIngestion, { loading: periodsLoading, error: periodsError });
   const unblocked = state === "READY" || state === "READY_WITH_WARNINGS";
-  const warn = readinessChecks.filter((c) => c.state === "warn").length;
+  const counts = summarizeChecks(readinessChecks, ing);
   const family = ing?.source_family ?? sourceFamily(activePeriod?.source);
   const fingerprint = ing?.dataset_fingerprint ?? "";
   const cells = activePeriod ? monthCoverage(activePeriod, ing?.gaps) : [];
@@ -72,7 +72,7 @@ export default function DatasetPage() {
             <div>
               <div className="caps">Checks</div>
               <div className="mono mt-1 text-lg font-semibold">
-                <span className="text-success">{readinessChecks.length - warn} pass</span> · <span className="text-high">{warn} warn</span> · <span className="text-muted-foreground">0 fail</span>
+                <span className="text-success">{counts.pass} pass</span> · <span className="text-high">{counts.warn} warn</span> · <span className={counts.fail ? "text-critical" : "text-muted-foreground"}>{counts.fail} fail</span> · <span className="text-muted-foreground">{counts.unknown} unknown</span>
               </div>
             </div>
             <div className="h-10 w-px bg-border" />
@@ -103,7 +103,7 @@ export default function DatasetPage() {
             <ul>
               {readinessChecks.map((c) => (
                 <li key={c.id} className="flex items-start gap-3 border-b px-4 py-3 last:border-0">
-                  {c.state === "pass" ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" /> : <AlertTriangle className="mt-0.5 size-4 shrink-0 text-high" />}
+                  {c.state === "pass" ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" /> : c.state === "unknown" ? <AlertTriangle className="mt-0.5 size-4 shrink-0 text-muted-foreground" /> : <AlertTriangle className="mt-0.5 size-4 shrink-0 text-high" />}
                   <div className="flex-1">
                     <div className="flex items-center gap-2 text-[13px] font-semibold">
                       {c.label} <Chip>{c.id}</Chip>

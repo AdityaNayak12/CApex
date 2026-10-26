@@ -66,3 +66,13 @@ test("overviewDescription joins the available parts", () => {
   );
   assert.equal(overviewDescription({ sector: null, periodStart: null, periodEnd: null, materiality: null }), "");
 });
+
+import { summarizeReviewPoints } from "./src/lib/live/overview.ts";
+
+test("summarizeReviewPoints keeps open and in-progress points as real rows", () => {
+  const rp = (id, status, title) => ({ id, engagement_id: 1, source_type: "finding", source_id: 9, title, description: null, priority: "high", blocking: true, status, created_at: "2025-06-01T10:00:00Z", resolution: null });
+  const out = summarizeReviewPoints([rp(1, "open", "A"), rp(2, "resolved", "B"), rp(3, "in_progress", "C"), rp(4, "waived", "D")]);
+  assert.equal(out.total, 2);
+  assert.deepEqual(out.rows.map((r) => r.ref), ["RP-01", "RP-03"]);
+  assert.equal(out.rows[0].text, "A");
+});

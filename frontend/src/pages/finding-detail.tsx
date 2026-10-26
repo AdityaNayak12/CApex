@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useParams } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
@@ -23,6 +23,8 @@ export default function FindingDetailPage() {
   const { authFetch, user, activeEngagement, activeEntity, loading: sessionLoading } = useSession();
   const { toast } = useToast();
   const { views: findings, loading, loaded, applyUpdate } = useFindingsData();
+  const engagementRef = useRef<number | null>(activeEngagement?.id ?? null);
+  engagementRef.current = activeEngagement?.id ?? null;
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [tab, setTab] = useState<"explain" | "journal" | "notes" | "evidence" | "provenance">("explain");
@@ -69,13 +71,16 @@ export default function FindingDetailPage() {
   const save = async (apiStatus: string, notesText: string | null, done?: string) => {
     if (!canWrite || saving) return;
     setSaving(true);
+    const engagementAtStart = activeEngagement.id;
     try {
       const id = Number(f.id);
       if (f.source === "finding") {
-        applyUpdate(await updateFinding(BASE_URL, authFetch, activeEngagement.id, id, { status: apiStatus, auditor_notes: notesText }), "finding");
+        const updated = await updateFinding(BASE_URL, authFetch, engagementAtStart, id, { status: apiStatus, auditor_notes: notesText });
+        if (engagementRef.current === engagementAtStart) applyUpdate(updated, "finding");
       } else {
         if (!activeEntity) throw new Error("No entity selected.");
-        applyUpdate(await updateException(BASE_URL, authFetch, activeEntity.id, id, { status: apiStatus, auditor_notes: notesText }), "exception");
+        const updated = await updateException(BASE_URL, authFetch, activeEntity.id, id, { status: apiStatus, auditor_notes: notesText });
+        if (engagementRef.current === engagementAtStart) applyUpdate(updated, "exception");
       }
       if (done) toast(done);
     } catch (err: unknown) {

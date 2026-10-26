@@ -22,8 +22,9 @@ import {
   uploadEvidenceRequest,
 } from "../audit-api";
 import { canWriteAudit, canWriteEvidence } from "../permissions";
+import { saveBlob } from "../lib/download";
 import { BASE_URL, requestErrorMessage } from "../utils";
-import { buildEvidenceRows, evidenceStats, filterEvidenceRows, findingLinkIds, formatBytes, linkedLabel, uploaderLabel } from "../lib/live/evidence";
+import { buildEvidenceRows, downloadFilename, evidenceStats, filterEvidenceRows, findingLinkIds, formatBytes, linkedLabel, uploaderLabel } from "../lib/live/evidence";
 import type { EvidenceTab } from "../lib/live/evidence";
 import type { EvidenceRoom, EvidenceTargetType } from "../types";
 import { cn } from "@/lib/utils";
@@ -36,6 +37,8 @@ export default function EvidencePage() {
   const { authFetch, user, activeEngagement, loading: sessionLoading } = useSession();
   const { toast } = useToast();
   const engagementId = activeEngagement?.id ?? null;
+  const engagementRef = useRef(engagementId);
+  engagementRef.current = engagementId;
   const role = user?.role ?? null;
   const canManage = canWriteAudit(role);
   const canUpload = canWriteEvidence(role);
@@ -120,7 +123,7 @@ export default function EvidencePage() {
     try {
       await action();
       if (done) toast(done);
-      if (engagementAtStart === engagementId) await load();
+      if (engagementRef.current === engagementAtStart) await load();
       return true;
     } catch (err: unknown) {
       toast("Evidence update failed", requestErrorMessage(err), "info");
@@ -218,16 +221,11 @@ export default function EvidencePage() {
     if (await run(() => linkEvidence(BASE_URL, authFetch, engagementId, selFile.id, { target_type: targetType, target_id: Number(targetId) }), "Link saved")) setTargetId("");
   };
 
-  const saveBlob = async (fetchBlob: () => Promise<Blob>, name: string) => {
+  const downloadBlob = async (fetchBlob: () => Promise<Blob>, name: string) => {
     if (engagementId === null) return;
     setSaving(true);
     try {
-      const url = URL.createObjectURL(await fetchBlob());
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = name;
-      anchor.click();
-      URL.revokeObjectURL(url);
+      saveBlob(await fetchBlob(), name);
     } catch (err: unknown) {
       toast("Download failed", requestErrorMessage(err), "info");
     } finally {
@@ -289,7 +287,7 @@ export default function EvidencePage() {
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <Stat label="Requested from client" value={loading && !room ? "—" : stats.requested} tone="high" sub="Visible on client portal" />
         <Stat label="Awaiting staff review" value={loading && !room ? "—" : stats.review} tone="teal" sub="Uploaded, not yet accepted" />
-        <Stat label="Accepted" value={loading && !room ? "—" : stats.accepted} tone="success" sub="Locked into evidence index (WP-15)" />
+        <Stat label="Accepted" value={loading && !room ? "—" : stats.accepted} tone="success" sub="Accepted by reviewer" />
         <Stat label="Rejected" value={loading && !room ? "—" : stats.rejected} tone="critical" sub="Client sees reason, can resubmit" />
       </div>
 
@@ -503,7 +501,7 @@ export default function EvidencePage() {
                       <ShieldCheck className="size-3.5" /> Accepted after staff review
                     </div>
                   )}
-                  <button onClick={() => selFile && void saveBlob(() => downloadEvidence(BASE_URL, authFetch, activeEngagement.id, selFile.id), selFile.name)} disabled={saving || !selFile} aria-label={selFile ? `Download ${selFile.name}` : "Download"} className={btnCls}>
+                  <button onClick={() => selFile && void downloadBlob(() => downloadEvidence(BASE_URL, authFetch, activeEngagement.id, selFile.id), downloadFilename(selFile))} disabled={saving || !selFile} aria-label={selFile ? `Download ${selFile.name}` : "Download"} className={btnCls}>
                     <Download className="size-3.5" /> Download
                   </button>
                   <button onClick={() => setShowVersions((v) => !v)} disabled={!selFile} aria-pressed={showVersions} className={btnCls}>
@@ -523,7 +521,7 @@ export default function EvidencePage() {
                             </div>
                             <div className="mono truncate text-[11px] text-muted-foreground">{v.content_sha256.slice(0, 8)}…{v.content_sha256.slice(-4)} · {uploaderLabel(v.uploader_id)}</div>
                           </div>
-                          <button onClick={() => void saveBlob(() => downloadEvidenceVersion(BASE_URL, authFetch, activeEngagement.id, v.id), v.original_filename)} disabled={saving} aria-label={`Download version ${v.version_number}`} className="rounded-md border p-1.5 hover:bg-elevated disabled:opacity-50">
+                          <button onClick={() => void downloadBlob(() => downloadEvidenceVersion(BASE_URL, authFetch, activeEngagement.id, v.id), v.original_filename)} disabled={saving} aria-label={`Download version ${v.version_number}`} className="rounded-md border p-1.5 hover:bg-elevated disabled:opacity-50">
                             <Download className="size-3.5" />
                           </button>
                         </li>

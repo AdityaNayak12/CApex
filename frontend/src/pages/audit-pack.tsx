@@ -7,6 +7,7 @@ import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat } from "../components/ui/bits";
 import { approveAuditPack, buildAuditPack, exportAuditPackFile, issueAuditPack, listAuditPacks, lockAuditPack, setAuditPackOpinion, type AuditPackExportKind } from "../audit-api";
 import { canApproveFinalPack } from "../permissions";
+import { saveBlob } from "../lib/download";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { displayNameFromEmail } from "../lib/live/session";
 import {
@@ -109,14 +110,7 @@ export default function AuditPackPage() {
     try {
       const { blob, contentDisposition } = await exportAuditPackFile(BASE_URL, authFetch, startedFor, pack.id, kind);
       if (currentEngagement.current !== startedFor) return;
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = exportFilename(contentDisposition, pack.id, kind);
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      saveBlob(blob, exportFilename(contentDisposition, pack.id, kind));
     } catch (err) {
       if (currentEngagement.current === startedFor) toast("Export failed", requestErrorMessage(err), "info");
     } finally {

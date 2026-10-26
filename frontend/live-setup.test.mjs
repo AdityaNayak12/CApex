@@ -38,5 +38,10 @@ test("buildEngagementPayload maps dates to ISO and skips invalid ones", () => {
     period_start: "2025-04-01",
     period_end: "2026-03-31",
   });
-  assert.deepEqual(buildEngagementPayload(7, { name: "X", periodStart: "nope", periodEnd: "" }), { entity_id: 7, name: "X" });
+  assert.deepEqual(buildEngagementPayload(7, { name: "X", periodStart: "", periodEnd: "" }), { entity_id: 7, name: "X" });
+});
+
+test("buildEngagementPayload returns null when a non-blank date cannot be parsed", () => {
+  assert.equal(buildEngagementPayload(7, { name: "X", periodStart: "nope", periodEnd: "31 Mar 2026" }), null);
+  assert.equal(buildEngagementPayload(7, { name: "X", periodStart: "01 Apr 2025", periodEnd: "31 Feb 2026" }), null);
 });

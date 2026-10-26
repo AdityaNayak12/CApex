@@ -40,6 +40,8 @@ export default function AnalyticsPage() {
   const { authFetch, user, activeEngagement, loading: sessionLoading } = useSession();
   const { toast } = useToast();
   const engagementId = activeEngagement?.id ?? null;
+  const engagementRef = useRef(engagementId);
+  engagementRef.current = engagementId;
   const canWrite = canWriteAudit(user?.role ?? null);
 
   const [tab, setTab] = useState<(typeof tabs)[number]>("Schedule III");
@@ -113,7 +115,7 @@ export default function AnalyticsPage() {
     try {
       await action();
       toast(done);
-      if (engagementAtStart === engagementId) await load();
+      if (engagementRef.current === engagementAtStart) await load();
       return true;
     } catch (err: unknown) {
       toast("Mapping update failed", requestErrorMessage(err), "info");
@@ -249,6 +251,7 @@ export default function AnalyticsPage() {
               <ScheduleTable title="Equity & liabilities" rows={sched.liabilities} total={sched.totalLiabilities} totalPy={sched.totalLiabilitiesPy} asAt={asAt} asAtPy={asAtPy} />
             </>
           )}
+          <div className="text-[12px] text-muted-foreground xl:col-span-2">Classified by balance sign; contra balances may appear under the opposite heading.</div>
 
           <Card className="xl:col-span-2" title="Profit and loss" action={<Chip>Lead schedule</Chip>} pad={false}>
             {view.pl.length === 0 ? (
