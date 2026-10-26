@@ -408,6 +408,15 @@ export async function downloadEvidence(baseUrl: string, authFetch: AuthFetch, en
   return response.blob();
 }
 
+export async function downloadEvidenceVersion(baseUrl: string, authFetch: AuthFetch, engagementId: number, versionId: number): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/versions/${versionId}/download`));
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+  }
+  return response.blob();
+}
+
 export type { AuditTask, Engagement, EngagementMember, PlanningResponse, PlanningStatus };
 
 // ---- Dataset import (periods, Tally XML, XLSX GL / baseline, ERP exports, Tally HTTP connector) ----
