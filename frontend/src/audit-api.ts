@@ -10,8 +10,10 @@ import type {
   EvidenceRequestInput,
   EvidenceRoom,
   EvidenceTargetType,
+  Exception,
   Finding,
   Engagement,
+  Entity,
   EngagementCreateInput,
   EngagementMember,
   EngagementUpdateInput,
@@ -23,6 +25,7 @@ import type {
   RiskAssessment,
   SamplingPlan,
   Reconciliation,
+  ReconciliationException,
   ReconciliationKind,
   ReconciliationStatus,
   Workpaper,
@@ -118,6 +121,24 @@ const json = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+type EntityRecord = Omit<Entity, "has_uploaded" | "scrutinized">;
+
+// The backend does not report upload/scrutiny state on /entities; the UI treats listed entities as ready (same as the previous client).
+const withEntityDefaults = (entity: EntityRecord): Entity => ({ ...entity, has_uploaded: true, scrutinized: true });
+
+export async function listEntities(baseUrl: string, authFetch: AuthFetch) {
+  const entities = await requestJson<EntityRecord[]>(authFetch, endpoint(baseUrl, "/entities"));
+  return entities.map(withEntityDefaults);
+}
+
+export async function createEntity(
+  baseUrl: string,
+  authFetch: AuthFetch,
+  payload: { name: string; materiality_threshold: number; gstin?: string; sector?: string; rule_pack?: string },
+) {
+  return withEntityDefaults(await requestJson<EntityRecord>(authFetch, endpoint(baseUrl, "/entities"), json(payload)));
+}
+
 export function listEngagements(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<Engagement[]>(authFetch, endpoint(baseUrl, "/engagements"));
 }
@@ -188,13 +209,17 @@ export function lockAuditPack(baseUrl: string, authFetch: AuthFetch, engagementI
 
 export type AuditPackExportKind = "pdf" | "xlsx" | "zip";
 
-export async function exportAuditPack(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number, kind: AuditPackExportKind): Promise<Blob> {
+export async function exportAuditPackFile(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number, kind: AuditPackExportKind): Promise<{ blob: Blob; contentDisposition: string | null }> {
   const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/export/${kind}`));
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { detail?: unknown } | null;
     throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
   }
-  return response.blob();
+  return { blob: await response.blob(), contentDisposition: response.headers.get("Content-Disposition") };
+}
+
+export async function exportAuditPack(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number, kind: AuditPackExportKind): Promise<Blob> {
+  return (await exportAuditPackFile(baseUrl, authFetch, engagementId, packId, kind)).blob;
 }
 
 export function createReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { kind: ReconciliationKind; source_rows: Array<Record<string, unknown>>; book_rows: Array<Record<string, unknown>>; idempotency_key?: string }) {
@@ -213,6 +238,21 @@ export function importReconciliation(baseUrl: string, authFetch: AuthFetch, enga
 export function transitionReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, status: ReconciliationStatus, note?: string) {
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}`), {
     ...json({ status, note }),
+    method: "PATCH",
+  });
+}
+
+export function getReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number) {
+  return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}`));
+}
+
+export function runReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number) {
+  return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}/run`), { method: "POST" });
+}
+
+export function updateReconciliationException(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, exceptionId: number, payload: { status?: "open" | "reviewed" | "resolved" | "accepted"; resolution?: string | null; explanation?: string | null }) {
+  return requestJson<ReconciliationException>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}/exceptions/${exceptionId}`), {
+    ...json(payload),
     method: "PATCH",
   });
 }
@@ -246,6 +286,31 @@ export function updateAccountMapping(baseUrl: string, authFetch: AuthFetch, enga
 
 export function updateFinding(baseUrl: string, authFetch: AuthFetch, engagementId: number, findingId: number, payload: { status: string; auditor_notes?: string | null; assignee_id?: number | null }) {
   return requestJson<Finding>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings/${findingId}`), {
+    ...json(payload),
+    method: "PATCH",
+  });
+}
+
+// Returns the raw Response so callers can surface structured readiness errors via responseError.
+export function runScrutiny(baseUrl: string, authFetch: AuthFetch, entityId: number, periodStart: string, periodEnd: string, engagementId?: number): Promise<Response> {
+  const params = new URLSearchParams({ period_start: periodStart, period_end: periodEnd });
+  if (engagementId !== undefined) params.set("engagement_id", String(engagementId));
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/scrutiny-run?${params.toString()}`), { method: "POST" });
+}
+
+export function listExceptions(baseUrl: string, authFetch: AuthFetch, entityId: number, periodStart?: string, periodEnd?: string) {
+  const params = new URLSearchParams();
+  if (periodStart && periodEnd) {
+    params.set("period_start", periodStart);
+    params.set("period_end", periodEnd);
+  }
+  const query = params.toString();
+  return requestJson<Exception[]>(authFetch, endpoint(baseUrl, `/entities/${entityId}/exceptions${query ? `?${query}` : ""}`));
+}
+
+// Legacy entity-scoped review PATCH; the backend only accepts PENDING / REVIEWED / CLEARED here.
+export function updateException(baseUrl: string, authFetch: AuthFetch, entityId: number, exceptionId: number, payload: { status: string; auditor_notes?: string | null }) {
+  return requestJson<Exception>(authFetch, endpoint(baseUrl, `/entities/${entityId}/exceptions/${exceptionId}`), {
     ...json(payload),
     method: "PATCH",
   });
@@ -363,4 +428,60 @@ export async function downloadEvidence(baseUrl: string, authFetch: AuthFetch, en
   return response.blob();
 }
 
+export async function downloadEvidenceVersion(baseUrl: string, authFetch: AuthFetch, engagementId: number, versionId: number): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/versions/${versionId}/download`));
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+  }
+  return response.blob();
+}
+
 export type { AuditTask, Engagement, EngagementMember, PlanningResponse, PlanningStatus };
+
+// ---- Dataset import (periods, Tally XML, XLSX GL / baseline, ERP exports, Tally HTTP connector) ----
+// These return the raw Response so the caller can surface backend error details with utils.responseError.
+
+export function listPeriods(baseUrl: string, authFetch: AuthFetch, entityId: number): Promise<Response> {
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/periods`));
+}
+
+export function uploadTallyXml(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string) {
+  const form = new FormData();
+  form.append("file", file);
+  const query = `clear_only_period=true&target_period_start=${periodStart}&target_period_end=${periodEnd}`;
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload?${query}`), { method: "POST", body: form });
+}
+
+export function uploadXlsxGl(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("column_mapping", "{}");
+  form.append("sign_convention", "negative_is_credit");
+  form.append("target_period_start", periodStart);
+  form.append("target_period_end", periodEnd);
+  form.append("clear_only_period", "true");
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-xlsx/confirm`), { method: "POST", body: form });
+}
+
+export function uploadXlsxBaseline(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string, signedPdf?: File | null) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("target_period_start", periodStart);
+  form.append("target_period_end", periodEnd);
+  if (signedPdf) form.append("signed_pdf", signedPdf);
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-xlsx/baseline`), { method: "POST", body: form });
+}
+
+export function uploadErpExport(baseUrl: string, authFetch: AuthFetch, entityId: number, adapter: "zoho" | "sap", file: File, periodStart: string, periodEnd: string) {
+  const form = new FormData();
+  form.append("adapter", adapter);
+  form.append("target_period_start", periodStart);
+  form.append("target_period_end", periodEnd);
+  form.append("file", file);
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-source`), { method: "POST", body: form });
+}
+
+export function importFromTally(baseUrl: string, authFetch: AuthFetch, entityId: number, payload: { endpoint: string; company_name: string; period_start: string; period_end: string }) {
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/import-from-tally`), json(payload));
+}

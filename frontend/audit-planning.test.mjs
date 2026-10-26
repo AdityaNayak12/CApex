@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 
 import {
   engagementUpdatePayload,
@@ -27,11 +26,6 @@ test("cleared engagement dates are sent as explicit nulls", () => {
 });
 
 test("forensic exception review uses the engagement findings endpoint", async () => {
-  const appSource = readFileSync(new URL("./src/App.tsx", import.meta.url), "utf8");
-  assert.match(appSource, /selectedException\?\.rule_name\.startsWith\("FOR-"\)/);
-  assert.match(appSource, /updateFinding\(BASE_URL, authFetch, matchingEngagement\.id, exceptionId/);
-  assert.match(appSource, /BASE_URL \+ "\/entities\/" \+ selectedEntityId \+ "\/exceptions\/"/);
-
   let request;
   const authFetch = async (url, options) => {
     request = { url, options };

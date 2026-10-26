@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  RECON_KIND_OPTIONS,
+  exceptionReasonCounts,
+  exceptionRows,
+  groupReconRows,
+  matchedLines,
+  nextReconStatuses,
+  parseRowsJson,
+  reconCode,
+  reconKindLabel,
+  reconRow,
+  reconStats,
+  reconTransitionAllowed,
+  sourceFileLabel,
+} from "./src/lib/live/reconciliations.ts";
+
+const source = (role, rows, extra = {}) => ({
+  id: 1, reconciliation_id: 1, source_role: role, original_filename: `${role}.csv`, media_type: "text/csv",
+  content_sha256: "ab".repeat(32), validation_status: "valid", row_count: rows.length, rows, evidence_reference: {},
+  imported_by_user_id: 1, created_at: "2026-04-01T00:00:00Z", ...extra,
+});
+const exception = (id, extra = {}) => ({
+  id, reconciliation_id: 5, code: "missing_in_source", severity: "high", source_row_ids: [], book_row_ids: [`b${id}`],
+  journal_line_id: null, evidence_reference: {}, source_amount: "0.00", rule_explanation: "In books, not in source",
+  explanation: null, resolution: null, reviewer_user_id: null, reviewed_at: null, status: "open", created_at: "2026-04-01T00:00:00Z", ...extra,
+});
+const recon = (extra = {}) => ({
+  id: 5, organization_id: 1, engagement_id: 2, entity_id: 3, kind: "gst_2b_purchases", status: "exceptions", amount_basis: "total",
+  source_total: "100.00", matched_total: "60.00", exception_total: "40.00", conservation_ok: true,
+  tolerance_config: { amount_tolerance: "0.01", date_tolerance_days: 0 }, input_fingerprint: "f".repeat(64),
+  idempotency_key: null, reviewed_by_user_id: null, reviewed_at: null, approved_by_user_id: null, approved_at: null,
+  created_by_user_id: 1, created_at: "2026-04-01T00:00:00Z", updated_at: "2026-04-01T00:00:00Z",
+  sources: [
+    source("statutory", [{ row_id: "s1", gstin: "27AAA", invoice_number: "INV-1", total_amount: "100.00", invoice_date: "2026-01-15" }, { row_id: "s2" }, { row_id: "s3" }]),
+    source("book", [{ row_id: "b1", gstin: "27AAA", invoice_number: "INV-1", total_amount: "236.00", date: "2025-11-02" }, { row_id: "b2" }]),
+  ],
+  matches: [{ id: 1, reconciliation_id: 5, source_row_ids: ["s2", "s3"], book_row_ids: ["b2"], journal_line_id: null, source_amount: "1", book_amount: "1", amount_difference: "0", comparison: {} }],
+  exceptions: [exception(1), exception(2, { status: "resolved", code: "amount_mismatch", rule_explanation: "Tax value difference" })],
+  ...extra,
+});
+
+test("kind options cover all backend kinds with labels", () => {
+  assert.equal(RECON_KIND_OPTIONS.length, 8);
+  assert.equal(reconKindLabel("gstr1_sales"), "GSTR-1 sales vs books");
+  assert.equal(reconKindLabel("weird"), "weird");
+  assert.match(sourceFileLabel("tds_26as"), /26AS/);
+  assert.notEqual(sourceFileLabel("pf"), sourceFileLabel("gst_2b_purchases"));
+});
+
+test("reconCode pads backend ids", () => {
+  assert.equal(reconCode(5), "RC-05");
+  assert.equal(reconCode(123), "RC-123");
+});
+
+test("reconRow derives line counts and input name from sources", () => {
+  const r = reconRow(recon());
+  assert.equal(r.books, 2);
+  assert.equal(r.source, 3);
+  assert.equal(r.matched, 2);
+  assert.equal(r.exceptions, 2);
+  assert.equal(r.openExceptions, 1);
+  assert.equal(r.input, "statutory.csv");
+  assert.equal(r.pct, Math.round((2 / 3) * 100));
+  assert.equal(reconRow(recon({ sources: [], matches: [], exceptions: [] })).input, "—");
+  assert.equal(matchedLines(recon()), 2);
+});
+
+test("groupReconRows buckets by kind and keeps empty groups", () => {
+  const groups = groupReconRows([recon({ id: 1 }), recon({ id: 2, kind: "pf" }), recon({ id: 3, kind: "tds_26as" })]);
+  assert.deepEqual(groups.map((g) => g.label), ["GST", "TDS & statutory", "Bank"]);
+  assert.deepEqual(groups.map((g) => g.rows.length), [1, 2, 0]);
+});
+
+test("reconStats aggregates", () => {
+  const s = reconStats([recon(), recon({ id: 6, status: "approved", exceptions: [] })]);
+  assert.equal(s.count, 2);
+  assert.equal(s.approved, 1);
+  assert.equal(s.openExceptions, 1);
+  assert.equal(s.matchRate, "66.7%");
+  assert.equal(s.tolerance, "±₹0.01");
+  const empty = reconStats([]);
+  assert.equal(empty.matchRate, null);
+  assert.equal(empty.tolerance, null);
+});
+
+test("status transitions follow backend map and roles", () => {
+  assert.deepEqual(nextReconStatuses("not_started"), ["imported"]);
+  assert.deepEqual(nextReconStatuses("imported"), ["matched", "exceptions"]);
+  assert.deepEqual(nextReconStatuses("exceptions"), ["reviewed"]);
+  assert.deepEqual(nextReconStatuses("reviewed"), ["approved"]);
+  assert.deepEqual(nextReconStatuses("approved"), []);
+  assert.equal(reconTransitionAllowed("preparer", "reviewed"), true);
+  assert.equal(reconTransitionAllowed("preparer", "approved"), false);
+  assert.equal(reconTransitionAllowed("manager", "approved"), false);
+  assert.equal(reconTransitionAllowed("partner", "approved"), true);
+  assert.equal(reconTransitionAllowed("admin", "approved"), true);
+  assert.equal(reconTransitionAllowed("client", "reviewed"), false);
+  assert.equal(reconTransitionAllowed(null, "reviewed"), false);
+});
+
+test("exceptionRows join row amounts, month and reference from source rows", () => {
+  const r = recon({ exceptions: [exception(1, { source_row_ids: ["s1"], book_row_ids: ["b1"], source_amount: "100.00" })] });
+  const [row] = exceptionRows(r);
+  assert.equal(row.ref, "27AAA · INV-1");
+  assert.equal(row.books, 236);
+  assert.equal(row.source, 100);
+  assert.equal(row.delta, 136);
+  assert.equal(row.month, "Nov 2025");
+  assert.equal(row.reason, "In books, not in source");
+  assert.equal(row.explained, false);
+});
+
+test("exceptionRows tolerate missing rows and mark non-open as explained", () => {
+  const rows = exceptionRows(recon({ exceptions: [exception(1, { book_row_ids: ["zz1"] }), exception(2, { book_row_ids: ["zz2"], status: "resolved" })] }));
+  assert.equal(rows[0].books, null);
+  assert.equal(rows[0].month, null);
+  assert.equal(rows[0].ref, "zz1");
+  assert.equal(rows[1].explained, true);
+});
+
+test("exceptionReasonCounts counts by code", () => {
+  const counts = exceptionReasonCounts(recon());
+  assert.deepEqual(counts.map((c) => [c.label, c.count]), [["In books, not in source", 1], ["Tax value difference", 1]]);
+});
+
+test("parseRowsJson validates an array of objects", () => {
+  assert.deepEqual(parseRowsJson("[]"), { ok: true, rows: [] });
+  assert.deepEqual(parseRowsJson(""), { ok: true, rows: [] });
+  assert.equal(parseRowsJson("{").ok, false);
+  assert.equal(parseRowsJson('{"a":1}').ok, false);
+  assert.equal(parseRowsJson("[1]").ok, false);
+  assert.equal(parseRowsJson('[{"amount":1}]').ok, true);
+});

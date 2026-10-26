@@ -1,3 +1,5 @@
+import { formatErrorDetail } from "./lib/error-detail";
+
 const RULE_LABELS: Record<string, string> = {
   normal_balance_check: "Abnormal balance",
   opening_balance_continuity: "Opening balance continuity",
@@ -14,25 +16,7 @@ export const ruleLabel = (ruleName: string) => RULE_LABELS[ruleName] || ruleName
 
 export const responseError = async (response: Response, fallback: string) => {
   const body = await response.json().catch(() => null);
-  const detail = body?.detail;
-  if (detail && typeof detail === "object") {
-    const parts = [
-      detail.message,
-      detail.failed_batch_status && `Batch: ${detail.failed_batch_status}`,
-      detail.readiness && `Readiness: ${detail.readiness}`,
-      detail.baseline_requirement?.reason,
-    ];
-    if (Array.isArray(detail.gaps) && detail.gaps.length) {
-      parts.push(`Coverage gaps: ${detail.gaps.map((gap: { start?: string; end?: string }) => `${gap.start || "?"}–${gap.end || "?"}`).join(", ")}`);
-    }
-    if (Array.isArray(detail.errors) && detail.errors.length) parts.push(`Validation errors: ${detail.errors.slice(0, 2).join("; ")}`);
-    if (Array.isArray(detail.source_batch_ids) && detail.source_batch_ids.length) {
-      parts.push(`Source batches: ${detail.source_batch_ids.join(", ")}`);
-    }
-    if (detail.dataset_fingerprint) parts.push(`Dataset fingerprint: ${detail.dataset_fingerprint}`);
-    return new Error(parts.filter(Boolean).join(" ") || `${fallback} (HTTP ${response.status})`);
-  }
-  return new Error(typeof detail === "string" ? detail : `${fallback} (HTTP ${response.status})`);
+  return new Error(formatErrorDetail(body?.detail, fallback, response.status));
 };
 
 export const requestErrorMessage = (error: unknown) => {

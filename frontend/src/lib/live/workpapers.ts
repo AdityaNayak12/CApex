@@ -1,0 +1,108 @@
+// Pure view-model helpers for the Workpapers page. No React / browser imports so node --test can load this file.
+import type { Workpaper } from "../../types";
+
+// Verbatim from backend/app/audit/workpapers.py WORKPAPER_STATES.
+export const WORKPAPER_FLOW = ["draft", "prepared", "manager_review", "partner_review", "approved", "issued", "locked"] as const;
+
+// Verbatim from backend/app/audit/workpapers.py WORKPAPER_REGISTRY (key, title).
+export const WORKPAPER_TYPES: ReadonlyArray<{ key: string; title: string }> = [
+  { key: "engagement_planning", title: "Engagement planning" },
+  { key: "risk_assessment", title: "Risk assessment" },
+  { key: "materiality_assessment", title: "Materiality assessment" },
+  { key: "sampling_plan", title: "Sampling plan" },
+  { key: "schedule_iii_balance_sheet", title: "Schedule III balance sheet" },
+  { key: "schedule_iii_profit_loss", title: "Schedule III profit and loss" },
+  { key: "lead_schedule", title: "Lead schedule" },
+  { key: "account_rollforward", title: "Account roll-forward" },
+  { key: "prior_period_comparison", title: "Prior-period comparison" },
+  { key: "monthly_trends", title: "Monthly trends" },
+  { key: "quarterly_trends", title: "Quarterly trends" },
+  { key: "receivables_ageing", title: "Receivables ageing" },
+  { key: "payables_ageing", title: "Payables ageing" },
+  { key: "fixed_assets", title: "Fixed assets" },
+  { key: "bank_reconciliation", title: "Bank reconciliation" },
+  { key: "related_party", title: "Related-party schedule" },
+  { key: "loans_advances", title: "Loans and advances" },
+  { key: "contingent_liabilities", title: "Contingent liabilities" },
+  { key: "findings_summary", title: "Findings summary" },
+  { key: "exception_register", title: "Exception register" },
+  { key: "journal_entry_testing", title: "Journal-entry testing" },
+  { key: "gst_2b_purchases", title: "GST 2B purchases reconciliation" },
+  { key: "gstr1_sales", title: "GSTR-1 sales reconciliation" },
+  { key: "gstr3b_books", title: "GSTR-3B books reconciliation" },
+  { key: "tds_26as", title: "TDS 26AS reconciliation" },
+  { key: "tds_deductor_deductee", title: "TDS deductor-deductee reconciliation" },
+  { key: "pf_reconciliation", title: "PF reconciliation" },
+  { key: "pt_reconciliation", title: "PT reconciliation" },
+  { key: "esi_reconciliation", title: "ESI reconciliation" },
+  { key: "evidence_index", title: "Evidence index" },
+  { key: "audit_trail", title: "Audit trail" },
+  { key: "workpaper_summary", title: "Workpaper summary" },
+];
+
+export const DEFAULT_WORKPAPER_TYPE = "schedule_iii_balance_sheet";
+
+export type WorkpaperFilter = "all" | "draft" | "review";
+
+export interface WorkpaperRow {
+  id: number;
+  ref: string;
+  title: string;
+  type: string;
+  category: string;
+  version: number;
+  status: string;
+  /** The API returns user ids only (no names), so no owner is ever shown. */
+  owner: null;
+}
+
+export const workpaperRef = (id: number) => `WP-${String(id).padStart(2, "0")}`;
+
+export function workpaperTypeLabel(key: string): string {
+  return WORKPAPER_TYPES.find((t) => t.key === key)?.title ?? key.replace(/_/g, " ");
+}
+
+export function workpaperRow(w: Workpaper): WorkpaperRow {
+  return { id: w.id, ref: workpaperRef(w.id), title: w.name, type: w.workpaper_type, category: workpaperTypeLabel(w.workpaper_type), version: w.version, status: w.status, owner: null };
+}
+
+export function workpaperCounts(rows: ReadonlyArray<Pick<WorkpaperRow, "status">>) {
+  const n = (states: string[]) => rows.filter((r) => states.includes(r.status)).length;
+  return {
+    total: rows.length,
+    draftPrepared: n(["draft", "prepared"]),
+    inReview: n(["manager_review", "partner_review"]),
+    approvedIssued: n(["approved", "issued"]),
+    locked: n(["locked"]),
+  };
+}
+
+export function filterWorkpapers<T extends Pick<WorkpaperRow, "status">>(rows: ReadonlyArray<T>, filter: WorkpaperFilter): T[] {
+  if (filter === "draft") return rows.filter((r) => r.status === "draft" || r.status === "prepared");
+  if (filter === "review") return rows.filter((r) => r.status === "manager_review" || r.status === "partner_review");
+  return [...rows];
+}
+
+export function coveredTypes(rows: ReadonlyArray<Pick<WorkpaperRow, "type">>): Set<string> {
+  return new Set(rows.map((r) => r.type));
+}
+
+type WorkpaperDetail = Workpaper & {
+  evidence_links?: unknown[];
+  finding_links?: unknown[];
+  review_notes?: unknown[];
+};
+
+// Real fields only; counts appear when the API supplied the list.
+export function workpaperContents(w: WorkpaperDetail): string[] {
+  const lines = [`Type: ${workpaperTypeLabel(w.workpaper_type)}`];
+  const refs = Object.keys(w.source_references ?? {});
+  lines.push(refs.length ? `Source references: ${refs.join(", ")}` : "Source references: none recorded");
+  const prof = w.professional_references ?? [];
+  if (prof.length) lines.push(`Professional references: ${prof.join(", ")}`);
+  if (w.versions) lines.push(`Versions: ${w.versions.length}`);
+  if (w.evidence_links) lines.push(`Evidence links: ${w.evidence_links.length}`);
+  if (w.finding_links) lines.push(`Finding links: ${w.finding_links.length}`);
+  if (w.review_notes) lines.push(`Review notes: ${w.review_notes.length}`);
+  return lines;
+}
