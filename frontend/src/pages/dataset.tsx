@@ -1,11 +1,15 @@
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
-import { Card, Chip, FlowRail, PageHeader, Pill, Td, Th } from "../components/ui/bits";
-import { importBatches, readinessChecks } from "../lib/mock";
+import { useSession } from "../components/session";
+import { SegTabs } from "../components/module";
+import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Td, Th } from "../components/ui/bits";
+import { readinessChecks as mockChecks } from "../lib/mock";
+import { buildImportRows, datasetPillState, formatCoverage, ingestionMatchesPeriod, monthCoverage, periodKey, readinessChecksFor, sourceFamily, summarizeIngestion, supersededBatchIds } from "../lib/live/dataset";
+import { fiscalYearLabel } from "../lib/live/session";
 import { cn } from "@/lib/utils";
 import { AlertTriangle, ArrowRight, CheckCircle2, Lock } from "lucide-react";
 
-const canonical = [
+const canonicalBase = [
   { model: "ImportBatch", count: 5, desc: "Source, SHA-256, parser version, coverage, status, validation report" },
   { model: "JournalEntry", count: 18432, desc: "One accounting document (voucher)" },
   { model: "JournalLine", count: 41207, desc: "Individual Dr / Cr line" },
@@ -17,7 +21,24 @@ const canonical = [
 const months = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"];
 
 export default function DatasetPage() {
+  const { periods, activePeriod, setActivePeriodId, lastIngestion } = useSession();
+  const ing = activePeriod && ingestionMatchesPeriod(lastIngestion, activePeriod) ? lastIngestion : null;
+  const readinessChecks = readinessChecksFor(ing, mockChecks);
+  const importBatches = buildImportRows(activePeriod ? [activePeriod] : [], ing);
+  const state = datasetPillState(activePeriod, lastIngestion);
+  const unblocked = state === "READY" || state === "READY_WITH_WARNINGS";
   const warn = readinessChecks.filter((c) => c.state === "warn").length;
+  const family = ing?.source_family ?? sourceFamily(activePeriod?.source);
+  const fingerprint = ing?.dataset_fingerprint ?? "";
+  const cells = activePeriod ? monthCoverage(activePeriod, ing?.gaps) : [];
+  const superseded = supersededBatchIds(ing);
+  const summary = ing ? summarizeIngestion(ing) : null;
+  const canonical = canonicalBase.map((c) => {
+    if (c.model === "ImportBatch" && ing?.source_batch_ids) return { ...c, count: ing.source_batch_ids.length };
+    if (c.model === "JournalEntry" && summary?.documents != null) return { ...c, count: summary.documents };
+    if (c.model === "LedgerAccount" && typeof ing?.baseline_coverage?.account_count === "number") return { ...c, count: ing.baseline_coverage.account_count };
+    return c;
+  });
   return (
     <Shell>
       <FlowRail active="readiness" />
@@ -38,7 +59,7 @@ export default function DatasetPage() {
             <div>
               <div className="caps">Dataset status</div>
               <div className="mt-1.5">
-                <Pill state="READY_WITH_WARNINGS" className="px-3 py-1 text-[13px]" />
+                <Pill state={state} className="px-3 py-1 text-[13px]" />
               </div>
             </div>
             <div className="h-10 w-px bg-border" />
@@ -52,18 +73,24 @@ export default function DatasetPage() {
             <div>
               <div className="caps">Effective source family</div>
               <div className="mt-1 flex items-center gap-2">
-                <Chip>TALLY</Chip>
-                <span className="text-[12px] text-muted-foreground">+ BASELINE · RECON_INPUT</span>
+                <Chip>{family}</Chip>
+                {ing?.baseline_coverage?.present && <span className="text-[12px] text-muted-foreground">+ BASELINE</span>}
               </div>
             </div>
             <div className="h-10 w-px bg-border" />
             <div>
               <div className="caps">Dataset fingerprint</div>
-              <div className="mono mt-1 text-[12px]">ds:7fa2c19e…4b03 · v7</div>
+              <div className="mono mt-1 text-[12px]">{fingerprint ? `ds:${fingerprint.slice(0, 8)}…${fingerprint.slice(-4)}` : "—"}</div>
             </div>
-            <div className="ml-auto flex items-center gap-2 rounded-md border border-success/30 bg-success/10 px-3 py-2 text-[12px] text-success">
-              <CheckCircle2 className="size-4" /> Scrutiny unblocked
-            </div>
+            {unblocked ? (
+              <div className="ml-auto flex items-center gap-2 rounded-md border border-success/30 bg-success/10 px-3 py-2 text-[12px] text-success">
+                <CheckCircle2 className="size-4" /> Scrutiny unblocked
+              </div>
+            ) : (
+              <div className="ml-auto flex items-center gap-2 rounded-md border border-critical/30 bg-critical/10 px-3 py-2 text-[12px] text-critical">
+                <Lock className="size-4" /> {activePeriod ? "Scrutiny blocked" : "No dataset imported"}
+              </div>
+            )}
           </div>
 
           <Card title="Readiness checks" pad={false}>
@@ -83,26 +110,40 @@ export default function DatasetPage() {
             </ul>
           </Card>
 
-          <Card title="Coverage · FY 2025-26">
-            <div className="grid grid-cols-12 gap-1">
-              {months.map((m, i) => (
-                <div key={m} className="text-center">
-                  <div className={cn("h-8 rounded-md", i < 3 ? "bg-high/60" : "bg-success/60")} title={i < 3 ? "TALLY + superseded GL_XLSX" : "TALLY"} />
-                  <div className="mono mt-1 text-[10px] text-muted-foreground">{m}</div>
+          <Card
+            title={`Coverage · ${activePeriod ? (fiscalYearLabel(activePeriod.period_start, activePeriod.period_end) ?? formatCoverage(activePeriod.period_start, activePeriod.period_end)) : "no period"}`}
+            action={
+              periods.length > 1 ? (
+                <SegTabs
+                  cur={String(activePeriod ? periodKey(activePeriod) : "")}
+                  set={(k) => setActivePeriodId(Number(k))}
+                  tabs={periods.map((p) => ({ key: String(periodKey(p)), label: fiscalYearLabel(p.period_start, p.period_end) ?? formatCoverage(p.period_start, p.period_end) }))}
+                />
+              ) : undefined
+            }
+          >
+            {!activePeriod ? (
+              <Empty text="No dataset yet. Import accounting data to see coverage." />
+            ) : (
+              <>
+                <div className="grid grid-cols-12 gap-1">
+                  {months.map((m, i) => (
+                    <div key={m} className="text-center">
+                      <div className={cn("h-8 rounded-md", cells[i] === "covered" ? "bg-success/60" : "bg-muted")} title={cells[i] === "covered" ? family : "Gap"} />
+                      <div className="mono mt-1 text-[10px] text-muted-foreground">{m}</div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-            <div className="mt-3 flex gap-4 text-[11px] text-muted-foreground">
-              <span className="flex items-center gap-1.5">
-                <span className="size-2.5 rounded-sm bg-success/60" /> Covered by TALLY
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="size-2.5 rounded-sm bg-high/60" /> Overlap with superseded GL_XLSX (IB-0402)
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="size-2.5 rounded-sm bg-muted" /> Gap
-              </span>
-            </div>
+                <div className="mt-3 flex gap-4 text-[11px] text-muted-foreground">
+                  <span className="flex items-center gap-1.5">
+                    <span className="size-2.5 rounded-sm bg-success/60" /> Covered by {family}
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="size-2.5 rounded-sm bg-muted" /> Gap
+                  </span>
+                </div>
+              </>
+            )}
           </Card>
 
           <Card title="Canonical model" pad={false}>
@@ -129,11 +170,12 @@ export default function DatasetPage() {
 
         <div className="space-y-4">
           <Card title="Lineage">
-            <ol className="relative space-y-4 border-l pl-4">
-              {importBatches
-                .filter((b) => b.status !== "SUPERSEDED")
-                .map((b) => (
-                  <li key={b.id} className="relative text-[12px]">
+            {importBatches.length === 0 ? (
+              <Empty text="No imports yet." />
+            ) : (
+              <ol className="relative space-y-4 border-l pl-4">
+                {importBatches.map((b) => (
+                  <li key={b.key} className="relative text-[12px]">
                     <span className="absolute -left-[21px] top-1 size-2.5 rounded-full border-2 border-teal bg-card" />
                     <div className="flex items-center gap-2">
                       <span className="mono font-semibold">{b.id}</span>
@@ -143,15 +185,18 @@ export default function DatasetPage() {
                     <div className="mono text-[11px] text-muted-foreground">sha256 {b.hash}</div>
                   </li>
                 ))}
-              <li className="relative text-[12px] opacity-60">
-                <span className="absolute -left-[21px] top-1 size-2.5 rounded-full border-2 border-low bg-card" />
-                <div className="flex items-center gap-2">
-                  <span className="mono font-semibold line-through">IB-0402</span>
-                  <Pill state="SUPERSEDED" />
-                </div>
-                <div className="text-muted-foreground">GL XLSX Q1 · excluded from scrutiny, retained for audit trail</div>
-              </li>
-            </ol>
+                {superseded.map((id) => (
+                  <li key={id} className="relative text-[12px] opacity-60">
+                    <span className="absolute -left-[21px] top-1 size-2.5 rounded-full border-2 border-low bg-card" />
+                    <div className="flex items-center gap-2">
+                      <span className="mono font-semibold line-through">{`IB-${String(id).padStart(4, "0")}`}</span>
+                      <Pill state="SUPERSEDED" />
+                    </div>
+                    <div className="text-muted-foreground">Excluded from scrutiny, retained for audit trail</div>
+                  </li>
+                ))}
+              </ol>
+            )}
           </Card>
 
           <Card title="Status meanings">

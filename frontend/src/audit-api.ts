@@ -383,3 +383,50 @@ export async function downloadEvidence(baseUrl: string, authFetch: AuthFetch, en
 }
 
 export type { AuditTask, Engagement, EngagementMember, PlanningResponse, PlanningStatus };
+
+// ---- Dataset import (periods, Tally XML, XLSX GL / baseline, ERP exports, Tally HTTP connector) ----
+// These return the raw Response so the caller can surface backend error details with utils.responseError.
+
+export function listPeriods(baseUrl: string, authFetch: AuthFetch, entityId: number): Promise<Response> {
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/periods`));
+}
+
+export function uploadTallyXml(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string) {
+  const form = new FormData();
+  form.append("file", file);
+  const query = `clear_only_period=true&target_period_start=${periodStart}&target_period_end=${periodEnd}`;
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload?${query}`), { method: "POST", body: form });
+}
+
+export function uploadXlsxGl(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("column_mapping", "{}");
+  form.append("sign_convention", "negative_is_credit");
+  form.append("target_period_start", periodStart);
+  form.append("target_period_end", periodEnd);
+  form.append("clear_only_period", "true");
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-xlsx/confirm`), { method: "POST", body: form });
+}
+
+export function uploadXlsxBaseline(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string, signedPdf?: File | null) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("target_period_start", periodStart);
+  form.append("target_period_end", periodEnd);
+  if (signedPdf) form.append("signed_pdf", signedPdf);
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-xlsx/baseline`), { method: "POST", body: form });
+}
+
+export function uploadErpExport(baseUrl: string, authFetch: AuthFetch, entityId: number, adapter: "zoho" | "sap", file: File, periodStart: string, periodEnd: string) {
+  const form = new FormData();
+  form.append("adapter", adapter);
+  form.append("target_period_start", periodStart);
+  form.append("target_period_end", periodEnd);
+  form.append("file", file);
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-source`), { method: "POST", body: form });
+}
+
+export function importFromTally(baseUrl: string, authFetch: AuthFetch, entityId: number, payload: { endpoint: string; company_name: string; period_start: string; period_end: string }) {
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/import-from-tally`), json(payload));
+}

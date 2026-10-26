@@ -43,6 +43,9 @@ export interface Exception {
 export type Finding = Exception;
 
 export interface IngestionResult {
+  message?: string;
+  import_batch_id?: number | null;
+  source_family?: string | null;
   status?: string;
   readiness?: string;
   validation_report?: Record<string, unknown>;

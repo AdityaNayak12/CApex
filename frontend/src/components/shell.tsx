@@ -6,7 +6,7 @@ import { useRole } from "./role";
 import { useSession } from "./session";
 import { engagementCode, fiscalYearLabel } from "../lib/live/session";
 import { Avatar, Pill } from "./ui/bits";
-import { datasetStatus } from "../lib/mock";
+import { datasetPillState } from "../lib/live/dataset";
 import {
   Bell,
   Building2,
@@ -158,7 +158,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const [loc] = useLocation();
   const { theme, toggle } = useTheme();
   const { user, role } = useRole();
-  const { user: authUser, logout, activeEngagement, activeEntity } = useSession();
+  const { user: authUser, logout, activeEngagement, activeEntity, activePeriod, lastIngestion } = useSession();
   const firmName = authUser?.organization_name ?? "";
   const fy = fiscalYearLabel(activeEngagement?.period_start, activeEngagement?.period_end);
   const inModules = loc.startsWith("/app/modules");
@@ -248,7 +248,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <div className="ml-2 hidden items-center gap-2 lg:flex">
             <span className="caps">Dataset</span>
             <Link to="/app/dataset">
-              <Pill state={datasetStatus} />
+              <Pill state={datasetPillState(activePeriod, lastIngestion)} />
             </Link>
           </div>
           <div className="flex-1" />

@@ -1,8 +1,15 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
-import { Card, Chip, FlowRail, PageHeader, Pill, Progress, Td, Th } from "../components/ui/bits";
-import { importBatches } from "../lib/mock";
+import { useSession } from "../components/session";
+import { useToast } from "../components/toast";
+import { SegTabs } from "../components/module";
+import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Td, Th } from "../components/ui/bits";
+import { importFromTally, uploadErpExport, uploadTallyXml, uploadXlsxBaseline, uploadXlsxGl } from "../audit-api";
+import { buildImportRows, defaultPeriodRange, isValidPeriodRange, periodKey, summarizeIngestion } from "../lib/live/dataset";
+import { canWriteAudit } from "../permissions";
+import { BASE_URL, requestErrorMessage, responseError } from "../utils";
+import type { IngestionResult } from "../types";
 import { cn } from "@/lib/utils";
 import { AlertTriangle, ArrowRight, CheckCircle2, FileSpreadsheet, FileText, Landmark, Link2, UploadCloud, X } from "lucide-react";
 
@@ -15,28 +22,144 @@ const sources = [
   { key: "recon", label: "Bank statements & challans", icon: Landmark, desc: "Reconciliation inputs only, not journals", family: "RECON_INPUT" },
 ];
 
-type Phase = "idle" | "uploading" | "parsing" | "done";
+type Phase = "idle" | "uploading" | "done";
+
+// Accepted file types and dropzone caption per file-based source.
+const fileRules: Record<string, { accept: string; caption: string; ext: RegExp }> = {
+  "tally-xml": { accept: ".xml", caption: ".xml up to 250 MB · parsed synchronously · SHA-256 computed on receipt", ext: /\.xml$/i },
+  "gl-xlsx": { accept: ".xlsx", caption: ".xlsx · headers: Document Number, G/L Account, Posting Date, Amount in local currency", ext: /\.xlsx$/i },
+  baseline: { accept: ".xlsx", caption: ".xlsx · account-level signed prior-year closing balances", ext: /\.xlsx$/i },
+  erp: { accept: ".csv,.xlsx", caption: ".csv or .xlsx · validated file export, no live API", ext: /\.(csv|xlsx)$/i },
+};
+
+const fieldCls = "mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal/50";
+const primaryBtn = "flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50";
+
+type UploadMeta = { key: number; file: string; by: string; at: string };
 
 export default function ImportPage() {
+  const { authFetch, user, activeEntity, periods, activePeriod, periodsError, refreshPeriods, setActivePeriodId, lastIngestion, setLastIngestion } = useSession();
+  const { toast } = useToast();
   const [src, setSrc] = useState("tally-xml");
   const [phase, setPhase] = useState<Phase>("idle");
   const [pct, setPct] = useState(0);
-  const [sel, setSel] = useState<string | null>("IB-0412");
-  const batch = importBatches.find((b) => b.id === sel);
+  const [sel, setSel] = useState<number | null>(null);
+  const [erpAdapter, setErpAdapter] = useState<"zoho" | "sap">("zoho");
+  const [signedPdf, setSignedPdf] = useState<File | null>(null);
+  const [tallyEndpoint, setTallyEndpoint] = useState("http://localhost:9000");
+  const [tallyCompany, setTallyCompany] = useState("");
+  const [fileInfo, setFileInfo] = useState<{ name: string; meta: string } | null>(null);
+  const [uploadMeta, setUploadMeta] = useState<UploadMeta | null>(null);
+  const initialRange = activePeriod ? { start: activePeriod.period_start, end: activePeriod.period_end } : defaultPeriodRange(new Date());
+  const [periodStart, setPeriodStart] = useState(initialRange.start);
+  const [periodEnd, setPeriodEnd] = useState(initialRange.end);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const pdfRef = useRef<HTMLInputElement>(null);
+  const shownPeriodsError = useRef<string | null>(null);
 
-  const simulate = () => {
+  const entityId = activeEntity?.id ?? null;
+  const canUpload = canWriteAudit(user?.role ?? null) && entityId !== null;
+  const rows = useMemo(
+    () => buildImportRows(periods, lastIngestion).map((r) => (uploadMeta && r.key === uploadMeta.key ? { ...r, file: uploadMeta.file, uploadedBy: uploadMeta.by, at: uploadMeta.at } : r)),
+    [periods, lastIngestion, uploadMeta],
+  );
+  const batch = rows.find((b) => b.key === sel) ?? rows[0];
+  const rangeOk = isValidPeriodRange(periodStart, periodEnd);
+  const summary = lastIngestion ? summarizeIngestion(lastIngestion) : null;
+  const srcMeta = sources.find((s) => s.key === src);
+  const rule = fileRules[src];
+
+  // Follow the active period (it loads after first render) until the user types their own range.
+  const activeKey = activePeriod ? periodKey(activePeriod) : null;
+  useEffect(() => {
+    if (!activePeriod) return;
+    setPeriodStart(activePeriod.period_start);
+    setPeriodEnd(activePeriod.period_end);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeKey]);
+
+  useEffect(() => {
+    if (periodsError && shownPeriodsError.current !== periodsError) {
+      shownPeriodsError.current = periodsError;
+      toast("Could not load periods", periodsError, "info");
+    }
+  }, [periodsError, toast]);
+
+  const finish = async (result: IngestionResult, name: string, meta: string) => {
+    const key = periodKey({ period_start: periodStart, period_end: periodEnd });
+    setActivePeriodId(key);
+    setLastIngestion(result);
+    setSel(key);
+    setUploadMeta({ key, file: name, by: user?.email ?? "—", at: new Date().toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) });
+    setFileInfo({ name, meta });
+    setPct(100);
+    setPhase("done");
+    await refreshPeriods();
+    toast("Import complete", `${result.message ?? "Ingestion successful"} · readiness ${result.readiness ?? "UNKNOWN"}`);
+  };
+
+  const run = async (name: string, meta: string, call: () => Promise<Response>, fallback: string) => {
+    setFileInfo({ name, meta });
     setPhase("uploading");
-    setPct(0);
-    let p = 0;
-    const t = setInterval(() => {
-      p += 8;
-      setPct(p);
-      if (p >= 40 && p < 48) setPhase("parsing");
-      if (p >= 100) {
-        clearInterval(t);
-        setPhase("done");
-      }
-    }, 120);
+    setPct(40);
+    try {
+      const res = await call();
+      if (!res.ok) throw await responseError(res, fallback);
+      await finish((await res.json()) as IngestionResult, name, meta);
+    } catch (err: unknown) {
+      setPhase("idle");
+      setPct(0);
+      setFileInfo(null);
+      toast("Import failed", requestErrorMessage(err), "info");
+    }
+  };
+
+  const onPick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || entityId === null) return;
+    if (!rule || !rule.ext.test(file.name)) {
+      toast("Unsupported file", `Expected ${rule?.accept ?? "a supported file"} for ${srcMeta?.label}.`, "info");
+      return;
+    }
+    if (!rangeOk) {
+      toast("Check the period", "Period start must be on or before period end.", "info");
+      return;
+    }
+    const meta = `${(file.size / 1048576).toFixed(1)} MB · ${srcMeta?.label}`;
+    const call = () => {
+      if (src === "tally-xml") return uploadTallyXml(BASE_URL, authFetch, entityId, file, periodStart, periodEnd);
+      if (src === "gl-xlsx") return uploadXlsxGl(BASE_URL, authFetch, entityId, file, periodStart, periodEnd);
+      if (src === "baseline") return uploadXlsxBaseline(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, signedPdf);
+      return uploadErpExport(BASE_URL, authFetch, entityId, erpAdapter, file, periodStart, periodEnd);
+    };
+    void run(file.name, meta, call, "Upload failed");
+  };
+
+  const onTally = () => {
+    if (entityId === null) return;
+    if (!tallyCompany.trim() || !tallyEndpoint.trim()) {
+      toast("Check the connector", "Endpoint and Tally company name are required.", "info");
+      return;
+    }
+    if (!rangeOk) {
+      toast("Check the period", "Period start must be on or before period end.", "info");
+      return;
+    }
+    void run(
+      `Tally · ${tallyCompany.trim()}`,
+      "TallyPrime HTTP connector",
+      () => importFromTally(BASE_URL, authFetch, entityId, { endpoint: tallyEndpoint.trim(), company_name: tallyCompany.trim(), period_start: periodStart, period_end: periodEnd }),
+      "Failed to import from TallyPrime",
+    );
+  };
+
+  const selectSource = (key: string) => {
+    setSrc(key);
+    if (phase !== "uploading") {
+      setPhase("idle");
+      setPct(0);
+    }
   };
 
   return (
@@ -59,7 +182,7 @@ export default function ImportPage() {
             <ul className="p-2">
               {sources.map((s) => (
                 <li key={s.key}>
-                  <button onClick={() => setSrc(s.key)} className={cn("flex w-full items-start gap-3 rounded-md px-3 py-2.5 text-left", src === s.key ? "bg-teal/15" : "hover:bg-elevated")}>
+                  <button onClick={() => selectSource(s.key)} className={cn("flex w-full items-start gap-3 rounded-md px-3 py-2.5 text-left", src === s.key ? "bg-teal/15" : "hover:bg-elevated")}>
                     <s.icon className={cn("mt-0.5 size-4", src === s.key ? "text-teal" : "text-muted-foreground")} />
                     <span className="flex-1">
                       <div className={cn("text-[13px] font-semibold", src === s.key && "text-teal")}>{s.label}</div>
@@ -77,25 +200,96 @@ export default function ImportPage() {
         </div>
 
         <div className="space-y-4">
-          <Card title={`Upload · ${sources.find((s) => s.key === src)?.label}`}>
-            {phase === "idle" && (
-              <button onClick={simulate} className="grid w-full place-items-center gap-2 rounded-lg border-2 border-dashed border-teal/40 bg-teal/5 px-6 py-10 text-center hover:bg-teal/10">
-                <UploadCloud className="size-8 text-teal" />
-                <div className="text-sm font-semibold">Drop file here or click to browse</div>
-                <div className="text-[12px] text-muted-foreground">.xml up to 250 MB · parsed synchronously · SHA-256 computed on receipt</div>
-              </button>
+          <Card title={`Upload · ${srcMeta?.label}`}>
+            {phase === "idle" && src === "recon" && (
+              <div className="rounded-lg border border-dashed p-6 text-center text-[13px] text-muted-foreground">
+                Bank statements and challans are reconciliation inputs, not journals. Upload them from{" "}
+                <Link to="/app/reconciliations" className="font-semibold text-teal hover:underline">
+                  Reconciliations
+                </Link>
+                .
+              </div>
             )}
-            {phase !== "idle" && (
+            {phase === "idle" && src !== "recon" && (
+              <div className="space-y-3">
+                {src === "erp" && <SegTabs cur={erpAdapter} set={setErpAdapter} tabs={[{ key: "zoho", label: "Zoho" }, { key: "sap", label: "SAP" }]} />}
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div>
+                    <div className="caps">Period start</div>
+                    <input type="date" value={periodStart} onChange={(e) => setPeriodStart(e.target.value)} className={fieldCls} />
+                  </div>
+                  <div>
+                    <div className="caps">Period end</div>
+                    <input type="date" value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} className={fieldCls} />
+                  </div>
+                </div>
+                {src === "tally-http" ? (
+                  <>
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <div>
+                        <div className="caps">Tally endpoint</div>
+                        <input value={tallyEndpoint} onChange={(e) => setTallyEndpoint(e.target.value)} className={cn(fieldCls, "mono")} />
+                      </div>
+                      <div>
+                        <div className="caps">Company name in Tally</div>
+                        <input value={tallyCompany} onChange={(e) => setTallyCompany(e.target.value)} className={fieldCls} />
+                      </div>
+                    </div>
+                    <button onClick={onTally} disabled={!canUpload} className={primaryBtn}>
+                      <Link2 className="size-4" /> Import from Tally
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {src === "baseline" && (
+                      <div className="flex items-center gap-3 rounded-md border p-3 text-[12px]">
+                        <FileText className="size-4 text-muted-foreground" />
+                        <div className="flex-1">
+                          <div className="font-semibold">Signed PDF evidence <span className="caps text-[9px]">optional</span></div>
+                          <div className="text-muted-foreground">{signedPdf ? signedPdf.name : ".pdf · retained with the baseline batch"}</div>
+                        </div>
+                        <button onClick={() => (signedPdf ? setSignedPdf(null) : pdfRef.current?.click())} className="rounded-md border px-2.5 py-1 hover:bg-elevated">
+                          {signedPdf ? "Remove" : "Attach"}
+                        </button>
+                        <input
+                          ref={pdfRef}
+                          type="file"
+                          accept=".pdf,application/pdf"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = "";
+                            if (f && /\.pdf$/i.test(f.name)) setSignedPdf(f);
+                            else if (f) toast("Unsupported file", "Signed evidence must be a .pdf file.", "info");
+                          }}
+                        />
+                      </div>
+                    )}
+                    <button
+                      onClick={() => inputRef.current?.click()}
+                      disabled={!canUpload}
+                      className="grid w-full place-items-center gap-2 rounded-lg border-2 border-dashed border-teal/40 bg-teal/5 px-6 py-10 text-center hover:bg-teal/10 disabled:opacity-60"
+                    >
+                      <UploadCloud className="size-8 text-teal" />
+                      <div className="text-sm font-semibold">Drop file here or click to browse</div>
+                      <div className="text-[12px] text-muted-foreground">{canUpload ? rule?.caption : "Your role cannot import data, or no client is selected."}</div>
+                    </button>
+                    <input ref={inputRef} type="file" accept={rule?.accept} className="hidden" onChange={onPick} />
+                  </>
+                )}
+              </div>
+            )}
+            {phase !== "idle" && src !== "recon" && (
               <div className="rounded-lg border p-4">
                 <div className="flex items-center gap-3">
                   <FileText className="size-5 text-teal" />
                   <div className="flex-1">
-                    <div className="mono text-[13px] font-semibold">ArvindPrecision_DayBook_FY2526_v2.xml</div>
-                    <div className="text-[11px] text-muted-foreground">62.4 MB · Tally Prime 4.1 export</div>
+                    <div className="mono text-[13px] font-semibold">{fileInfo?.name}</div>
+                    <div className="text-[11px] text-muted-foreground">{fileInfo?.meta}</div>
                   </div>
-                  {phase === "done" ? <Pill state="VALIDATED" /> : <span className="mono text-[12px] text-muted-foreground">{pct}%</span>}
+                  {phase === "done" ? <Pill state={lastIngestion?.readiness === "INVALID" ? "INVALID" : "VALIDATED"} /> : <span className="mono text-[12px] text-muted-foreground">{pct}%</span>}
                   {phase === "done" && (
-                    <button onClick={() => setPhase("idle")} className="rounded p-1 hover:bg-elevated">
+                    <button onClick={() => { setPhase("idle"); setPct(0); }} className="rounded p-1 hover:bg-elevated">
                       <X className="size-4" />
                     </button>
                   )}
@@ -117,15 +311,15 @@ export default function ImportPage() {
                   <div className="mt-3 grid gap-2 text-[12px] md:grid-cols-3">
                     <div className="rounded-md bg-elevated p-2">
                       <div className="caps">Documents</div>
-                      <div className="mono mt-0.5 font-semibold">18,432</div>
+                      <div className="mono mt-0.5 font-semibold">{summary?.documents?.toLocaleString("en-IN") ?? "—"}</div>
                     </div>
                     <div className="rounded-md bg-elevated p-2">
                       <div className="caps">Lines</div>
-                      <div className="mono mt-0.5 font-semibold">41,207</div>
+                      <div className="mono mt-0.5 font-semibold">{summary?.lines?.toLocaleString("en-IN") ?? "—"}</div>
                     </div>
                     <div className="rounded-md bg-elevated p-2">
                       <div className="caps">Result</div>
-                      <div className="mt-0.5 font-semibold text-high">3 warnings · 0 errors</div>
+                      <div className="mt-0.5 font-semibold text-high">{summary?.warnings ?? 0} warnings · {summary?.errors ?? 0} errors</div>
                     </div>
                   </div>
                 )}
@@ -134,7 +328,8 @@ export default function ImportPage() {
           </Card>
 
           <Card title="Import batches" pad={false}>
-            <div className="overflow-x-auto">
+            {rows.length === 0 && <Empty text={entityId === null ? "No client selected. Create an engagement in setup first." : "No imports yet. Upload a file above to create the first batch."} />}
+            {rows.length > 0 && <div className="overflow-x-auto">
               <table className="w-full">
                 <thead>
                   <tr className="border-b">
@@ -149,8 +344,8 @@ export default function ImportPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {importBatches.map((b) => (
-                    <tr key={b.id} onClick={() => setSel(b.id)} className={cn("cursor-pointer border-b last:border-0 hover:bg-elevated/60", sel === b.id && "bg-teal/10")}>
+                  {rows.map((b) => (
+                    <tr key={b.key} onClick={() => setSel(b.key)} className={cn("cursor-pointer border-b last:border-0 hover:bg-elevated/60", batch?.key === b.key && "bg-teal/10")}>
                       <Td mono>{b.id}</Td>
                       <Td>
                         <div className="font-medium">{b.source}</div>
@@ -159,7 +354,7 @@ export default function ImportPage() {
                         </div>
                       </Td>
                       <Td mono className="text-[12px]">{b.coverage}</Td>
-                      <Td right mono>{b.entries.toLocaleString("en-IN")}</Td>
+                      <Td right mono>{b.entries?.toLocaleString("en-IN") ?? "—"}</Td>
                       <Td mono className="text-[12px] text-muted-foreground">{b.hash}</Td>
                       <Td mono className="text-[12px]">{b.parser}</Td>
                       <Td>
@@ -170,7 +365,7 @@ export default function ImportPage() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </div>}
           </Card>
 
           {batch && (
@@ -182,7 +377,7 @@ export default function ImportPage() {
                     ["Family", batch.family],
                     ["SHA-256", batch.fullHash],
                     ["Coverage", batch.coverage],
-                    ["Documents / lines", `${batch.entries.toLocaleString("en-IN")} / ${batch.lines.toLocaleString("en-IN")}`],
+                    ["Documents / lines", `${batch.entries?.toLocaleString("en-IN") ?? "—"} / ${batch.lines?.toLocaleString("en-IN") ?? "—"}`],
                     ["Uploaded by", `${batch.uploadedBy} · ${batch.at}`],
                   ].map(([k, v]) => (
                     <div key={k} className="grid grid-cols-[130px_1fr] gap-2 border-b pb-2">
@@ -193,22 +388,9 @@ export default function ImportPage() {
                 </dl>
                 <div className="space-y-2">
                   <div className="caps">Messages</div>
-                  {batch.id === "IB-0412" && (
-                    <>
-                      <Msg tone="warn" text="3 vouchers with voucher type 'Memorandum' skipped (unsupported for scrutiny; retained in lineage)." />
-                      <Msg tone="warn" text="Narration empty on 23 journal vouchers above ₹1,00,000." />
-                      <Msg tone="warn" text="Tally amount contract detected: '10000.00 Dr' style. Parsed with sign normalisation." />
-                      <Msg tone="ok" text="All 18,432 documents balance. 412 ledger accounts resolved to LedgerAccount." />
-                    </>
-                  )}
-                  {batch.id === "IB-0402" && (
-                    <>
-                      <Msg tone="err" text="Superseded: overlaps IB-0412 coverage (Apr–Jun 2025) from a different source family." />
-                      <Msg tone="warn" text="2 rows had trailing spaces in account codes; trimmed." />
-                    </>
-                  )}
-                  {batch.id === "IB-0410" && <Msg tone="warn" text="Statement has 3 rows with missing narration; matched by amount + date." />}
-                  {["IB-0411", "IB-0409"].includes(batch.id) && <Msg tone="ok" text="No warnings. Batch fully validated." />}
+                  {batch.messages.map((m, i) => (
+                    <Msg key={i} tone={m.tone} text={m.text} />
+                  ))}
                 </div>
               </div>
             </Card>

@@ -1,12 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { listEngagements, listEntities, type AuthFetch } from "../audit-api";
-import type { AuthUser, Engagement, Entity } from "../types";
-import { BASE_URL, requestErrorMessage } from "../utils";
+import { listEngagements, listEntities, listPeriods, type AuthFetch } from "../audit-api";
+import type { AuthUser, Engagement, Entity, IngestionResult, Period } from "../types";
+import { BASE_URL, requestErrorMessage, responseError } from "../utils";
 import { parseStoredEngagementId, resolveActiveEngagementId } from "../lib/live/session";
+import { parseStoredPeriodId, periodKey, resolveActivePeriodId, sortPeriodsRecent } from "../lib/live/dataset";
 
 const TOKEN_KEY = "ledger_scrutiny_token";
 const USER_KEY = "ledger_scrutiny_user";
 const ENGAGEMENT_KEY = "capex-engagement";
+const PERIOD_KEY = "capex-period";
 
 export type SessionCtx = {
   token: string | null;
@@ -21,6 +23,13 @@ export type SessionCtx = {
   activeEntity: Entity | null;
   setActiveEngagementId: (id: number | null) => void;
   refresh: () => Promise<void>;
+  periods: Period[];
+  activePeriod: Period | null;
+  setActivePeriodId: (id: number | null) => void;
+  refreshPeriods: () => Promise<void>;
+  periodsError: string | null;
+  lastIngestion: IngestionResult | null;
+  setLastIngestion: (r: IngestionResult | null) => void;
   loading: boolean;
   error: string | null;
 };
@@ -58,16 +67,27 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [entities, setEntities] = useState<Entity[]>([]);
   const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [storedEngagementId, setStoredEngagementId] = useState<number | null>(() => parseStoredEngagementId(readStorage(ENGAGEMENT_KEY)));
+  const [periods, setPeriods] = useState<Period[]>([]);
+  const [storedPeriodId, setStoredPeriodId] = useState<number | null>(() => parseStoredPeriodId(readStorage(PERIOD_KEY)));
+  const [periodsError, setPeriodsError] = useState<string | null>(null);
+  const [lastIngestion, setLastIngestion] = useState<IngestionResult | null>(null);
   // Authenticated sessions start in the loading state so route guards wait for the first fetch.
   const [loading, setLoading] = useState<boolean>(() => Boolean(readStorage(TOKEN_KEY)));
   const [error, setError] = useState<string | null>(null);
   const requestSeq = useRef(0);
+  const periodSeq = useRef(0);
 
   const logout = useCallback(() => {
     requestSeq.current += 1;
     writeStorage(TOKEN_KEY, null);
     writeStorage(USER_KEY, null);
     writeStorage(ENGAGEMENT_KEY, null);
+    writeStorage(PERIOD_KEY, null);
+    periodSeq.current += 1;
+    setPeriods([]);
+    setPeriodsError(null);
+    setStoredPeriodId(null);
+    setLastIngestion(null);
     setToken(null);
     setUser(null);
     setEntities([]);
@@ -130,6 +150,43 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     writeStorage(ENGAGEMENT_KEY, id === null ? null : String(id));
   }, []);
 
+  const activeEntityId = activeEntity?.id ?? null;
+
+  const refreshPeriods = useCallback(async () => {
+    const seq = ++periodSeq.current;
+    if (!token || activeEntityId === null) {
+      setPeriods([]);
+      return;
+    }
+    try {
+      const res = await listPeriods(BASE_URL, authFetch, activeEntityId);
+      if (!res.ok) throw await responseError(res, "Failed to fetch periods");
+      const next = (await res.json()) as Period[];
+      if (seq !== periodSeq.current) return;
+      setPeriods(sortPeriodsRecent(next));
+      setPeriodsError(null);
+    } catch (err: unknown) {
+      if (seq !== periodSeq.current) return;
+      setPeriods([]);
+      setPeriodsError("Failed to load periods: " + requestErrorMessage(err));
+    }
+  }, [token, activeEntityId, authFetch]);
+
+  useEffect(() => {
+    setLastIngestion(null);
+    setPeriods([]);
+    void refreshPeriods();
+  }, [refreshPeriods]);
+
+  const activePeriodId = resolveActivePeriodId(periods, storedPeriodId);
+  const activePeriod = useMemo(() => periods.find((p) => periodKey(p) === activePeriodId) ?? null, [periods, activePeriodId]);
+
+  const setActivePeriodId = useCallback((id: number | null) => {
+    setStoredPeriodId(id);
+    setLastIngestion(null);
+    writeStorage(PERIOD_KEY, id === null ? null : String(id));
+  }, []);
+
   const value: SessionCtx = {
     token,
     user,
@@ -143,6 +200,13 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     activeEntity,
     setActiveEngagementId,
     refresh,
+    periods,
+    activePeriod,
+    setActivePeriodId,
+    refreshPeriods,
+    periodsError,
+    lastIngestion,
+    setLastIngestion,
     loading,
     error,
   };
