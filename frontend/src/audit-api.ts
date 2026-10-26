@@ -209,13 +209,17 @@ export function lockAuditPack(baseUrl: string, authFetch: AuthFetch, engagementI
 
 export type AuditPackExportKind = "pdf" | "xlsx" | "zip";
 
-export async function exportAuditPack(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number, kind: AuditPackExportKind): Promise<Blob> {
+export async function exportAuditPackFile(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number, kind: AuditPackExportKind): Promise<{ blob: Blob; contentDisposition: string | null }> {
   const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/export/${kind}`));
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { detail?: unknown } | null;
     throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
   }
-  return response.blob();
+  return { blob: await response.blob(), contentDisposition: response.headers.get("Content-Disposition") };
+}
+
+export async function exportAuditPack(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number, kind: AuditPackExportKind): Promise<Blob> {
+  return (await exportAuditPackFile(baseUrl, authFetch, engagementId, packId, kind)).blob;
 }
 
 export function createReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { kind: ReconciliationKind; source_rows: Array<Record<string, unknown>>; book_rows: Array<Record<string, unknown>>; idempotency_key?: string }) {

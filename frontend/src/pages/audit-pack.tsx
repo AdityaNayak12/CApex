@@ -1,49 +1,151 @@
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SegTabs } from "../components/module";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
-import { Card, Chip, FlowRail, PageHeader, Pill, StateFlow, Stat } from "../components/ui/bits";
-import { entity, evidence, findings, firm, recons, reviewPoints, users, workpapers } from "../lib/mock";
+import { useSession } from "../components/session";
+import { useToast } from "../components/toast";
+import { Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat } from "../components/ui/bits";
+import { approveAuditPack, buildAuditPack, exportAuditPackFile, issueAuditPack, listAuditPacks, lockAuditPack, setAuditPackOpinion, type AuditPackExportKind } from "../audit-api";
+import { BASE_URL, requestErrorMessage } from "../utils";
+import { displayNameFromEmail } from "../lib/live/session";
+import {
+  OPINIONS,
+  exportFilename,
+  latestPack,
+  manifestSummary,
+  opinionPayload,
+  packActions,
+  packState,
+  packStats,
+  readinessRows,
+  sectionRows,
+  type Opinion,
+} from "../lib/live/audit-pack";
+import type { AuditPack } from "../types";
 import { cn } from "@/lib/utils";
-import { AlertTriangle, Check, Download, FileArchive, FileSpreadsheet, FileText, Hash, Lock, PenLine, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Download, FileText, Lock, PenLine, ShieldCheck } from "lucide-react";
 
-type PackState = "assembling" | "blocked" | "ready" | "approved" | "issued" | "locked";
-const opinions = ["Unmodified", "Qualified", "Adverse", "Disclaimer"] as const;
+const when = (iso: string | null) => (iso ? iso.replace("T", " ").slice(0, 16) : null);
+const asOpinion = (value: string | null): Opinion | null => OPINIONS.find((o) => o.toLowerCase() === (value ?? "").toLowerCase()) ?? null;
 
 export default function AuditPackPage() {
-  const [overrideBlocks, setOverrideBlocks] = useState(false);
-  const [opinion, setOpinion] = useState<(typeof opinions)[number]>("Unmodified");
-  const [emphasis, setEmphasis] = useState(true);
-  const [stage, setStage] = useState<"review" | "approved" | "issued" | "locked">("review");
+  const { authFetch, user, activeEngagement, loading: sessionLoading } = useSession();
+  const { toast } = useToast();
+  const engagementId = activeEngagement?.id ?? null;
+  const role = user?.role ?? null;
+
+  const [packs, setPacks] = useState<AuditPack[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [downloading, setDownloading] = useState<AuditPackExportKind | null>(null);
+  const [opinion, setOpinion] = useState<Opinion | null>(null);
+  const [note, setNote] = useState("");
   const [tab, setTab] = useState<"gate" | "contents" | "manifest">("gate");
+  const currentEngagement = useRef<number | null>(engagementId);
+  currentEngagement.current = engagementId;
 
-  const openFindings = findings.filter((f) => ["open", "assigned", "investigating", "client_query"].includes(f.status) && f.severity !== "Low");
-  const openRPs = reviewPoints.filter((r) => r.status === "open");
-  const pendingWPs = workpapers.filter((w) => !["approved", "issued", "locked"].includes(w.status));
-  const pendingEv = evidence.filter((e) => e.status !== "accepted");
-  const pendingRecons = recons.filter((r) => !["approved", "reviewed"].includes(r.status));
+  const load = useCallback(async (id: number) => {
+    setLoading(true);
+    try {
+      const rows = await listAuditPacks(BASE_URL, authFetch, id);
+      if (currentEngagement.current !== id) return;
+      setPacks(rows);
+    } catch (err) {
+      if (currentEngagement.current === id) toast("Could not load audit packs", requestErrorMessage(err), "info");
+    } finally {
+      if (currentEngagement.current === id) setLoading(false);
+    }
+  }, [authFetch, toast]);
 
-  const blocks = [
-    { k: "Unresolved Critical / High / Medium findings", n: openFindings.length, to: "/app/findings", hard: true },
-    { k: "Open review points", n: openRPs.length, to: "/app/review", hard: true },
-    { k: "Workpapers not approved", n: pendingWPs.length, to: "/app/workpapers", hard: true },
-    { k: "Evidence not accepted", n: pendingEv.length, to: "/app/evidence", hard: false },
-    { k: "Reconciliations not reviewed", n: pendingRecons.length, to: "/app/reconciliations", hard: false },
-  ];
-  const hardBlocks = blocks.filter((b) => b.hard && b.n > 0).length;
-  const packState: PackState = stage === "review" ? (hardBlocks && !overrideBlocks ? "blocked" : "ready") : stage;
-  const partner = users[0];
+  useEffect(() => {
+    setPacks([]);
+    if (engagementId !== null) void load(engagementId);
+    else setLoading(false);
+  }, [engagementId, load]);
 
-  const contents = [
-    { name: "Audit report & opinion", type: "PDF", pages: 6, icon: FileText },
-    { name: "Financial statements · Schedule III", type: "PDF", pages: 28, icon: FileText },
-    { name: "Findings register (all packs)", type: "XLSX", pages: 12, icon: FileSpreadsheet },
-    { name: "Workpapers A–F (16 papers)", type: "PDF", pages: 214, icon: FileText },
-    { name: "Reconciliation workbooks", type: "XLSX", pages: 9, icon: FileSpreadsheet },
-    { name: "Evidence index + files", type: "ZIP", pages: 8, icon: FileArchive },
-    { name: "Audit activity trail", type: "PDF", pages: 41, icon: FileText },
-    { name: "manifest.json · SHA-256 per file", type: "JSON", pages: 1, icon: Hash },
-  ];
+  const pack = useMemo(() => latestPack(packs), [packs]);
+  const packId = pack?.id ?? null;
+  const packOpinion = pack?.opinion_type ?? null;
+  const packNote = typeof pack?.opinion_metadata?.partner_note === "string" ? (pack.opinion_metadata.partner_note as string) : "";
+  useEffect(() => {
+    setOpinion(asOpinion(packOpinion));
+    setNote(packNote);
+  }, [packId, packOpinion, packNote]);
+
+  const state = packState(pack);
+  const actions = packActions(pack, role);
+  const stats = packStats(pack);
+  const gate = readinessRows(pack);
+  const sections = sectionRows(pack?.sections);
+  const isPartner = role === "partner";
+  const draft = pack?.status === "draft";
+
+  const mutate = async (title: string, run: (engagement: number) => Promise<AuditPack>) => {
+    if (engagementId === null || busy) return;
+    const startedFor = engagementId;
+    setBusy(true);
+    try {
+      const updated = await run(startedFor);
+      if (currentEngagement.current !== startedFor) return;
+      setPacks((cur) => [updated, ...cur.filter((p) => p.id !== updated.id)]);
+      toast(title, `Version ${updated.version} · ${updated.status}`);
+    } catch (err) {
+      if (currentEngagement.current === startedFor) toast("Audit pack action failed", requestErrorMessage(err), "info");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const download = async (kind: AuditPackExportKind) => {
+    if (engagementId === null || !pack || !actions.build || downloading) return;
+    const startedFor = engagementId;
+    setDownloading(kind);
+    try {
+      const { blob, contentDisposition } = await exportAuditPackFile(BASE_URL, authFetch, startedFor, pack.id, kind);
+      if (currentEngagement.current !== startedFor) return;
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = exportFilename(contentDisposition, pack.id, kind);
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      if (currentEngagement.current === startedFor) toast("Export failed", requestErrorMessage(err), "info");
+    } finally {
+      setDownloading(null);
+    }
+  };
+
+  const saveOpinion = () => {
+    const payload = opinionPayload(opinion, note);
+    if (!payload || !pack) return;
+    void mutate("Opinion saved", (id) => setAuditPackOpinion(BASE_URL, authFetch, id, pack.id, payload));
+  };
+
+  if (engagementId === null) {
+    return (
+      <Shell>
+        <FlowRail active="pack" />
+        <PageHeader eyebrow="Step 10 of the flow · partner only" title="Final audit pack" />
+        {sessionLoading ? (
+          <div className="text-sm text-muted-foreground">Loading engagement…</div>
+        ) : (
+          <>
+            <Empty text="No engagement yet. Create one in Setup to build its audit pack." />
+            <Link to="/setup" className="mt-3 inline-block text-[12px] text-teal hover:underline">
+              Go to setup →
+            </Link>
+          </>
+        )}
+      </Shell>
+    );
+  }
+
+  const approvedAt = when(pack?.partner_approved_at ?? null);
+  const issuedAt = when(pack?.issued_at ?? null);
+  const lockedAt = when(pack?.locked_at ?? null);
 
   return (
     <Shell>
@@ -54,191 +156,203 @@ export default function AuditPackPage() {
         desc="The partner owns the opinion. CAPEX assembles, blocks on unresolved items, and records a SHA-256 manifest. Approve → issue → lock; locking freezes every artefact in the engagement."
         actions={
           <>
-            <Pill state={packState === "blocked" ? "fail" : packState === "ready" ? "warn" : packState} className="px-3 py-1 text-[12px]">
-              pack · {packState}
+            {actions.build && (
+              <button disabled={busy} onClick={() => void mutate("Audit pack built", (id) => buildAuditPack(BASE_URL, authFetch, id))} className="flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated disabled:opacity-50">
+                {busy ? "Working…" : "Build new version"}
+              </button>
+            )}
+            <Pill state={state === "blocked" ? "fail" : state === "ready" ? "warn" : state} className="px-3 py-1 text-[12px]">
+              pack · {state}
             </Pill>
           </>
         }
       />
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <Stat label="Blocking items" value={blocks.filter((b) => b.hard).reduce((a, b) => a + b.n, 0)} tone={hardBlocks ? "critical" : "success"} sub="Must be zero, or partner override with rationale" />
-        <Stat label="Warnings" value={blocks.filter((b) => !b.hard).reduce((a, b) => a + b.n, 0)} tone="high" sub="Reported inside the pack" />
-        <Stat label="Artefacts" value={contents.length} sub={`${contents.reduce((a, c) => a + c.pages, 0)} pages · 3 formats`} />
-        <Stat label="Dataset" value="ds:7fa2…4b03" sub="Run #7 · frozen at approval" />
-      </div>
+      {loading ? (
+        <div className="text-sm text-muted-foreground">Loading audit packs…</div>
+      ) : !pack ? (
+        <Empty text={actions.build ? "No audit pack has been built yet. Use Build new version to assemble one." : "No audit pack has been built yet."} />
+      ) : (
+        <>
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <Stat label="Blocking items" value={stats.blocking} tone={stats.blocking ? "critical" : "success"} sub="Must be zero before the partner can approve" />
+            <Stat label="Unresolved items" value={stats.unresolved} tone={stats.unresolved ? "high" : "success"} sub="Reported inside the pack" />
+            <Stat label="Evidence index" value={stats.evidence} sub={`Version ${pack.version} · 3 formats`} />
+            <Stat label="Dataset" value={stats.dataset} sub="Fingerprint frozen at build" />
+          </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_420px]">
-        <div className="space-y-4">
-          <SegTabs
-            tabs={[
-              { key: "gate", label: "Readiness gate", count: blocks.filter((b) => b.n > 0).length },
-              { key: "contents", label: "Pack contents", count: contents.length },
-              { key: "manifest", label: "Manifest" },
-            ]}
-            cur={tab}
-            set={setTab}
-          />
-          {tab === "gate" && (
-          <Card title="Readiness gate" action={<span className="text-[12px] text-muted-foreground">Evaluated live from workspaces</span>} pad={false}>
-            <ul>
-              {blocks.map((b) => (
-                <li key={b.k} className="flex items-center gap-3 border-b px-4 py-3 last:border-0">
-                  {b.n === 0 ? <Check className="size-4 text-success" /> : <AlertTriangle className={cn("size-4", b.hard ? "text-critical" : "text-high")} />}
-                  <span className="flex-1 text-[13px]">{b.k}</span>
-                  <Pill state={b.n === 0 ? "pass" : b.hard ? "fail" : "warn"}>{b.n === 0 ? "clear" : `${b.n} ${b.hard ? "blocking" : "warning"}`}</Pill>
-                  <Link to={b.to} className="text-[12px] text-teal hover:underline">
-                    Open
-                  </Link>
-                </li>
-              ))}
-            </ul>
-            {stage === "review" && hardBlocks > 0 && (
-              <div className="flex items-center justify-between gap-3 border-t bg-critical/5 px-4 py-3 text-[12px]">
-                <span className="text-muted-foreground">Prototype only: simulate all blocking items resolved to walk the sign-off flow.</span>
-                <label className="flex items-center gap-2 font-medium">
-                  <input type="checkbox" checked={overrideBlocks} onChange={(e) => setOverrideBlocks(e.target.checked)} className="accent-teal" /> Simulate resolved
-                </label>
-              </div>
-            )}
-          </Card>
-          )}
-          {tab === "contents" && (
-          <Card title="Pack contents" action={<Chip>{firm.frn}</Chip>} pad={false}>
-            <ul>
-              {contents.map((c) => (
-                <li key={c.name} className="flex items-center gap-3 border-b px-4 py-2.5 text-[13px] last:border-0">
-                  <c.icon className="size-4 text-muted-foreground" />
-                  <span className="flex-1">{c.name}</span>
-                  <span className="mono text-[11px] text-muted-foreground">{c.pages} pp</span>
-                  <Chip>{c.type}</Chip>
-                  <button disabled={stage === "review"} className="text-muted-foreground hover:text-teal disabled:opacity-30">
-                    <Download className="size-4" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <div className="flex flex-wrap gap-2 border-t p-3">
-              {["Full pack · ZIP", "Report · PDF", "Registers · XLSX", "Manifest · JSON"].map((x) => (
-                <button key={x} disabled={stage === "review"} className="flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated disabled:opacity-40">
-                  <Download className="size-3.5" /> {x}
-                </button>
-              ))}
-              {stage === "review" && <span className="self-center text-[11px] text-muted-foreground">Exports unlock after approval</span>}
-            </div>
-          </Card>
-          )}
-          {tab === "manifest" && (
-          <Card title="Manifest preview" action={<Chip>SHA-256</Chip>}>
-            <pre className="mono overflow-x-auto rounded-md bg-ink-900 p-3 text-[11px] leading-relaxed text-mist">
-{`{
-  "engagement": "${entity.engagementId}",
-  "entity": "${entity.name}",
-  "period": "${entity.periodStart} – ${entity.periodEnd}",
-  "dataset_fingerprint": "7fa2c19e3d8b4f01a6c5e2d9b7f4a3c8e1d0b9f6a5c4e3d2b1a0f9e8d7c6b4b03",
-  "scrutiny_run": 7,
-  "rule_packs": ["core@2.4.1","compliance@1.2.0","mfg@1.0.4","forensic@1.3.0"],
-  "files": [
-    { "path": "01_audit_report.pdf",   "sha256": "e3b0c442…7852b855" },
-    { "path": "02_fin_statements.pdf", "sha256": "9f86d081…0015d3b8" },
-    { "path": "03_findings.xlsx",      "sha256": "2c26b46b…6d0f2ed7" },
-    …
-  ],
-  "approved_by": ${stage === "review" ? "null" : `"${partner.name} · ${partner.email}"`},
-  "approved_at": ${stage === "review" ? "null" : `"2026-09-28T16:42:11+05:30"`},
-  "locked": ${stage === "locked"}
-}`}
-            </pre>
-          </Card>
-          )}
-        </div>
-
-        <div className="space-y-4">
-          <Card title="Partner sign-off" action={<Pill state={stage === "review" ? "partner_review" : stage} />}>
-            <StateFlow states={["partner_review", "approved", "issued", "locked"]} current={stage === "review" ? "partner_review" : stage} />
-
-            <div className="mt-4">
-              <div className="caps mb-1.5">Opinion</div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {opinions.map((o) => (
-                  <button
-                    key={o}
-                    disabled={stage !== "review"}
-                    onClick={() => setOpinion(o)}
-                    className={cn("rounded-md border px-3 py-2 text-left text-[12px] disabled:opacity-60", opinion === o ? "border-teal bg-teal/10 font-semibold text-teal" : "hover:bg-elevated")}
-                  >
-                    {o}
-                  </button>
-                ))}
-              </div>
-              <label className="mt-3 flex items-center gap-2 text-[12px]">
-                <input type="checkbox" checked={emphasis} disabled={stage !== "review"} onChange={(e) => setEmphasis(e.target.checked)} className="accent-teal" /> Emphasis of matter · going concern (F-0025)
-              </label>
-            </div>
-
-            <div className="mt-4">
-              <div className="caps mb-1.5">Partner note</div>
-              <textarea
-                disabled={stage !== "review"}
-                rows={3}
-                defaultValue="Findings F-0031 and F-0028 resolved with bank confirmations. Deficiency in dual authorisation reported to TCWG. Opinion unmodified with EoM on going concern."
-                className="w-full resize-none rounded-md border bg-elevated p-2 text-[12px] outline-none disabled:opacity-70"
+          <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_420px]">
+            <div className="space-y-4">
+              <SegTabs
+                tabs={[
+                  { key: "gate", label: "Readiness gate", count: gate.length },
+                  { key: "contents", label: "Pack contents", count: sections.length },
+                  { key: "manifest", label: "Manifest" },
+                ]}
+                cur={tab}
+                set={setTab}
               />
+              {tab === "gate" && (
+                <Card title="Readiness gate" action={<span className="text-[12px] text-muted-foreground">As recorded when this version was built</span>} pad={false}>
+                  {gate.length === 0 ? (
+                    <div className="px-4 py-3 text-[13px] text-muted-foreground">No blocking reasons recorded for this version.</div>
+                  ) : (
+                    <ul>
+                      {gate.map((b) => (
+                        <li key={b.key} className="flex items-center gap-3 border-b px-4 py-3 last:border-0">
+                          <AlertTriangle className="size-4 text-critical" />
+                          <span className="flex-1 text-[13px]">{b.label}</span>
+                          <Pill state="fail">{`${b.n} blocking`}</Pill>
+                          {b.to ? (
+                            <Link to={b.to} className="text-[12px] text-teal hover:underline">
+                              Open
+                            </Link>
+                          ) : (
+                            <span className="text-[12px] text-muted-foreground">—</span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Card>
+              )}
+              {tab === "contents" && (
+                <Card title="Pack contents" action={<Chip>Version {pack.version}</Chip>} pad={false}>
+                  <ul>
+                    {sections.map((c) => (
+                      <li key={c.key} className="flex items-center gap-3 border-b px-4 py-2.5 text-[13px] last:border-0">
+                        <FileText className="size-4 text-muted-foreground" />
+                        <span className="flex-1 capitalize">{c.label}</span>
+                        <span className="mono text-[11px] text-muted-foreground">{c.count} items</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="flex flex-wrap gap-2 border-t p-3">
+                    {(
+                      [
+                        ["Full pack · ZIP", "zip"],
+                        ["Report · PDF", "pdf"],
+                        ["Registers · XLSX", "xlsx"],
+                      ] as const
+                    ).map(([label, kind]) => (
+                      <button key={kind} disabled={!actions.build || downloading !== null} onClick={() => void download(kind)} className="flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated disabled:opacity-40">
+                        <Download className="size-3.5" /> {downloading === kind ? "Preparing…" : label}
+                      </button>
+                    ))}
+                    {!actions.build && <span className="self-center text-[11px] text-muted-foreground">Exports are not available for this role</span>}
+                  </div>
+                </Card>
+              )}
+              {tab === "manifest" && (
+                <Card title="Manifest preview" action={<Chip>SHA-256</Chip>}>
+                  <pre className="mono overflow-x-auto rounded-md bg-ink-900 p-3 text-[11px] leading-relaxed text-mist">{JSON.stringify(manifestSummary(pack), null, 2)}</pre>
+                </Card>
+              )}
             </div>
 
-            <div className="mt-4 rounded-md border p-3 text-[12px]">
-              <div className="flex items-center gap-2">
-                <span className="flex size-8 items-center justify-center rounded-full bg-teal/20 font-semibold text-teal">{partner.initials}</span>
-                <div>
-                  <div className="font-semibold">{partner.name}</div>
-                  <div className="text-muted-foreground">Engagement partner · M.No. 204817</div>
+            <div className="space-y-4">
+              <Card title="Partner sign-off" action={<Pill state={state === "blocked" || state === "ready" ? "partner_review" : state} />}>
+                <StateFlow states={["partner_review", "approved", "issued", "locked"]} current={state === "blocked" || state === "ready" ? "partner_review" : state} />
+
+                <div className="mt-4">
+                  <div className="caps mb-1.5">Opinion</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {OPINIONS.map((o) => (
+                      <button
+                        key={o}
+                        disabled={!actions.saveOpinion}
+                        onClick={() => setOpinion(o)}
+                        className={cn("rounded-md border px-3 py-2 text-left text-[12px] disabled:opacity-60", opinion === o ? "border-teal bg-teal/10 font-semibold text-teal" : "hover:bg-elevated")}
+                      >
+                        {o}
+                      </button>
+                    ))}
+                  </div>
+                  {!opinion && <div className="mt-2 text-[11px] text-muted-foreground">No opinion authored. The pack never infers one.</div>}
                 </div>
-              </div>
-            </div>
 
-            <div className="mt-4 space-y-2">
-              {stage === "review" && (
-                <button
-                  disabled={packState === "blocked"}
-                  onClick={() => setStage("approved")}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-md bg-teal px-3 py-2.5 text-[13px] font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <PenLine className="size-4" /> Approve pack
-                </button>
-              )}
-              {stage === "approved" && (
-                <button onClick={() => setStage("issued")} className="flex w-full items-center justify-center gap-1.5 rounded-md bg-success px-3 py-2.5 text-[13px] font-semibold text-ink-900">
-                  <ShieldCheck className="size-4" /> Issue to client
-                </button>
-              )}
-              {stage === "issued" && (
-                <button onClick={() => setStage("locked")} className="flex w-full items-center justify-center gap-1.5 rounded-md bg-foreground px-3 py-2.5 text-[13px] font-semibold text-background">
-                  <Lock className="size-4" /> Lock engagement
-                </button>
-              )}
-              {stage === "locked" && (
-                <div className="flex items-center gap-2 rounded-md border border-foreground/30 px-3 py-2.5 text-[12px]">
-                  <Lock className="size-4" /> Locked 28 Sep 2026, 16:42 · immutable · 88 artefacts hashed
+                <div className="mt-4">
+                  <div className="caps mb-1.5">Partner note</div>
+                  <textarea
+                    disabled={!actions.saveOpinion}
+                    rows={3}
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="Partner-authored note, saved with the opinion"
+                    className="w-full resize-none rounded-md border bg-elevated p-2 text-[12px] outline-none placeholder:text-muted-foreground disabled:opacity-70"
+                  />
                 </div>
-              )}
-              {packState === "blocked" && <div className="text-center text-[11px] text-critical">Approve is disabled while blocking items remain.</div>}
-              {stage !== "review" && (
-                <button onClick={() => setStage("review")} className="w-full text-center text-[11px] text-muted-foreground underline-offset-2 hover:underline">
-                  reset demo
-                </button>
-              )}
-            </div>
-          </Card>
 
-          <Link to="/app/confidentiality" className="card flex items-center justify-between gap-3 p-4 text-[13px] hover:border-teal/50">
-            <span>
-              <span className="block font-semibold">Who can do what</span>
-              <span className="text-[12px] text-muted-foreground">Partner approves, issues and locks · Manager reviews · Preparer works findings</span>
-            </span>
-            <span className="text-[12px] text-teal">Roles →</span>
-          </Link>
-        </div>
-      </div>
+                <div className="mt-4 rounded-md border p-3 text-[12px]">
+                  <div className="flex items-center gap-2">
+                    <span className="flex size-8 items-center justify-center rounded-full bg-teal/20 font-semibold text-teal">{displayNameFromEmail(user?.email).slice(0, 2).toUpperCase()}</span>
+                    <div>
+                      <div className="font-semibold">{displayNameFromEmail(user?.email)}</div>
+                      <div className="text-muted-foreground">Signed in as {role ?? "—"}{isPartner ? "" : " · only a partner can approve, issue and lock"}</div>
+                    </div>
+                  </div>
+                  {(approvedAt || issuedAt || lockedAt) && (
+                    <div className="mt-2 space-y-0.5 text-muted-foreground">
+                      {approvedAt && <div>Approved {approvedAt}</div>}
+                      {issuedAt && <div>Issued {issuedAt}</div>}
+                      {lockedAt && <div>Locked {lockedAt}</div>}
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-4 space-y-2">
+                  {actions.saveOpinion && (
+                    <button disabled={busy || !opinion} onClick={saveOpinion} className="flex w-full items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-[13px] font-medium hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40">
+                      <PenLine className="size-4" /> Save opinion
+                    </button>
+                  )}
+                  {isPartner && draft && (
+                    <button
+                      disabled={busy || !actions.approve}
+                      onClick={() => void mutate("Audit pack approved", (id) => approveAuditPack(BASE_URL, authFetch, id, pack.id))}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-md bg-teal px-3 py-2.5 text-[13px] font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <PenLine className="size-4" /> Approve pack
+                    </button>
+                  )}
+                  {isPartner && pack.status === "approved" && (
+                    <button
+                      disabled={busy}
+                      onClick={() => void mutate("Audit pack issued", (id) => issueAuditPack(BASE_URL, authFetch, id, pack.id))}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-md bg-success px-3 py-2.5 text-[13px] font-semibold text-ink-900 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <ShieldCheck className="size-4" /> Issue to client
+                    </button>
+                  )}
+                  {isPartner && pack.status === "issued" && (
+                    <button
+                      disabled={busy}
+                      onClick={() => void mutate("Audit pack locked", (id) => lockAuditPack(BASE_URL, authFetch, id, pack.id))}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-md bg-foreground px-3 py-2.5 text-[13px] font-semibold text-background disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <Lock className="size-4" /> Lock pack
+                    </button>
+                  )}
+                  {pack.status === "locked" && (
+                    <div className="flex items-center gap-2 rounded-md border border-foreground/30 px-3 py-2.5 text-[12px]">
+                      <Lock className="size-4" /> Locked{lockedAt ? ` ${lockedAt}` : ""} · immutable
+                    </div>
+                  )}
+                  {isPartner && draft && !actions.approve && <div className="text-center text-[11px] text-critical">Approve is disabled while blocking items remain.</div>}
+                </div>
+              </Card>
+
+              <Link to="/app/confidentiality" className="card flex items-center justify-between gap-3 p-4 text-[13px] hover:border-teal/50">
+                <span>
+                  <span className="block font-semibold">Who can do what</span>
+                  <span className="text-[12px] text-muted-foreground">Partner approves, issues and locks · Manager reviews · Preparer works findings</span>
+                </span>
+                <span className="text-[12px] text-teal">Roles →</span>
+              </Link>
+            </div>
+          </div>
+        </>
+      )}
     </Shell>
   );
 }

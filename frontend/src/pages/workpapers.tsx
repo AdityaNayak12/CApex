@@ -1,48 +1,123 @@
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
-import { Avatar, Card, Chip, FlowRail, PageHeader, Pill, StateFlow, Stat, Th, Td } from "../components/ui/bits";
-import { workpapers, type Workpaper } from "../lib/mock";
+import { useSession } from "../components/session";
+import { useToast } from "../components/toast";
+import { Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat, Th, Td } from "../components/ui/bits";
+import { createWorkpaper, listWorkpapers } from "../audit-api";
+import { canWriteAudit } from "../permissions";
+import { BASE_URL, requestErrorMessage } from "../utils";
+import {
+  DEFAULT_WORKPAPER_TYPE,
+  WORKPAPER_FLOW,
+  WORKPAPER_TYPES,
+  coveredTypes,
+  filterWorkpapers,
+  workpaperContents,
+  workpaperCounts,
+  workpaperRow,
+  type WorkpaperFilter,
+} from "../lib/live/workpapers";
+import type { Workpaper } from "../types";
 import { cn } from "@/lib/utils";
-import { ArrowRight, Check, Copy, Download, FilePlus2, GitBranch, Lock, MessageSquare, Plus } from "lucide-react";
+import { ArrowRight, Copy, Download, FilePlus2, GitBranch, Lock, MessageSquare, Plus } from "lucide-react";
 
-type WStatus = Workpaper["status"];
-const flow: WStatus[] = ["draft", "prepared", "manager_review", "partner_review", "approved", "issued", "locked"];
-const nextLabel: Partial<Record<WStatus, { to: WStatus; label: string; role: string }>> = {
-  draft: { to: "prepared", label: "Mark prepared", role: "Preparer" },
-  prepared: { to: "manager_review", label: "Send to manager", role: "Preparer" },
-  manager_review: { to: "partner_review", label: "Manager sign-off", role: "Manager" },
-  partner_review: { to: "approved", label: "Partner approve", role: "Partner" },
-  approved: { to: "issued", label: "Issue", role: "Partner" },
-  issued: { to: "locked", label: "Lock", role: "Partner" },
-};
-
-const allCategories = [
-  "Planning", "Risk assessment", "Materiality", "Sampling", "Schedule III", "Lead schedules", "Roll-forwards", "Ageing", "Bank reconciliation", "Related parties", "Loans and advances",
-  "Findings summary", "Exception register", "GST / TDS", "Evidence index", "Audit trail", "Going concern", "Subsequent events", "Management representation", "Legal & litigation",
-  "Contingent liabilities", "Inventory", "Fixed assets", "Revenue", "Purchases", "Payroll", "Borrowings", "Taxation", "Cash & bank", "Provisions", "Controls testing", "Opinion memo",
-];
+const NA = "Not available from API";
+const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 
 export default function WorkpapersPage() {
-  const [selId, setSelId] = useState("WP-05");
-  const [over, setOver] = useState<Record<string, WStatus>>({});
-  const [versions, setVersions] = useState<Record<string, number>>({});
-  const [filter, setFilter] = useState<"all" | "mine" | "review">("all");
+  const { authFetch, user, activeEngagement, loading: sessionLoading } = useSession();
+  const { toast } = useToast();
+  const engagementId = activeEngagement?.id ?? null;
+  const canWrite = canWriteAudit(user?.role ?? null);
 
-  const st = (w: Workpaper) => over[w.id] ?? w.status;
-  const ver = (w: Workpaper) => versions[w.id] ?? w.version;
-  const sel = workpapers.find((w) => w.id === selId)!;
-  const selSt = st(sel);
-  const nx = nextLabel[selSt];
+  const [list, setList] = useState<Workpaper[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [selId, setSelId] = useState<number | null>(null);
+  const [filter, setFilter] = useState<WorkpaperFilter>("all");
+  const [showNew, setShowNew] = useState(false);
+  const [newType, setNewType] = useState(DEFAULT_WORKPAPER_TYPE);
+  const [saving, setSaving] = useState(false);
+  const [missing, setMissing] = useState<string[]>([]);
+  const currentEngagement = useRef<number | null>(engagementId);
+  currentEngagement.current = engagementId;
 
-  const rows = workpapers.filter((w) => (filter === "all" ? true : filter === "mine" ? w.owner === "Priya Nair" : ["manager_review", "partner_review"].includes(st(w))));
-  const counts = (s: WStatus[]) => workpapers.filter((w) => s.includes(st(w))).length;
-  const covered = new Set(workpapers.map((w) => w.category));
+  const load = useCallback(async (id: number) => {
+    setLoading(true);
+    try {
+      const rows = await listWorkpapers(BASE_URL, authFetch, id);
+      if (currentEngagement.current !== id) return;
+      setList(rows);
+    } catch (err) {
+      if (currentEngagement.current === id) toast("Could not load workpapers", requestErrorMessage(err), "info");
+    } finally {
+      if (currentEngagement.current === id) setLoading(false);
+    }
+  }, [authFetch, toast]);
 
-  const supersede = () => {
-    setVersions((v) => ({ ...v, [sel.id]: ver(sel) + 1 }));
-    setOver((o) => ({ ...o, [sel.id]: "draft" }));
+  useEffect(() => {
+    setList([]);
+    setSelId(null);
+    setMissing([]);
+    if (engagementId !== null) void load(engagementId);
+    else setLoading(false);
+  }, [engagementId, load]);
+
+  const rows = useMemo(() => list.map(workpaperRow), [list]);
+  const counts = workpaperCounts(rows);
+  const covered = coveredTypes(rows);
+  const shown = filterWorkpapers(rows, filter);
+  const selRow = rows.find((r) => r.id === selId) ?? rows[0] ?? null;
+  const sel = selRow ? list.find((w) => w.id === selRow.id) ?? null : null;
+
+  const generate = async () => {
+    if (engagementId === null || !canWrite || saving) return;
+    const startedFor = engagementId;
+    setSaving(true);
+    try {
+      const result = await createWorkpaper(BASE_URL, authFetch, startedFor, { workpaper_type: newType });
+      if (currentEngagement.current !== startedFor) return;
+      if ("missing_inputs" in result) {
+        setMissing(result.missing_inputs);
+        toast("Missing source inputs", "The workpaper was not generated.", "info");
+      } else if ("id" in result) {
+        setMissing([]);
+        setList((cur) => [...cur, result]);
+        setSelId(result.id);
+        setShowNew(false);
+        toast("Workpaper generated", result.name);
+      }
+    } catch (err) {
+      if (currentEngagement.current === startedFor) toast("Could not generate workpaper", requestErrorMessage(err), "info");
+    } finally {
+      setSaving(false);
+    }
   };
+
+  const openNew = (type?: string) => {
+    if (type) setNewType(type);
+    setShowNew(true);
+  };
+  const firstUncovered = WORKPAPER_TYPES.find((t) => !covered.has(t.key))?.key;
+
+  if (engagementId === null) {
+    return (
+      <Shell>
+        <FlowRail active="workpapers" />
+        <PageHeader eyebrow="Step 9 of the flow" title="Workpapers" />
+        {sessionLoading ? (
+          <div className="text-sm text-muted-foreground">Loading engagement…</div>
+        ) : (
+          <>
+            <Empty text="No engagement yet. Create one in Setup to open its workpapers." />
+            <Link to="/setup" className="mt-3 inline-block text-[12px] text-teal hover:underline">
+              Go to setup →
+            </Link>
+          </>
+        )}
+      </Shell>
+    );
+  }
 
   return (
     <Shell>
@@ -50,25 +125,64 @@ export default function WorkpapersPage() {
       <PageHeader
         eyebrow="Step 9 of the flow"
         title="Workpapers"
-        desc="Structured registry across 32 categories. Each workpaper moves draft → prepared → manager review → partner review → approved → issued → locked. Locked papers are immutable; changes create a successor version."
+        desc={`Structured registry across ${WORKPAPER_TYPES.length} categories. Each workpaper moves draft → prepared → manager review → partner review → approved → issued → locked. Locked papers are immutable; changes create a successor version.`}
         actions={
           <>
-            <button className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated">
+            <button disabled title={NA} className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated disabled:opacity-50">
               <Download className="size-4" /> Export all
             </button>
-            <button className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90">
+            <button
+              disabled={!canWrite}
+              title={canWrite ? undefined : "Read-only for this role"}
+              onClick={() => (showNew ? setShowNew(false) : openNew())}
+              className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50"
+            >
               <Plus className="size-4" /> New workpaper
             </button>
           </>
         }
       />
 
+      {showNew && canWrite && (
+        <Card title="New workpaper" className="mb-4">
+          <p className="mb-3 text-[12px] text-muted-foreground">Generated only when the selected engagement has the required source data; otherwise the missing inputs are listed.</p>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="min-w-[16rem] flex-1 text-[12px] font-medium">
+              Type
+              <select aria-label="Workpaper type" value={newType} onChange={(e) => setNewType(e.target.value)} className={cn(inputCls, "mt-1")}>
+                {WORKPAPER_TYPES.map((t) => (
+                  <option key={t.key} value={t.key}>
+                    {t.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button disabled={saving} onClick={() => void generate()} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">
+              {saving ? "Generating…" : "Generate"}
+            </button>
+            <button onClick={() => setShowNew(false)} className="rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated">
+              Cancel
+            </button>
+          </div>
+          {missing.length > 0 && (
+            <div role="status" className="mt-3 rounded-md border border-high/40 bg-high/5 p-3 text-[12px]">
+              <div className="font-semibold">Missing source inputs</div>
+              <ul className="mt-1 list-disc pl-5 text-muted-foreground">
+                {missing.map((m) => (
+                  <li key={m}>{m}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </Card>
+      )}
+
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
-        <Stat label="Registry" value={`${workpapers.length} / 32`} sub={`${covered.size} categories covered`} />
-        <Stat label="Draft / prepared" value={counts(["draft", "prepared"])} sub="With preparers" />
-        <Stat label="In review" value={counts(["manager_review", "partner_review"])} tone="high" sub="Manager or partner queue" />
-        <Stat label="Approved / issued" value={counts(["approved", "issued"])} tone="success" sub="Ready for pack" />
-        <Stat label="Locked" value={counts(["locked"])} sub="Immutable · successor only" />
+        <Stat label="Registry" value={`${counts.total} / ${WORKPAPER_TYPES.length}`} sub={`${covered.size} categories covered`} />
+        <Stat label="Draft / prepared" value={counts.draftPrepared} sub="With preparers" />
+        <Stat label="In review" value={counts.inReview} tone="high" sub="Manager or partner queue" />
+        <Stat label="Approved / issued" value={counts.approvedIssued} tone="success" sub="Ready for pack" />
+        <Stat label="Locked" value={counts.locked} sub="Immutable · successor only" />
       </div>
 
       <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_380px]">
@@ -77,7 +191,7 @@ export default function WorkpapersPage() {
             {(
               [
                 ["all", "All"],
-                ["mine", "Owned by me"],
+                ["draft", "Draft / prepared"],
                 ["review", "In review"],
               ] as const
             ).map(([k, l]) => (
@@ -86,119 +200,104 @@ export default function WorkpapersPage() {
               </button>
             ))}
           </div>
-          <table className="w-full">
-            <thead>
-              <tr className="border-b">
-                <Th>Ref</Th>
-                <Th>Workpaper</Th>
-                <Th>Category</Th>
-                <Th>Owner</Th>
-                <Th>Version</Th>
-                <Th>Status</Th>
-                <Th>Updated</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((w) => (
-                <tr key={w.id} onClick={() => setSelId(w.id)} className={cn("cursor-pointer border-b last:border-0 hover:bg-elevated/60", selId === w.id && "bg-teal/5")}>
-                  <Td mono className="whitespace-nowrap">{w.code}</Td>
-                  <Td>
-                    <div className="flex items-center gap-1.5 font-medium">
-                      {st(w) === "locked" && <Lock className="size-3 text-muted-foreground" />}
-                      {w.title}
-                    </div>
-                    <div className="mono text-[11px] text-muted-foreground">{w.id}</div>
-                  </Td>
-                  <Td className="text-muted-foreground">{w.category}</Td>
-                  <Td>
-                    <span className="flex items-center gap-1.5 text-[12px]">
-                      <Avatar initials={w.owner === "System" ? "SY" : w.owner.split(" ").map((x) => x[0]).join("")} size={5} /> {w.owner.split(" ")[0]}
-                    </span>
-                  </Td>
-                  <Td mono>v{ver(w)}</Td>
-                  <Td>
-                    <Pill state={st(w)} />
-                  </Td>
-                  <Td className="whitespace-nowrap text-muted-foreground">{w.updated}</Td>
+          {loading ? (
+            <div className="p-4 text-sm text-muted-foreground">Loading workpapers…</div>
+          ) : shown.length === 0 ? (
+            <div className="p-4">
+              <Empty text={rows.length === 0 ? "No workpapers are available yet. Generate one from a source-backed type." : "No workpapers match this filter."} />
+            </div>
+          ) : (
+            <table className="w-full">
+              <thead>
+                <tr className="border-b">
+                  <Th>Ref</Th>
+                  <Th>Workpaper</Th>
+                  <Th>Category</Th>
+                  <Th>Owner</Th>
+                  <Th>Version</Th>
+                  <Th>Status</Th>
+                  <Th>Updated</Th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {shown.map((w) => (
+                  <tr key={w.id} onClick={() => setSelId(w.id)} className={cn("cursor-pointer border-b last:border-0 hover:bg-elevated/60", selRow?.id === w.id && "bg-teal/5")}>
+                    <Td mono className="whitespace-nowrap">{w.ref}</Td>
+                    <Td>
+                      <div className="flex items-center gap-1.5 font-medium">
+                        {w.status === "locked" && <Lock className="size-3 text-muted-foreground" />}
+                        {w.title}
+                      </div>
+                      <div className="mono text-[11px] text-muted-foreground">{w.type}</div>
+                    </Td>
+                    <Td className="text-muted-foreground">{w.category}</Td>
+                    <Td className="text-muted-foreground">—</Td>
+                    <Td mono>v{w.version}</Td>
+                    <Td>
+                      <Pill state={w.status} />
+                    </Td>
+                    <Td className="whitespace-nowrap text-muted-foreground">—</Td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </Card>
 
         <div className="space-y-4">
-          <Card title={`${sel.code} · ${sel.title}`} action={<Pill state={selSt} />}>
-            <div className="mb-3 text-[12px] text-muted-foreground">
-              {sel.category} · owner {sel.owner} · v{ver(sel)} · updated {sel.updated}
-            </div>
-            <StateFlow states={flow} current={selSt} />
-            <div className="mt-4 rounded-md border bg-elevated p-3 text-[12px]">
-              <div className="caps mb-1">Contents</div>
-              <ul className="space-y-1 text-muted-foreground">
-                {sel.id === "WP-05" ? (
-                  <>
-                    <li>• Balance-sheet mapping table (412 ledgers → 24 heads)</li>
-                    <li>• 2 unmapped ledgers flagged (RP-11 cleared)</li>
-                    <li>• Linked analytics: Schedule III tab</li>
-                  </>
-                ) : sel.id === "WP-12" ? (
-                  <>
-                    <li>• 12 findings · 2 Critical · 3 High</li>
-                    <li>• Partner review point RP-14 open</li>
-                    <li>• Links to F-0031, F-0028, F-0026, F-0025</li>
-                  </>
-                ) : (
-                  <>
-                    <li>• Auto-generated tables from canonical records</li>
-                    <li>• Preparer conclusions and tickmarks</li>
-                    <li>• Cross-references to findings and evidence</li>
-                  </>
-                )}
-              </ul>
-            </div>
-            <div className="mt-4 grid grid-cols-2 gap-2">
-              {nx && (
-                <button
-                  onClick={() => setOver((o) => ({ ...o, [sel.id]: nx.to }))}
-                  className={cn("col-span-2 flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-[12px] font-semibold", nx.to === "locked" ? "bg-foreground text-background" : "bg-teal text-ink-900 hover:bg-teal/90")}
-                >
-                  {nx.to === "locked" ? <Lock className="size-3.5" /> : <Check className="size-3.5" />} {nx.label}
-                  <span className="rounded bg-black/10 px-1 text-[10px]">{nx.role}</span>
-                </button>
-              )}
-              {selSt === "locked" && (
-                <button onClick={supersede} className="col-span-2 flex items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-[12px] font-medium hover:bg-elevated">
-                  <GitBranch className="size-3.5" /> Create successor version (v{ver(sel) + 1})
-                </button>
-              )}
-              {["manager_review", "partner_review"].includes(selSt) && (
-                <button onClick={() => setOver((o) => ({ ...o, [sel.id]: "draft" }))} className="col-span-2 flex items-center justify-center gap-1.5 rounded-md border border-high/40 px-3 py-1.5 text-[12px] text-high hover:bg-elevated">
-                  <MessageSquare className="size-3.5" /> Return with review point
-                </button>
-              )}
-              <button className="flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated">
-                <Download className="size-3.5" /> PDF
-              </button>
-              <button className="flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated">
-                <Copy className="size-3.5" /> Duplicate
-              </button>
-            </div>
-            {selSt === "locked" && (
-              <div className="mt-3 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                <Lock className="size-3" /> Locked by CA Rohit Mehta · sha256 recorded in pack manifest
+          {selRow && sel && (
+            <Card title={`${selRow.ref} · ${selRow.title}`} action={<Pill state={selRow.status} />}>
+              <div className="mb-3 text-[12px] text-muted-foreground">
+                {selRow.category} · v{selRow.version}
               </div>
-            )}
-          </Card>
+              <StateFlow states={[...WORKPAPER_FLOW]} current={selRow.status} />
+              <div className="mt-4 rounded-md border bg-elevated p-3 text-[12px]">
+                <div className="caps mb-1">Contents</div>
+                <ul className="space-y-1 text-muted-foreground">
+                  {workpaperContents(sel).map((line) => (
+                    <li key={line}>• {line}</li>
+                  ))}
+                </ul>
+              </div>
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                {selRow.status === "locked" && (
+                  <button disabled title={NA} className="col-span-2 flex items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-[12px] font-medium hover:bg-elevated disabled:opacity-50">
+                    <GitBranch className="size-3.5" /> Create successor version (v{selRow.version + 1})
+                  </button>
+                )}
+                {["manager_review", "partner_review"].includes(selRow.status) && (
+                  <button disabled title={NA} className="col-span-2 flex items-center justify-center gap-1.5 rounded-md border border-high/40 px-3 py-1.5 text-[12px] text-high hover:bg-elevated disabled:opacity-50">
+                    <MessageSquare className="size-3.5" /> Return with review point
+                  </button>
+                )}
+                <button disabled title={NA} className="flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated disabled:opacity-50">
+                  <Download className="size-3.5" /> PDF
+                </button>
+                <button disabled title={NA} className="flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated disabled:opacity-50">
+                  <Copy className="size-3.5" /> Duplicate
+                </button>
+              </div>
+              {selRow.status === "locked" && (
+                <div className="mt-3 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <Lock className="size-3" /> Locked · immutable
+                </div>
+              )}
+            </Card>
+          )}
 
-          <Card title="Category coverage" action={<Chip>{covered.size} / 32</Chip>}>
+          <Card title="Category coverage" action={<Chip>{covered.size} / {WORKPAPER_TYPES.length}</Chip>}>
             <div className="flex flex-wrap gap-1">
-              {allCategories.map((c) => (
-                <span key={c} className={cn("rounded border px-1.5 py-0.5 text-[10px]", covered.has(c) ? "border-teal/40 bg-teal/10 text-teal" : "border-dashed text-muted-foreground")}>
-                  {c}
+              {WORKPAPER_TYPES.map((c) => (
+                <span key={c.key} className={cn("rounded border px-1.5 py-0.5 text-[10px]", covered.has(c.key) ? "border-teal/40 bg-teal/10 text-teal" : "border-dashed text-muted-foreground")}>
+                  {c.title}
                 </span>
               ))}
             </div>
-            <button className="mt-3 flex items-center gap-1.5 text-[12px] text-teal hover:underline">
+            <button
+              disabled={!canWrite || !firstUncovered}
+              onClick={() => firstUncovered && openNew(firstUncovered)}
+              className="mt-3 flex items-center gap-1.5 text-[12px] text-teal hover:underline disabled:opacity-50"
+            >
               <FilePlus2 className="size-3.5" /> Create from template for uncovered category
             </button>
           </Card>
