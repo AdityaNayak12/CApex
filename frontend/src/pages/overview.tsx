@@ -1,30 +1,90 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import { Shell, moduleLinks } from "../components/shell";
-import { Avatar, Card, Chip, FlowRail, PageHeader, Pill, Progress, SeverityDot, Stat } from "../components/ui/bits";
+import { useSession } from "../components/session";
+import { useToast } from "../components/toast";
+import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, SeverityDot, Stat } from "../components/ui/bits";
 import { SegTabs } from "../components/module";
-import { activity, entity, evidence, findings, inr, recons, reviewPoints, users, workpapers } from "../lib/mock";
+import { activity, reviewPoints, users } from "../lib/mock";
+import { getEvidence, listFindings, listReconciliations, listWorkpapers } from "../audit-api";
+import { displayCount, overviewDescription, settledValue, severityLabel, summarizeEvidence, summarizeFindings, summarizeReconciliations, summarizeWorkpapers } from "../lib/live/overview";
+import { engagementCode } from "../lib/live/session";
+import { BASE_URL } from "../utils";
+import type { EvidenceRoom, Finding, Reconciliation, Workpaper } from "../types";
 import { ArrowRight, Grid2X2, Play } from "lucide-react";
 
 const moduleFlags: Record<string, number> = { M3: 9, M10: 4, M6: 2, M7: 4, M4: 5, M5: 9, M9: 6, M12: 4, M13: 5, M11: 7, M8: 0 };
 
+// null = that list endpoint failed (shown as the reference placeholder).
+interface OverviewData {
+  findings: Finding[] | null;
+  evidence: EvidenceRoom | null;
+  recons: Reconciliation[] | null;
+  workpapers: Workpaper[] | null;
+}
+
 export default function OverviewPage() {
-  const open = findings.filter((f) => !["resolved", "accepted_risk", "false_positive"].includes(f.status));
-  const crit = findings.filter((f) => f.severity === "Critical").length;
-  const evPending = evidence.filter((e) => e.status !== "accepted").length;
-  const wpDone = workpapers.filter((w) => ["approved", "issued", "locked"].includes(w.status)).length;
+  const { authFetch, activeEngagement, activeEntity, loading: sessionLoading } = useSession();
+  const { toast } = useToast();
+  const engagementId = activeEngagement?.id ?? null;
+  const [data, setData] = useState<OverviewData | null>(null);
+  const requestSeq = useRef(0);
+  const [tab, setTab] = useState<"status" | "activity" | "team">("status");
+
+  useEffect(() => {
+    const requestId = ++requestSeq.current;
+    setData(null);
+    if (engagementId === null) return;
+    void Promise.allSettled([
+      listFindings(BASE_URL, authFetch, engagementId),
+      getEvidence(BASE_URL, authFetch, engagementId),
+      listReconciliations(BASE_URL, authFetch, engagementId),
+      listWorkpapers(BASE_URL, authFetch, engagementId),
+    ]).then(([f, e, r, w]) => {
+      if (requestId !== requestSeq.current) return;
+      const next = { findings: settledValue(f), evidence: settledValue(e), recons: settledValue(r), workpapers: settledValue(w) };
+      setData(next);
+      if (Object.values(next).some((v) => v === null)) toast("Some counts could not load", "Unavailable figures are shown as —.", "info");
+    });
+  }, [engagementId, authFetch, toast]);
+
+  if (!activeEngagement) {
+    return (
+      <Shell>
+        <PageHeader eyebrow="Overview" title="No engagement selected" />
+        {sessionLoading ? (
+          <div className="text-sm text-muted-foreground">Loading engagement…</div>
+        ) : (
+          <Empty text="No engagement yet. Create one in Setup to see its overview." />
+        )}
+        <Link to="/setup" className="mt-3 inline-block text-[12px] text-teal hover:underline">
+          Go to setup →
+        </Link>
+      </Shell>
+    );
+  }
+
+  const fs = data?.findings ? summarizeFindings(data.findings) : null;
+  const ev = data?.evidence ? summarizeEvidence(data.evidence) : null;
+  const rc = data?.recons ? summarizeReconciliations(data.recons) : null;
+  const wp = data?.workpapers ? summarizeWorkpapers(data.workpapers) : null;
+  const open = fs?.open ?? [];
   const pct = 62;
   const totalModuleFlags = Object.values(moduleFlags).reduce((a, b) => a + b, 0);
-  const [tab, setTab] = useState<"status" | "activity" | "team">("status");
   const openPoints = reviewPoints.filter((r) => r.status === "open");
 
   return (
     <Shell>
       <FlowRail active="findings" />
       <PageHeader
-        eyebrow={`${entity.engagementId} · Statutory audit`}
-        title={entity.name}
-        desc={`${entity.sector} · ${entity.fy} · Materiality ${inr(entity.materiality)}`}
+        eyebrow={`${engagementCode(activeEngagement.id)} · Statutory audit`}
+        title={activeEngagement.name}
+        desc={overviewDescription({
+          sector: activeEntity?.sector,
+          periodStart: activeEngagement.period_start,
+          periodEnd: activeEngagement.period_end,
+          materiality: activeEntity?.materiality_threshold,
+        })}
         actions={
           <>
             <Link to="/app/scrutiny" className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated">
@@ -37,10 +97,11 @@ export default function OverviewPage() {
         }
       />
 
+      {data === null && <div className="mb-3 text-xs text-muted-foreground">Loading engagement figures…</div>}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <Stat label="Engagement progress" value={`${pct}%`} sub={<Progress value={pct} />} tone="teal" />
-        <Stat label="Open findings" value={open.length} sub={`${crit} critical · from scrutiny run #7`} tone="critical" />
-        <Stat label="Evidence pending" value={evPending} sub={`${evidence.filter((e) => e.status === "requested").length} awaiting client`} tone="high" />
+        <Stat label="Open findings" value={displayCount(fs ? open.length : null)} sub={`${fs ? fs.critical : "—"} critical`} tone="critical" />
+        <Stat label="Evidence pending" value={displayCount(ev ? ev.pending : null)} sub={`${ev ? ev.awaitingClient : "—"} awaiting client`} tone="high" />
         <Stat label="Compliance flags" value={totalModuleFlags} sub={`across ${moduleLinks.length} modules · M3–M13`} tone="high" />
       </div>
 
@@ -49,24 +110,29 @@ export default function OverviewPage() {
           title="Findings needing attention"
           action={
             <Link to="/app/findings" className="text-[12px] text-teal hover:underline">
-              View all {findings.length} →
+              View all {fs ? fs.total : "—"} →
             </Link>
           }
           pad={false}
         >
-          <ul>
-            {open.slice(0, 5).map((f) => (
-              <li key={f.id}>
-                <Link to={`/app/findings/${f.id}`} className="flex items-center gap-3 border-b px-4 py-3 text-[13px] last:border-0 hover:bg-elevated/60">
-                  <SeverityDot s={f.severity} />
-                  <Chip>{f.rule}</Chip>
-                  <span className="flex-1 truncate font-medium">{f.title}</span>
-                  <span className="mono text-muted-foreground">{inr(f.amount)}</span>
-                  <Pill state={f.status} />
-                </Link>
-              </li>
-            ))}
-          </ul>
+          {open.length === 0 ? (
+            <div className="p-4">
+              <Empty text={fs ? "No open findings." : data === null ? "Loading findings…" : "Findings could not be loaded."} />
+            </div>
+          ) : (
+            <ul>
+              {open.slice(0, 5).map((f) => (
+                <li key={f.id}>
+                  <Link to={`/app/findings/${f.id}`} className="flex items-center gap-3 border-b px-4 py-3 text-[13px] last:border-0 hover:bg-elevated/60">
+                    <SeverityDot s={severityLabel(f.severity)} />
+                    <Chip>{f.rule_id ?? f.rule_name}</Chip>
+                    <span className="flex-1 truncate font-medium">{f.message}</span>
+                    <Pill state={f.status} />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
         </Card>
 
         <Card
@@ -115,11 +181,11 @@ export default function OverviewPage() {
           {tab === "status" && (
             <div className="grid grid-cols-2 gap-3 text-[13px] md:grid-cols-3">
               {[
-                ["Planning", "approved", "/app/planning"],
+                ["Planning", activeEngagement.status.replace(/_/g, " "), "/app/planning"],
                 ["Dataset", "READY_WITH_WARNINGS", "/app/dataset"],
-                ["Evidence", `${evPending} pending`, "/app/evidence"],
-                ["Recons", `${recons.filter((r) => r.status === "exceptions").length} with exceptions`, "/app/reconciliations"],
-                ["Workpapers", `${wpDone}/${workpapers.length} approved`, "/app/workpapers"],
+                ["Evidence", `${displayCount(ev ? ev.pending : null)} pending`, "/app/evidence"],
+                ["Recons", `${displayCount(rc ? rc.withExceptions : null)} with exceptions`, "/app/reconciliations"],
+                ["Workpapers", `${wp ? wp.approved : "—"}/${wp ? wp.total : "—"} approved`, "/app/workpapers"],
                 ["Audit pack", "blocked · 4 items", "/app/audit-pack"],
               ].map(([k, v, to]) => (
                 <Link key={k} to={to} className="rounded-md border p-3 hover:border-teal/50">
