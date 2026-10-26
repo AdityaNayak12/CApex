@@ -1,0 +1,152 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-elevated: var(--elevated);
+  --color-teal: #76abae;
+  --color-ink-900: #222831;
+  --color-ink-700: #31363f;
+  --color-mist: #eeeeee;
+  --color-critical: #d9776b;
+  --color-high: #e0a458;
+  --color-success: #7fb77e;
+  --color-low: #8a939f;
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --font-sans: "Manrope", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --radius: 0.625rem;
+  --background: #eeeeee;
+  --foreground: #222831;
+  --card: #ffffff;
+  --card-foreground: #222831;
+  --popover: #ffffff;
+  --popover-foreground: #222831;
+  --elevated: #f6f6f6;
+  --primary: #76abae;
+  --primary-foreground: #222831;
+  --secondary: #e2e4e6;
+  --secondary-foreground: #31363f;
+  --muted: #e6e7e9;
+  --muted-foreground: #5c6470;
+  --accent: #dfe9ea;
+  --accent-foreground: #222831;
+  --destructive: #d9776b;
+  --border: rgba(34, 40, 49, 0.1);
+  --input: rgba(34, 40, 49, 0.14);
+  --ring: #76abae;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #31363f;
+  --sidebar-border: rgba(34, 40, 49, 0.08);
+}
+
+.dark {
+  --background: #222831;
+  --foreground: #eeeeee;
+  --card: #31363f;
+  --card-foreground: #eeeeee;
+  --popover: #31363f;
+  --popover-foreground: #eeeeee;
+  --elevated: #3a404a;
+  --primary: #76abae;
+  --primary-foreground: #222831;
+  --secondary: #3a404a;
+  --secondary-foreground: #eeeeee;
+  --muted: #3a404a;
+  --muted-foreground: #a9b0ba;
+  --accent: #3d4a4c;
+  --accent-foreground: #eeeeee;
+  --destructive: #d9776b;
+  --border: rgba(238, 238, 238, 0.08);
+  --input: rgba(238, 238, 238, 0.12);
+  --ring: #76abae;
+  --sidebar: #31363f;
+  --sidebar-foreground: #eeeeee;
+  --sidebar-border: rgba(238, 238, 238, 0.06);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    font-family: var(--font-sans);
+    font-size: 14px;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--muted);
+    border-radius: 8px;
+  }
+}
+
+@layer utilities {
+  .card {
+    @apply rounded-[10px] border bg-card text-card-foreground;
+  }
+  .light .card,
+  :root:not(.dark) .card {
+    box-shadow: 0 1px 2px rgba(34, 40, 49, 0.05);
+  }
+  .caps {
+    @apply text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground;
+  }
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .rise {
+    animation: rise 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+  .grid-bg {
+    background-image:
+      linear-gradient(to right, var(--border) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--border) 1px, transparent 1px);
+    background-size: 32px 32px;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

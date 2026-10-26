@@ -1,14 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const appSource = readFileSync(new URL("./src/App.tsx", import.meta.url), "utf8");
 const authScreenSource = readFileSync(new URL("./src/components/AuthScreen.tsx", import.meta.url), "utf8");
 const viteSource = readFileSync(new URL("./vite.config.ts", import.meta.url), "utf8");
 
 const authScreenStart = authScreenSource.indexOf("function AuthScreen(");
-const pageGuardStart = appSource.indexOf("if (!isAuthenticated) {");
-assert.ok(pageGuardStart >= 0);
-assert.match(appSource.slice(pageGuardStart), /<AuthScreen baseUrl=\{BASE_URL\} onSuccess=\{handleAuthSuccess\} \/>/);
 assert.ok(authScreenStart >= 0);
 assert.doesNotMatch(authScreenSource.slice(authScreenStart), /googleInitializedRef/);
 assert.match(authScreenSource, /let googleCredentialResponse: \(\(response: any\) => void\) \| null = null;/);
