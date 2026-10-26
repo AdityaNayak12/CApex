@@ -1,67 +1,91 @@
-# Ledger scrutiny frontend
+# CAPEX audit workspace (frontend)
 
-This is the single React application for the organization-scoped audit
-workflow. It uses native React state and the existing authenticated `fetch`
-wrapper; it does not add a routing or form dependency.
+React 19 + Vite + TypeScript single-page app. UI is a replica of the CAPEX
+reference frontend (Tailwind CSS 4, `wouter` router, `lucide-react`), wired to
+the ledger-scrutiny backend API where the backend supports a screen. Other
+screens keep CAPEX sample data.
 
 ## Run and verify
 
 ```bash
 npm install
-npm run dev
-npm test
-npm run build
-npm run lint
+npm run dev      # Vite dev server on http://localhost:5173
+npm test         # node --test (pure mappers, api client, source guards)
+npm run build    # tsc -b && vite build
+npm run lint     # oxlint
 ```
 
-The API base URL is configured in `src/utils.ts`. The app expects the backend
-bearer-token API and sends `Authorization: Bearer ...` on each authenticated
-request.
+Docker: `docker compose up frontend` (see `Dockerfile`; runs `npm run dev` on
+0.0.0.0:5173).
 
-## Workspaces and contracts
+## Environment variables
 
-The application keeps route-like workspace state in `App.tsx` and exposes:
+| Variable | Default | Purpose |
+|---|---|---|
+| `VITE_API_BASE_URL` | `http://localhost:8000` | Backend base URL (`src/utils.ts`, trailing slash stripped) |
+| `VITE_GOOGLE_CLIENT_ID` | empty | Enables Google sign-in on the login screen |
 
-- engagement selection and `EngagementDashboard`
-- `PlanningWorkspace` for `draft → prepared → under_review → approved → locked`
-- `EvidenceWorkspace` for requests, uploads, versions, typed links, comments,
-  and accepted/rejected evidence states
-- `FindingsInbox` and `ExceptionDrawer` for deterministic finding review
-- `AnalyticsWorkspace` for Schedule III, roll-forward, lead-schedule, ageing,
-  mappings, and variance findings
-- `ReconciliationWorkspace` for GST/TDS/PF/PT/ESI kind-specific matching and
-  `not_started → imported → matched/exceptions → reviewed → approved`
-- `WorkpaperWorkspace` for the source-backed 32-key registry and
-  `draft → prepared → manager_review → partner_review → approved → issued → locked`
-- `ReviewQueue` and `PartnerApproval` for controls and partner-only sign-off
-- `AuditPackWorkspace` for pack generation, explicit opinion metadata,
-  approval, issuance, lock, and PDF/XLSX/ZIP export
+Put them in `frontend/.env`. Every authenticated request sends
+`Authorization: Bearer ...`.
 
-The frontend calls the following engagement-scoped resources:
+## Routes
 
-```text
-/engagements/{id}
-/engagements/{id}/planning
-/engagements/{id}/evidence
-/engagements/{id}/findings
-/engagements/{id}/analytics
-/engagements/{id}/reconciliations
-/engagements/{id}/workpapers
-/engagements/{id}/controls
-/engagements/{id}/review-queue
-/engagements/{id}/audit-packs
-```
+Defined in `src/App.tsx`. All `/app/*` and `/setup` routes require login;
+unknown paths show a not-found page. After login the app lands on `/setup`
+when the user has no engagement, otherwise `/app`.
 
-The backend remains authoritative for role checks. Roles are exactly
-`admin`, `partner`, `manager`, `preparer`, and `client`; engagement controls
-approval and lock accept `admin` or `partner`, while final-pack opinion,
-approval, issuance, and lock are partner-only and are not inferred from UI
-state. Foreign organization records are expected to return `404`.
+| Route | Page | Data |
+|---|---|---|
+| `/`, `/login` | login (`AuthScreen`) | live (`/auth/*`) |
+| `/setup` | entity + engagement setup | live |
+| `/flow` | product flow | sample |
+| `/app` | overview | live |
+| `/app/planning` | planning | live |
+| `/app/import` | import / upload | live |
+| `/app/dataset` | dataset | live |
+| `/app/scrutiny` | scrutiny run + exceptions | live |
+| `/app/findings`, `/app/findings/:id` | findings inbox / detail | live |
+| `/app/evidence` | evidence | live |
+| `/app/reconciliations`, `/app/reconciliations/:id` | reconciliations | live |
+| `/app/analytics` | analytics | live (chart decoration without API source stays sample) |
+| `/app/workpapers` | workpapers | live |
+| `/app/review` | review queue + approval | live |
+| `/app/audit-pack` | audit pack + exports | live |
+| `/app/settings` | settings | sample |
+| `/app/confidentiality` | confidentiality | sample |
+| `/app/modules` | module index | sample |
+| `/app/modules/tds`, `gst-details`, `gst-recon`, `income-tax`, `income-tax-fetch`, `gst-booked`, `tds-challans`, `tb-documents`, `pf-esic`, `customs` | tax modules | sample (no backend) |
+
+Sample-data pages read from `src/lib/mock-*.ts`. Live pages never attach sample
+values to real records; missing fields show "—" or a muted "not available".
+
+## Live-data pattern
+
+- Pure API-to-view mappers live in `src/lib/live/<area>.ts` (no React or
+  browser imports).
+- Each has a `live-<area>.test.mjs` in the frontend root, run by `node --test`,
+  importing the `.ts` file directly (Node strips types).
+- Pages call `src/audit-api.ts` through the session context (`useSession()`:
+  token, `authFetch`, entities, engagements, active engagement), guard stale
+  responses, show a muted loading line, the `Empty` component for no data, and
+  `useToast()` with `requestErrorMessage(err)` for errors.
+- Other shared files: `src/types.ts` (API types), `src/utils.ts` (`BASE_URL`,
+  error helpers), `src/permissions.ts` (role capability helpers).
+
+## Roles
+
+The backend is authoritative: roles are `admin`, `partner`, `manager`,
+`preparer`, `client`, and write controls follow `src/permissions.ts` using the
+real role. The CAPEX demo role used for chrome/labels maps as
+`partner → Partner`, `admin`/`manager → Manager`, `preparer`/`client → Article`
+(`toCapexRole` in `src/lib/live/session.ts`). Engagement approval and lock
+accept `admin` or `partner`; final-pack opinion, approval, issuance and lock
+are partner-only. Foreign-organization records return `404`.
 
 ## Source and export boundaries
 
 The backend API supports Tally/XML, fixed GL XLSX, structured baseline,
-Zoho/SAP CSV/XLSX, and reconciliation file workflows. The current UI exposes
+Zoho/SAP CSV/XLSX, and reconciliation file workflows. The UI exposes
 Tally/GL/baseline and reconciliation file inputs; Zoho/SAP imports remain
 available through their documented API contract. Provider API/live portal
 sync, arbitrary PDF extraction/OCR, and automatic audit conclusions are
