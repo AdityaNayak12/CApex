@@ -158,7 +158,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const [loc] = useLocation();
   const { theme, toggle } = useTheme();
   const { user, role } = useRole();
-  const { user: authUser, logout, activeEngagement, activeEntity, activePeriod, lastIngestion } = useSession();
+  const { user: authUser, logout, activeEngagement, activeEntity, activePeriod, lastIngestion, periodsLoading, periodsError } = useSession();
   const firmName = authUser?.organization_name ?? "";
   const fy = fiscalYearLabel(activeEngagement?.period_start, activeEngagement?.period_end);
   const inModules = loc.startsWith("/app/modules");
@@ -248,7 +248,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <div className="ml-2 hidden items-center gap-2 lg:flex">
             <span className="caps">Dataset</span>
             <Link to="/app/dataset">
-              <Pill state={datasetPillState(activePeriod, lastIngestion)} />
+              <Pill state={datasetPillState(activePeriod, lastIngestion, { loading: periodsLoading, error: periodsError })} />
             </Link>
           </div>
           <div className="flex-1" />

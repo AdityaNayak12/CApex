@@ -38,7 +38,7 @@ const primaryBtn = "flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-
 type UploadMeta = { key: number; file: string; by: string; at: string };
 
 export default function ImportPage() {
-  const { authFetch, user, activeEntity, periods, activePeriod, periodsError, refreshPeriods, setActivePeriodId, lastIngestion, setLastIngestion } = useSession();
+  const { authFetch, user, activeEntity, periods, activePeriod, periodsError, periodsLoading, refreshPeriods, setActivePeriodId, lastIngestion, setLastIngestion } = useSession();
   const { toast } = useToast();
   const [src, setSrc] = useState("tally-xml");
   const [phase, setPhase] = useState<Phase>("idle");
@@ -58,6 +58,18 @@ export default function ImportPage() {
   const shownPeriodsError = useRef<string | null>(null);
 
   const entityId = activeEntity?.id ?? null;
+  const entityRef = useRef(entityId);
+  entityRef.current = entityId;
+
+  // A different client must never inherit the previous client's upload state.
+  useEffect(() => {
+    setPhase("idle");
+    setPct(0);
+    setFileInfo(null);
+    setUploadMeta(null);
+    setSel(null);
+    setSignedPdf(null);
+  }, [entityId]);
   const canUpload = canWriteAudit(user?.role ?? null) && entityId !== null;
   const rows = useMemo(
     () => buildImportRows(periods, lastIngestion).map((r) => (uploadMeta && r.key === uploadMeta.key ? { ...r, file: uploadMeta.file, uploadedBy: uploadMeta.by, at: uploadMeta.at } : r)),
@@ -85,7 +97,8 @@ export default function ImportPage() {
     }
   }, [periodsError, toast]);
 
-  const finish = async (result: IngestionResult, name: string, meta: string) => {
+  const finish = async (result: IngestionResult, name: string, meta: string, forEntity: number) => {
+    if (entityRef.current !== forEntity) return;
     const key = periodKey({ period_start: periodStart, period_end: periodEnd });
     setActivePeriodId(key);
     setLastIngestion(result);
@@ -99,14 +112,18 @@ export default function ImportPage() {
   };
 
   const run = async (name: string, meta: string, call: () => Promise<Response>, fallback: string) => {
+    const forEntity = entityId;
+    if (forEntity === null) return;
     setFileInfo({ name, meta });
     setPhase("uploading");
     setPct(40);
     try {
       const res = await call();
       if (!res.ok) throw await responseError(res, fallback);
-      await finish((await res.json()) as IngestionResult, name, meta);
+      const body = (await res.json()) as IngestionResult;
+      await finish(body, name, meta, forEntity);
     } catch (err: unknown) {
+      if (entityRef.current !== forEntity) return;
       setPhase("idle");
       setPct(0);
       setFileInfo(null);
@@ -328,7 +345,8 @@ export default function ImportPage() {
           </Card>
 
           <Card title="Import batches" pad={false}>
-            {rows.length === 0 && <Empty text={entityId === null ? "No client selected. Create an engagement in setup first." : "No imports yet. Upload a file above to create the first batch."} />}
+            {rows.length === 0 && periodsLoading && <div className="p-4 text-[12px] text-muted-foreground">Loading dataset…</div>}
+            {rows.length === 0 && !periodsLoading && <Empty text={entityId === null ? "No client selected. Create an engagement in setup first." : "No imports yet. Upload a file above to create the first batch."} />}
             {rows.length > 0 && <div className="overflow-x-auto">
               <table className="w-full">
                 <thead>

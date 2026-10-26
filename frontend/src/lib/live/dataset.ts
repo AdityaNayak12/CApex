@@ -100,8 +100,12 @@ export function ingestionMatchesPeriod(ing: IngestionLike | null | undefined, pe
 const READINESS_STATES = ["READY", "READY_WITH_WARNINGS", "PARTIAL", "INVALID"];
 
 // State handed to <Pill> in the shell and on the dataset page.
-export function datasetPillState(period: PeriodLike | null, ing: IngestionLike | null | undefined): string {
-  if (!period) return "not_started";
+export function datasetPillState(period: PeriodLike | null, ing: IngestionLike | null | undefined, status?: { loading?: boolean; error?: string | null }): string {
+  if (!period) {
+    if (status?.loading) return "loading";
+    if (status?.error) return "unavailable";
+    return "not_started";
+  }
   if (!ingestionMatchesPeriod(ing, period)) return "READY";
   const readiness = ing?.readiness ?? "";
   if (!READINESS_STATES.includes(readiness)) return "READY";

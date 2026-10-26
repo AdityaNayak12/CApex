@@ -1,4 +1,6 @@
+import { useEffect } from "react";
 import { Link } from "wouter";
+import { useToast } from "../components/toast";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { SegTabs } from "../components/module";
@@ -21,11 +23,15 @@ const canonicalBase = [
 const months = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"];
 
 export default function DatasetPage() {
-  const { periods, activePeriod, setActivePeriodId, lastIngestion } = useSession();
+  const { periods, activePeriod, setActivePeriodId, lastIngestion, periodsLoading, periodsError } = useSession();
+  const { toast } = useToast();
+  useEffect(() => {
+    if (periodsError) toast("Could not load periods", periodsError, "info");
+  }, [periodsError, toast]);
   const ing = activePeriod && ingestionMatchesPeriod(lastIngestion, activePeriod) ? lastIngestion : null;
   const readinessChecks = readinessChecksFor(ing, mockChecks);
   const importBatches = buildImportRows(activePeriod ? [activePeriod] : [], ing);
-  const state = datasetPillState(activePeriod, lastIngestion);
+  const state = datasetPillState(activePeriod, lastIngestion, { loading: periodsLoading, error: periodsError });
   const unblocked = state === "READY" || state === "READY_WITH_WARNINGS";
   const warn = readinessChecks.filter((c) => c.state === "warn").length;
   const family = ing?.source_family ?? sourceFamily(activePeriod?.source);
@@ -88,7 +94,7 @@ export default function DatasetPage() {
               </div>
             ) : (
               <div className="ml-auto flex items-center gap-2 rounded-md border border-critical/30 bg-critical/10 px-3 py-2 text-[12px] text-critical">
-                <Lock className="size-4" /> {activePeriod ? "Scrutiny blocked" : "No dataset imported"}
+                <Lock className="size-4" /> {activePeriod ? "Scrutiny blocked" : periodsLoading ? "Loading dataset…" : periodsError ? "Dataset unavailable" : "No dataset imported"}
               </div>
             )}
           </div>
@@ -123,7 +129,7 @@ export default function DatasetPage() {
             }
           >
             {!activePeriod ? (
-              <Empty text="No dataset yet. Import accounting data to see coverage." />
+              periodsLoading ? <div className="text-[12px] text-muted-foreground">Loading dataset…</div> : periodsError ? <Empty text="Could not load the dataset. Try again." /> : <Empty text="No dataset yet. Import accounting data to see coverage." />
             ) : (
               <>
                 <div className="grid grid-cols-12 gap-1">
@@ -171,7 +177,7 @@ export default function DatasetPage() {
         <div className="space-y-4">
           <Card title="Lineage">
             {importBatches.length === 0 ? (
-              <Empty text="No imports yet." />
+              periodsLoading ? <div className="text-[12px] text-muted-foreground">Loading dataset…</div> : <Empty text="No imports yet." />
             ) : (
               <ol className="relative space-y-4 border-l pl-4">
                 {importBatches.map((b) => (

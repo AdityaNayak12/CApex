@@ -195,3 +195,10 @@ test("supersededBatchIds merges replaced and excluded ids", () => {
   assert.deepEqual(supersededBatchIds(null), []);
   assert.deepEqual(supersededBatchIds({ source_lineage: {} }), []);
 });
+
+test("datasetPillState reports loading / unavailable instead of not_started", () => {
+  assert.equal(datasetPillState(null, null, { loading: true }), "loading");
+  assert.equal(datasetPillState(null, null, { error: "boom" }), "unavailable");
+  assert.equal(datasetPillState(null, null, { loading: false, error: null }), "not_started");
+  assert.equal(datasetPillState(fy26, null, { loading: true }), "READY");
+});

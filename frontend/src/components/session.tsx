@@ -28,6 +28,7 @@ export type SessionCtx = {
   setActivePeriodId: (id: number | null) => void;
   refreshPeriods: () => Promise<void>;
   periodsError: string | null;
+  periodsLoading: boolean;
   lastIngestion: IngestionResult | null;
   setLastIngestion: (r: IngestionResult | null) => void;
   loading: boolean;
@@ -69,6 +70,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [storedEngagementId, setStoredEngagementId] = useState<number | null>(() => parseStoredEngagementId(readStorage(ENGAGEMENT_KEY)));
   const [periods, setPeriods] = useState<Period[]>([]);
   const [storedPeriodId, setStoredPeriodId] = useState<number | null>(() => parseStoredPeriodId(readStorage(PERIOD_KEY)));
+  const [periodsLoading, setPeriodsLoading] = useState(false);
   const [periodsError, setPeriodsError] = useState<string | null>(null);
   const [lastIngestion, setLastIngestion] = useState<IngestionResult | null>(null);
   // Authenticated sessions start in the loading state so route guards wait for the first fetch.
@@ -86,6 +88,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     periodSeq.current += 1;
     setPeriods([]);
     setPeriodsError(null);
+    setPeriodsLoading(false);
     setStoredPeriodId(null);
     setLastIngestion(null);
     setToken(null);
@@ -156,8 +159,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     const seq = ++periodSeq.current;
     if (!token || activeEntityId === null) {
       setPeriods([]);
+      setPeriodsLoading(false);
       return;
     }
+    setPeriodsLoading(true);
     try {
       const res = await listPeriods(BASE_URL, authFetch, activeEntityId);
       if (!res.ok) throw await responseError(res, "Failed to fetch periods");
@@ -169,6 +174,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       if (seq !== periodSeq.current) return;
       setPeriods([]);
       setPeriodsError("Failed to load periods: " + requestErrorMessage(err));
+    } finally {
+      if (seq === periodSeq.current) setPeriodsLoading(false);
     }
   }, [token, activeEntityId, authFetch]);
 
@@ -181,6 +188,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const activePeriodId = resolveActivePeriodId(periods, storedPeriodId);
   const activePeriod = useMemo(() => periods.find((p) => periodKey(p) === activePeriodId) ?? null, [periods, activePeriodId]);
 
+  // Ids are periodKey(p) from lib/live/dataset.ts (periods have no backend id).
   const setActivePeriodId = useCallback((id: number | null) => {
     setStoredPeriodId(id);
     setLastIngestion(null);
@@ -205,6 +213,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     setActivePeriodId,
     refreshPeriods,
     periodsError,
+    periodsLoading,
     lastIngestion,
     setLastIngestion,
     loading,
