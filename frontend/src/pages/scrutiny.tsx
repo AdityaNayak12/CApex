@@ -5,7 +5,7 @@ import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { useFindingsData } from "../components/use-findings";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Stat } from "../components/ui/bits";
-import { entity, inr } from "../lib/mock";
+import { inr } from "../lib/mock";
 import { runScrutiny } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage, responseError } from "../utils";
@@ -189,7 +189,7 @@ export default function ScrutinyPage() {
       {running && (
         <div className="card rise mb-4 p-5">
           <div className="flex items-center justify-between text-[13px]">
-            <div className="font-semibold">Run · {entity.fy} · {activePeriod.period_start} → {activePeriod.period_end}</div>
+            <div className="font-semibold">Run · {activePeriod.period_start} → {activePeriod.period_end}</div>
             <span className="mono text-muted-foreground">{Math.round(pct)}%</span>
           </div>
           <Progress value={pct} className="mt-3" />
@@ -204,7 +204,7 @@ export default function ScrutinyPage() {
       )}
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
-        <Stat label="Rules in scope" value={total} sub={`${packs.length} packs · versions recorded`} />
+        <Stat label="Rules in scope" value={total} sub={`${packs.length} packs`} />
         <Stat label="Last run" value={runLabel !== null ? `#${runLabel}` : "—"} sub={lastRun ? `${lastRun.at} · ${lastRun.summary.exceptions_count} findings` : findingsLoading ? "Loading findings…" : "Not run in this session"} tone="teal" />
         <Stat label="Critical" value={bySev("Critical")} tone="critical" sub="Error / critical severity" />
         <Stat label="High" value={bySev("High")} tone="high" sub="Warning severity" />
@@ -212,13 +212,13 @@ export default function ScrutinyPage() {
       </div>
 
       <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_360px]">
-        <Card title="Rule packs" action={<span className="text-[12px] text-muted-foreground">Materiality {inr(activeEntity?.materiality_threshold ?? entity.materiality)} · trivial {inr(entity.trivial)}</span>}>
+        <Card title="Rule packs" action={<span className="text-[12px] text-muted-foreground">Materiality {activeEntity ? inr(activeEntity.materiality_threshold) : "—"}</span>}>
           <div className="grid gap-4 md:grid-cols-2">
             {packs.map((p) => (
               <div key={p.name} className="rounded-lg border p-3">
                 <div className="flex items-center justify-between">
                   <div className="text-[13px] font-semibold">{p.name}</div>
-                  <Chip>{p.version}</Chip>
+                  <Chip>—</Chip>
                 </div>
                 <ul className="mt-2 grid gap-1 text-[12px] text-muted-foreground">
                   {p.rules.map((r) => {

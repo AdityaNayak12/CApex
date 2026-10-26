@@ -5,14 +5,14 @@ import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { useFindingsData } from "../components/use-findings";
 import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, StateFlow, Th, Td } from "../components/ui/bits";
-import { evidence, inr, journalLines, users } from "../lib/mock";
+import { inr } from "../lib/mock";
 import { updateException, updateFinding } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { allowedTransitions, appendNote, parseNotes } from "../lib/live/findings";
 import { cn } from "@/lib/utils";
 import { SegTabs } from "../components/module";
-import { ArrowLeft, Check, ExternalLink, FileText, Fingerprint, Link2, MessageSquare, Paperclip, Send, ShieldAlert, UserPlus } from "lucide-react";
+import { ArrowLeft, Check, FileText, Fingerprint, Link2, MessageSquare, Paperclip, Send, ShieldAlert, UserPlus } from "lucide-react";
 
 type Status = string;
 const mainFlow: Status[] = ["open", "assigned", "investigating", "client_query", "resolved"];
@@ -58,8 +58,8 @@ export default function FindingDetailPage() {
   const status = f.status;
   const transitions = allowedTransitions(status, f.source);
   const notes = parseNotes(f.notes).map((text) => ({ who: "Auditor note", at: "", text }));
-  // Evidence rows without an API source stay mock; the API only reports how many links exist.
-  const ev = evidence.filter((e) => e.linked === f.code);
+  // The API reports evidence links by file id only; no file metadata is attached to a finding.
+  const ev = f.evidenceFileIds;
   const idx = findings.findIndex((x) => x.id === f.id);
   const prev = findings[idx - 1];
   const nxt = findings[idx + 1];
@@ -195,15 +195,15 @@ export default function FindingDetailPage() {
             <div className="mt-3 grid gap-2 text-[12px] text-muted-foreground sm:grid-cols-3">
               <div>
                 <div className="caps">Rule logic</div>
-                <div className="mt-0.5 text-foreground">Same party + amount + narration, Δdate ≤ 3 days, no reversal</div>
+                <div className="mt-0.5 text-foreground">—</div>
               </div>
               <div>
                 <div className="caps">Thresholds applied</div>
-                <div className="mt-0.5 text-foreground">Materiality {inr(activeEntity?.materiality_threshold ?? 1250000)} · trivial {inr(62500)}</div>
+                <div className="mt-0.5 text-foreground">{activeEntity ? `Materiality ${inr(activeEntity.materiality_threshold)}` : "—"}</div>
               </div>
               <div>
                 <div className="caps">Pack version</div>
-                <div className="mono mt-0.5 text-foreground">{f.pack === "Forensic" ? "forensic v1.3.0" : f.pack === "Core" ? "core v2.4.1" : f.pack === "Compliance" ? "compliance v1.2.0" : "mfg v1.0.4"}</div>
+                <div className="mono mt-0.5 text-foreground">—</div>
               </div>
             </div>
           </Card>
@@ -224,30 +224,24 @@ export default function FindingDetailPage() {
                 </tr>
               </thead>
               <tbody>
-                {(f.voucher === "—" ? [f.voucher] : f.voucher.split(", ")).map((v) =>
-                  journalLines.map((l, li) => (
-                    <tr key={`${v}-${li}`} className="border-b last:border-0 hover:bg-elevated/60">
-                      <Td mono>{li === 0 ? v : ""}</Td>
-                      <Td>{li === 0 ? f.date : ""}</Td>
-                      <Td>{l.ledger}</Td>
-                      <Td right mono>
-                        {l.dr ? inr(l.dr) : ""}
-                      </Td>
-                      <Td right mono>
-                        {l.cr ? inr(l.cr) : ""}
-                      </Td>
-                      <Td>
-                        <Link to="/app/import" className="flex items-center gap-1 text-[12px] text-teal hover:underline">
-                          IB-0412 <ExternalLink className="size-3" />
-                        </Link>
-                      </Td>
-                    </tr>
-                  )),
-                )}
+                {(f.voucher === "—" ? [] : f.voucher.split(", ")).map((v) => (
+                  <tr key={v} className="border-b last:border-0 hover:bg-elevated/60">
+                    <Td mono>{v}</Td>
+                    <Td>{f.date}</Td>
+                    <Td>—</Td>
+                    <Td right mono>
+                      —
+                    </Td>
+                    <Td right mono>
+                      —
+                    </Td>
+                    <Td>—</Td>
+                  </tr>
+                ))}
               </tbody>
             </table>
             <div className="border-t px-4 py-2 text-[11px] text-muted-foreground">
-              Canonical records from dataset ds:7fa2c19e…4b03. Line-level source refs are retained for every voucher.
+              Line detail not available from API. Only the linked journal entry references are shown.
             </div>
           </Card>
 
@@ -290,16 +284,13 @@ export default function FindingDetailPage() {
             pad={false}
           >
             <ul>
-              {ev.map((e) => (
-                <li key={e.id} className="flex items-start gap-2 border-b px-4 py-3 last:border-0">
+              {ev.map((id) => (
+                <li key={id} className="flex items-start gap-2 border-b px-4 py-3 last:border-0">
                   <FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[12px] font-medium">{e.title}</div>
-                    <div className="mono text-[11px] text-muted-foreground">
-                      {e.id} · v{e.version} · {e.hash}
-                    </div>
+                    <div className="truncate text-[12px] font-medium">Evidence file #{id}</div>
+                    <div className="mono text-[11px] text-muted-foreground">Details in the evidence room</div>
                   </div>
-                  <Pill state={e.status} />
                 </li>
               ))}
               {ev.length === 0 && <li className="px-4 py-4 text-[12px] text-muted-foreground">No evidence linked yet.</li>}
@@ -320,11 +311,11 @@ export default function FindingDetailPage() {
           <Card title="Provenance">
             <dl className="space-y-2 text-[12px]">
               <Row k="Stable fingerprint" v={f.fingerprint} icon={<Fingerprint className="size-3.5" />} />
-              <Row k="Dataset" v="ds:7fa2c19e…4b03" />
-              <Row k="First seen" v="Run #5 · 19 Sep 2026" />
-              <Row k="Last seen" v="Run #7 · 28 Sep 2026" />
-              <Row k="Status retained on rerun" v="Yes (2×)" />
-              <Row k="Workpaper" v="WP-12 · Findings summary" link="/app/workpapers" />
+              <Row k="Dataset" v="—" />
+              <Row k="First seen" v="—" />
+              <Row k="Last seen" v="—" />
+              <Row k="Status retained on rerun" v="—" />
+              <Row k="Workpaper" v="—" />
               <Row k="Reconciliation" v="—" />
             </dl>
           </Card>
@@ -343,9 +334,6 @@ export default function FindingDetailPage() {
             </div>
             <select disabled title="No member directory is available to reassign" className="mt-3 w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] disabled:opacity-60" defaultValue={f.assignee ?? ""}>
               <option value="">Reassign…</option>
-              {users.slice(0, 3).map((u) => (
-                <option key={u.name}>{u.name}</option>
-              ))}
             </select>
           </Card>
 

@@ -111,6 +111,7 @@ export interface FindingView {
   fingerprint: string;
   notes: string | null;
   evidenceCount: number;
+  evidenceFileIds: number[];
   source: FindingSource;
 }
 
@@ -155,6 +156,13 @@ export function voucherLabel(refs: unknown[] | undefined): string {
   return refs.map((r) => (typeof r === "number" || typeof r === "string" ? `JE #${r}` : "—")).join(", ");
 }
 
+function evidenceFileIds(refs: unknown[] | undefined): number[] {
+  return (refs ?? []).flatMap((r) => {
+    const id = (r as { evidence_file_id?: unknown } | null)?.evidence_file_id;
+    return typeof id === "number" ? [id] : [];
+  });
+}
+
 export function toFindingView(f: FindingLike, source: FindingSource, labels: Labels): FindingView {
   const ruleCode = f.rule_id || f.rule_name;
   const status = LEGACY_FINDING_STATES[f.status] ?? f.status;
@@ -178,6 +186,7 @@ export function toFindingView(f: FindingLike, source: FindingSource, labels: Lab
     fingerprint: shortFingerprint(f.fingerprint),
     notes: f.auditor_notes,
     evidenceCount: f.evidence_refs?.length ?? 0,
+    evidenceFileIds: evidenceFileIds(f.evidence_refs),
     source,
   };
 }
