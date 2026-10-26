@@ -55,7 +55,7 @@ test("resubmitted evidence cannot start review until a newer version exists", ()
 });
 
 test("evidence workspace does not render an unauthenticated download URL", () => {
-  const source = readFileSync(new URL("./src/components/EvidenceWorkspace.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("./src/pages/evidence.tsx", import.meta.url), "utf8");
   assert.match(source, /downloadEvidence/);
-  assert.doesNotMatch(source, /<a[^>]+href=\{`\$\{baseUrl\}\$\{file\.download_url\}/);
+  assert.doesNotMatch(source, /<a[^>]+href=\{`\$\{BASE_URL\}\$\{[^}]*download_url/);
 });
