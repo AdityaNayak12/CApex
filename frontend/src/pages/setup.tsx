@@ -1,6 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { Shell } from "../components/shell";
+import { useSession } from "../components/session";
+import { useToast } from "../components/toast";
+import { createEntity, createEngagement } from "../audit-api";
+import { buildEngagementPayload, buildEntityPayload } from "../lib/live/setup";
+import { BASE_URL, requestErrorMessage } from "../utils";
 import { Avatar, Card, PageHeader, Pill } from "../components/ui/bits";
 import { entity, firm, inr, users } from "../lib/mock";
 import { cn } from "@/lib/utils";
@@ -16,11 +21,12 @@ const roleDesc: Record<string, string> = {
   Client: "Uploads requested evidence for own entity only",
 };
 
-function Field({ label, value, mono, hint }: { label: string; value: string; mono?: boolean; hint?: string }) {
+// Fields wired to the backend pass onChange (controlled); the rest stay uncontrolled mock values.
+function Field({ label, value, mono, hint, onChange }: { label: string; value: string; mono?: boolean; hint?: string; onChange?: (v: string) => void }) {
   return (
     <div>
       <label className="caps">{label}</label>
-      <input defaultValue={value} className={cn("mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal/50", mono && "mono")} />
+      <input {...(onChange ? { value, onChange: (e: React.ChangeEvent<HTMLInputElement>) => onChange(e.target.value) } : { defaultValue: value })} className={cn("mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal/50", mono && "mono")} />
       {hint && <div className="mt-1 text-[11px] text-muted-foreground">{hint}</div>}
     </div>
   );
@@ -29,6 +35,47 @@ function Field({ label, value, mono, hint }: { label: string; value: string; mon
 export default function SetupPage() {
   const [step, setStep] = useState(0);
   const [, nav] = useLocation();
+  const { user: authUser, authFetch, setActiveEngagementId, refresh } = useSession();
+  const { toast } = useToast();
+  const [entityName, setEntityName] = useState(entity.name);
+  const [gstin, setGstin] = useState(entity.gstin);
+  const [sector, setSector] = useState("Manufacturing");
+  const [materiality, setMateriality] = useState(inr(entity.materiality));
+  const [fy, setFy] = useState("FY 2025-26");
+  const [periodStart, setPeriodStart] = useState(entity.periodStart);
+  const [periodEnd, setPeriodEnd] = useState(entity.periodEnd);
+  const [submitting, setSubmitting] = useState(false);
+  // Reused when a retry follows a failed engagement create, so the entity is not duplicated.
+  const createdEntityId = useRef<number | null>(null);
+
+  const finish = async () => {
+    const entityPayload = buildEntityPayload({ name: entityName, materiality, gstin, sector });
+    if (!entityPayload) {
+      toast("Check the client entity", "Legal name and a numeric overall materiality are required.", "info");
+      setStep(entityName.trim() ? 4 : 2);
+      return;
+    }
+    setSubmitting(true);
+    try {
+      if (createdEntityId.current === null) {
+        createdEntityId.current = (await createEntity(BASE_URL, authFetch, entityPayload)).id;
+      }
+      const engagement = await createEngagement(
+        BASE_URL,
+        authFetch,
+        buildEngagementPayload(createdEntityId.current, { name: `${entityPayload.name} · ${fy.trim()}`, periodStart, periodEnd }),
+      );
+      createdEntityId.current = null;
+      setActiveEngagementId(engagement.id);
+      await refresh();
+      toast("Engagement created", entityPayload.name);
+      nav("/app");
+    } catch (err: unknown) {
+      toast("Could not create engagement", requestErrorMessage(err), "info");
+    } finally {
+      setSubmitting(false);
+    }
+  };
   const [packs, setPacks] = useState<Record<string, boolean>>({ Core: true, "SA 550 / SA 570": true, Manufacturing: true, Forensic: true, "Trading / Services": false, "NBFC (beta)": false });
 
   return (
@@ -56,10 +103,10 @@ export default function SetupPage() {
           {step === 0 && (
             <Card title="Organisation">
               <div className="grid gap-4 md:grid-cols-2">
-                <Field label="Firm name" value={firm.name} />
+                <Field label="Firm name" value={authUser?.organization_name ?? firm.name} />
                 <Field label="Registration no." value={firm.frn} mono />
                 <Field label="City" value={firm.city} />
-                <Field label="Primary contact" value="rohit@mkassociates.in" />
+                <Field label="Primary contact" value={authUser?.email ?? "rohit@mkassociates.in"} />
               </div>
               <div className="mt-4 flex items-start gap-2 rounded-md border bg-elevated p-3 text-[12px] text-muted-foreground">
                 <ShieldCheck className="mt-0.5 size-4 text-teal" />
@@ -113,14 +160,14 @@ export default function SetupPage() {
             <Card title="Client entity">
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="md:col-span-2">
-                  <Field label="Legal name" value={entity.name} />
+                  <Field label="Legal name" value={entityName} onChange={setEntityName} />
                 </div>
                 <Field label="CIN" value={entity.cin} mono />
                 <Field label="PAN" value={entity.pan} mono />
-                <Field label="GSTIN (principal)" value={entity.gstin} mono />
+                <Field label="GSTIN (principal)" value={gstin} mono onChange={setGstin} />
                 <div>
                   <label className="caps">Sector</label>
-                  <select defaultValue="Manufacturing" className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm">
+                  <select value={sector} onChange={(e) => setSector(e.target.value)} className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm">
                     <option>Manufacturing</option>
                     <option>Trading</option>
                     <option>Services</option>
@@ -138,9 +185,9 @@ export default function SetupPage() {
           {step === 3 && (
             <Card title="Financial period & engagement">
               <div className="grid gap-4 md:grid-cols-3">
-                <Field label="Financial year" value="FY 2025-26" />
-                <Field label="Period start" value="01 Apr 2025" mono />
-                <Field label="Period end" value="31 Mar 2026" mono />
+                <Field label="Financial year" value={fy} onChange={setFy} />
+                <Field label="Period start" value={periodStart} mono onChange={setPeriodStart} />
+                <Field label="Period end" value={periodEnd} mono onChange={setPeriodEnd} />
                 <Field label="Engagement id" value={entity.engagementId} mono hint="Auto-generated" />
                 <Field label="Engagement type" value="Statutory audit · Companies Act 2013" />
                 <Field label="Prior period" value="FY 2024-25 (baseline required)" />
@@ -155,7 +202,7 @@ export default function SetupPage() {
             <>
               <Card title="Materiality thresholds">
                 <div className="grid gap-4 md:grid-cols-3">
-                  <Field label="Overall materiality" value={inr(entity.materiality)} mono hint="0.5% of revenue (₹25.0 Cr)" />
+                  <Field label="Overall materiality" value={materiality} mono onChange={setMateriality} hint="0.5% of revenue (₹25.0 Cr)" />
                   <Field label="Performance materiality" value={inr(entity.performanceMateriality)} mono hint="75% of overall" />
                   <Field label="Clearly trivial" value={inr(entity.trivial)} mono hint="5% of overall" />
                 </div>
@@ -192,11 +239,11 @@ export default function SetupPage() {
             <Card title="Review & create">
               <dl className="grid gap-x-8 gap-y-3 text-[13px] md:grid-cols-2">
                 {[
-                  ["Organisation", `${firm.name}, ${firm.suffix}`],
+                  ["Organisation", authUser?.organization_name ?? `${firm.name}, ${firm.suffix}`],
                   ["Users", "5 (1 Admin · 1 Partner · 1 Manager · 1 Preparer · 1 Client)"],
-                  ["Entity", entity.name],
-                  ["Sector", entity.sector],
-                  ["Period", `${entity.periodStart} → ${entity.periodEnd}`],
+                  ["Entity", entityName],
+                  ["Sector", sector],
+                  ["Period", `${periodStart} → ${periodEnd}`],
                   ["Materiality", `${inr(entity.materiality)} / ${inr(entity.performanceMateriality)} / ${inr(entity.trivial)}`],
                   ["Rule packs", Object.entries(packs).filter(([, v]) => v).map(([k]) => k).join(", ")],
                   ["Engagement", entity.engagementId],
@@ -219,8 +266,8 @@ export default function SetupPage() {
                 Continue <ArrowRight className="size-4" />
               </button>
             ) : (
-              <button onClick={() => nav("/app/import")} className="flex items-center gap-1.5 rounded-md bg-teal px-4 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90">
-                Create engagement & import data <ArrowRight className="size-4" />
+              <button onClick={finish} disabled={submitting} className="flex items-center gap-1.5 rounded-md bg-teal px-4 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-60">
+                {submitting ? "Creating…" : "Create engagement & import data"} <ArrowRight className="size-4" />
               </button>
             )}
           </div>

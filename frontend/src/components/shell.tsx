@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { cn } from "@/lib/utils";
 import { useTheme } from "./theme";
-import { useRole, type Role } from "./role";
+import { useRole } from "./role";
+import { useSession } from "./session";
+import { engagementCode, fiscalYearLabel } from "../lib/live/session";
 import { Avatar, Pill } from "./ui/bits";
-import { entity, firm, datasetStatus } from "../lib/mock";
+import { datasetStatus } from "../lib/mock";
 import {
   Bell,
   Building2,
@@ -19,6 +21,7 @@ import {
   LayoutGrid,
   LineChart,
   Lock,
+  LogOut,
   Moon,
   Package,
   ScanSearch,
@@ -84,10 +87,23 @@ const groups = [
   },
 ];
 
-const roles: Role[] = ["Partner", "Manager", "Article"];
-
+// Display-only: the role comes from the signed-in user's backend role.
 function RoleSwitcher() {
-  const { role, setRole, user } = useRole();
+  const { role } = useRole();
+  return (
+    <div className="relative">
+      <button className="flex shrink-0 items-center gap-2 rounded-md border px-2.5 py-1.5 text-[12px] hover:bg-elevated" title="Demo role switcher">
+        <UserRound className="size-3.5 text-teal" />
+        <span className="hidden sm:inline">Viewing as</span>
+        <span className="font-semibold">{role === "Article" ? "Article / Staff" : role}</span>
+        <ChevronDown className="size-3" />
+      </button>
+    </div>
+  );
+}
+
+function EngagementSwitcher() {
+  const { engagements, entities, activeEngagement, activeEntity, setActiveEngagementId } = useSession();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -97,36 +113,41 @@ function RoleSwitcher() {
     document.addEventListener("mousedown", h);
     return () => document.removeEventListener("mousedown", h);
   }, []);
+  const fy = fiscalYearLabel(activeEngagement?.period_start, activeEngagement?.period_end);
   return (
-    <div ref={ref} className="relative">
-      <button onClick={() => setOpen((o) => !o)} className="flex shrink-0 items-center gap-2 rounded-md border px-2.5 py-1.5 text-[12px] hover:bg-elevated" title="Demo role switcher">
-        <UserRound className="size-3.5 text-teal" />
-        <span className="hidden sm:inline">Viewing as</span>
-        <span className="font-semibold">{role === "Article" ? "Article / Staff" : role}</span>
-        <ChevronDown className="size-3" />
+    <div ref={ref} className="relative mx-3 mb-2 rounded-md border bg-elevated px-3 py-2">
+      <div className="caps text-[9px]">Client entity</div>
+      <button onClick={() => setOpen((o) => !o)} className="mt-0.5 flex w-full items-center justify-between text-left text-[13px] font-semibold">
+        <span className="truncate">{activeEntity?.name ?? "No engagement"}</span>
+        <ChevronDown className="size-3.5 text-muted-foreground" />
       </button>
+      <div className="mono mt-0.5 text-[11px] text-muted-foreground">
+        {activeEngagement ? [fy, engagementCode(activeEngagement.id)].filter(Boolean).join(" · ") : "—"}
+      </div>
       {open && (
-        <div className="card absolute right-0 top-full z-40 mt-1 w-[260px] p-1.5 shadow-xl">
-          <div className="caps px-2 py-1">Switch role (demo)</div>
-          {roles.map((r) => (
-            <button
-              key={r}
-              onClick={() => {
-                setRole(r);
-                setOpen(false);
-              }}
-              className={cn("flex w-full items-start gap-2 rounded-md px-2 py-2 text-left hover:bg-elevated", r === role && "bg-teal/10")}
-            >
-              <span className={cn("mt-0.5 size-2 rounded-full", r === role ? "bg-teal" : "bg-muted")} />
-              <span className="flex-1">
-                <span className="block text-[13px] font-semibold">{r === "Article" ? "Article / Staff" : r}</span>
-                <span className="block text-[11px] text-muted-foreground">
-                  {r === "Partner" ? "Everything unmasked · approve · delete" : r === "Manager" ? "PAN & bank masked · can export & fetch" : "Fully masked · view only · no export"}
+        <div className="card absolute left-0 right-0 top-full z-40 mt-1 max-h-[300px] overflow-y-auto p-1.5 shadow-xl">
+          {engagements.length === 0 && <div className="px-2 py-2 text-[12px] text-muted-foreground">No engagements yet.</div>}
+          {engagements.map((eng) => {
+            const ent = entities.find((x) => x.id === eng.entity_id);
+            return (
+              <button
+                key={eng.id}
+                onClick={() => {
+                  setActiveEngagementId(eng.id);
+                  setOpen(false);
+                }}
+                className={cn("flex w-full items-start gap-2 rounded-md px-2 py-2 text-left hover:bg-elevated", eng.id === activeEngagement?.id && "bg-teal/10")}
+              >
+                <span className={cn("mt-1 size-2 shrink-0 rounded-full", eng.id === activeEngagement?.id ? "bg-teal" : "bg-muted")} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] font-semibold">{ent?.name ?? eng.name}</span>
+                  <span className="mono block text-[11px] text-muted-foreground">
+                    {[fiscalYearLabel(eng.period_start, eng.period_end), engagementCode(eng.id)].filter(Boolean).join(" · ")}
+                  </span>
                 </span>
-              </span>
-            </button>
-          ))}
-          <div className="mt-1 border-t px-2 pt-2 text-[11px] text-muted-foreground">Signed in as {user.name}. Every switch is written to the audit log.</div>
+              </button>
+            );
+          })}
         </div>
       )}
     </div>
@@ -137,6 +158,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const [loc] = useLocation();
   const { theme, toggle } = useTheme();
   const { user, role } = useRole();
+  const { user: authUser, logout, activeEngagement, activeEntity } = useSession();
+  const firmName = authUser?.organization_name ?? "";
+  const fy = fiscalYearLabel(activeEngagement?.period_start, activeEngagement?.period_end);
   const inModules = loc.startsWith("/app/modules");
   return (
     <div className="flex h-screen overflow-hidden">
@@ -149,16 +173,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </div>
         </Link>
 
-        <div className="mx-3 mb-2 rounded-md border bg-elevated px-3 py-2">
-          <div className="caps text-[9px]">Client entity</div>
-          <button className="mt-0.5 flex w-full items-center justify-between text-left text-[13px] font-semibold">
-            <span className="truncate">{entity.short}</span>
-            <ChevronDown className="size-3.5 text-muted-foreground" />
-          </button>
-          <div className="mono mt-0.5 text-[11px] text-muted-foreground">
-            {entity.fy} · {entity.engagementId}
-          </div>
-        </div>
+        <EngagementSwitcher />
 
         <nav className="flex-1 overflow-y-auto px-2 pb-4">
           {groups.map((g) => (
@@ -208,9 +223,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
             <div className="min-w-0 flex-1 leading-tight">
               <div className="truncate text-[13px] font-semibold">{user.name}</div>
               <div className="truncate text-[11px] text-muted-foreground">
-                {role === "Article" ? "Article / Staff" : role} · {firm.name}
+                {role === "Article" ? "Article / Staff" : role} · {firmName}
               </div>
             </div>
+            <button onClick={logout} className="shrink-0 rounded-md p-2 hover:bg-elevated" aria-label="Sign out" title="Sign out">
+              <LogOut className="size-4" />
+            </button>
           </div>
           <Link to="/app/confidentiality" className="mt-2.5 flex items-center gap-1.5 text-[10px] text-muted-foreground hover:text-teal">
             <Lock className="size-3" /> Client data encrypted · every view logged
@@ -221,11 +239,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center gap-3 whitespace-nowrap border-b bg-card px-5">
           <div className="flex min-w-0 items-center gap-2 truncate text-[13px]">
-            <span className="hidden text-muted-foreground xl:inline">{firm.name}</span>
+            <span className="hidden text-muted-foreground xl:inline">{firmName}</span>
             <span className="hidden text-muted-foreground/40 xl:inline">/</span>
-            <span className="font-semibold">{entity.name}</span>
+            <span className="font-semibold">{activeEntity?.name ?? "No engagement"}</span>
             <span className="text-muted-foreground/40">/</span>
-            <span className="mono text-muted-foreground">{entity.fy}</span>
+            <span className="mono text-muted-foreground">{fy ?? "—"}</span>
           </div>
           <div className="ml-2 hidden items-center gap-2 lg:flex">
             <span className="caps">Dataset</span>

@@ -12,6 +12,7 @@ import type {
   EvidenceTargetType,
   Finding,
   Engagement,
+  Entity,
   EngagementCreateInput,
   EngagementMember,
   EngagementUpdateInput,
@@ -117,6 +118,24 @@ const json = (body: unknown): RequestInit => ({
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
 });
+
+type EntityRecord = Omit<Entity, "has_uploaded" | "scrutinized">;
+
+// The backend does not report upload/scrutiny state on /entities; the UI treats listed entities as ready (same as the previous client).
+const withEntityDefaults = (entity: EntityRecord): Entity => ({ ...entity, has_uploaded: true, scrutinized: true });
+
+export async function listEntities(baseUrl: string, authFetch: AuthFetch) {
+  const entities = await requestJson<EntityRecord[]>(authFetch, endpoint(baseUrl, "/entities"));
+  return entities.map(withEntityDefaults);
+}
+
+export async function createEntity(
+  baseUrl: string,
+  authFetch: AuthFetch,
+  payload: { name: string; materiality_threshold: number; gstin?: string; sector?: string; rule_pack?: string },
+) {
+  return withEntityDefaults(await requestJson<EntityRecord>(authFetch, endpoint(baseUrl, "/entities"), json(payload)));
+}
 
 export function listEngagements(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<Engagement[]>(authFetch, endpoint(baseUrl, "/engagements"));

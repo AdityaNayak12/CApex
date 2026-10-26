@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { displayNameFromEmail, initialsFromUser, toCapexRole, type CapexRole } from "../lib/live/session";
+import { useSession } from "./session";
 
-export type Role = "Partner" | "Manager" | "Article";
+export type Role = CapexRole;
 
 export const roleUsers: Record<Role, { name: string; initials: string; email: string; title: string }> = {
   Partner: { name: "CA Rohit Mehta", initials: "RM", email: "rohit@mkassociates.in", title: "Engagement partner · M.No. 204817" },
@@ -42,6 +44,7 @@ const seedLog: LogEntry[] = [
 
 type RoleCtx = {
   role: Role;
+  // Roles come from the backend; this is a no-op kept so demo-only screens still compile.
   setRole: (r: Role) => void;
   user: (typeof roleUsers)[Role];
   can: (a: Action) => boolean;
@@ -63,13 +66,14 @@ function now() {
 }
 
 export function RoleProvider({ children }: { children: React.ReactNode }) {
-  const [role, setRoleState] = useState<Role>(() => {
-    try {
-      return (localStorage.getItem("capex-role") as Role) || "Manager";
-    } catch {
-      return "Manager";
-    }
-  });
+  const { user: sessionUser } = useSession();
+  const role = toCapexRole(sessionUser?.role);
+  const user = {
+    name: displayNameFromEmail(sessionUser?.email),
+    initials: initialsFromUser(sessionUser?.email),
+    email: sessionUser?.email ?? "",
+    title: sessionUser?.organization_name ?? "",
+  };
   const [log, setLog] = useState<LogEntry[]>(() => {
     try {
       const s = localStorage.getItem("capex-log");
@@ -82,11 +86,6 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem("capex-role", role);
-    } catch {}
-  }, [role]);
-  useEffect(() => {
-    try {
       localStorage.setItem("capex-log", JSON.stringify(log.slice(0, 60)));
     } catch {}
   }, [log]);
@@ -95,16 +94,13 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
     (action: LogEntry["action"], what: string) => {
       setLog((l) => {
         if (l[0] && l[0].action === action && l[0].what === what) return l;
-        return [{ at: now(), who: roleUsers[role].name, role, action, what }, ...l];
+        return [{ at: now(), who: user.name, role, action, what }, ...l];
       });
     },
-    [role],
+    [role, user.name],
   );
 
-  const setRole = (r: Role) => {
-    setRoleState(r);
-    setLog((l) => [{ at: now(), who: roleUsers[r].name, role: r, action: "role_changed", what: `Session switched to ${r} (demo role switcher)` }, ...l]);
-  };
+  const setRole = () => {};
 
   const can = (a: Action) => matrix[role].includes(a);
   const maskPAN = (p: string) => (can("unmask_pan") || !p || p === "—" ? p : `XXXXX${p.slice(5)}`);
@@ -112,7 +108,7 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
   const maskBank = (b: string) => (can("unmask_bank") || !b ? b : `XXXXXXXX${b.slice(-4)}`);
 
   return (
-    <Ctx.Provider value={{ role, setRole, user: roleUsers[role], can, maskPAN, maskGSTIN, maskBank, log, record, clearLog: () => setLog(seedLog), consent, setConsent }}>
+    <Ctx.Provider value={{ role, setRole, user, can, maskPAN, maskGSTIN, maskBank, log, record, clearLog: () => setLog(seedLog), consent, setConsent }}>
       {children}
     </Ctx.Provider>
   );
