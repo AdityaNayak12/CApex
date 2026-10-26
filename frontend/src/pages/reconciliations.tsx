@@ -1,21 +1,170 @@
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { FormEvent } from "react";
 import { SegTabs } from "../components/module";
 import { Link, useParams } from "wouter";
 import { Shell } from "../components/shell";
-import { Card, Chip, FlowRail, PageHeader, Pill, Progress, StateFlow, Stat, Th, Td } from "../components/ui/bits";
-import { inr, reconExceptions, recons } from "../lib/mock";
+import { useSession } from "../components/session";
+import { useToast } from "../components/toast";
+import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, StateFlow, Stat, Th, Td } from "../components/ui/bits";
+import {
+  createReconciliation,
+  getReconciliation,
+  importReconciliation,
+  isReconciliationKind,
+  listReconciliations,
+  runReconciliation,
+  transitionReconciliation,
+  updateReconciliationException,
+} from "../audit-api";
+import { canWriteAudit } from "../permissions";
+import { BASE_URL, requestErrorMessage } from "../utils";
+import {
+  RECON_KIND_OPTIONS,
+  bookFileLabel,
+  exceptionReasonCounts,
+  exceptionRows,
+  groupReconRows,
+  nextReconStatuses,
+  parseRowsJson,
+  reconCode,
+  reconKindLabel,
+  reconRow,
+  reconStats,
+  reconTransitionAllowed,
+  shortFingerprint,
+  sourceFileLabel,
+} from "../lib/live/reconciliations";
+import type { Reconciliation, ReconciliationKind, ReconciliationStatus } from "../types";
+import { inr } from "../lib/mock";
 import { cn } from "@/lib/utils";
 import { ArrowLeft, ArrowRight, Check, Download, FileUp, GitCompareArrows, Settings2, Upload } from "lucide-react";
 
-const groups = [
-  { label: "GST", ids: ["RC-01", "RC-02", "RC-03"] },
-  { label: "TDS & statutory", ids: ["RC-04", "RC-05", "RC-06", "RC-07"] },
-  { label: "Bank", ids: ["RC-08", "RC-09"] },
-];
+const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
+const labelCls = "flex flex-col gap-1 text-[12px] text-muted-foreground";
+
+const newIdempotencyKey = () => (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 
 export default function ReconciliationsPage() {
-  const totalEx = recons.reduce((a, r) => a + r.exceptions, 0);
-  const approved = recons.filter((r) => r.status === "approved").length;
+  const { authFetch, user, activeEngagement, loading: sessionLoading } = useSession();
+  const { toast } = useToast();
+  const engagementId = activeEngagement?.id ?? null;
+  const canWrite = canWriteAudit(user?.role ?? null);
+
+  const [recons, setRecons] = useState<Reconciliation[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [panel, setPanel] = useState(false);
+  const [mode, setMode] = useState<"files" | "rows">("files");
+  const [kind, setKind] = useState<ReconciliationKind>("gst_2b_purchases");
+  const [sourceFile, setSourceFile] = useState<File | null>(null);
+  const [bookFile, setBookFile] = useState<File | null>(null);
+  const [sourceJson, setSourceJson] = useState("");
+  const [bookJson, setBookJson] = useState("");
+  const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
+  const [fileInputs, setFileInputs] = useState(0);
+  const [importing, setImporting] = useState(false);
+  const requestSequence = useRef(0);
+
+  const load = useCallback(async () => {
+    const requestId = ++requestSequence.current;
+    if (engagementId === null) {
+      setRecons([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const rows = await listReconciliations(BASE_URL, authFetch, engagementId);
+      if (requestId === requestSequence.current) setRecons(rows);
+    } catch (err: unknown) {
+      if (requestId === requestSequence.current) {
+        setRecons([]);
+        toast("Could not load reconciliations", requestErrorMessage(err), "info");
+      }
+    } finally {
+      if (requestId === requestSequence.current) setLoading(false);
+    }
+  }, [authFetch, engagementId, toast]);
+
+  useEffect(() => {
+    setPanel(false);
+    void load();
+  }, [load]);
+
+  const stats = useMemo(() => reconStats(recons), [recons]);
+  const groups = useMemo(() => groupReconRows(recons), [recons]);
+
+  const openPanel = (k?: ReconciliationKind) => {
+    if (k) setKind(k);
+    setPanel(true);
+  };
+
+  const changeKind = (value: string) => {
+    if (!isReconciliationKind(value)) {
+      toast("Unsupported reconciliation kind", undefined, "info");
+      return;
+    }
+    setKind(value);
+    setIdempotencyKey(newIdempotencyKey());
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (engagementId === null || !canWrite) return;
+    const engagementAtStart = engagementId;
+    if (mode === "files" && !sourceFile) {
+      toast("Source file required", "Choose a CSV, XLSX, or PDF evidence file first.", "info");
+      return;
+    }
+    let sourceRows: Array<Record<string, unknown>> = [];
+    let bookRows: Array<Record<string, unknown>> = [];
+    if (mode === "rows") {
+      const s = parseRowsJson(sourceJson);
+      const b = parseRowsJson(bookJson);
+      if (!s.ok || !b.ok) {
+        toast("Invalid rows", (!s.ok ? s.error : !b.ok ? b.error : "") || undefined, "info");
+        return;
+      }
+      sourceRows = s.rows;
+      bookRows = b.rows;
+    }
+    setImporting(true);
+    try {
+      if (mode === "files" && sourceFile) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFile, bookFile, idempotencyKey);
+      else await createReconciliation(BASE_URL, authFetch, engagementId, { kind, source_rows: sourceRows, book_rows: bookRows, idempotency_key: idempotencyKey });
+      toast(mode === "files" ? "Reconciliation imported" : "Reconciliation created");
+      setSourceFile(null);
+      setBookFile(null);
+      setSourceJson("");
+      setBookJson("");
+      setFileInputs((n) => n + 1);
+      setIdempotencyKey(newIdempotencyKey());
+      if (engagementAtStart === engagementId) await load();
+    } catch (err: unknown) {
+      toast("Reconciliation failed", requestErrorMessage(err), "info");
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  if (!activeEngagement) {
+    return (
+      <Shell>
+        <FlowRail active="analytics" />
+        <PageHeader eyebrow="Step 8 of the flow" title="Reconciliations" />
+        {sessionLoading ? (
+          <div className="text-sm text-muted-foreground">Loading engagement…</div>
+        ) : (
+          <>
+            <Empty text="No engagement yet. Create one in Setup to run reconciliations." />
+            <Link to="/setup" className="mt-3 inline-block text-[12px] text-teal hover:underline">
+              Go to setup →
+            </Link>
+          </>
+        )}
+      </Shell>
+    );
+  }
+
   return (
     <Shell>
       <FlowRail active="analytics" />
@@ -24,100 +173,291 @@ export default function ReconciliationsPage() {
         title="Reconciliations"
         desc="File-based only. Upload GSTR-2B / 2A / 1 / 3B exports, Form 26Q, challans and bank statements; CAPEX matches them against canonical journal records with configurable tolerances. No live GST or bank connection."
         actions={
-          <button className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90">
+          <button
+            onClick={() => (panel ? setPanel(false) : openPanel())}
+            disabled={!canWrite}
+            title={canWrite ? undefined : "This role has read-only access to reconciliations"}
+            className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
             <Upload className="size-4" /> Upload recon input
           </button>
         }
       />
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <Stat label="Reconciliations" value={recons.length} sub={`${approved} approved by partner`} />
-        <Stat label="Open exceptions" value={totalEx} tone="high" sub="Across all recons" />
-        <Stat label="Match rate" value="97.8%" tone="success" sub="Weighted by line count" />
-        <Stat label="Tolerance" value="±₹10" sub="Tax value · configurable per recon" />
+        <Stat label="Reconciliations" value={loading && !recons.length ? "—" : stats.count} sub={`${stats.approved} approved by partner`} />
+        <Stat label="Open exceptions" value={loading && !recons.length ? "—" : stats.openExceptions} tone="high" sub="Across all recons" />
+        <Stat label="Match rate" value={stats.matchRate ?? "—"} tone="success" sub="Weighted by line count" />
+        <Stat label="Tolerance" value={stats.tolerance ?? "—"} sub="Tax value · configurable per recon" />
       </div>
 
-      <div className="mt-4 space-y-4">
-        {groups.map((g) => (
-          <Card key={g.label} title={g.label} pad={false}>
-            <table className="w-full">
-              <thead>
-                <tr className="border-b">
-                  <Th>Reconciliation</Th>
-                  <Th right>Books</Th>
-                  <Th right>Source</Th>
-                  <Th right>Matched</Th>
-                  <Th right>Exceptions</Th>
-                  <Th className="w-40">Progress</Th>
-                  <Th>Status</Th>
-                  <Th>Input</Th>
-                  <Th />
-                </tr>
-              </thead>
-              <tbody>
-                {g.ids.map((id) => {
-                  const r = recons.find((x) => x.id === id)!;
-                  const pct = r.books ? Math.round((r.matched / Math.max(r.books, r.source)) * 100) : 0;
-                  return (
-                    <tr key={r.id} className="border-b last:border-0 hover:bg-elevated/60">
-                      <Td>
-                        <Link to={`/app/reconciliations/${r.id}`} className="font-medium hover:text-teal">
-                          {r.name}
-                        </Link>
-                        <div className="mono text-[11px] text-muted-foreground">{r.id}</div>
-                      </Td>
-                      <Td right mono>
-                        {r.books || "—"}
-                      </Td>
-                      <Td right mono>
-                        {r.source || "—"}
-                      </Td>
-                      <Td right mono>
-                        {r.matched || "—"}
-                      </Td>
-                      <Td right mono className={r.exceptions ? "text-high font-semibold" : ""}>
-                        {r.exceptions}
-                      </Td>
-                      <Td>
-                        <Progress value={pct} tone={pct === 100 ? "success" : pct > 0 ? "teal" : "teal"} />
-                      </Td>
-                      <Td>
-                        <Pill state={r.status} />
-                      </Td>
-                      <Td>
-                        {r.input === "—" ? (
-                          <button className="flex items-center gap-1 text-[12px] text-teal hover:underline">
-                            <FileUp className="size-3.5" /> Upload
-                          </button>
-                        ) : (
-                          <Chip>{r.input}</Chip>
-                        )}
-                      </Td>
-                      <Td>
-                        <Link to={`/app/reconciliations/${r.id}`} className="text-muted-foreground hover:text-teal">
-                          <ArrowRight className="size-4" />
-                        </Link>
-                      </Td>
+      {panel && canWrite && (
+        <Card
+          className="mt-4"
+          title="Upload recon input"
+          action={
+            <SegTabs
+              tabs={[
+                { key: "files", label: "Import files" },
+                { key: "rows", label: "Create from rows" },
+              ]}
+              cur={mode}
+              set={setMode}
+            />
+          }
+        >
+          <form onSubmit={submit} className="grid gap-3 md:grid-cols-2">
+            <label className={labelCls}>
+              Reconciliation kind
+              <select value={kind} onChange={(e) => changeKind(e.target.value)} className={inputCls}>
+                {RECON_KIND_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {mode === "files" ? (
+              <>
+                <label className={labelCls}>
+                  {sourceFileLabel(kind)}
+                  <input
+                    key={`s${fileInputs}`}
+                    type="file"
+                    accept=".csv,.xlsx,.pdf"
+                    className={inputCls}
+                    onChange={(e) => {
+                      setSourceFile(e.target.files?.[0] ?? null);
+                      setIdempotencyKey(newIdempotencyKey());
+                    }}
+                  />
+                </label>
+                <label className={labelCls}>
+                  {bookFileLabel(kind)}
+                  <input
+                    key={`b${fileInputs}`}
+                    type="file"
+                    accept=".csv,.xlsx,.pdf"
+                    className={inputCls}
+                    onChange={(e) => {
+                      setBookFile(e.target.files?.[0] ?? null);
+                      setIdempotencyKey(newIdempotencyKey());
+                    }}
+                  />
+                </label>
+              </>
+            ) : (
+              <>
+                <label className={labelCls}>
+                  Source rows (JSON array)
+                  <textarea rows={4} value={sourceJson} onChange={(e) => setSourceJson(e.target.value)} placeholder='[{"gstin":"27AAAAA0000A1Z5","invoice_number":"INV-1","total_amount":"1000.00"}]' className={cn(inputCls, "mono")} />
+                </label>
+                <label className={labelCls}>
+                  Book rows (JSON array)
+                  <textarea rows={4} value={bookJson} onChange={(e) => setBookJson(e.target.value)} placeholder="[]" className={cn(inputCls, "mono")} />
+                </label>
+              </>
+            )}
+            <div className="flex items-end md:col-span-2">
+              <button type="submit" disabled={importing} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">
+                <Upload className="size-4" /> {importing ? "Working…" : mode === "files" ? "Import and reconcile" : "Create and reconcile"}
+              </button>
+            </div>
+          </form>
+        </Card>
+      )}
+      {!canWrite && <div className="mt-4 text-[12px] text-muted-foreground">This role has read-only access to reconciliation results.</div>}
+
+      {loading && !recons.length ? (
+        <div className="mt-4 text-sm text-muted-foreground">Loading reconciliations…</div>
+      ) : recons.length === 0 ? (
+        <div className="mt-4">
+          <Empty text="No reconciliation imports for this engagement." />
+        </div>
+      ) : (
+        <div className="mt-4 space-y-4">
+          {groups.map((g) => (
+            <Card key={g.label} title={g.label} pad={false}>
+              {g.rows.length === 0 ? (
+                <div className="p-4 text-[12px] text-muted-foreground">{g.label === "Bank" ? "No bank reconciliations are available from the API." : "No reconciliations in this group yet."}</div>
+              ) : (
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b">
+                      <Th>Reconciliation</Th>
+                      <Th right>Books</Th>
+                      <Th right>Source</Th>
+                      <Th right>Matched</Th>
+                      <Th right>Exceptions</Th>
+                      <Th className="w-40">Progress</Th>
+                      <Th>Status</Th>
+                      <Th>Input</Th>
+                      <Th />
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </Card>
-        ))}
-      </div>
+                  </thead>
+                  <tbody>
+                    {g.rows.map((r) => (
+                      <tr key={r.id} className="border-b last:border-0 hover:bg-elevated/60">
+                        <Td>
+                          <Link to={`/app/reconciliations/${r.id}`} className="font-medium hover:text-teal">
+                            {r.name}
+                          </Link>
+                          <div className="mono text-[11px] text-muted-foreground">{r.code}</div>
+                        </Td>
+                        <Td right mono>
+                          {r.books || "—"}
+                        </Td>
+                        <Td right mono>
+                          {r.source || "—"}
+                        </Td>
+                        <Td right mono>
+                          {r.matched || "—"}
+                        </Td>
+                        <Td right mono className={r.exceptions ? "text-high font-semibold" : ""}>
+                          {r.exceptions}
+                        </Td>
+                        <Td>
+                          <Progress value={r.pct} tone={r.pct === 100 ? "success" : "teal"} />
+                        </Td>
+                        <Td>
+                          <Pill state={r.status} />
+                        </Td>
+                        <Td>
+                          {r.input === "—" ? (
+                            canWrite ? (
+                              <button onClick={() => openPanel(recons.find((x) => x.id === r.id)?.kind)} className="flex items-center gap-1 text-[12px] text-teal hover:underline">
+                                <FileUp className="size-3.5" /> Upload
+                              </button>
+                            ) : (
+                              "—"
+                            )
+                          ) : (
+                            <Chip>{r.input}</Chip>
+                          )}
+                        </Td>
+                        <Td>
+                          <Link to={`/app/reconciliations/${r.id}`} className="text-muted-foreground hover:text-teal">
+                            <ArrowRight className="size-4" />
+                          </Link>
+                        </Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </Card>
+          ))}
+        </div>
+      )}
     </Shell>
   );
 }
 
 export function ReconDetailPage() {
   const params = useParams<{ id: string }>();
-  const r = recons.find((x) => x.id === params.id) ?? recons[0];
-  const [status, setStatus] = useState(r.status);
-  const [resolved, setResolved] = useState<number[]>([]);
-  const [tol, setTol] = useState(10);
-  const [side, setSide] = useState<"reasons" | "inputs">("reasons");
+  const reconId = /^\d+$/.test(params.id ?? "") ? Number(params.id) : null;
+  const { authFetch, user, activeEngagement, loading: sessionLoading } = useSession();
+  const { toast } = useToast();
+  const engagementId = activeEngagement?.id ?? null;
+  const role = user?.role ?? null;
+  const canWrite = canWriteAudit(role);
 
-  const nextState = status === "exceptions" ? "reviewed" : status === "matched" ? "reviewed" : status === "reviewed" ? "approved" : null;
+  const [recon, setRecon] = useState<Reconciliation | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [side, setSide] = useState<"reasons" | "inputs">("reasons");
+  const [explainId, setExplainId] = useState<number | null>(null);
+  const [explainText, setExplainText] = useState("");
+  const requestSequence = useRef(0);
+
+  const load = useCallback(async () => {
+    const requestId = ++requestSequence.current;
+    if (engagementId === null || reconId === null) {
+      setRecon(null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const row = await getReconciliation(BASE_URL, authFetch, engagementId, reconId);
+      if (requestId === requestSequence.current) setRecon(row);
+    } catch (err: unknown) {
+      if (requestId === requestSequence.current) {
+        setRecon(null);
+        toast("Could not load reconciliation", requestErrorMessage(err), "info");
+      }
+    } finally {
+      if (requestId === requestSequence.current) setLoading(false);
+    }
+  }, [authFetch, engagementId, reconId, toast]);
+
+  useEffect(() => {
+    setExplainId(null);
+    void load();
+  }, [load]);
+
+  const run = async (action: () => Promise<unknown>, done: string): Promise<boolean> => {
+    if (engagementId === null || !canWrite) return false;
+    const engagementAtStart = engagementId;
+    setSaving(true);
+    try {
+      await action();
+      toast(done);
+      if (engagementAtStart === engagementId) await load();
+      return true;
+    } catch (err: unknown) {
+      toast("Reconciliation update failed", requestErrorMessage(err), "info");
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const row = useMemo(() => (recon ? reconRow(recon) : null), [recon]);
+  const exceptions = useMemo(() => (recon ? exceptionRows(recon) : []), [recon]);
+  const reasons = useMemo(() => (recon ? exceptionReasonCounts(recon) : []), [recon]);
+
+  if (!activeEngagement || reconId === null || !recon || !row) {
+    return (
+      <Shell>
+        <FlowRail active="analytics" />
+        <Link to="/app/reconciliations" className="mb-3 flex items-center gap-1 text-[12px] text-muted-foreground hover:text-teal">
+          <ArrowLeft className="size-3.5" /> Reconciliations
+        </Link>
+        {sessionLoading || loading ? (
+          <div className="text-sm text-muted-foreground">Loading reconciliation…</div>
+        ) : (
+          <Empty text={!activeEngagement ? "No engagement yet. Create one in Setup." : "Reconciliation not found for this engagement."} />
+        )}
+      </Shell>
+    );
+  }
+
+  const status = recon.status;
+  const next = nextReconStatuses(status);
+  const reviewStep = next.find((s) => s === "reviewed" || s === "approved") ?? null;
+  const reviewAllowed = reviewStep !== null && reconTransitionAllowed(role, reviewStep);
+  const otherSteps = next.filter((s) => s !== reviewStep && reconTransitionAllowed(role, s));
+  const transition = (s: ReconciliationStatus) => {
+    if (engagementId === null) return;
+    void run(() => transitionReconciliation(BASE_URL, authFetch, engagementId, recon.id, s), `Marked ${s.replace(/_/g, " ")}`);
+  };
+  const tolRaw = recon.tolerance_config?.amount_tolerance;
+  const tol = tolRaw === undefined || tolRaw === null || tolRaw === "" ? null : Number(tolRaw);
+  const open = row.openExceptions;
+  const explained = row.exceptions - open;
+
+  const saveExplain = async (id: number) => {
+    if (engagementId === null) return;
+    if (!explainText.trim()) {
+      toast("Explanation required", "Describe why this exception is acceptable.", "info");
+      return;
+    }
+    const ok = await run(() => updateReconciliationException(BASE_URL, authFetch, engagementId, recon.id, id, { status: "resolved", explanation: explainText.trim() }), "Exception explained");
+    if (ok) {
+      setExplainId(null);
+      setExplainText("");
+    }
+  };
 
   return (
     <Shell>
@@ -126,20 +466,21 @@ export function ReconDetailPage() {
         <ArrowLeft className="size-3.5" /> Reconciliations
       </Link>
       <PageHeader
-        eyebrow={`${r.id} · input ${r.input}`}
-        title={r.name}
+        eyebrow={`${reconCode(recon.id)} · input ${row.input}`}
+        title={reconKindLabel(recon.kind)}
         desc="Books side comes from canonical journal records; source side from the uploaded statutory file. Matching keys: GSTIN + invoice number, then amount within tolerance."
         actions={
           <>
-            <button className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated">
+            <button disabled title="Not available from API" className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50">
               <Download className="size-4" /> Export XLSX
             </button>
-            {nextState && (
+            {reviewStep && reviewAllowed && (
               <button
-                onClick={() => setStatus(nextState)}
-                className={cn("flex items-center gap-1.5 rounded-md px-3 py-2 text-sm font-semibold", nextState === "approved" ? "bg-success text-ink-900" : "bg-teal text-ink-900 hover:bg-teal/90")}
+                disabled={saving}
+                onClick={() => transition(reviewStep)}
+                className={cn("flex items-center gap-1.5 rounded-md px-3 py-2 text-sm font-semibold disabled:opacity-50", reviewStep === "approved" ? "bg-success text-ink-900" : "bg-teal text-ink-900 hover:bg-teal/90")}
               >
-                <Check className="size-4" /> {nextState === "approved" ? "Partner approve" : "Mark reviewed"}
+                <Check className="size-4" /> {reviewStep === "approved" ? "Partner approve" : "Mark reviewed"}
               </button>
             )}
           </>
@@ -149,80 +490,105 @@ export function ReconDetailPage() {
       <Card className="mb-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <StateFlow states={["not_started", "imported", "matched", "exceptions", "reviewed", "approved"]} current={status} />
-          <div className="flex items-center gap-2 text-[12px]">
+          <div className="flex flex-wrap items-center gap-2 text-[12px]">
             <Settings2 className="size-4 text-muted-foreground" />
             <span className="text-muted-foreground">Tolerance</span>
-            <input type="range" min={0} max={100} step={10} value={tol} onChange={(e) => setTol(+e.target.value)} className="accent-teal" />
-            <Chip>±₹{tol}</Chip>
-            <button className="rounded-md border px-2 py-1 hover:bg-elevated">Re-match</button>
+            <Chip>{tol === null ? "—" : `±₹${tol}`}</Chip>
+            {otherSteps.map((s) => (
+              <button key={s} disabled={saving} onClick={() => transition(s)} className="rounded-md border px-2 py-1 hover:bg-elevated disabled:opacity-50">
+                Mark {s.replace(/_/g, " ")}
+              </button>
+            ))}
+            {canWrite && status !== "approved" && (
+              <button disabled={saving} onClick={() => void run(() => runReconciliation(BASE_URL, authFetch, engagementId!, recon.id), "Re-matched")} className="rounded-md border px-2 py-1 hover:bg-elevated disabled:opacity-50">
+                Re-match
+              </button>
+            )}
           </div>
         </div>
       </Card>
 
       <div className="grid gap-4 md:grid-cols-4">
-        <Stat label="Books lines" value={r.books} sub="Canonical purchase register" />
-        <Stat label="Source lines" value={r.source} sub={`From ${r.input}`} />
-        <Stat label="Matched" value={r.matched} tone="success" sub={`${Math.round((r.matched / Math.max(r.books, r.source, 1)) * 100)}% of lines`} />
-        <Stat label="Exceptions" value={r.exceptions - resolved.length} tone="high" sub={`${resolved.length} explained this session`} />
+        <Stat label="Books lines" value={row.books} sub="From books source" />
+        <Stat label="Source lines" value={row.source} sub={`From ${row.input}`} />
+        <Stat label="Matched" value={row.matched} tone="success" sub={`${row.pct}% of lines`} />
+        <Stat label="Exceptions" value={open} tone="high" sub={`${explained} explained`} />
       </div>
 
       <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_320px]">
-        <Card title="Exceptions" action={<span className="text-[12px] text-muted-foreground">Showing {reconExceptions.length} of {r.exceptions}</span>} pad={false}>
-          <table className="w-full">
-            <thead>
-              <tr className="border-b">
-                <Th>Reference</Th>
-                <Th>Month</Th>
-                <Th right>Books</Th>
-                <Th right>Source</Th>
-                <Th right>Δ</Th>
-                <Th>Reason</Th>
-                <Th>Action</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {reconExceptions.map((e, i) => {
-                const done = resolved.includes(i);
-                const d = e.books - e.source;
-                return (
-                  <tr key={i} className={cn("border-b last:border-0 hover:bg-elevated/60", done && "opacity-50")}>
-                    <Td mono>{e.ref}</Td>
-                    <Td className="whitespace-nowrap">{e.month}</Td>
-                    <Td right mono>
-                      {e.books ? inr(e.books) : "—"}
-                    </Td>
-                    <Td right mono>
-                      {e.source ? inr(e.source) : "—"}
-                    </Td>
-                    <Td right mono className={d ? (Math.abs(d) <= tol ? "text-success" : "text-high") : "text-muted-foreground"}>
-                      {d ? inr(d) : "0"}
-                    </Td>
-                    <Td>
-                      {e.reason.includes("F-0031") ? (
-                        <Link to="/app/findings/F-0031" className="text-teal hover:underline">
-                          {e.reason}
-                        </Link>
-                      ) : (
-                        e.reason
-                      )}
-                    </Td>
-                    <Td>
-                      {done ? (
-                        <Pill state="resolved">explained</Pill>
-                      ) : (
-                        <div className="flex gap-1">
-                          <button onClick={() => setResolved((s) => [...s, i])} className="rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated">
-                            Explain
-                          </button>
-                          <button className="whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated">Ask client</button>
-                        </div>
-                      )}
-                    </Td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <Card title="Exceptions" action={<span className="text-[12px] text-muted-foreground">Showing {exceptions.length} of {row.exceptions}</span>} pad={false}>
+          {exceptions.length === 0 ? (
+            <div className="p-4 text-[12px] text-muted-foreground">No exceptions on this reconciliation.</div>
+          ) : (
+            <table className="w-full">
+              <thead>
+                <tr className="border-b">
+                  <Th>Reference</Th>
+                  <Th>Month</Th>
+                  <Th right>Books</Th>
+                  <Th right>Source</Th>
+                  <Th right>Δ</Th>
+                  <Th>Reason</Th>
+                  <Th>Action</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {exceptions.map((e) => {
+                  const d = e.delta;
+                  return (
+                    <tr key={e.id} className={cn("border-b last:border-0 hover:bg-elevated/60", e.explained && "opacity-50")}>
+                      <Td mono>{e.ref}</Td>
+                      <Td className="whitespace-nowrap">{e.month ?? "—"}</Td>
+                      <Td right mono>
+                        {e.books ? inr(e.books) : "—"}
+                      </Td>
+                      <Td right mono>
+                        {e.source ? inr(e.source) : "—"}
+                      </Td>
+                      <Td right mono className={d ? (tol !== null && Math.abs(d) <= tol ? "text-success" : "text-high") : "text-muted-foreground"}>
+                        {d === null ? "—" : d ? inr(d) : "0"}
+                      </Td>
+                      <Td>{e.reason}</Td>
+                      <Td>
+                        {e.explained ? (
+                          <Pill state="resolved">{e.status === "resolved" ? "explained" : e.status}</Pill>
+                        ) : explainId === e.id ? (
+                          <div className="flex flex-col gap-1">
+                            <input aria-label="Exception explanation" value={explainText} onChange={(ev) => setExplainText(ev.target.value)} placeholder="Explanation" className={inputCls} />
+                            <div className="flex gap-1">
+                              <button disabled={saving} onClick={() => void saveExplain(e.id)} className="rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated disabled:opacity-50">
+                                Save
+                              </button>
+                              <button onClick={() => setExplainId(null)} className="rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated">
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex gap-1">
+                            {canWrite && status !== "approved" && (
+                              <button
+                                onClick={() => {
+                                  setExplainId(e.id);
+                                  setExplainText("");
+                                }}
+                                className="rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated"
+                              >
+                                Explain
+                              </button>
+                            )}
+                            <Link to="/app/evidence" className="whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated">
+                              Ask client
+                            </Link>
+                          </div>
+                        )}
+                      </Td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
         </Card>
 
         <Card
@@ -231,44 +597,41 @@ export function ReconDetailPage() {
         >
           {side === "reasons" && (
             <div>
-            {[
-              ["In books, not in 2B", 38],
-              ["In 2B, not in books", 17],
-              ["GSTIN mismatch", 9],
-              ["Tax value difference", 5],
-              ["Period / date", 2],
-            ].map(([k, v]) => (
-              <div key={k} className="mb-2">
-                <div className="flex justify-between text-[12px]">
-                  <span>{k}</span>
-                  <span className="mono text-muted-foreground">{v}</span>
+              {reasons.length === 0 && <div className="text-[12px] text-muted-foreground">No exceptions to group.</div>}
+              {reasons.map((r) => (
+                <div key={r.code} className="mb-2">
+                  <div className="flex justify-between text-[12px]">
+                    <span>{r.label}</span>
+                    <span className="mono text-muted-foreground">{r.count}</span>
+                  </div>
+                  <Progress value={(r.count / row.exceptions) * 100} tone="high" className="mt-1" />
                 </div>
-                <Progress value={(Number(v) / 71) * 100} tone="high" className="mt-1" />
-              </div>
-            ))}
+              ))}
             </div>
           )}
           {side === "inputs" && (
             <div>
-            <ul className="space-y-2 text-[12px]">
-              <li className="flex items-center justify-between">
-                <span>Books · canonical</span>
-                <Chip>ds:7fa2c19e…4b03</Chip>
-              </li>
-              <li className="flex items-center justify-between">
-                <span>Source · {r.name.split(" ")[0]}</span>
-                <Chip>{r.input}</Chip>
-              </li>
-              <li className="flex items-center justify-between">
-                <span>Workpaper</span>
-                <Link to="/app/workpapers" className="text-teal hover:underline">
-                  WP-14
-                </Link>
-              </li>
-            </ul>
-            <div className="mt-3 flex items-center gap-2 rounded-md border border-dashed p-2 text-[11px] text-muted-foreground">
-              <GitCompareArrows className="size-4" /> Re-uploading a source file creates a new input batch; the recon reruns and keeps explanations by reference key.
-            </div>
+              <ul className="space-y-2 text-[12px]">
+                {recon.sources.map((s) => (
+                  <li key={s.id} className="flex items-center justify-between gap-2">
+                    <span>{s.source_role === "book" ? "Books" : "Source"} · {s.row_count} rows</span>
+                    <Chip>{s.original_filename}</Chip>
+                  </li>
+                ))}
+                <li className="flex items-center justify-between">
+                  <span>Input fingerprint</span>
+                  <Chip>{shortFingerprint(recon.input_fingerprint)}</Chip>
+                </li>
+                <li className="flex items-center justify-between">
+                  <span>Workpaper</span>
+                  <Link to="/app/workpapers" className="text-teal hover:underline">
+                    Open workpapers
+                  </Link>
+                </li>
+              </ul>
+              <div className="mt-3 flex items-center gap-2 rounded-md border border-dashed p-2 text-[11px] text-muted-foreground">
+                <GitCompareArrows className="size-4" /> Re-uploading a source file creates a new input batch; the recon reruns and keeps explanations by reference key.
+              </div>
             </div>
           )}
         </Card>

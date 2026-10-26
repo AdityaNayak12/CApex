@@ -25,6 +25,7 @@ import type {
   RiskAssessment,
   SamplingPlan,
   Reconciliation,
+  ReconciliationException,
   ReconciliationKind,
   ReconciliationStatus,
   Workpaper,
@@ -233,6 +234,21 @@ export function importReconciliation(baseUrl: string, authFetch: AuthFetch, enga
 export function transitionReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, status: ReconciliationStatus, note?: string) {
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}`), {
     ...json({ status, note }),
+    method: "PATCH",
+  });
+}
+
+export function getReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number) {
+  return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}`));
+}
+
+export function runReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number) {
+  return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}/run`), { method: "POST" });
+}
+
+export function updateReconciliationException(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, exceptionId: number, payload: { status?: "open" | "reviewed" | "resolved" | "accepted"; resolution?: string | null; explanation?: string | null }) {
+  return requestJson<ReconciliationException>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}/exceptions/${exceptionId}`), {
+    ...json(payload),
     method: "PATCH",
   });
 }
