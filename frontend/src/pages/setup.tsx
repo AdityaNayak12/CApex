@@ -69,7 +69,7 @@ export default function SetupPage() {
       setActiveEngagementId(engagement.id);
       await refresh();
       toast("Engagement created", entityPayload.name);
-      nav("/app");
+      nav("/app/import");
     } catch (err: unknown) {
       toast("Could not create engagement", requestErrorMessage(err), "info");
     } finally {

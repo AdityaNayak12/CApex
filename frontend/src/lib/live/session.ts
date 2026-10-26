@@ -60,3 +60,12 @@ export function fiscalYearLabel(start: string | null | undefined, end: string | 
 export function engagementCode(id: number): string {
   return `ENG-${String(id).padStart(4, "0")}`;
 }
+
+export type LandingRoute = "loading" | "error" | "/app" | "/setup";
+
+// Where an authenticated user on a guest-only page should go. A failed load never counts as "no engagements".
+export function resolveLandingRoute(state: { loading: boolean; error: string | null; engagements: ReadonlyArray<unknown> }): LandingRoute {
+  if (state.loading) return "loading";
+  if (state.error) return "error";
+  return state.engagements.length > 0 ? "/app" : "/setup";
+}

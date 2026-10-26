@@ -6,6 +6,7 @@ import {
   engagementCode,
   fiscalYearLabel,
   parseStoredEngagementId,
+  resolveLandingRoute,
   resolveActiveEngagementId,
   toCapexRole,
 } from "./src/lib/live/session.ts";
@@ -71,4 +72,12 @@ test("fiscalYearLabel falls back to the raw range for non-FY periods and null fo
 test("engagementCode is a stable display id", () => {
   assert.equal(engagementCode(14), "ENG-0014");
   assert.equal(engagementCode(12345), "ENG-12345");
+});
+
+test("resolveLandingRoute waits while loading, surfaces errors, and only picks /setup after a successful empty load", () => {
+  assert.equal(resolveLandingRoute({ loading: true, error: null, engagements: [] }), "loading");
+  assert.equal(resolveLandingRoute({ loading: false, error: "boom", engagements: [] }), "error");
+  assert.equal(resolveLandingRoute({ loading: false, error: "boom", engagements: [{ id: 1 }] }), "error");
+  assert.equal(resolveLandingRoute({ loading: false, error: null, engagements: [] }), "/setup");
+  assert.equal(resolveLandingRoute({ loading: false, error: null, engagements: [{ id: 1 }] }), "/app");
 });

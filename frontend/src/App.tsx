@@ -1,6 +1,8 @@
 import { Redirect, Route, Switch, useLocation } from "wouter";
 import { Provider } from "./components/provider";
 import { useSession } from "./components/session";
+import { resolveLandingRoute } from "./lib/live/session";
+import { Empty } from "./components/ui/bits";
 import LoginPage from "./pages/login";
 import SetupPage from "./pages/setup";
 import FlowPage from "./pages/flow";
@@ -31,16 +33,27 @@ import TbDocumentsPage from "./pages/tb-documents";
 import PfEsicPage from "./pages/pf-esic";
 import CustomsPage from "./pages/customs";
 
-// Only "/" and "/login" are public. Everything else needs a session; a signed-in user never sees the login page.
+// Guest-only: "/" and "/login". Public: also "/flow". Everything else needs a session.
 function Routes() {
   const [loc] = useLocation();
-  const { isAuthenticated, loading, engagements } = useSession();
-  const isPublic = loc === "/" || loc === "/login";
+  const { isAuthenticated, loading, error, engagements, refresh } = useSession();
+  const isGuestOnly = loc === "/" || loc === "/login";
+  const isPublic = isGuestOnly || loc === "/flow";
 
   if (!isAuthenticated && !isPublic) return <Redirect to="/" />;
-  if (isAuthenticated && isPublic) {
-    if (loading) return <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">Loading workspace…</div>;
-    return <Redirect to={engagements.length > 0 ? "/app" : "/setup"} />;
+  if (isAuthenticated && isGuestOnly) {
+    const landing = resolveLandingRoute({ loading, error, engagements });
+    if (landing === "loading") return <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">Loading workspace…</div>;
+    if (landing === "error")
+      return (
+        <div className="flex min-h-screen flex-col items-center justify-center gap-3 p-8">
+          <Empty text={`Could not load your workspace. ${error}`} />
+          <button onClick={() => void refresh()} className="rounded-md bg-teal px-4 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90">
+            Retry
+          </button>
+        </div>
+      );
+    return <Redirect to={landing} />;
   }
 
   return (
