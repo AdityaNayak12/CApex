@@ -25,3 +25,7 @@ htmlcov/
 .DS_Store
 
 
+
+# Tally Probe dumps contain client accounting data
+tally_probe_*/
+tally_probe_*.zip
