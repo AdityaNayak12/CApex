@@ -5,7 +5,7 @@ import json
 import pytest
 
 from tally_connector import cli
-from tally_connector.auth import FileStore
+from tally_connector.auth import get_store
 from tally_connector.spool import Spool
 from tally_connector.sync import default_period
 from tally_connector.tests import fake_tally as ft
@@ -32,7 +32,8 @@ def world(tmp_path, fake_tally, fake_api, capsys):
     class World:
         tally, api = fake_tally, fake_api
         path = str(config_path)
-        store = FileStore(str(tmp_path / "cfg" / "token.txt"))
+        # Same store the CLI uses: DPAPI on Windows, a 0600 file elsewhere.
+        store = get_store(str(tmp_path / "cfg"))
         spool = Spool(str(tmp_path / "cfg" / "spool"))
 
         def run(self, *argv):
