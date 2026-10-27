@@ -4,9 +4,15 @@ import { Card, Chip, PageHeader, Pill } from "../components/ui/bits";
 import { currentUser, firm } from "../lib/mock";
 import { cn } from "@/lib/utils";
 import { Moon, Sun } from "lucide-react";
+import ConnectorSettings from "../components/ConnectorSettings";
+import { useSession } from "../components/session";
+import { canManageConnector } from "../permissions";
+import { BASE_URL } from "../utils";
 
 export default function SettingsPage() {
   const { theme, toggle } = useTheme();
+  const { authFetch, user } = useSession();
+  const role = user?.role ?? null;
   return (
     <Shell>
       <PageHeader eyebrow={firm.name} title="Settings" desc="Firm-level configuration. Rule packs and adapters are versioned; changes apply to new scrutiny runs only." />
@@ -67,6 +73,11 @@ export default function SettingsPage() {
           <p className="mt-3 text-[11px] text-muted-foreground">File-based adapters only. No live SAP, Zoho, GST portal or bank connections in this release.</p>
         </Card>
       </div>
+      {canManageConnector(role) && (
+        <div className="mt-4">
+          <ConnectorSettings baseUrl={BASE_URL} authFetch={authFetch} role={role} />
+        </div>
+      )}
     </Shell>
   );
 }

@@ -32,6 +32,8 @@ import type {
   WorkpaperGenerationResult,
   AuditPack,
   ReviewPoint,
+  ConnectorToken,
+  ConnectorTokenCreated,
 } from "./types";
 
 export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response>;
@@ -438,6 +440,39 @@ export async function downloadEvidenceVersion(baseUrl: string, authFetch: AuthFe
 }
 
 export type { AuditTask, Engagement, EngagementMember, PlanningResponse, PlanningStatus };
+
+export function listConnectorTokens(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<ConnectorToken[]>(authFetch, endpoint(baseUrl, "/connector/tokens"));
+}
+
+export function createConnectorToken(baseUrl: string, authFetch: AuthFetch, name: string) {
+  return requestJson<ConnectorTokenCreated>(authFetch, endpoint(baseUrl, "/connector/tokens"), json({ name: name.trim() }));
+}
+
+export async function revokeConnectorToken(baseUrl: string, authFetch: AuthFetch, tokenId: number): Promise<void> {
+  const response = await authFetch(endpoint(baseUrl, `/connector/tokens/${tokenId}`), { method: "DELETE" });
+  if (response.ok) return;
+  const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+  throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+}
+
+export function tallyBindingLabel(entity: { tally_company_guid?: string | null; tally_company_name?: string | null }): string {
+  if (!entity.tally_company_guid && !entity.tally_company_name) return "Not linked to Tally";
+  return entity.tally_company_name ? `Tally: ${entity.tally_company_name}` : "Tally: linked";
+}
+
+/** The API sends naive UTC timestamps (no Z). Treat an ISO string without a zone designator as UTC. */
+export function parseServerTimestamp(value: string): Date {
+  const match = /^(\d{4}-\d{2}-\d{2})[T ](.+)$/.exec(value.trim());
+  if (match && !/(Z|[+-]\d{2}(:?\d{2})?)$/i.test(match[2])) return new Date(`${match[1]}T${match[2]}Z`);
+  return new Date(value);
+}
+
+export function formatServerTimestamp(value: string | null, locale?: string, timeZone?: string): string {
+  if (!value) return "Never";
+  const date = parseServerTimestamp(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(locale, timeZone ? { timeZone } : undefined);
+}
 
 // ---- Dataset import (periods, Tally XML, XLSX GL / baseline, ERP exports, Tally HTTP connector) ----
 // These return the raw Response so the caller can surface backend error details with utils.responseError.

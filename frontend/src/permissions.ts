@@ -8,3 +8,4 @@ export const canWriteEvidence = (role: PlanningRole | null): boolean => canWrite
 export const canApproveFinalPack = (role: PlanningRole | null): boolean => role === "partner";
 export const canApproveEngagement = (role: PlanningRole | null): boolean => role === "admin" || role === "partner";
 export const canReviewControls = (role: PlanningRole | null): boolean => role === "admin" || role === "partner" || role === "manager" || role === "preparer";
+export const canManageConnector = (role: PlanningRole | null): boolean => role === "admin" || role === "partner" || role === "manager";
