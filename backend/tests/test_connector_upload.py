@@ -291,6 +291,26 @@ def test_idempotency_key_mismatch_422():
     assert _entity_row(ctx["entity_id"]).tally_company_guid is None
 
 
+def test_replay_with_pending_binding_persists_binding():
+    ctx = _setup()
+    first = _upload(ctx["token"], entity_id=ctx["entity_id"]).json()
+    with TestingSessionLocal() as db:
+        entity = db.get(Entity, ctx["entity_id"])
+        entity.tally_company_guid = None
+        entity.tally_company_name = None
+        db.commit()
+    assert _entity_row(ctx["entity_id"]).tally_company_guid is None
+
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"])
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["idempotent_replay"] is True
+    assert body["import_batch_id"] == first["import_batch_id"]
+    entity = _entity_row(ctx["entity_id"])
+    assert (entity.tally_company_guid, entity.tally_company_name) == (GUID, COMPANY)
+    assert len(_batches(ctx["entity_id"])) == 1
+
+
 def test_non_active_duplicate_409():
     ctx = _setup()
     first = _upload(ctx["token"], entity_id=ctx["entity_id"]).json()

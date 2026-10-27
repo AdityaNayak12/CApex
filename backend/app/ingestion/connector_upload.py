@@ -233,6 +233,25 @@ def get_org_entity(db: Session, org_id: int, entity_id: int) -> Entity:
 # --- upload ---
 
 
+def parse_and_validate_upload(xml: bytes, meta: "UploadMetadata") -> dict:
+    """Parse + validate decompressed XML exactly as the server-side Tally pull does."""
+    parsed = parse_tally_xml(
+        xml,
+        fallback_entity_name=meta.company_name,
+        fallback_period_start=meta.period_start,
+        fallback_period_end=meta.period_end,
+        require_status=True,
+        balance_sign="tally",
+    )
+    validate_parsed_tally(
+        parsed,
+        company_name=meta.company_name,
+        period_start=meta.period_start,
+        period_end=meta.period_end,
+    )
+    return parsed
+
+
 def _resolve_uploader(db: Session, token: ConnectorToken) -> User:
     denied = error(
         status.HTTP_403_FORBIDDEN,
@@ -333,20 +352,7 @@ async def process_upload(
 
     # 6. parse + validate (same path as the server-side pull)
     try:
-        parsed = parse_tally_xml(
-            xml,
-            fallback_entity_name=meta.company_name,
-            fallback_period_start=meta.period_start,
-            fallback_period_end=meta.period_end,
-            require_status=True,
-            balance_sign="tally",
-        )
-        validate_parsed_tally(
-            parsed,
-            company_name=meta.company_name,
-            period_start=meta.period_start,
-            period_end=meta.period_end,
-        )
+        parsed = parse_and_validate_upload(xml, meta)
     except Exception as exc:  # noqa: BLE001 - every parser failure is a client data problem
         raise error(
             422, "invalid_tally_data", _safe_tally_error(exc)
@@ -367,7 +373,9 @@ async def process_upload(
         logger.info("connector upload replay token_id=%s batch_id=%s", token_id, existing.id)
         return _replay_response(existing, entity, parsed)
 
-    # 8. ingest; binding rides in the same transaction
+    # 8. ingest; binding rides in the same transaction.
+    # Content-hash races are already absorbed (savepoint) inside stage_import_batch, so
+    # no separate IntegrityError replay branch is needed here.
     if bind_needed:
         apply_binding(db, entity, meta.company_guid, meta.company_name)
     try:
@@ -408,19 +416,6 @@ async def process_upload(
         )
         detail["code"] = "ingestion_failed"
         raise HTTPException(status_code=422, detail=detail) from None
-    except IntegrityError:
-        db.rollback()
-        existing = _existing_import_batch(db, entity.id, xml)
-        if existing is None or existing.status != "ACTIVE":
-            raise error(
-                status.HTTP_409_CONFLICT,
-                "duplicate_inactive_batch",
-                "A concurrent upload of the same export did not complete.",
-            ) from None
-        if bind_needed:
-            apply_binding(db, entity, meta.company_guid, meta.company_name)
-            db.commit()
-        return _replay_response(existing, entity, parsed)
     except Exception:
         db.rollback()
         raise
