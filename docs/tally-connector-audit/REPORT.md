@@ -41,7 +41,9 @@ Operating guides: `docs/tally-connector/RUNBOOK.md` (CA and operator) and `docs/
 4. **The exes are not code-signed.** Windows SmartScreen shows a warning (RUNBOOK A3).
 5. **The upload rate limiter is per server process** (30 per 60 s per token). With several workers the real limit is higher.
 6. **Spooled XML on the CA machine is not encrypted.** It holds ledger data until uploaded.
-7. **Real-Tally acceptance (AC-7) is pending**, including the edge cases in `ACCEPTANCE.md`: two companies, 30-day month, large Day Book, rupee sign narration, wrong company open, company not loaded.
+7. **Known limitation: the server cannot detect a wrong-company export from a collection reply.** Real TDL collection replies carry no company name or books period, so `parse_tally_xml` falls back to the upload metadata and `validate_parsed_tally` compares the metadata with itself. The only guard is client-side (`verify_company_loaded` plus Tally honouring `SVCURRENTCOMPANY`), which AC-7 must confirm on real Tally. The request is not changed, to keep parity with the probe and `build_ledger_request`. Documented in RUNBOOK A12 and ACCEPTANCE "Wrong company open".
+8. **A FAILED import blocks the same export.** A batch left FAILED has the same content hash, so every retry returns 409 `duplicate_inactive_batch` and the connector drops it. Batches are immutable in V1 and there is no API or screen to retire or re-run a FAILED connector batch. Workaround (change the period or data so the hash differs) in RUNBOOK B4. Needs a decision: a retire endpoint or retry-failed behaviour on the connector path.
+9. **Real-Tally acceptance (AC-7) is pending**, including the edge cases in `ACCEPTANCE.md`: two companies, 30-day month, large Day Book, rupee sign narration, wrong company open, company not loaded.
 
 ---
 

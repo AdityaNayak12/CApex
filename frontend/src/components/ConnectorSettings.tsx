@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { createConnectorToken, listConnectorTokens, revokeConnectorToken, type AuthFetch } from "../audit-api";
+import { createConnectorToken, formatServerTimestamp, listConnectorTokens, revokeConnectorToken, type AuthFetch } from "../audit-api";
 import type { ConnectorToken, ConnectorTokenCreated, PlanningRole } from "../types";
 import { canManageConnector } from "../permissions";
 import { requestErrorMessage } from "../utils";
@@ -9,8 +9,6 @@ interface ConnectorSettingsProps {
   authFetch: AuthFetch;
   role: PlanningRole | null;
 }
-
-const formatTimestamp = (value: string | null) => (value ? new Date(value).toLocaleString() : "Never");
 
 const setupSteps = [
   "Download TallyConnector.exe from your administrator.",
@@ -54,7 +52,7 @@ export default function ConnectorSettings({ baseUrl, authFetch, role }: Connecto
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!name.trim() || creating) return;
+    if (!name.trim() || creating || newToken) return;
     setCreating(true);
     setError(null);
     try {
@@ -110,16 +108,18 @@ export default function ConnectorSettings({ baseUrl, authFetch, role }: Connecto
         <input
           type="text"
           value={name}
+          disabled={newToken !== null}
           maxLength={100}
           placeholder="e.g. Accounts office PC"
           onChange={(event) => setName(event.target.value)}
           className="min-h-11 rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
         />
       </label>
-      <button type="submit" disabled={creating || !name.trim()} className="min-h-11 rounded-md bg-indigo-600 px-4 py-2 text-sm font-bold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60">
+      <button type="submit" disabled={creating || !name.trim() || newToken !== null} className="min-h-11 rounded-md bg-indigo-600 px-4 py-2 text-sm font-bold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60">
         {creating ? "Creating…" : "Create token"}
       </button>
     </form>
+    {newToken && <p role="status" className="m-0 -mt-2 text-xs text-slate-400">Copy the token below and click "I have copied it" before creating another one.</p>}
 
     {newToken && <div role="alert" className="flex flex-col gap-3 rounded-lg border border-amber-700 bg-amber-950/40 p-4 text-sm text-amber-100">
       <p className="m-0 font-bold">Copy this token now. It is shown only once and cannot be retrieved later.</p>
@@ -157,8 +157,8 @@ export default function ConnectorSettings({ baseUrl, authFetch, role }: Connecto
             return <tr key={token.id} className="border-t border-slate-800 text-slate-200">
               <td className="px-3 py-2 font-semibold">{token.name}</td>
               <td className="px-3 py-2 font-mono text-xs">tcn_{token.token_prefix}…</td>
-              <td className="px-3 py-2">{formatTimestamp(token.created_at)}</td>
-              <td className="px-3 py-2">{formatTimestamp(token.last_used_at)}</td>
+              <td className="px-3 py-2">{formatServerTimestamp(token.created_at)}</td>
+              <td className="px-3 py-2">{formatServerTimestamp(token.last_used_at)}</td>
               <td className="px-3 py-2">
                 <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${revoked ? "border-slate-700 bg-slate-900 text-slate-400" : "border-emerald-800/60 bg-emerald-950 text-emerald-300"}`}>{revoked ? "Revoked" : "Active"}</span>
               </td>

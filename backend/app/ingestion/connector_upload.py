@@ -252,7 +252,8 @@ def parse_and_validate_upload(xml: bytes, meta: "UploadMetadata") -> dict:
     return parsed
 
 
-def _resolve_uploader(db: Session, token: ConnectorToken) -> User:
+def resolve_uploader(db: Session, token: ConnectorToken) -> User:
+    """The token's creator, or 403 token_owner_invalid when they may no longer upload."""
     denied = error(
         status.HTTP_403_FORBIDDEN,
         "token_owner_invalid",
@@ -300,7 +301,7 @@ async def process_upload(
         )
 
     # 2. uploader identity
-    uploader = _resolve_uploader(db, token)
+    uploader = resolve_uploader(db, token)
 
     if file is None:
         raise error(422, "invalid_metadata", "Upload file part is missing.")

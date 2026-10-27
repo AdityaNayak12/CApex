@@ -149,10 +149,11 @@ Needed when the token was revoked, or the status shows "Token rejected - pair th
 | "Tally reply was incomplete" | Try again. If it repeats, use a shorter Custom period. |
 | `company_not_mapped` | Choose an entity (first sync of a company needs one). |
 | `entity_bound_to_other_company` / `guid_bound_elsewhere` | The entity or company is already bound. Pick the right entity, or use `map ... --rebind` if the binding is wrong. |
-| `invalid_tally_data` | The server could not read the export (for example the export names a different company). Check the right company is open. |
+| `invalid_tally_data` | The server could not read the export (for example it has no vouchers, or the export itself names a different company or period than the one sent). The server can only compare the company when the export names one; the ledger-and-voucher collection exports the connector pulls usually do not. For those, the check that the right company is open happens in the connector before it pulls ("Company ... is not open in Tally"). Always confirm in Tally that the company you mean to sync is open, and check the entity afterwards. |
 | `payload_too_large` | Export exceeds the server limit. Use a shorter period, or ask the operator to raise `MAX_CONNECTOR_XML_BYTES` (B1). |
 | `rate_limited` | Wait a minute. The connector retries by itself. |
-| `duplicate_inactive_batch` | An identical export exists but is no longer active. Ask an administrator. |
+| `duplicate_inactive_batch` | The server already holds an identical export for this client, but that earlier import failed (the message gives its batch number and status, usually FAILED), so it is not active. The server will not re-import the same data over a failed record, so syncing the same period again gives the same answer. The connector drops the export from its queue. Do not keep retrying: contact your administrator with the batch number and the company and period you synced. They can follow B4. |
+| `redirect_refused` | The server URL redirects somewhere else (often http to https, or a changed address). The connector will not follow redirects, so the token is never sent to another address. Fix the server URL in the connector (pair again with `--url`, or the Server URL box) to the final address. |
 | `token_owner_invalid` | The token's creator can no longer upload. Create a new token as a current auditor-level user. |
 
 ## Part B: for the operator
@@ -186,3 +187,22 @@ Admins, partners and managers manage tokens in the web app (Tally connector sett
 ### B3. Building and giving out the exe
 
 Run the workflow "Build Tally Connector (Windows)" (`.github/workflows/build-tally-connector.yml`) from GitHub Actions (manual run or push touching `tally_connector/`). Download the artifact `TallyConnector-windows`. Give CAs `TallyConnector.exe` and, if wanted, `TallyConnectorCli.exe`.
+
+### B4. A failed import blocks the same export (`duplicate_inactive_batch`)
+
+Import batches are immutable audit records. If an upload passes parsing but the ingest then fails, the batch is saved with status FAILED. Its content hash (SHA-256 of the XML) is unique per entity, so every later upload of byte-identical data answers 409 `duplicate_inactive_batch` and the connector drops it. A retry cannot succeed until something changes.
+
+To investigate, take the batch number from the message and look it up (admin SQL access, read only): `SELECT id, entity_id, status, source, content_sha256, validation_report FROM import_batches WHERE id = <batch>;`. The `validation_report` shows why it failed. Fix that cause first (for example the entity period or data problem).
+
+Recovery: there is no supported way to retire, delete or re-run a FAILED Tally connector batch in V1. No API endpoint or screen exists for it: the manual Tally pull (`import-from-tally`) refuses a non-active duplicate in the same way, and the failed-batch retry that exists for the file upload endpoints does not apply to connector uploads. Options, in order of preference:
+
+1. Sync a different period (for example the same financial year split in two, or one day shorter). A different export normally has a different hash and is imported as a new batch (not guaranteed if the new period holds exactly the same data).
+2. If the data changed in Tally since the failed attempt (a corrected voucher), the new export also has a different hash and imports normally.
+3. Removing the FAILED row by hand in the database is outside the supported procedure, discards an audit record, and is not recommended. If you must, do it only with a database backup and a written reason.
+
+This is listed under open items in `docs/tally-connector-audit/REPORT.md`.
+
+### B5. Proxy, request size and Windows versions
+
+- Set a request-body size cap on the reverse proxy in front of the server for `/connector/uploads` (for example `client_max_body_size 40m;` in nginx). The application caps the compressed upload at 32 MiB, but the multipart body is read and spooled by the web framework before the token is checked, so the proxy is the first place to refuse oversized bodies.
+- Client machines need Windows 10 or later. The exes are built with Python 3.11 on a current Windows runner and are not tested on older Windows, so Windows 7 and 8 are not supported.

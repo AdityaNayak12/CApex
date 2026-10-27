@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import {
   createConnectorToken,
   listConnectorTokens,
+  parseServerTimestamp,
+  formatServerTimestamp,
   revokeConnectorToken,
   tallyBindingLabel,
 } from "./src/audit-api.ts";
@@ -86,4 +88,30 @@ test("App exposes the connector tab only to roles that can manage it, and the ba
   assert.match(app, /<ConnectorSettings/);
   const scrutiny = readFileSync(new URL("./src/components/ScrutinyWorkspace.tsx", import.meta.url), "utf8");
   assert.match(scrutiny, /<EntityTallyBinding entity=\{selectedEntity\}/);
+});
+
+test("naive server timestamps are read as UTC, zoned ones are left alone", () => {
+  assert.equal(parseServerTimestamp("2026-10-27T10:00:00").toISOString(), "2026-10-27T10:00:00.000Z");
+  assert.equal(parseServerTimestamp("2026-10-27T10:00:00.123456").toISOString(), "2026-10-27T10:00:00.123Z");
+  assert.equal(parseServerTimestamp("2026-10-27 10:00:00").toISOString(), "2026-10-27T10:00:00.000Z");
+  assert.equal(parseServerTimestamp("2026-10-27T10:00:00Z").toISOString(), "2026-10-27T10:00:00.000Z");
+  assert.equal(parseServerTimestamp("2026-10-27T15:30:00+05:30").toISOString(), "2026-10-27T10:00:00.000Z");
+  assert.equal(parseServerTimestamp("2026-10-27T05:00:00-0500").toISOString(), "2026-10-27T10:00:00.000Z");
+});
+
+test("formatServerTimestamp renders naive UTC in the requested zone and handles null", () => {
+  assert.equal(formatServerTimestamp(null), "Never");
+  const rendered = formatServerTimestamp("2026-10-27T10:00:00", "en-IN", "Asia/Kolkata");
+  assert.match(rendered, /27\/10\/2026/);
+  assert.match(rendered, /3:30:00\s*pm/i);
+  assert.equal(formatServerTimestamp("not a date"), "not a date");
+});
+
+test("ConnectorSettings disables the create form while the show-once token is visible", () => {
+  const source = readFileSync(new URL("./src/components/ConnectorSettings.tsx", import.meta.url), "utf8");
+  assert.match(source, /disabled=\{newToken !== null\}/);
+  assert.match(source, /disabled=\{creating \|\| !name\.trim\(\) \|\| newToken !== null\}/);
+  assert.match(source, /creating \|\| newToken\) return/);
+  assert.match(source, /formatServerTimestamp\(token\.created_at\)/);
+  assert.doesNotMatch(source, /new Date\(value\)\.toLocaleString/);
 });

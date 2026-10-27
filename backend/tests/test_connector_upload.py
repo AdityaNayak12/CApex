@@ -334,7 +334,12 @@ def test_empty_voucher_xml_rejected_without_batch():
     assert _entity_row(ctx["entity_id"]).tally_company_guid is None
 
 
-def test_wrong_company_name_422():
+def test_export_that_names_a_different_company_422():
+    """Covers exports that DO name a company (<COMPANY> block): a mismatch with the metadata is refused.
+
+    Real TDL collection replies carry no <COMPANY>/BOOKSFROM, so for those the wrong-company guard is
+    client-side (see test_collection_export_without_company_uses_metadata).
+    """
     ctx = _setup()
     xml = _xml().replace(
         b"<DATA>",
@@ -347,6 +352,21 @@ def test_wrong_company_name_422():
     assert response.status_code == 422, response.text
     assert response.json()["detail"]["code"] == "invalid_tally_data"
     assert _batches(ctx["entity_id"]) == []
+
+
+def test_collection_export_without_company_uses_metadata():
+    """Documents a known limitation: the real-shaped collection fixture names no company or period,
+    so the parser falls back to the metadata and the server cannot detect a wrong-company export.
+    The client-side verify_company_loaded guard (and AC-7 on real Tally) is what protects this case."""
+    upper = _xml().upper()  # the only <COMPANY> is the <CMPINFO> flag "0"; no name, no books period
+    assert b"<COMPANY>0</COMPANY>" in upper and b"RENAME" not in upper and b"BOOKSFROM" not in upper
+    assert b"SVCURRENTCOMPANY" not in upper
+    ctx = _setup()
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"], company_name="Some Other Company Pvt Ltd")
+    assert response.status_code == 200, response.text
+    batches = _batches(ctx["entity_id"])
+    assert len(batches) == 1
+    assert _entity_row(ctx["entity_id"]).tally_company_name == "Some Other Company Pvt Ltd"
 
 
 def test_oversize_compressed_413(monkeypatch):
@@ -533,3 +553,26 @@ def test_last_used_commit_failure_does_not_fail_request():
     db = StubDb()
     assert get_connector_token("Bearer tcn_abc", db) is row
     assert db.rolled_back
+
+
+def _break_owner(ctx):
+    with TestingSessionLocal() as db:
+        db.get(User, ctx["user_id"]).role = "client"
+        db.commit()
+
+
+def test_bind_company_requires_valid_token_owner():
+    ctx = _setup()
+    _break_owner(ctx)
+    response = _bind(ctx)
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "token_owner_invalid"
+    assert _entity_row(ctx["entity_id"]).tally_company_guid is None
+
+
+def test_list_entities_requires_valid_token_owner():
+    ctx = _setup()
+    _break_owner(ctx)
+    response = client.get("/connector/entities", headers=_bearer(ctx["token"]))
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "token_owner_invalid"

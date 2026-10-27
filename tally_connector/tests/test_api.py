@@ -210,3 +210,47 @@ def test_retry_stops_after_sleep_when_should_stop_set_during_backoff():
     with pytest.raises(TransientApiError):
         retry(fn, 5, sleep=sleep, rand=lambda: 1.0, should_stop=lambda: bool(stop))
     assert fn.calls == 1 and len(sleeps) == 1
+
+
+# --- redirects ---
+
+def test_redirect_is_refused_and_target_never_contacted(fake_api, tmp_path):
+    from tally_connector.tests.fake_api import FakeApi
+    target = FakeApi()
+    try:
+        fake_api.script.append(("status", 307, {}, {"Location": target.url + "/connector/uploads"}))
+        path, key = _gz(tmp_path)
+        with pytest.raises(PermanentApiError) as info:
+            _client(fake_api).upload(path, _meta(key))
+        assert info.value.code == "redirect_refused" and info.value.status == 307
+        assert "server URL" in info.value.message
+        assert target.requests == [] and fake_api.token not in info.value.message
+    finally:
+        target.stop()
+
+
+def test_redirect_on_get_is_refused_too(fake_api):
+    import http.server
+    import threading
+
+    class Redirect(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", fake_api.url + "/connector/whoami")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    try:
+        client = ApiClient("http://127.0.0.1:{}".format(server.server_address[1]), fake_api.token, 5)
+        with pytest.raises(PermanentApiError) as info:
+            client.whoami()
+        assert info.value.code == "redirect_refused"
+        assert fake_api.requests == []
+    finally:
+        server.shutdown()
+        server.server_close()

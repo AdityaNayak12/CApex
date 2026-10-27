@@ -164,6 +164,7 @@ def list_entities(
     token: ConnectorToken = Depends(get_connector_token),
     db: Session = Depends(get_db),
 ):
+    connector_upload.resolve_uploader(db, token)
     return (
         db.query(Entity)
         .filter(Entity.organization_id == token.organization_id)
@@ -180,6 +181,7 @@ def bind_company(
     token: ConnectorToken = Depends(get_connector_token),
     db: Session = Depends(get_db),
 ):
+    connector_upload.resolve_uploader(db, token)
     guid = payload.company_guid.strip()
     name = payload.company_name.strip()
     if not guid or not name:

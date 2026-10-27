@@ -245,3 +245,68 @@ def test_unexpected_exception_is_redacted_exit_1(world, monkeypatch):
     monkeypatch.setitem(cli.COMMANDS, "status", boom)
     assert world.run("status") == 1
     assert secret not in world.last and "RuntimeError" in world.last
+
+
+# --- final review: I3 output encoding, M1 not-paired text ---
+
+RUPEE_NAME = "\u20b9 \u091f\u0948\u0932\u0940 Traders"
+
+
+def _cp1252_stdout():
+    """Windows redirected stdout: cp1252 with strict errors."""
+    return io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+
+
+class _NoReconfigure:
+    """A stream that cannot be reconfigured and encodes strictly, to exercise the per-write fallback."""
+
+    encoding = "cp1252"
+
+    def __init__(self):
+        self.buffer = io.BytesIO()
+
+    def write(self, text):
+        self.buffer.write(text.encode(self.encoding))  # strict: raises on unencodable text
+        return len(text)
+
+    def flush(self):
+        pass
+
+
+def test_companies_with_non_ascii_name_survive_cp1252_stdout(world, monkeypatch):
+    company = ft.COMPANY_A.replace("ABC &amp; Sons Pvt Ltd", RUPEE_NAME)
+    world.tally.companies = ft.COMPANY_REPLY_TEMPLATE.format(companies=company).encode("utf-8")
+    stream = _cp1252_stdout()
+    monkeypatch.setattr(cli.sys, "stdout", stream)
+    assert cli.main(["--config", world.path, "companies"]) == 0  # exit code unaffected
+    stream.flush()
+    text = stream.buffer.getvalue().decode("cp1252")
+    assert "Traders" in text and "?" in text
+
+
+def test_out_falls_back_when_stream_cannot_be_reconfigured(monkeypatch):
+    stream = _NoReconfigure()
+    monkeypatch.setattr(cli.sys, "stdout", stream)
+    cli._Out()("Company " + RUPEE_NAME)  # must not raise
+    assert b"Traders" in stream.buffer.getvalue()
+
+
+def test_main_error_path_survives_cp1252(world, monkeypatch):
+    stream = _NoReconfigure()
+    monkeypatch.setattr(cli.sys, "stdout", stream)
+    monkeypatch.setattr(cli, "COMMANDS", dict(cli.COMMANDS, forget=lambda ctx, args: (_ for _ in ()).throw(
+        cli.TallyError("bad " + RUPEE_NAME))))
+    assert cli.main(["--config", world.path, "forget"]) == 2
+    assert b"bad" in stream.buffer.getvalue()
+
+
+def test_harden_streams_tolerates_missing_stream(monkeypatch):
+    monkeypatch.setattr(cli.sys, "stdout", None)
+    monkeypatch.setattr(cli.sys, "stderr", None)
+    cli._harden_streams()  # no exception
+    assert cli._safe_text("x") == "x"
+
+
+def test_not_paired_text_is_exe_friendly(world):
+    assert world.run("sync", "--company", "x") == 3
+    assert "TallyConnectorCli.exe pair" in world.last and "python -m" not in world.last

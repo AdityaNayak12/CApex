@@ -165,6 +165,7 @@ class _Run:
         self.spool = Spool(cfg.spool_dir)
         self.work_dir = os.path.join(cfg.config_dir, "work")
         self.summary = SyncSummary()
+        self.network_down = False  # circuit breaker: set after the first exhausted network failure
 
     def log(self, message: str) -> None:
         self._log(redact(message, self.token))
@@ -180,6 +181,9 @@ class _Run:
     def upload_item(self, item: SpoolItem, label: str = "") -> ItemResult:
         """Upload one spooled item with retry. AuthError propagates so the caller can stop the run."""
         name = str(item.metadata.get("company_name", "?"))
+        if self.network_down:
+            return ItemResult(name, SPOOLED, "{}Server not reachable earlier in this run. Saved for retry on the next sync."
+                              .format(label))
 
         def on_retry(attempt: int, delay: float, exc: ApiError) -> None:
             self.log("{}: upload attempt {} failed ({}); retrying in {:.1f}s".format(name, attempt, exc, delay))
@@ -189,6 +193,8 @@ class _Run:
                           sleep=self.sleep, on_retry=on_retry, should_stop=self.cancelled)
         except TransientApiError as exc:
             self.spool.mark_failed(item, str(exc))
+            if exc.code == "network_error":
+                self.network_down = True  # do not burn the retry budget again for every queued item
             if self.cancelled():
                 return ItemResult(name, SPOOLED, "{}Cancelled. Saved for retry on the next sync.".format(label))
             return ItemResult(name, SPOOLED,
@@ -199,12 +205,24 @@ class _Run:
             self.spool.mark_done(item)  # the server will never accept this export; drop it
             return ItemResult(name, FAILED, "{}Server rejected the upload: {} ({})".format(label, exc.message, exc.code),
                               error_kind=KIND_OTHER)
+        except OSError as exc:  # the queued file cannot be opened (locked by antivirus, permissions, ...)
+            return self.local_failure(item, name, label, exc)
         self.spool.mark_done(item)
         batch_id = reply.get("import_batch_id")
         detail = "{} vouchers, {} ledgers (batch {})".format(reply.get("vouchers", "?"), reply.get("ledgers", "?"), batch_id)
         if reply.get("idempotent_replay"):
             return ItemResult(name, REPLAY, "{}Server already had this exact export: {}".format(label, detail), batch_id)
         return ItemResult(name, UPLOADED, "{}{}".format(label, detail), batch_id)
+
+    def local_failure(self, item: SpoolItem, name: str, label: str, exc: BaseException) -> ItemResult:
+        """A queued export could not be read or processed locally. Keep it spooled and carry on."""
+        reason = "{}: {}".format(type(exc).__name__, exc)
+        try:
+            self.spool.mark_failed(item, reason)
+        except Exception:  # bookkeeping must never take the run down either
+            pass
+        return ItemResult(name, FAILED, "{}Could not read the queued export ({}). It stays queued for the next sync."
+                          .format(label, reason), error_kind=KIND_OTHER)
 
     def auth_stop(self, name: str, exc: ApiError) -> None:
         self.add(ItemResult(name, FAILED, "{} Queued exports are kept; pair the connector again.".format(exc),
@@ -215,11 +233,17 @@ class _Run:
         for item in self.spool.pending():
             if self.cancelled():
                 break
+            if self.network_down:
+                self.log("Server not reachable; the remaining queued exports stay queued.")
+                break
+            name = str(item.metadata.get("company_name", "?"))
             try:
                 self.add(self.upload_item(item, label="(queued) "))
             except AuthError as exc:
-                self.auth_stop(str(item.metadata.get("company_name", "?")), exc)
+                self.auth_stop(name, exc)
                 return False
+            except Exception as exc:  # one bad queued item must not block the ones behind it
+                self.add(self.local_failure(item, name, "(queued) ", exc))
         return True
 
     def process(self, request: SyncRequest) -> bool:

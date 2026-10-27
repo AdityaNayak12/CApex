@@ -132,6 +132,13 @@ class _MultipartBody:
         self._file.close()
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow redirects: the token must only ever go to the URL the user configured."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # urllib then raises the 3xx as an HTTPError, which _from_http reports
+
+
 class ApiClient:
     def __init__(self, base_url: str, token: str, timeout_s: float = 60.0,
                  user_agent: Optional[str] = None):
@@ -141,9 +148,9 @@ class ApiClient:
         self.user_agent = user_agent or "TallyConnector/{}".format(__version__)
         host = (urllib.parse.urlsplit(self.base_url).hostname or "").lower()
         if host in _LOCAL_HOSTS:  # never send localhost traffic through a system proxy
-            self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
         else:
-            self._opener = urllib.request.build_opener()
+            self._opener = urllib.request.build_opener(_NoRedirect)
 
     def __repr__(self) -> str:
         return "ApiClient(base_url={!r})".format(self.base_url)
@@ -217,6 +224,11 @@ class ApiClient:
         elif isinstance(detail, list) and detail:
             message = "Server rejected the request as malformed."
         message = redact(message, self._token)[:500]
+        if 300 <= status < 400:
+            return PermanentApiError(
+                status, "redirect_refused",
+                "The server redirected the request (HTTP {}). Redirects are refused so the token is never "
+                "sent elsewhere. Check the server URL in the connector settings.".format(status))
         if status == 401 or (status == 403 and code in _AUTH_403_CODES):
             return AuthError(status, code, message)
         if status == 429 or status >= 500:

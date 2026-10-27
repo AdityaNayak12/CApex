@@ -319,3 +319,87 @@ def test_cancel_during_backoff_stops_retrying_and_keeps_export(env):
     assert len(env.api.uploads()) == 1 and sleeps == [30.0]
     assert summary.items[0].status == "spooled" and "Cancelled" in summary.items[0].message
     assert len(env.spool.pending()) == 1
+
+
+# --- spool robustness (final review I2) ---
+
+def _queue(env, name, xml, age):
+    """Put a ready export straight into the spool; older `age` sorts first."""
+    import gzip
+    gz = os.path.join(env.cfg.config_dir, name + ".gz")
+    os.makedirs(env.cfg.config_dir, exist_ok=True)
+    with open(gz, "wb") as handle:
+        handle.write(gzip.compress(xml))
+    meta = {"company_guid": GUID_A, "company_name": name, "report_type": "ledger_vouchers",
+            "period_start": "2025-04-01", "period_end": "2026-03-31", "connector_version": __version__,
+            "idempotency_key": hashlib.sha256(xml).hexdigest()}
+    item = env.spool.add(gz, meta)
+    stamp = 1_700_000_000 - age
+    os.utime(item.meta_path, (stamp, stamp))
+    return item
+
+
+def test_drain_continues_past_unreadable_spool_item(env, monkeypatch):
+    from tally_connector import api as api_module
+    bad = _queue(env, "Bad Co", b"<ENVELOPE>bad</ENVELOPE>", age=100)
+    good = _queue(env, "Good Co", b"<ENVELOPE>good</ENVELOPE>", age=50)
+    real_open = open
+
+    def fake_open(path, *args, **kwargs):
+        if str(path) == bad.gz_path:
+            raise PermissionError(13, "locked by another process")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(api_module, "open", fake_open, raising=False)
+    summary = env.run([])
+    assert [(i.company_name, i.status) for i in summary.items] == [("Bad Co", "failed"), ("Good Co", "uploaded")]
+    assert summary.items[0].error_kind == "other" and "stays queued" in summary.items[0].message
+    assert summary.exit_code == 1
+    remaining = env.spool.pending()
+    assert [r.key for r in remaining] == [bad.key] and remaining[0].attempts == 1 and remaining[0].last_error
+    assert good.key in env.api.batches
+
+
+def test_drain_survives_unexpected_exception_in_one_item(env, monkeypatch):
+    first = _queue(env, "First", b"<ENVELOPE>one</ENVELOPE>", age=100)
+    _queue(env, "Second", b"<ENVELOPE>two</ENVELOPE>", age=50)
+    real_upload = env.api  # noqa: F841
+    from tally_connector.api import ApiClient
+    original = ApiClient.upload
+
+    def flaky(self, gz_path, metadata):
+        if metadata["company_name"] == "First":
+            raise RuntimeError("boom")
+        return original(self, gz_path, metadata)
+
+    monkeypatch.setattr(ApiClient, "upload", flaky)
+    summary = env.run([])
+    assert [(i.company_name, i.status) for i in summary.items] == [("First", "failed"), ("Second", "uploaded")]
+    assert [p.key for p in env.spool.pending()] == [first.key]
+
+
+def test_network_failure_opens_circuit_breaker_for_rest_of_run(env):
+    for index in range(3):
+        _queue(env, "Co{}".format(index), "<ENVELOPE>{}</ENVELOPE>".format(index).encode(), age=100 - index)
+    env.api.script += [("drop_before",)] * 20
+    summary = env.run([])
+    # max_retries=2 -> 3 attempts on the first item only; the other two are never tried
+    assert len(env.api.uploads()) == 3
+    assert [i.status for i in summary.items] == ["spooled"] and summary.exit_code == 4
+    assert len(env.spool.pending()) == 3 and env.api.batches == {}
+
+
+def test_circuit_breaker_also_skips_fresh_pull_upload(env):
+    env.api.script += [("drop_before",)] * 20
+    summary = env.run([_req(), _req(guid=GUID_B)])
+    assert len(env.api.uploads()) == 3  # first company burns the retries, second is not attempted
+    assert [i.status for i in summary.items] == ["spooled", "spooled"] and summary.exit_code == 4
+    assert len(env.spool.pending()) == 1  # both companies pulled identical data -> one idempotency key
+
+
+def test_503_does_not_open_circuit_breaker(env):
+    for index in range(2):
+        _queue(env, "Co{}".format(index), "<ENVELOPE>{}</ENVELOPE>".format(index).encode(), age=100 - index)
+    env.api.script += [("status", 503, {"detail": "down"})] * 3
+    summary = env.run([])
+    assert [i.status for i in summary.items] == ["spooled", "uploaded"]

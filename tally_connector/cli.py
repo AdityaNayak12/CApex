@@ -18,7 +18,32 @@ from .tally import TallyError, list_companies, preflight, verify_company_loaded
 
 EXIT_OK, EXIT_ERROR, EXIT_TALLY, EXIT_AUTH, EXIT_NETWORK = 0, 1, 2, 3, 4
 REJECTED_TEXT = "Token rejected by server. Generate a new connector token in the webapp and pair again."
-NOT_PAIRED_TEXT = "Not paired. Run: python -m tally_connector pair"
+NOT_PAIRED_TEXT = ("Not paired. Open TallyConnector and paste a connector token, "
+                   "or run: TallyConnectorCli.exe pair")
+
+
+def _safe_text(text: str, stream=None) -> str:
+    """Replace characters the output encoding cannot represent (Windows cp1252 when redirected)."""
+    stream = stream if stream is not None else sys.stdout
+    encoding = getattr(stream, "encoding", None)
+    if not encoding:
+        return text
+    try:
+        return text.encode(encoding, "replace").decode(encoding, "replace")
+    except (LookupError, ValueError):
+        return text
+
+
+def _harden_streams() -> None:
+    """Make stdout/stderr never raise UnicodeEncodeError (company names can hold any script)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(errors="replace")
+        except (ValueError, OSError):
+            pass
 
 
 class _Out:
@@ -28,7 +53,7 @@ class _Out:
         self.token = token
 
     def __call__(self, text: str = "") -> None:
-        print(redact(str(text), self.token))
+        print(_safe_text(redact(str(text), self.token)))
         sys.stdout.flush()
 
 
@@ -240,6 +265,7 @@ COMMANDS = {
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    _harden_streams()
     parser = _build_parser()
     args = parser.parse_args(argv)
     if not args.command:
@@ -250,17 +276,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         ctx = _Context(args)
         return COMMANDS[args.command](ctx, args)
     except ConfigError as exc:
-        print(str(exc))
+        print(_safe_text(str(exc)))
         return EXIT_ERROR
     except ApiError as exc:
-        print(redact(_api_message(exc), ctx.token if ctx else None))
+        print(_safe_text(redact(_api_message(exc), ctx.token if ctx else None)))
         return _api_code(exc)
     except TallyError as exc:
-        print(redact(str(exc), ctx.token if ctx else None))
+        print(_safe_text(redact(str(exc), ctx.token if ctx else None)))
         return EXIT_TALLY
     except KeyboardInterrupt:
         print("Interrupted.")
         return EXIT_ERROR
     except Exception as exc:
-        print(redact("Unexpected error: {}: {}".format(type(exc).__name__, exc), ctx.token if ctx else None))
+        print(_safe_text(redact("Unexpected error: {}: {}".format(type(exc).__name__, exc), ctx.token if ctx else None)))
         return EXIT_ERROR
