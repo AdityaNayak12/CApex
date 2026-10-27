@@ -3,6 +3,7 @@ from decimal import Decimal
 from typing import List
 
 from app.db.models import AuditException, Entity, LedgerAccount, TrialBalanceSnapshot
+from app.rules.account_groups import account_group_text, account_in_group
 
 
 def tds_liability_check(entity: Entity, accounts: List[LedgerAccount], snapshots: List[TrialBalanceSnapshot], period_start: date, period_end: date) -> List[AuditException]:
@@ -16,10 +17,10 @@ def tds_liability_check(entity: Entity, accounts: List[LedgerAccount], snapshots
         if not snapshot:
             continue
 
-        if account.group_name == "Sundry Creditors" and snapshot.closing_balance < 0:
+        if account_in_group(account, "Sundry Creditors") and snapshot.closing_balance < 0:
             total_creditor_balance += abs(snapshot.closing_balance)
 
-        if "tds" in account.name.lower() and account.group_name in {"Duties & Taxes", "Current Liabilities"} and snapshot.closing_balance < 0:
+        if "tds" in account.name.lower() and account_in_group(account, "Duties & Taxes", "Current Liabilities") and snapshot.closing_balance < 0:
             has_tds_payable = True
 
     if total_creditor_balance >= entity.materiality_threshold and not has_tds_payable:
@@ -48,7 +49,7 @@ def sa_570_going_concern_check(entity: Entity, accounts: List[LedgerAccount], sn
         if not snapshot:
             continue
         
-        group_lower = (account.group_name or "").lower()
+        group_lower = account_group_text(account).lower()
         # simplified check based on common group names
         if "asset" in group_lower and "current" in group_lower:
             current_assets += snapshot.closing_balance

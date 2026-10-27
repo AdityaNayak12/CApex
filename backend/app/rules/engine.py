@@ -3,6 +3,7 @@ from decimal import Decimal
 from typing import List
 
 from app.db.models import AuditException, Entity, LedgerAccount, TrialBalanceSnapshot
+from app.rules.account_groups import account_in_group
 from app.rules.compliance import run_compliance_checks, tds_liability_check
 from app.rules.forensics import run_forensic_checks
 from app.rules.manufacturing import manufacturing_gross_margin_shift, manufacturing_low_inventory_movement
@@ -28,11 +29,11 @@ def check_normal_balance(entity: Entity, accounts: List[LedgerAccount], snapshot
         if not snapshot or account.normal_balance.lower() == "any":
             continue
             
-        if account.group_name == "Sundry Creditors":
+        if account_in_group(account, "Sundry Creditors"):
             continue
-        if account.group_name == "Sundry Debtors":
+        if account_in_group(account, "Sundry Debtors"):
             continue
-        if account.group_name == "Bank Accounts" and "current" in account.name.lower():
+        if account_in_group(account, "Bank Accounts") and "current" in account.name.lower():
             continue
             
         if (account.normal_balance.lower() == "debit" and snapshot.closing_balance < 0) or (account.normal_balance.lower() == "credit" and snapshot.closing_balance > 0):
@@ -58,7 +59,7 @@ def check_opening_balance_continuity(entity: Entity, accounts: List[LedgerAccoun
             prior[name] = snapshot
     exceptions = []
     for account in accounts:
-        if account.group_name not in balance_sheet_groups or account.name not in current or account.name not in prior:
+        if not account_in_group(account, *balance_sheet_groups) or account.name not in current or account.name not in prior:
             continue
         opening, closing = current[account.name].opening_balance, prior[account.name].closing_balance
         if opening != closing:
@@ -86,7 +87,7 @@ def negative_cash_balance(entity: Entity, accounts: List[LedgerAccount], snapsho
     exceptions = []
     for account in accounts:
         snapshot = snapshots_by_account.get(account.id)
-        if account.group_name == "Cash-in-hand" and snapshot and snapshot.closing_balance < 0:
+        if account_in_group(account, "Cash-in-hand") and snapshot and snapshot.closing_balance < 0:
             variance = abs(snapshot.closing_balance)
             exception = AuditException(entity_id=entity.id, period_start=period_start, period_end=period_end, rule_name="negative_cash_balance", ledger_account_id=account.id, severity="error", message=f"Account '{account.name}' has negative cash balance ({variance:.2f} credit). Cash balance cannot be negative.")
             exception.variance = variance
@@ -99,7 +100,7 @@ def suspense_account_nonzero(entity: Entity, accounts: List[LedgerAccount], snap
     exceptions = []
     for account in accounts:
         snapshot = snapshots_by_account.get(account.id)
-        if snapshot and ("suspense" in account.name.lower() or account.group_name == "Suspense Account") and snapshot.closing_balance:
+        if snapshot and ("suspense" in account.name.lower() or account_in_group(account, "Suspense Account")) and snapshot.closing_balance:
             variance = abs(snapshot.closing_balance)
             exception = AuditException(entity_id=entity.id, period_start=period_start, period_end=period_end, rule_name="suspense_account_nonzero", ledger_account_id=account.id, severity="error", message=f"Suspense account '{account.name}' has non-zero closing balance ({snapshot.closing_balance:.2f}).")
             exception.variance = variance
@@ -114,7 +115,7 @@ def current_account_credit_balance(entity: Entity, accounts: List[LedgerAccount]
     exceptions = []
     for account in accounts:
         snapshot = snapshots_by_account.get(account.id)
-        if snapshot and account.group_name == "Bank Accounts" and "current" in account.name.lower() and snapshot.closing_balance < 0:
+        if snapshot and account_in_group(account, "Bank Accounts") and "current" in account.name.lower() and snapshot.closing_balance < 0:
             variance = abs(snapshot.closing_balance)
             exception = AuditException(entity_id=entity.id, period_start=period_start, period_end=period_end, rule_name="current_account_credit_balance", ledger_account_id=account.id, severity="error", message=f"Current bank account '{account.name}' has a credit (negative) closing balance of {variance:.2f}. Balance cannot be negative unless it is an overdraft account.")
             exception.variance = variance
@@ -126,7 +127,7 @@ def creditor_debit_balance(entity: Entity, accounts: List[LedgerAccount], snapsh
     exceptions = []
     for account in accounts:
         snapshot = snapshots_by_account.get(account.id)
-        if snapshot and account.group_name == "Sundry Creditors" and snapshot.closing_balance > 0:
+        if snapshot and account_in_group(account, "Sundry Creditors") and snapshot.closing_balance > 0:
             variance = abs(snapshot.closing_balance)
             exception = AuditException(entity_id=entity.id, period_start=period_start, period_end=period_end, rule_name="creditor_debit_balance", ledger_account_id=account.id, severity="error", message=f"Creditor account '{account.name}' has a debit closing balance of {variance:.2f}. This indicates an advance given to the supplier or an excess payment made.")
             exception.variance = variance
@@ -138,7 +139,7 @@ def debtor_credit_balance(entity: Entity, accounts: List[LedgerAccount], snapsho
     exceptions = []
     for account in accounts:
         snapshot = snapshots_by_account.get(account.id)
-        if snapshot and account.group_name == "Sundry Debtors" and snapshot.closing_balance < 0:
+        if snapshot and account_in_group(account, "Sundry Debtors") and snapshot.closing_balance < 0:
             variance = abs(snapshot.closing_balance)
             exception = AuditException(entity_id=entity.id, period_start=period_start, period_end=period_end, rule_name="debtor_credit_balance", ledger_account_id=account.id, severity="error", message=f"Debtor account '{account.name}' has a credit closing balance of {variance:.2f}. This indicates an advance received from the customer.")
             exception.variance = variance

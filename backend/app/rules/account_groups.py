@@ -25,7 +25,22 @@ TALLY_GROUPS_NORMAL_BALANCES = {
     "Investments": "debit",
     "Stock-in-hand": "debit",
     "Suspense Account": "any",
+    # Reserved TallyPrime group names as they appear in real exports
+    "Direct Incomes": "credit",
+    "Indirect Incomes": "credit",
+    "Suspense A/c": "any",
+    "Branch / Divisions": "any",
+    "Misc. Expenses (ASSET)": "debit",
+    "Bank OD A/c": "credit",
+    "Deposits (Asset)": "debit",
+    "Loans & Advances (Asset)": "debit",
+    "Reserves & Surplus": "credit",
+    "Secured Loans": "credit",
+    "Unsecured Loans": "credit",
 }
+
+# Tally's root pseudo-group. Only reserved ledgers such as "Profit & Loss A/c" sit here.
+TALLY_ROOT_GROUP = "Primary"
 
 
 def get_normal_balance(group_name: str) -> str:
@@ -48,3 +63,106 @@ def get_normal_balance(group_name: str) -> str:
         f"Unrecognized ledger account group: '{group_name}'. "
         f"Allowed groups are: {', '.join(sorted(TALLY_GROUPS_NORMAL_BALANCES.keys()))}"
     )
+
+
+def _lookup(group_name: str | None) -> str | None:
+    clean = str(group_name or "").strip().lower()
+    if not clean:
+        return None
+    for name, side in TALLY_GROUPS_NORMAL_BALANCES.items():
+        if name.lower() == clean:
+            return side
+    return None
+
+
+def resolve_normal_balance(hierarchy: list[dict] | list[str], group_name: str | None = None) -> str:
+    """
+    Resolve the normal balance side for a ledger from its group hierarchy (leaf first).
+
+    Order: Tally reserved names anywhere in the chain (they survive user renames), then
+    the top group's ISDEEMEDPOSITIVE flag (custom primary groups), then plain names.
+    """
+    records = [
+        item if isinstance(item, dict) else {"name": item}
+        for item in (hierarchy or [])
+    ] or [{"name": group_name}]
+    names = [str(item.get("name") or "").strip() for item in records]
+    chain = [item for item, name in zip(records, names) if name and name != TALLY_ROOT_GROUP]
+    if not chain:
+        if TALLY_ROOT_GROUP in names:
+            return "any"
+        raise UnrecognizedAccountGroupError("Account group cannot be blank or empty.")
+
+    for item in chain:
+        side = _lookup(item.get("reserved_name"))
+        if side:
+            return side
+    top_flag = chain[-1].get("is_deemed_positive")
+    if top_flag is not None:
+        return "debit" if top_flag else "credit"
+    for item in chain:
+        side = _lookup(item.get("name"))
+        if side:
+            return side
+    return get_normal_balance(chain[0]["name"])
+
+
+# Spellings that refer to the same reserved Tally group.
+_GROUP_ALIASES = {
+    "suspense a/c": "suspense account",
+    "direct incomes": "direct income",
+    "indirect incomes": "indirect income",
+}
+
+
+def _canonical_group(name: str | None) -> str:
+    clean = " ".join(str(name or "").split()).lower()
+    return _GROUP_ALIASES.get(clean, clean)
+
+
+def account_group_path(hierarchy_records: list[dict] | list[str] | None) -> list[dict] | None:
+    """Leaf-first group chain for storage on a ledger account, without Tally's root group."""
+    path = []
+    for item in hierarchy_records or []:
+        record = item if isinstance(item, dict) else {"name": item}
+        name = str(record.get("name") or "").strip()
+        if not name or name == TALLY_ROOT_GROUP:
+            continue
+        entry = {"name": name}
+        if "reserved_name" in record:
+            entry["reserved_name"] = str(record.get("reserved_name") or "").strip()
+        path.append(entry)
+    return path or None
+
+
+def account_in_group(account, *groups: str) -> bool:
+    """
+    True when the account sits in any of the given groups at any level of its hierarchy.
+
+    When the source supplied Tally reserved names, only those count, so a user-created
+    group that happens to be called "Provisions" is not mistaken for the reserved one.
+    Accounts without a stored hierarchy fall back to their direct group name.
+    """
+    wanted = {_canonical_group(group) for group in groups}
+    getter = account.get if isinstance(account, dict) else lambda key, default=None: getattr(account, key, default)
+    path = getter("group_path", None) or []
+    if path:
+        knows_reserved = any(isinstance(item, dict) and "reserved_name" in item for item in path)
+        for item in path:
+            record = item if isinstance(item, dict) else {"name": item}
+            candidate = record.get("reserved_name") if knows_reserved else record.get("name")
+            if candidate and _canonical_group(candidate) in wanted:
+                return True
+        if knows_reserved:
+            return False
+    return _canonical_group(getter("group_name", None)) in wanted
+
+
+def account_group_text(account) -> str:
+    """Direct group plus every group name in the chain, for substring heuristics."""
+    getter = account.get if isinstance(account, dict) else lambda key, default=None: getattr(account, key, default)
+    parts = [str(getter("group_name", None) or "")]
+    for item in getter("group_path", None) or []:
+        record = item if isinstance(item, dict) else {"name": item}
+        parts += [str(record.get("name") or ""), str(record.get("reserved_name") or "")]
+    return " ".join(part for part in parts if part)

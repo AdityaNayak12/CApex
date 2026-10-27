@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Any, Iterable
 
 from app.db.models import AuditException, Entity
+from app.rules.account_groups import account_group_text
 
 
 DEFAULT_FORENSIC_SETTINGS = {
@@ -74,6 +75,8 @@ def _account_name(line: Any) -> str:
 
 def _account_group(line: Any) -> str:
     account = _account(line)
+    if account is not None and _value(account, "group_path", None):
+        return account_group_text(account)
     return str(_value(account, "group_name", _value(line, "account_group", "")) or "")
 
 

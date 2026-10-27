@@ -89,7 +89,7 @@ def build_ledger_request(company_name: str, period_start: date, period_end: date
       </COLLECTION>
       <COLLECTION NAME="LedgerScrutinyGroups" ISINITIALIZE="Yes">
         <TYPE>Group</TYPE>
-        <FETCH>Name, GUID, MasterID, Parent</FETCH>
+        <FETCH>Name, GUID, MasterID, Parent, ReservedName, IsRevenue, IsDeemedPositive, AffectsGrossProfit</FETCH>
       </COLLECTION>
       <COLLECTION NAME="LedgerScrutinyLedgers" ISINITIALIZE="Yes">
         <TYPE>Ledger</TYPE>
@@ -167,6 +167,7 @@ def fetch_trial_balance(
         fallback_period_start=period_start,
         fallback_period_end=period_end,
         require_status=True,
+        balance_sign="tally",
     )
     if parsed_data["entity"]["name"] != company_name:
         raise TallyConnectorError("Tally response company does not match the requested company.")

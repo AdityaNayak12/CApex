@@ -29,7 +29,7 @@ from app.ingestion.schema import (
     SourceFamily,
 )
 from app.ingestion.tally_parser import TallyConnectorError
-from app.rules.account_groups import get_normal_balance
+from app.rules.account_groups import account_group_path, resolve_normal_balance
 
 
 def decompose_entries(debits: List[Dict[str, Any]], credits: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -92,9 +92,10 @@ def _external_id(record: dict[str, Any]) -> str | None:
     return None
 
 
-def _normal_balance(group_name: str) -> str:
+def _normal_balance(ledger: dict[str, Any]) -> str:
+    hierarchy = ledger.get("group_hierarchy_records") or ledger.get("group_hierarchy") or []
     try:
-        return get_normal_balance(group_name)
+        return resolve_normal_balance(hierarchy, ledger.get("group_name"))
     except ValueError as error:
         raise TallyConnectorError(str(error)) from error
 
@@ -155,7 +156,7 @@ def _prepare_records(
             raise TallyConnectorError(f"Tally data contains duplicate ledger identifier '{external_id}'.")
         if external_id:
             ledger_ids[external_id] = name
-        _normal_balance(group_name)
+        _normal_balance({**ledger, "group_name": group_name})
         item = dict(ledger)
         item.update({
             "name": name,
@@ -422,13 +423,15 @@ def _upsert_accounts(
     result: dict[str, LedgerAccount] = {}
     for ledger in ledgers:
         account = plans.get(ledger["name"])
-        normal_balance = _normal_balance(ledger["group_name"])
+        normal_balance = _normal_balance(ledger)
+        group_path = account_group_path(ledger.get("group_hierarchy_records") or ledger.get("group_hierarchy"))
         if account is None:
             account = LedgerAccount(
                 entity_id=entity.id,
                 external_code=ledger["external_id"],
                 name=ledger["name"],
                 group_name=ledger["group_name"],
+                group_path=group_path,
                 normal_balance=normal_balance,
             )
             session.add(account)
@@ -444,6 +447,7 @@ def _upsert_accounts(
                     f"('{account.group_name}' versus '{ledger['group_name']}')."
                 )
             account.group_name = ledger["group_name"]
+            account.group_path = group_path
             account.normal_balance = normal_balance
         result[ledger["name"]] = account
     return result

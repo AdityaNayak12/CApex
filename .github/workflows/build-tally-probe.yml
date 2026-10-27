@@ -1,0 +1,46 @@
+name: Build Tally Probe (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "tally_probe/**"
+      - ".github/workflows/build-tally-probe.yml"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyInstaller
+        run: python -m pip install pyinstaller==6.11.1
+
+      - name: Run tests
+        run: |
+          python -m pip install pytest
+          python -m pytest -q tally_probe/tests
+
+      - name: Build TallyProbe.exe
+        run: pyinstaller --onefile --console --name TallyProbe tally_probe/tally_probe.py
+
+      - name: Smoke test (no Tally running, expect the connectivity fix message)
+        shell: pwsh
+        run: |
+          $out = & dist\TallyProbe.exe --yes --port 9 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output $out
+          if ($code -ne 1) { throw "expected exit code 1 with no Tally running, got $code" }
+          if ($out -notmatch "Settings > Connectivity") { throw "exe did not print the expected message" }
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TallyProbe-windows
+          path: |
+            dist/TallyProbe.exe
+            tally_probe/README_FOR_CA.md
