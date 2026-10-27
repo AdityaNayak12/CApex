@@ -8,6 +8,7 @@ import pytest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
 from tally_connector.config import Config  # noqa: E402
+from tally_connector.tests.fake_api import FakeApi  # noqa: E402
 from tally_connector.tests.fake_tally import FakeTallyServer  # noqa: E402
 
 
@@ -25,6 +26,13 @@ def free_port():
 @pytest.fixture
 def fake_tally():
     server = FakeTallyServer()
+    yield server
+    server.stop()
+
+
+@pytest.fixture
+def fake_api():
+    server = FakeApi()
     yield server
     server.stop()
 
