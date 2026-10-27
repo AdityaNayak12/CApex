@@ -5,6 +5,7 @@ import re
 import socket
 import sys
 import threading
+import xml.etree.ElementTree as ET
 import zipfile
 
 import pytest
@@ -19,6 +20,7 @@ COMPANIES_XML = (
 )
 VOUCHERS_UTF16 = (
     '<ENVELOPE><BODY><DATA><COLLECTION><VOUCHER VCHTYPE="Sales">'
+    '<VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>'
     '<DATE TYPE="Date">20250402</DATE><NARRATION>Rs. 1,000 ₹</NARRATION>'
     '<GSTCLASS>&#4; Not Applicable</GSTCLASS>'
     '<ALLLEDGERENTRIES.LIST><LEDGERNAME>Cash</LEDGERNAME><AMOUNT>-1000.00</AMOUNT></ALLLEDGERENTRIES.LIST>'
@@ -90,6 +92,10 @@ def run_probe(port, out, *extra):
     return tally_probe.run(args)
 
 
+def read_zip_path(out):
+    return str(sorted(out.glob("tally_probe_*.zip"))[-1])
+
+
 def read_manifest(zip_path):
     with zipfile.ZipFile(zip_path) as archive:
         return json.loads(archive.read([n for n in archive.namelist() if n.endswith("manifest.json")][0]))
@@ -99,22 +105,24 @@ def test_dump_saves_raw_bytes_untouched(fake_tally, tmp_path):
     zip_path = run_probe(fake_tally, tmp_path)
     with zipfile.ZipFile(zip_path) as archive:
         names = archive.namelist()
-        vouchers = [n for n in names if n.endswith("responses/vouchers_202504.xml")][0]
+        vouchers = [n for n in names if n.endswith("responses/filter_longdates_202504.xml")][0]
         assert archive.read(vouchers) == VOUCHERS_UTF16
         companies = [n for n in names if n.endswith("responses/companies_collection.xml")][0]
         assert archive.read(companies) == COMPANIES_XML
         assert any(n.endswith("probe.log") for n in names)
     manifest = read_manifest(zip_path)
-    assert manifest["probe_version"] == "0.2.0"
+    assert manifest["probe_version"] == "0.3.0"
     assert manifest["company"] == "ABC & Sons Pvt Ltd"
     assert manifest["companies_seen"] == ["ABC &amp; Sons Pvt Ltd"]
     assert manifest["tally_banner"] == "<RESPONSE>TallyPrime Server is Running</RESPONSE>"
-    v = {e["name"]: e for e in manifest["requests"]}["vouchers_202504"]
+    v = {e["name"]: e for e in manifest["requests"]}["filter_longdates_202504"]
     assert v["encoding"].startswith("utf-16")
     assert v["tag_counts"] == {"VOUCHER": 1, "ALLLEDGERENTRIES.LIST": 2}
     assert v["voucher_date_range"] == ["20250402", "20250402"]
     assert v["control_char_refs"] == 1
     assert v["has_rupee_sign"] is True
+    assert v["voucher_count"] == 1
+    assert v["bytes_per_voucher"] == v["bytes"]
 
 
 def test_only_export_requests_reach_tally(fake_tally, tmp_path):
@@ -126,16 +134,121 @@ def test_only_export_requests_reach_tally(fake_tally, tmp_path):
             assert "<TALLYREQUEST>{}".format(word) not in body
 
 
-def test_vouchers_split_by_month_with_tdl_filter(fake_tally, tmp_path):
+FILTER_TAG = "<FILTER>ProbeVouchersFilter</FILTER>"
+ISBETWEEN = "$$IsBetween:$Date:##SVFromDate:##SVToDate"
+IN_PERIOD = "$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate"
+
+
+def test_all_bodies_are_export_only_and_well_formed(fake_tally, tmp_path):
     run_probe(fake_tally, tmp_path)
-    filtered = [b for b in FakeTally.bodies if "<FILTER>ProbeVouchersFilter</FILTER>" in b]
-    periods = [re.findall(r'TYPE="Date">(\d+)<', b) for b in filtered]
-    # three months, then the first month again as the UTF-16 check
-    assert periods == [["20250401", "20250430"], ["20250501", "20250531"],
-                       ["20250601", "20250630"], ["20250401", "20250430"]]
-    for body in filtered:
-        assert "$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate" in body
-        assert "AllLedgerEntries.*" in body
+    assert FakeTally.bodies
+    for body in FakeTally.bodies:
+        ET.fromstring(body)  # raises on malformed XML
+        assert "<TALLYREQUEST>EXPORT</TALLYREQUEST>" in body.upper()
+
+
+def test_slim_request_names_voucher_subfields_only(fake_tally, tmp_path):
+    run_probe(fake_tally, tmp_path)
+    slim = [b for b in FakeTally.bodies if "BillAllocations" in b]
+    assert len(slim) == 1
+    body = slim[0]
+    assert "<ID>LedgerScrutinyCollection</ID>" in body
+    for field in ("GUID", "VCHKEY", "MasterID", "AlterID", "VoucherKey", "VoucherNumber", "Date",
+                  "EffectiveDate", "VoucherTypeName", "PartyLedgerName", "Narration", "IsCancelled",
+                  "IsOptional", "AllLedgerEntries.LedgerName", "AllLedgerEntries.Amount",
+                  "AllLedgerEntries.IsDeemedPositive", "AllLedgerEntries.BillAllocations.*"):
+        assert field in body
+    assert "AllLedgerEntries.*" not in body
+    for field in ("ReservedName", "IsRevenue", "IsDeemedPositive", "AffectsGrossProfit"):
+        assert field in body
+    assert "<TYPE>Group</TYPE>" in body and "<TYPE>Ledger</TYPE>" in body and "<TYPE>Voucher</TYPE>" in body
+    assert 'TYPE="Date">1-Apr-2025<' in body and 'TYPE="Date">30-Jun-2025<' in body
+
+
+def test_slim_request_is_in_the_plan_once_with_backend_request(fake_tally, tmp_path):
+    names = [p[0] for p in tally_probe.build_plan("X", "20250401", "20260331")]
+    assert names.count("slim_ledger_request") == 1
+    assert names.count("backend_ledger_request") == 1
+
+
+def test_nine_filter_experiments_with_right_formulas_and_dates(fake_tally, tmp_path):
+    manifest = read_manifest(run_probe(fake_tally, tmp_path))
+    names = [e["name"] for e in manifest["requests"]]
+    expected = ["filter_{}_{}".format(v, m) for m in ("202504", "202506", "202505")
+                for v in ("isbetween", "longdates", "literals")]
+    assert [n for n in names if n.startswith("filter_")] == expected
+    with zipfile.ZipFile(read_zip_path(tmp_path)) as archive:
+        def request_body(name):
+            return archive.read([n for n in archive.namelist() if n.endswith("requests/{}.xml".format(name))][0]).decode("utf-8")
+        months = {"202504": ("20250401", "20250430", "1-Apr-2025", "30-Apr-2025"),
+                  "202505": ("20250501", "20250531", "1-May-2025", "31-May-2025"),
+                  "202506": ("20250601", "20250630", "1-Jun-2025", "30-Jun-2025")}
+        for yyyymm, (f, t, lf, lt) in months.items():
+            iso = request_body("filter_isbetween_" + yyyymm)
+            assert ISBETWEEN in iso and re.findall(r'TYPE="Date">([^<]+)<', iso) == [f, t]
+            long_ = request_body("filter_longdates_" + yyyymm)
+            assert IN_PERIOD in long_ and re.findall(r'TYPE="Date">([^<]+)<', long_) == [lf, lt]
+            lit = request_body("filter_literals_" + yyyymm)
+            formula = '$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(lf, lt)
+            assert formula in lit and re.findall(r'TYPE="Date">([^<]+)<', lit) == [f, t]
+            for body in (iso, long_, lit):
+                assert FILTER_TAG in body and "AllLedgerEntries.*" in body
+                ET.fromstring(body)
+
+
+def test_filter_experiments_skip_months_that_do_not_exist():
+    names = [p[0] for p in tally_probe.build_plan("X", "20250401", "20250515")]
+    filters = [n for n in names if n.startswith("filter_")]
+    assert len(filters) == 6
+    assert not any(n.endswith("_202506") for n in filters)
+    assert "utf16_month2" in names
+    names = [p[0] for p in tally_probe.build_plan("X", "20250401", "20250430")]
+    assert len([n for n in names if n.startswith("filter_")]) == 3
+    assert "utf16_month2" not in names
+
+
+def test_no_per_month_0_2_requests_remain(fake_tally, tmp_path):
+    manifest = read_manifest(run_probe(fake_tally, tmp_path))
+    names = [e["name"] for e in manifest["requests"]]
+    assert not [n for n in names if re.match(r"vouchers_\d{6}", n)]
+    assert "vouchers_fullperiod_unfiltered" in names
+    for keep in ("companies_collection", "masters_all", "masters_ledgers", "masters_groups_collection",
+                 "masters_stockitems_collection", "masters_vouchertypes_collection", "trial_balance",
+                 "balance_sheet", "profit_and_loss", "backend_ledger_request"):
+        assert keep in names
+
+
+def test_utf16_month2_is_month_two_longdates_in_utf16(fake_tally, tmp_path):
+    manifest = read_manifest(run_probe(fake_tally, tmp_path))
+    by_name = {e["name"]: e for e in manifest["requests"]}
+    assert by_name["utf16_month2"]["request_encoding"] == "utf-16"
+    assert [e["name"] for e in manifest["requests"] if e["request_encoding"] == "utf-16"] == ["utf16_month2"]
+    utf16 = [raw for raw in FakeTally.raw_bodies if raw.startswith((b"\xff\xfe", b"\xfe\xff"))]
+    assert len(utf16) == 1
+    body = utf16[0].decode("utf-16")
+    assert IN_PERIOD in body
+    assert re.findall(r'TYPE="Date">([^<]+)<', body) == ["1-May-2025", "31-May-2025"]
+
+
+def test_voucher_responses_get_count_and_bytes_per_voucher(fake_tally, tmp_path):
+    manifest = read_manifest(run_probe(fake_tally, tmp_path))
+    by_name = {e["name"]: e for e in manifest["requests"]}
+    for name in ("filter_isbetween_202504", "filter_longdates_202505", "filter_literals_202506",
+                 "utf16_month2", "vouchers_fullperiod_unfiltered"):
+        entry = by_name[name]
+        assert entry["voucher_count"] == 1
+        assert entry["bytes_per_voucher"] == entry["bytes"]
+    assert by_name["masters_all"]["voucher_count"] == 0
+    assert "bytes_per_voucher" not in by_name["masters_all"]
+
+
+def test_summarize_counts_vouchers_by_type_name(tmp_path):
+    path = tmp_path / "r.xml"
+    path.write_bytes(b"<E><VOUCHER>0</VOUCHER><VOUCHERTYPENAME>A</VOUCHERTYPENAME>"
+                     b"<vouchertypename>B</vouchertypename><X>" + b"z" * 100 + b"</X></E>")
+    summary = tally_probe.summarize(str(path))
+    assert summary["voucher_count"] == 2
+    assert summary["bytes_per_voucher"] == path.stat().st_size // 2
 
 
 def test_dropped_requests_are_not_sent(fake_tally, tmp_path):

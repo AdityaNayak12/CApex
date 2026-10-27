@@ -26,7 +26,7 @@ import urllib.request
 import zipfile
 from xml.sax.saxutils import escape
 
-PROBE_VERSION = "0.2.0"
+PROBE_VERSION = "0.3.0"
 DEFAULT_HOST = "localhost"
 DEFAULT_PORT = 9000
 REQUEST_TIMEOUT_SECONDS = 600
@@ -89,6 +89,18 @@ VOUCHER_FETCH = (
 )
 LEDGER_FETCH = "Name, Parent, GUID, MasterID, AlterID, OpeningBalance, ClosingBalance"
 IN_PERIOD_FORMULA = "$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate"
+ISBETWEEN_FORMULA = "$$IsBetween:$Date:##SVFromDate:##SVToDate"
+# Same fields as the backend's voucher FETCH, but ledger lines name only what
+# the parser reads instead of AllLedgerEntries.* (probe 0.3 slim-fetch experiment).
+BACKEND_VOUCHER_FETCH = (
+    "GUID, VCHKEY, MasterID, VoucherNumber, Date, VoucherTypeName, Narration, AllLedgerEntries.*"
+)
+SLIM_VOUCHER_FETCH = (
+    "GUID, VCHKEY, MasterID, AlterID, VoucherKey, VoucherNumber, Date, EffectiveDate, "
+    "VoucherTypeName, PartyLedgerName, Narration, IsCancelled, IsOptional, "
+    "AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.IsDeemedPositive, "
+    "AllLedgerEntries.BillAllocations.*"
+)
 
 
 def company_collection_request():
@@ -146,6 +158,15 @@ def backend_ledger_request(company, date_from, date_to):
   </DESC></BODY>
 </ENVELOPE>""".format(company=escape(company), date_from=tally_long_date(date_from),
                       date_to=tally_long_date(date_to))
+
+
+def slim_ledger_request(company, date_from, date_to):
+    """Backend request structure with a slim voucher FETCH (groups already carry
+    ReservedName, IsRevenue, IsDeemedPositive, AffectsGrossProfit)."""
+    body = backend_ledger_request(company, date_from, date_to)
+    if BACKEND_VOUCHER_FETCH not in body:
+        raise ProbeError("Backend request layout changed; update the slim request.")
+    return body.replace(BACKEND_VOUCHER_FETCH, SLIM_VOUCHER_FETCH)
 
 
 def assert_read_only(body):
@@ -243,6 +264,11 @@ def summarize(path):
         if n:
             counts[tag] = n
     summary = {"encoding": encoding, "tag_counts": counts}
+    # Every voucher carries VOUCHERTYPENAME; the CMPINFO <VOUCHER>0</VOUCHER> placeholder does not.
+    voucher_count = text.count("<VOUCHERTYPENAME")
+    summary["voucher_count"] = voucher_count
+    if voucher_count > 0:
+        summary["bytes_per_voucher"] = len(raw) // voucher_count
     dates = sorted(re.findall(r"<DATE[^>]*>(\d{8})</DATE>", text))
     if dates:
         summary["voucher_date_range"] = [dates[0], dates[-1]]
@@ -292,11 +318,6 @@ def tally_long_date(yyyymmdd):
     return "{}-{}-{}".format(d.day, d.strftime("%b"), d.year)
 
 
-def voucher_request(company, date_from, date_to):
-    return collection_request("ProbeVouchers", "Voucher", company, date_from, date_to,
-                              fetch=VOUCHER_FETCH, filter_formula=IN_PERIOD_FORMULA)
-
-
 def build_plan(company, date_from, date_to):
     """Ordered list of (name, description, body, request encoding)."""
     plan = [
@@ -320,22 +341,48 @@ def build_plan(company, date_from, date_to):
         ("profit_and_loss", "Profit and Loss for the period (cross-check)",
          report_request("Profit and Loss", company, date_from, date_to), "utf-8"),
     ]
-    months = month_ranges(date_from, date_to)
-    for m_from, m_to in months:
-        plan.append((
-            "vouchers_{}".format(m_from[:6]), "Vouchers with ledger lines {} to {}".format(m_from, m_to),
-            voucher_request(company, m_from, m_to), "utf-8",
-        ))
-    first_from, first_to = months[0]
-    plan.append((
-        "vouchers_{}_utf16".format(first_from[:6]),
-        "Vouchers {} to {} again, UTF-16 request (special character check)".format(first_from, first_to),
-        voucher_request(company, first_from, first_to), "utf-16",
-    ))
     plan.append((
         "backend_ledger_request", "Backend's own server-side pull request, full period",
         backend_ledger_request(company, date_from, date_to), "utf-8",
     ))
+    plan.append((
+        "slim_ledger_request", "Backend request with slim voucher FETCH, full period",
+        slim_ledger_request(company, date_from, date_to), "utf-8",
+    ))
+    months = month_ranges(date_from, date_to)
+    # 1st, 3rd, then 2nd month: 0.2 returned nothing for 30/28-day months.
+    for index in (0, 2, 1):
+        if index >= len(months):
+            continue
+        m_from, m_to = months[index]
+        month = m_from[:6]
+        long_from, long_to = tally_long_date(m_from), tally_long_date(m_to)
+        literals = '$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(long_from, long_to)
+        plan.append((
+            "filter_isbetween_" + month, "Vouchers {} to {}: $$IsBetween filter".format(m_from, m_to),
+            collection_request("ProbeVouchers", "Voucher", company, m_from, m_to,
+                               fetch=VOUCHER_FETCH, filter_formula=ISBETWEEN_FORMULA), "utf-8",
+        ))
+        plan.append((
+            "filter_longdates_" + month,
+            "Vouchers {} to {}: 0.2 formula, long-form static dates".format(m_from, m_to),
+            collection_request("ProbeVouchers", "Voucher", company, long_from, long_to,
+                               fetch=VOUCHER_FETCH, filter_formula=IN_PERIOD_FORMULA), "utf-8",
+        ))
+        plan.append((
+            "filter_literals_" + month,
+            "Vouchers {} to {}: long-form dates as formula literals".format(m_from, m_to),
+            collection_request("ProbeVouchers", "Voucher", company, m_from, m_to,
+                               fetch=VOUCHER_FETCH, filter_formula=literals), "utf-8",
+        ))
+    if len(months) > 1:
+        m_from, m_to = months[1]
+        plan.append((
+            "utf16_month2", "Vouchers {} to {}, long-form dates, UTF-16 request (special character check)".format(
+                m_from, m_to),
+            collection_request("ProbeVouchers", "Voucher", company, tally_long_date(m_from), tally_long_date(m_to),
+                               fetch=VOUCHER_FETCH, filter_formula=IN_PERIOD_FORMULA), "utf-16",
+        ))
     plan.append((
         "vouchers_fullperiod_unfiltered", "Vouchers with ledger lines, full period, no filter (fallback)",
         collection_request("ProbeVouchers", "Voucher", company, date_from, date_to,
