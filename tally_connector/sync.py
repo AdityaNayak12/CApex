@@ -186,9 +186,11 @@ class _Run:
 
         try:
             reply = retry(lambda: self.api.upload(item.gz_path, item.metadata), self.cfg.max_retries,
-                          sleep=self.sleep, on_retry=on_retry)
+                          sleep=self.sleep, on_retry=on_retry, should_stop=self.cancelled)
         except TransientApiError as exc:
             self.spool.mark_failed(item, str(exc))
+            if self.cancelled():
+                return ItemResult(name, SPOOLED, "{}Cancelled. Saved for retry on the next sync.".format(label))
             return ItemResult(name, SPOOLED,
                               "{}Server not reachable ({}). Saved for retry on the next sync.".format(label, exc))
         except AuthError:

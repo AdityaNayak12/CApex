@@ -1,0 +1,362 @@
+import datetime as dt
+import threading
+import time
+
+import pytest
+
+from tally_connector.auth import get_store
+from tally_connector.sync import ItemResult, SyncSummary
+from tally_connector.tests import fake_tally as ft
+from tally_connector.viewmodel import ConnectorVM
+
+GUID_A = "a64a1111-2222-3333-4444-555566667777"
+GUID_B = "b77b0000-aaaa-bbbb-cccc-ddddeeeeffff"
+TODAY = dt.date(2026, 10, 27)
+
+
+@pytest.fixture
+def make_vm(fake_tally, fake_api, make_cfg):
+    def build(paired=True, token=None, **kw):
+        cfg = make_cfg(fake_tally.port, ingest_base_url=fake_api.url, max_retries=2)
+        store = get_store(cfg.config_dir)
+        if paired:
+            store.save(token or fake_api.token)
+        kw.setdefault("today", lambda: TODAY)
+        vm = ConnectorVM(cfg, store, **kw)
+        vm.store = store
+        return vm
+    return build
+
+
+def _ready(vm, company=GUID_A, entity=1):
+    assert vm.initialize()
+    vm.select_company(company)
+    if entity is not None:
+        vm.select_entity(entity)
+    return vm
+
+
+def _drain_all(vm):
+    return "\n".join(vm.drain_log())
+
+
+# --- companies / entities ---
+
+def test_company_list_populated(make_vm):
+    vm = make_vm()
+    assert vm.refresh_companies()
+    assert [(c.name, c.guid) for c in vm.companies] == [("ABC & Sons Pvt Ltd", GUID_A), ("Zed Traders", GUID_B)]
+    assert vm.selected_company is None
+
+
+def test_single_company_is_auto_selected(make_vm, fake_tally):
+    fake_tally.companies = ft.COMPANY_REPLY_TEMPLATE.format(companies=ft.COMPANY_B).encode()
+    vm = make_vm()
+    vm.refresh_companies()
+    assert vm.selected_company == GUID_B
+
+
+def test_tally_unreachable_is_logged_not_raised(make_vm, make_cfg, free_port):
+    vm = make_vm()
+    vm.cfg.tally_port = free_port
+    assert vm.refresh_companies() is False
+    assert vm.companies == []
+    assert "Cannot reach Tally" in _drain_all(vm)
+
+
+def test_unbound_company_requires_entity_pick(make_vm):
+    vm = make_vm()
+    vm.initialize()
+    vm.select_company(GUID_A)
+    assert vm.entity_locked is False and vm.selected_entity is None
+    assert vm.select_entity(1) is True and vm.selected_entity == 1
+
+
+def test_bound_company_locks_entity(make_vm, fake_api):
+    fake_api.entities.append({"id": 2, "name": "Other", "tally_company_guid": None, "tally_company_name": None})
+    fake_api.entities[0].update(tally_company_guid=GUID_A.upper(), tally_company_name="ABC")
+    vm = make_vm()
+    vm.initialize()
+    vm.select_company(GUID_A)
+    assert vm.entity_locked is True and vm.selected_entity == 1
+    assert vm.select_entity(2) is False and vm.selected_entity == 1
+    vm.select_company(GUID_B)  # not bound anywhere: lock releases, auto pick is dropped
+    assert vm.entity_locked is False and vm.selected_entity is None
+
+
+def test_refresh_entities_requires_pairing(make_vm):
+    vm = make_vm(paired=False)
+    assert vm.refresh_entities() is False
+    assert vm.entities == []
+
+
+# --- pairing / token handling ---
+
+def test_pair_success_stores_token_and_masks_it(make_vm, fake_api):
+    vm = make_vm(paired=False)
+    assert vm.token_present is False
+    assert vm.pair(fake_api.token, fake_api.url) is True
+    assert vm.token_present and vm.org_name == "Test Firm"
+    assert vm.store.load() == fake_api.token
+    assert fake_api.token not in vm.masked_token and vm.masked_token.endswith(fake_api.token[-4:])
+    assert [e["id"] for e in vm.entities] == [1]
+    text = vm.status_text() + _drain_all(vm) + repr(vm)
+    assert fake_api.token not in text and "Test Firm" in text
+
+
+def test_pair_rejects_non_token_text(make_vm):
+    vm = make_vm(paired=False)
+    assert vm.pair("hunter2") is False
+    assert vm.token_present is False and vm.store.load() is None
+    assert "tcn_" in _drain_all(vm) and "hunter2" not in repr(vm)
+
+
+def test_pair_with_rejected_token_sets_needs_repair(make_vm, fake_api):
+    vm = make_vm(paired=False)
+    bad = "tcn_" + "z" * 43
+    assert vm.pair(bad, fake_api.url) is False
+    assert vm.needs_repair is True and vm.token_present is False
+    assert vm.store.load() is None
+    assert bad not in _drain_all(vm)
+
+
+def test_initialize_with_revoked_stored_token_needs_repair(make_vm):
+    vm = make_vm(token="tcn_" + "r" * 43)
+    assert vm.initialize() is False
+    assert vm.needs_repair is True and vm.token_present is False
+    assert vm.store.load() is not None  # store untouched until the user re-pairs
+    assert vm.can_sync()[0] is False
+
+
+def test_clear_token_forgets_everything(make_vm):
+    vm = make_vm()
+    vm.initialize()
+    vm.clear_token()
+    assert vm.token_present is False and vm.org_name == "" and vm.entities == []
+    assert vm.store.load() is None
+    assert "Not paired" in vm.status_text()
+
+
+def test_bad_ingest_url_is_reported(make_vm):
+    vm = make_vm(paired=False)
+    assert vm.pair("tcn_" + "a" * 43, "http://example.com") is False
+    assert "HTTPS" in _drain_all(vm)
+
+
+# --- can_sync ---
+
+def test_can_sync_reasons_in_order(make_vm):
+    vm = make_vm(paired=False)
+    ok, reason = vm.can_sync()
+    assert ok is False and "Pair" in reason
+    vm = make_vm()
+    vm.initialize()
+    ok, reason = vm.can_sync()
+    assert ok is False and "company" in reason.lower()
+    vm.select_company(GUID_A)
+    ok, reason = vm.can_sync()
+    assert ok is False and "entity" in reason.lower()
+    vm.select_entity(1)
+    assert vm.can_sync() == (True, "")
+
+
+def test_can_sync_blocks_entity_bound_to_other_company(make_vm, fake_api):
+    fake_api.entities[0].update(tally_company_guid=GUID_B, tally_company_name="Zed Traders")
+    vm = make_vm()
+    vm.initialize()
+    vm.select_company(GUID_A)
+    vm.select_entity(1)  # not locked for A, but entity belongs to B
+    ok, reason = vm.can_sync()
+    assert ok is False and "already bound" in reason
+
+
+def test_start_sync_when_blocked_logs_reason_and_does_not_run(make_vm):
+    vm = make_vm(paired=False)
+    calls = []
+    assert vm.start_sync(calls.append) is False
+    vm.wait(2)
+    assert calls == [] and vm.busy is False
+    assert "Pair" in _drain_all(vm)
+
+
+# --- period ---
+
+def test_fy_choices_and_default(make_vm):
+    vm = make_vm(paired=False)
+    assert vm.fy_choices == ["FY 2025-26", "FY 2024-25", "FY 2023-24", "FY 2022-23", "FY 2021-22", "Custom"]
+    assert vm.period_label == "FY 2025-26"
+    assert vm.period_range() == (dt.date(2025, 4, 1), dt.date(2026, 3, 31))
+    vm.set_period("FY 2023-24")
+    assert vm.period_range() == (dt.date(2023, 4, 1), dt.date(2024, 3, 31))
+
+
+def test_custom_period_validation(make_vm):
+    vm = make_vm(paired=False)
+    vm.set_period("Custom", "2025-04-01", "2025-06-30")
+    assert vm.period_range() == (dt.date(2025, 4, 1), dt.date(2025, 6, 30))
+    vm.set_period("Custom", "2025-13-01", "2025-06-30")
+    with pytest.raises(ValueError):
+        vm.period_range()
+    vm.set_period("Custom", "2025-07-01", "2025-06-30")
+    with pytest.raises(ValueError):
+        vm.period_range()
+
+def test_can_sync_blocked_by_bad_custom_period(make_vm):
+    vm = _ready(make_vm())
+    vm.set_period("Custom", "bad", "2025-06-30")
+    ok, reason = vm.can_sync()
+    assert ok is False and "YYYY-MM-DD" in reason
+
+
+# --- sync ---
+
+def test_sync_uploads_and_reports(make_vm, fake_tally, fake_api):
+    fake_tally.ledger_reply = ft.voucher_xml(2)
+    vm = _ready(make_vm())
+    done = []
+    assert vm.start_sync(done.append) is True
+    assert vm.busy is True
+    vm.wait(15)
+    assert vm.busy is False and len(done) == 1 and isinstance(done[0], SyncSummary)
+    assert done[0].items[0].status == "uploaded" and len(fake_api.uploads()) == 1
+    text = _drain_all(vm)
+    assert "pulling 2025-04-01 to 2026-03-31" in text and fake_api.token not in text
+    assert vm.log_lines and vm.needs_repair is False
+
+
+def test_start_sync_passes_selected_request(make_vm):
+    seen = {}
+
+    def runner(cfg, token, requests, log, **kw):
+        seen.update(token=token, requests=requests, kw=kw)
+        return SyncSummary([ItemResult("c", "uploaded", "m")])
+
+    vm = _ready(make_vm(sync_runner=runner))
+    vm.set_period("FY 2024-25")
+    vm.start_sync()
+    vm.wait(5)
+    request = seen["requests"][0]
+    assert (request.company_guid, request.entity_id) == (GUID_A, 1)
+    assert (request.period_start, request.period_end) == (dt.date(2024, 4, 1), dt.date(2025, 3, 31))
+    assert seen["kw"]["cancel"] is vm.cancel_event
+    assert callable(seen["kw"]["sleep"]) and seen["kw"]["api_factory"] is vm._api_factory
+
+
+def test_second_start_while_busy_is_refused(make_vm):
+    gate = threading.Event()
+
+    def runner(cfg, token, requests, log, **kw):
+        gate.wait(5)
+        return SyncSummary()
+
+    vm = _ready(make_vm(sync_runner=runner))
+    assert vm.start_sync() is True
+    ok, reason = vm.can_sync()
+    assert ok is False and "running" in reason
+    assert vm.start_sync() is False
+    gate.set()
+    vm.wait(5)
+    assert vm.busy is False
+
+
+def test_auth_error_during_sync_sets_needs_repair(make_vm, fake_tally, fake_api):
+    fake_tally.ledger_reply = ft.voucher_xml(2)
+    vm = _ready(make_vm())
+    fake_api.token = "tcn_" + "n" * 43  # server rotated/revoked the token meanwhile
+    vm.start_sync()
+    vm.wait(15)
+    assert vm.needs_repair is True and vm.token_present is False
+    assert vm.can_sync()[0] is False
+    assert vm.last_summary.exit_code == 3
+
+
+def test_worker_exception_is_logged_and_clears_busy(make_vm):
+    def runner(*args, **kw):
+        raise RuntimeError("boom")
+
+    vm = _ready(make_vm(sync_runner=runner))
+    vm.start_sync()
+    vm.wait(5)
+    assert vm.busy is False
+    assert "boom" in _drain_all(vm)
+
+
+# --- log / cancel ---
+
+def test_log_lines_redact_token(make_vm, fake_api):
+    vm = _ready(make_vm())
+    vm._log("server said " + fake_api.token + " and tcn_" + "q" * 30)
+    text = _drain_all(vm)
+    assert fake_api.token not in text and "q" * 30 not in text
+    assert "tcn_****" in text
+    assert vm.drain_log() == []
+
+
+def test_cancel_sets_event_and_new_sync_clears_it(make_vm):
+    states = []
+
+    def runner(cfg, token, requests, log, cancel=None, **kw):
+        states.append(cancel.is_set())
+        return SyncSummary()
+
+    vm = _ready(make_vm(sync_runner=runner))
+    assert vm.cancel_event.is_set() is False
+    vm.cancel()
+    assert vm.cancel_event.is_set() is True
+    vm.start_sync()
+    vm.wait(5)
+    assert states == [False]
+
+
+def test_cancel_interrupts_retry_backoff(make_vm, fake_tally, fake_api):
+    fake_tally.ledger_reply = ft.voucher_xml(2)
+    busy = {"detail": {"code": "busy", "message": "try later"}}
+    fake_api.script.extend([("status", 503, busy, {"Retry-After": "30"})] * 5)
+    vm = _ready(make_vm())
+    vm.cfg.max_retries = 5
+    vm.start_sync()
+    deadline = time.time() + 10
+    seen = ""
+    while "retrying in" not in seen and time.time() < deadline:
+        time.sleep(0.02)
+        seen += _drain_all(vm)
+    assert "retrying in 30.0s" in seen
+    started = time.time()
+    vm.cancel()
+    vm.wait(5)
+    assert vm.busy is False and time.time() - started < 3
+    assert vm.last_summary.items[0].status == "spooled"
+
+
+# --- check ---
+
+def test_check_logs_tally_and_server(make_vm, fake_api):
+    vm = make_vm()
+    vm.initialize()
+    vm.drain_log()
+    assert vm.check() is True
+    text = _drain_all(vm)
+    assert "Tally: reachable" in text and "ABC & Sons Pvt Ltd" in text
+    assert "token valid for Test Firm" in text and fake_api.token not in text
+
+
+def test_check_reports_unpaired_and_tally_down(make_vm, free_port):
+    vm = make_vm(paired=False)
+    vm.cfg.tally_port = free_port
+    assert vm.check() is False
+    text = _drain_all(vm)
+    assert "not reachable" in text and "not paired" in text
+
+
+def test_background_runs_fn_and_guards_busy(make_vm):
+    vm = make_vm(paired=False)
+    gate = threading.Event()
+    ran = []
+    assert vm.background(lambda: (gate.wait(5), ran.append(1))) is True
+    assert vm.busy is True and vm.background(lambda: ran.append(2)) is False
+    gate.set()
+    vm.wait(5)
+    assert ran == [1] and vm.busy is False
+    vm.background(lambda: 1 / 0)
+    vm.wait(5)
+    assert vm.busy is False and "ZeroDivisionError" in _drain_all(vm)

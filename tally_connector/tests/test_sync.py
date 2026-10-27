@@ -301,3 +301,21 @@ def test_default_period_is_last_completed_indian_fy():
     assert default_period(dt.date(2026, 10, 27)) == (dt.date(2025, 4, 1), dt.date(2026, 3, 31))
     assert default_period(dt.date(2026, 4, 1)) == (dt.date(2025, 4, 1), dt.date(2026, 3, 31))
     assert default_period(dt.date(2026, 3, 31)) == (dt.date(2024, 4, 1), dt.date(2025, 3, 31))
+
+
+def test_cancel_during_backoff_stops_retrying_and_keeps_export(env):
+    event = threading.Event()
+    sleeps = []
+
+    def cancelling_sleep(delay):
+        sleeps.append(delay)
+        event.set()
+
+    busy = {"detail": {"code": "busy", "message": "try later"}}
+    env.api.script.extend([("status", 503, busy, {"Retry-After": "30"})] * 5)
+    cfg = env.cfg
+    cfg.max_retries = 5
+    summary = env.run(cancel=event, sleep=cancelling_sleep)
+    assert len(env.api.uploads()) == 1 and sleeps == [30.0]
+    assert summary.items[0].status == "spooled" and "Cancelled" in summary.items[0].message
+    assert len(env.spool.pending()) == 1

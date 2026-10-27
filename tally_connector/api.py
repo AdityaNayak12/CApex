@@ -53,18 +53,22 @@ class TransientApiError(ApiError):
 
 def retry(fn: Callable[[], T], max_retries: int, base: float = 1.0, cap: float = 60.0,
           sleep: Callable[[float], None] = time.sleep, rand: Callable[[], float] = random.random,
-          on_retry: Optional[Callable[[int, float, ApiError], None]] = None) -> T:
+          on_retry: Optional[Callable[[int, float, ApiError], None]] = None,
+          should_stop: Optional[Callable[[], bool]] = None) -> T:
     """Call fn, retrying only TransientApiError.
 
     Delay is the server's Retry-After (clamped to cap) or full jitter:
     rand() * min(cap, base * 2 ** attempt).
+
+    should_stop (e.g. a Cancel flag) is checked before and after each backoff sleep; once it is
+    true the last TransientApiError is raised instead of trying again.
     """
     attempt = 0
     while True:
         try:
             return fn()
         except TransientApiError as exc:
-            if attempt >= max_retries:
+            if attempt >= max_retries or (should_stop is not None and should_stop()):
                 raise
             if exc.retry_after is not None:
                 delay = min(float(exc.retry_after), cap)
@@ -74,6 +78,8 @@ def retry(fn: Callable[[], T], max_retries: int, base: float = 1.0, cap: float =
             if on_retry is not None:
                 on_retry(attempt, delay, exc)
             sleep(delay)
+            if should_stop is not None and should_stop():
+                raise
 
 
 class _MultipartBody:

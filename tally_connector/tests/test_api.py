@@ -186,3 +186,27 @@ def test_retry_never_retries_other_errors(exc):
     with pytest.raises(type(exc)):
         retry(fn, 5, sleep=sleeps.append)
     assert fn.calls == 1 and sleeps == []
+
+
+# --- retry: cancellation ---
+
+def test_retry_stops_without_sleeping_when_should_stop_already_set():
+    sleeps = []
+    fn = _Boom(99, TransientApiError(503, "x", "m"))
+    with pytest.raises(TransientApiError):
+        retry(fn, 5, sleep=sleeps.append, should_stop=lambda: True)
+    assert fn.calls == 1 and sleeps == []
+
+
+def test_retry_stops_after_sleep_when_should_stop_set_during_backoff():
+    stop = []
+    sleeps = []
+
+    def sleep(delay):
+        sleeps.append(delay)
+        stop.append(True)  # e.g. Cancel pressed while waiting
+
+    fn = _Boom(99, TransientApiError(503, "x", "m"))
+    with pytest.raises(TransientApiError):
+        retry(fn, 5, sleep=sleep, rand=lambda: 1.0, should_stop=lambda: bool(stop))
+    assert fn.calls == 1 and len(sleeps) == 1
