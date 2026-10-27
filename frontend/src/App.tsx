@@ -18,13 +18,15 @@ import PartnerApproval from "./components/PartnerApproval";
 import AuditPackWorkspace from "./components/AuditPackWorkspace";
 import ScrutinyWorkspace from "./components/ScrutinyWorkspace";
 import XlsxUploadModal from "./components/XlsxUploadModal";
+import ConnectorSettings from "./components/ConnectorSettings";
+import { canManageConnector } from "./permissions";
 import { listEngagements, updateFinding } from "./audit-api";
 import type { AuthUser, Entity, Exception, IngestionResult, NewEntityForm, Period, PeriodDates, UploadSource } from "./types";
 import { BASE_URL, requestErrorMessage, responseError } from "./utils";
 
-type WorkspaceId = "scrutiny" | "planning" | "analytics" | "evidence" | "reconciliations" | "workpapers" | "review" | "audit-packs";
+type WorkspaceId = "scrutiny" | "planning" | "analytics" | "evidence" | "reconciliations" | "workpapers" | "review" | "audit-packs" | "connector";
 
-const workspaceTabs: Array<{ id: WorkspaceId; label: string }> = [
+const allWorkspaceTabs: Array<{ id: WorkspaceId; label: string }> = [
   { id: "scrutiny", label: "Scrutiny" },
   { id: "planning", label: "Engagement planning" },
   { id: "analytics", label: "Analytics" },
@@ -33,6 +35,7 @@ const workspaceTabs: Array<{ id: WorkspaceId; label: string }> = [
   { id: "workpapers", label: "Workpapers" },
   { id: "review", label: "Review & sign-off" },
   { id: "audit-packs", label: "Final audit pack" },
+  { id: "connector", label: "Tally connector" },
 ];
 
 export default function App() {
@@ -93,6 +96,11 @@ export default function App() {
   const [selectedEngagementId, setSelectedEngagementId] = useState<number | null>(null);
   const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceId>("scrutiny");
   const workspaceTabRefs = useRef<Partial<Record<WorkspaceId, HTMLButtonElement | null>>>({});
+  const showConnectorTab = canManageConnector(user?.role ?? null);
+  const workspaceTabs = allWorkspaceTabs.filter((tab) => tab.id !== "connector" || showConnectorTab);
+  useEffect(() => {
+    if (activeWorkspace === "connector" && !showConnectorTab) setActiveWorkspace("scrutiny");
+  }, [activeWorkspace, showConnectorTab]);
   const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -604,6 +612,12 @@ export default function App() {
                 setNoteText(exception.auditor_notes || "");
               }}
             />
+          </div>
+        ) : activeWorkspace === "connector" ? (
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+            <div className="mx-auto flex max-w-[1600px] flex-col gap-6">
+              <ConnectorSettings baseUrl={BASE_URL} authFetch={authFetch} role={user?.role ?? null} />
+            </div>
           </div>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">

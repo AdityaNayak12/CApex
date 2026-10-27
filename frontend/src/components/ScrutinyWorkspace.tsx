@@ -1,4 +1,5 @@
 import React from "react";
+import EntityTallyBinding from "./EntityTallyBinding";
 import type { Entity, Exception, IngestionResult, Period } from "../types";
 import { formatPeriodLabel, formatSeverity, ruleLabel } from "../utils";
 
@@ -81,11 +82,12 @@ export default function ScrutinyWorkspace({
           {/* ENTITY SUMMARY HEADER & ACTION BOARD */}
           <div className="bg-slate-950/60 rounded-2xl border border-slate-800 p-5 shadow-xl flex flex-col md:flex-row justify-between md:items-center gap-4">
             <div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <h2 className="text-2xl font-bold text-white tracking-tight m-0">{selectedEntity.name}</h2>
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-950 border border-indigo-800/60 text-indigo-300">
                   Materiality: ₹{selectedEntity.materiality_threshold.toLocaleString()}
                 </span>
+                <EntityTallyBinding entity={selectedEntity} />
                 {selectedEntity.rule_pack === "manufacturing_v1" && (
                   <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-cyan-950 border border-cyan-800/60 text-cyan-300">
                     Manufacturing · v1

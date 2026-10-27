@@ -7,6 +7,8 @@ export interface Entity {
   gstin?: string | null;
   sector?: string | null;
   rule_pack?: string | null;
+  tally_company_guid?: string | null;
+  tally_company_name?: string | null;
   has_uploaded: boolean;
   scrutinized: boolean;
 }
@@ -540,4 +542,23 @@ export interface Reconciliation {
   sources: ReconciliationSource[];
   matches: ReconciliationMatch[];
   exceptions: ReconciliationException[];
+}
+
+export interface ConnectorToken {
+  id: number;
+  name: string;
+  token_prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_by_email: string | null;
+}
+
+/** Returned once at mint time; `token` is the only copy of the plaintext. */
+export interface ConnectorTokenCreated {
+  id: number;
+  name: string;
+  token: string;
+  token_prefix: string;
+  created_at: string;
 }
