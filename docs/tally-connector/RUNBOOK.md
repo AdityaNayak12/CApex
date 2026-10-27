@@ -31,7 +31,7 @@ The exe is not code-signed yet. Windows may show a blue "Windows protected your 
 
 You need the role admin, partner or manager. Other roles do not see the token list.
 
-1. Sign in to Ledger Scrutiny and open the Tally connector settings.
+1. Sign in to the web app and open **Settings**; the **Tally connector** panel is at the bottom (admin, partner and manager only).
 2. Type a token name (for example the machine name) and click **Create token**.
 3. Click **Copy token**. The token starts with `tcn_`. It is shown once and cannot be retrieved later. If you lose it, revoke it and create another.
 
@@ -176,7 +176,7 @@ The connector token needs no other server setting. Apply the migration `backend/
 
 ### B2. Tokens
 
-Admins, partners and managers manage tokens in the web app (Tally connector settings): create, list (name, prefix, created, last used) and revoke. Revoking asks for confirmation.
+Admins, partners and managers manage tokens in the web app (Settings > Tally connector panel): create, list (name, prefix, created, last used) and revoke. Revoking asks for confirmation.
 
 - Only a SHA-256 hash and an 8-character prefix are stored. Plaintext is shown once at creation.
 - An unknown token and a revoked token give the same HTTP 401 `token_invalid`, so the connector cannot tell them apart.

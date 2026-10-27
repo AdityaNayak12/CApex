@@ -82,12 +82,12 @@ test("ConnectorSettings never persists or logs the plaintext token", () => {
   assert.match(source, /Connectivity/);
 });
 
-test("App exposes the connector tab only to roles that can manage it, and the badge renders in the scrutiny header", () => {
-  const app = readFileSync(new URL("./src/App.tsx", import.meta.url), "utf8");
-  assert.match(app, /canManageConnector\(user\?\.role \?\? null\)/);
-  assert.match(app, /<ConnectorSettings/);
-  const scrutiny = readFileSync(new URL("./src/components/ScrutinyWorkspace.tsx", import.meta.url), "utf8");
-  assert.match(scrutiny, /<EntityTallyBinding entity=\{selectedEntity\}/);
+test("Settings shows the connector panel only to roles that can manage it, and the badge renders in the scrutiny header", () => {
+  const settings = readFileSync(new URL("./src/pages/settings.tsx", import.meta.url), "utf8");
+  assert.match(settings, /canManageConnector\(role\)/);
+  assert.match(settings, /<ConnectorSettings/);
+  const scrutiny = readFileSync(new URL("./src/pages/scrutiny.tsx", import.meta.url), "utf8");
+  assert.match(scrutiny, /<EntityTallyBinding entity=\{activeEntity\}/);
 });
 
 test("naive server timestamps are read as UTC, zoned ones are left alone", () => {

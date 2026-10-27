@@ -1,0 +1,70 @@
+// Pure helpers behind the Overview page. No React / browser imports so node --test can load this file.
+import { fiscalYearLabel } from "./session.ts";
+import { inr } from "../mock.ts";
+import { reviewPointRow } from "./review.ts";
+import type { ReviewPoint } from "../../types";
+
+export function settledValue<T>(result: PromiseSettledResult<T>): T | null {
+  return result.status === "fulfilled" ? result.value : null;
+}
+
+// A failed count shows the reference placeholder instead of failing the page.
+export function displayCount(n: number | null): string {
+  return n === null ? "—" : String(n);
+}
+
+// Backend severities (critical|error|warning|info) -> CAPEX severity labels.
+export function severityLabel(severity: string | null | undefined): "Critical" | "High" | "Medium" | "Low" {
+  switch ((severity ?? "").toLowerCase()) {
+    case "critical":
+    case "error":
+      return "Critical";
+    case "warning":
+      return "High";
+    case "medium":
+      return "Medium";
+    default:
+      return "Low";
+  }
+}
+
+const CLOSED_FINDING_STATUSES = new Set(["resolved", "accepted_risk", "false_positive", "cleared"]);
+
+export function isOpenFinding(status: string): boolean {
+  return !CLOSED_FINDING_STATUSES.has(status.toLowerCase());
+}
+
+export function summarizeFindings<T extends { severity: string; status: string }>(rows: readonly T[]) {
+  const open = rows.filter((f) => isOpenFinding(f.status));
+  return { total: rows.length, open, critical: open.filter((f) => severityLabel(f.severity) === "Critical").length };
+}
+
+export function summarizeEvidence(room: { requests: ReadonlyArray<{ status: string }> }) {
+  const pending = room.requests.filter((r) => r.status !== "accepted").length;
+  const awaitingClient = room.requests.filter((r) => r.status === "requested").length;
+  return { pending, awaitingClient, total: room.requests.length };
+}
+
+export function summarizeReconciliations(rows: ReadonlyArray<{ status: string }>) {
+  return { withExceptions: rows.filter((r) => r.status === "exceptions").length, total: rows.length };
+}
+
+export function summarizeWorkpapers(rows: ReadonlyArray<{ status: string }>) {
+  const approved = rows.filter((w) => ["approved", "issued", "locked"].includes(w.status)).length;
+  return { approved, total: rows.length };
+}
+
+export function overviewDescription(input: { sector: string | null | undefined; periodStart: string | null | undefined; periodEnd: string | null | undefined; materiality: number | null | undefined }): string {
+  const parts: string[] = [];
+  if (input.sector) parts.push(input.sector);
+  const fy = fiscalYearLabel(input.periodStart, input.periodEnd);
+  if (fy) parts.push(fy);
+  if (input.materiality !== null && input.materiality !== undefined) parts.push(`Materiality ${inr(input.materiality)}`);
+  return parts.join(" · ");
+}
+
+// Open review points (open or in progress) for the Overview card, as real rows.
+export function summarizeReviewPoints(rows: readonly ReviewPoint[]) {
+  const open = rows.filter((r) => r.status === "open" || r.status === "in_progress").map(reviewPointRow);
+  return { total: open.length, rows: open };
+}

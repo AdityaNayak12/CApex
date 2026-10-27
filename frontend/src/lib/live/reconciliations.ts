@@ -1,0 +1,242 @@
+// Pure helpers behind the Reconciliations pages. No React / browser imports so node --test can load this file.
+import { canApproveEngagement, canWriteAudit } from "../../permissions.ts";
+import type { PlanningRole, Reconciliation, ReconciliationKind, ReconciliationStatus } from "../../types.ts";
+
+export const RECON_KIND_OPTIONS: ReadonlyArray<{ value: ReconciliationKind; label: string }> = [
+  { value: "gst_2b_purchases", label: "GSTR-2B purchases vs books" },
+  { value: "gstr1_sales", label: "GSTR-1 sales vs books" },
+  { value: "gstr3b_books", label: "GSTR-3B vs books" },
+  { value: "tds_26as", label: "TDS · Form 26AS vs books" },
+  { value: "tds_deductor_deductee", label: "TDS · deductor vs deductee" },
+  { value: "pf", label: "PF challans vs books" },
+  { value: "pt", label: "PT challans vs books" },
+  { value: "esi", label: "ESI challans vs books" },
+];
+
+export function reconKindLabel(kind: string): string {
+  return RECON_KIND_OPTIONS.find((o) => o.value === kind)?.label ?? kind;
+}
+
+// The statutory/payroll source file differs by kind; these are the labels the import form shows.
+const SOURCE_FILE_LABELS: Record<ReconciliationKind, string> = {
+  gst_2b_purchases: "GSTR-2B / 2A export (CSV, XLSX or PDF)",
+  gstr1_sales: "GSTR-1 export (CSV, XLSX or PDF)",
+  gstr3b_books: "GSTR-3B summary (CSV, XLSX or PDF)",
+  tds_26as: "Form 26AS export (CSV, XLSX or PDF)",
+  tds_deductor_deductee: "Form 26Q deductee file (CSV, XLSX or PDF)",
+  pf: "PF payroll / ECR file (CSV, XLSX or PDF)",
+  pt: "PT payroll file (CSV, XLSX or PDF)",
+  esi: "ESI payroll file (CSV, XLSX or PDF)",
+};
+
+const BOOK_FILE_LABELS: Record<ReconciliationKind, string> = {
+  gst_2b_purchases: "Purchase register (optional)",
+  gstr1_sales: "Sales register (optional)",
+  gstr3b_books: "GST ledger extract (optional)",
+  tds_26as: "TDS ledger extract (optional)",
+  tds_deductor_deductee: "Deductee ledger extract (optional)",
+  pf: "PF challan (optional for PDF evidence)",
+  pt: "PT challan (optional for PDF evidence)",
+  esi: "ESI challan (optional for PDF evidence)",
+};
+
+export const sourceFileLabel = (kind: ReconciliationKind): string => SOURCE_FILE_LABELS[kind];
+export const bookFileLabel = (kind: ReconciliationKind): string => BOOK_FILE_LABELS[kind];
+
+export function reconCode(id: number): string {
+  return `RC-${String(id).padStart(2, "0")}`;
+}
+
+const GROUPS: ReadonlyArray<{ label: string; kinds: readonly string[] }> = [
+  { label: "GST", kinds: ["gst_2b_purchases", "gstr1_sales", "gstr3b_books"] },
+  { label: "TDS & statutory", kinds: ["tds_26as", "tds_deductor_deductee", "pf", "pt", "esi"] },
+  { label: "Bank", kinds: [] },
+];
+
+export function matchedLines(r: Reconciliation): number {
+  return r.matches.reduce((sum, m) => sum + (m.source_row_ids.length || 1), 0);
+}
+
+function sourceOf(r: Reconciliation, role: string) {
+  return r.sources.find((s) => s.source_role === role);
+}
+
+export interface ReconRow {
+  id: number;
+  code: string;
+  name: string;
+  books: number;
+  source: number;
+  matched: number;
+  exceptions: number;
+  openExceptions: number;
+  pct: number;
+  status: ReconciliationStatus;
+  input: string;
+}
+
+export function reconRow(r: Reconciliation): ReconRow {
+  const books = sourceOf(r, "book")?.row_count ?? 0;
+  const source = sourceOf(r, "statutory")?.row_count ?? 0;
+  const matched = matchedLines(r);
+  const denom = Math.max(books, source);
+  return {
+    id: r.id,
+    code: reconCode(r.id),
+    name: reconKindLabel(r.kind),
+    books,
+    source,
+    matched,
+    exceptions: r.exceptions.length,
+    openExceptions: r.exceptions.filter((e) => e.status === "open").length,
+    pct: denom ? Math.min(100, Math.round((matched / denom) * 100)) : 0,
+    status: r.status,
+    input: sourceOf(r, "statutory")?.original_filename ?? "—",
+  };
+}
+
+export function groupReconRows(recons: readonly Reconciliation[]): Array<{ label: string; rows: ReconRow[] }> {
+  return GROUPS.map((g) => ({ label: g.label, rows: recons.filter((r) => g.kinds.includes(r.kind)).map(reconRow) }));
+}
+
+export function reconStats(recons: readonly Reconciliation[]) {
+  const rows = recons.map(reconRow);
+  const denom = rows.reduce((a, r) => a + Math.max(r.books, r.source), 0);
+  const matched = rows.reduce((a, r) => a + r.matched, 0);
+  const tol = recons[0]?.tolerance_config?.amount_tolerance;
+  return {
+    count: recons.length,
+    approved: recons.filter((r) => r.status === "approved").length,
+    openExceptions: rows.reduce((a, r) => a + r.openExceptions, 0),
+    matchRate: denom ? `${((matched / denom) * 100).toFixed(1)}%` : null,
+    tolerance: tol === undefined || tol === null || tol === "" ? null : `±₹${String(tol)}`,
+  };
+}
+
+const NEXT: Record<ReconciliationStatus, ReconciliationStatus[]> = {
+  not_started: ["imported"],
+  imported: ["matched", "exceptions"],
+  matched: ["reviewed"],
+  exceptions: ["reviewed"],
+  reviewed: ["approved"],
+  approved: [],
+};
+
+export const nextReconStatuses = (status: ReconciliationStatus): ReconciliationStatus[] => NEXT[status] ?? [];
+
+// Mirrors the server: any write role may move a reconciliation, approval needs admin or partner.
+export function reconTransitionAllowed(role: PlanningRole | null, target: ReconciliationStatus): boolean {
+  return target === "approved" ? canApproveEngagement(role) : canWriteAudit(role);
+}
+
+const AMOUNT_KEYS = ["total_amount", "invoice_value", "tds_amount", "tax_amount", "amount"];
+const DATE_KEYS = ["invoice_date", "date", "posting_date", "txn_date", "deposit_date", "period"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function numeric(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function findRow(r: Reconciliation, role: string, ids: readonly string[]): Record<string, unknown> | null {
+  const rows = sourceOf(r, role)?.rows ?? [];
+  for (const id of ids) {
+    const hit = rows.find((row) => row.row_id === id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function rowAmount(row: Record<string, unknown> | null): number | null {
+  if (!row) return null;
+  for (const key of AMOUNT_KEYS) {
+    const n = numeric(row[key]);
+    if (n !== null) return n;
+  }
+  return null;
+}
+
+function rowMonth(row: Record<string, unknown> | null): string | null {
+  if (!row) return null;
+  for (const key of DATE_KEYS) {
+    const value = row[key];
+    const match = typeof value === "string" ? /^(\d{4})-(\d{2})/.exec(value) : null;
+    if (match) {
+      const month = MONTHS[Number(match[2]) - 1];
+      if (month) return `${month} ${match[1]}`;
+    }
+  }
+  return null;
+}
+
+function rowRef(row: Record<string, unknown> | null): string | null {
+  if (!row) return null;
+  const gstin = row.gstin ?? row.supplier_gstin ?? row.tan ?? row.pan;
+  const doc = row.invoice_number ?? row.invoice_no ?? row.challan_number ?? row.reference;
+  const parts = [gstin, doc].filter((v) => typeof v === "string" && v !== "") as string[];
+  return parts.length ? parts.join(" · ") : null;
+}
+
+export interface ExceptionRow {
+  id: number;
+  ref: string;
+  month: string | null;
+  books: number | null;
+  source: number | null;
+  delta: number | null;
+  reason: string;
+  code: string;
+  status: string;
+  explained: boolean;
+  explanation: string | null;
+}
+
+export function exceptionRows(r: Reconciliation): ExceptionRow[] {
+  return r.exceptions.map((e) => {
+    const srcRow = findRow(r, "statutory", e.source_row_ids);
+    const bookRow = findRow(r, "book", e.book_row_ids);
+    const books = rowAmount(bookRow);
+    const source = numeric(e.source_amount) ?? rowAmount(srcRow);
+    return {
+      id: e.id,
+      ref: rowRef(bookRow) ?? rowRef(srcRow) ?? e.book_row_ids[0] ?? e.source_row_ids[0] ?? e.code,
+      month: rowMonth(bookRow) ?? rowMonth(srcRow),
+      books,
+      source,
+      delta: books !== null && source !== null ? books - source : null,
+      reason: e.rule_explanation || e.code,
+      code: e.code,
+      status: e.status,
+      explained: e.status !== "open",
+      explanation: e.explanation,
+    };
+  });
+}
+
+export function exceptionReasonCounts(r: Reconciliation): Array<{ code: string; label: string; count: number }> {
+  const map = new Map<string, { code: string; label: string; count: number }>();
+  for (const e of r.exceptions) {
+    const hit = map.get(e.code);
+    if (hit) hit.count += 1;
+    else map.set(e.code, { code: e.code, label: e.rule_explanation || e.code, count: 1 });
+  }
+  return [...map.values()];
+}
+
+export function parseRowsJson(text: string): { ok: true; rows: Array<Record<string, unknown>> } | { ok: false; error: string } {
+  if (!text.trim()) return { ok: true, rows: [] };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, error: "Rows must be valid JSON." };
+  }
+  if (!Array.isArray(parsed)) return { ok: false, error: "Rows must be a JSON array of objects." };
+  if (parsed.some((item) => item === null || typeof item !== "object" || Array.isArray(item))) return { ok: false, error: "Every row must be a JSON object." };
+  return { ok: true, rows: parsed as Array<Record<string, unknown>> };
+}
+
+export function shortFingerprint(value: string | null): string {
+  return value ? `${value.slice(0, 8)}…${value.slice(-4)}` : "—";
+}
