@@ -1,9 +1,10 @@
 """Parse the supported TallyPrime XML export into validated plain data."""
 
+import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
-from typing import Any, Dict
+from typing import Any, Dict, Literal
 
 from lxml import etree
 
@@ -14,6 +15,20 @@ class TallyConnectorError(ValueError):
 
 _ENTRY_TAGS = {"ALLLEDGERENTRIES.LIST", "LEDGERENTRIES.LIST"}
 _IDENTIFIER_NAMES = ("GUID", "VCHKEY", "MASTERID", "ID", "EXTERNALID", "ALTERID")
+# TallyPrime writes control characters such as &#4; into values ("&#4; Not Applicable").
+# They are not legal XML 1.0, so they are removed before parsing.
+_INVALID_CHAR_REFS = re.compile(
+    rb"&#(?:[xX]0*(?:[0-8bBcCeEfF]|1[0-9a-fA-F])|0*(?:[0-8]|1[124-9]|2[0-9]|3[01]));"
+)
+_XML_DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>")
+# "tally": unsuffixed ledger balances follow Tally's export convention (negative = debit).
+# "debit_positive": unsuffixed positive balances are debits (legacy fixtures).
+BalanceSign = Literal["debit_positive", "tally"]
+_GROUP_FLAGS = {
+    "ISREVENUE": "is_revenue",
+    "ISDEEMEDPOSITIVE": "is_deemed_positive",
+    "AFFECTSGROSSPROFIT": "affects_gross_profit",
+}
 
 
 def _local_name(value: Any) -> str:
@@ -55,6 +70,48 @@ def _stable_identifier(node: etree._Element) -> str | None:
         if value:
             return value
     return None
+
+
+def _prepare_xml(xml_content: bytes) -> bytes:
+    """Return UTF-8 (or self-declared) bytes with Tally's illegal character references removed."""
+    head = xml_content[:4]
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = xml_content.decode("utf-16")
+    elif len(head) >= 2 and head[1:2] == b"\x00" and head[0:1] != b"\x00":
+        text = xml_content.decode("utf-16-le")
+    elif len(head) >= 2 and head[0:1] == b"\x00" and head[1:2] != b"\x00":
+        text = xml_content.decode("utf-16-be")
+    else:
+        text = None
+    if text is not None:
+        xml_content = _XML_DECLARATION.sub("", text, count=1).encode("utf-8")
+    return _INVALID_CHAR_REFS.sub(b"", xml_content)
+
+
+def _remove_company_info(root: etree._Element) -> None:
+    """Drop DESC/CMPINFO, which holds object counts (<GROUP>0</GROUP>), not objects."""
+    for node in _descendants(root, "CMPINFO"):
+        parent = node.getparent()
+        if parent is not None:
+            parent.remove(node)
+
+
+def _yes_no(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    lowered = value.strip().lower()
+    if lowered in {"yes", "y", "true", "1"}:
+        return True
+    if lowered in {"no", "n", "false", "0"}:
+        return False
+    return None
+
+
+def _ledger_balance(value: str, balance_sign: BalanceSign) -> Decimal:
+    amount = parse_tally_amount(value)
+    if balance_sign == "tally" and not value.strip().upper().endswith(("DR", "CR")):
+        return -amount
+    return amount
 
 
 def _safe_status_detail(root: etree._Element) -> str:
@@ -168,6 +225,15 @@ def _group_data(root: etree._Element) -> tuple[list[dict[str, Any]], dict[str, s
         external_id = _stable_identifier(group)
         if external_id:
             item["external_id"] = external_id
+        # Keep RESERVEDNAME="" too: it marks a user-created group, as opposed to data without the field.
+        reserved_attr = next((value for key, value in group.attrib.items() if _local_name(key) == "RESERVEDNAME"), None)
+        reserved_name = reserved_attr if reserved_attr is not None else _text(group, "RESERVEDNAME")
+        if reserved_name is not None:
+            item["reserved_name"] = str(reserved_name).strip()
+        for tag, key in _GROUP_FLAGS.items():
+            flag = _yes_no(_text(group, tag))
+            if flag is not None:
+                item[key] = flag
         groups.append(item)
     return groups, parents
 
@@ -185,7 +251,11 @@ def _group_path(group_name: str, parents: dict[str, str | None]) -> list[str]:
     return path
 
 
-def _parse_ledgers(root: etree._Element, report_name: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _parse_ledgers(
+    root: etree._Element,
+    report_name: str,
+    balance_sign: BalanceSign = "debit_positive",
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     groups, parents = _group_data(root)
     groups_by_name = {group["name"]: group for group in groups}
     ledger_nodes = _descendants(root, "LEDGER")
@@ -210,11 +280,11 @@ def _parse_ledgers(root: etree._Element, report_name: str) -> tuple[list[dict[st
         opening_text = _text(ledger, "OPENINGBALANCE")
         if opening_text is None:
             raise TallyConnectorError(f"Ledger '{name}' is missing opening balance.")
-        opening = parse_tally_amount(opening_text)
+        opening = _ledger_balance(opening_text, balance_sign)
         closing_text = _text(ledger, "CLOSINGBALANCE")
         if require_closing and closing_text is None:
             raise TallyConnectorError(f"Ledger account '{name}' is missing CLOSINGBALANCE.")
-        closing = parse_tally_amount(closing_text) if closing_text is not None else None
+        closing = _ledger_balance(closing_text, balance_sign) if closing_text is not None else None
 
         external_id = _stable_identifier(ledger)
         if external_id:
@@ -236,6 +306,11 @@ def _parse_ledgers(root: etree._Element, report_name: str) -> tuple[list[dict[st
                 "name": hierarchy_name,
                 "external_id": groups_by_name.get(hierarchy_name, {}).get("external_id"),
                 "parent_name": groups_by_name.get(hierarchy_name, {}).get("parent_name"),
+                **{
+                    key: groups_by_name[hierarchy_name][key]
+                    for key in ("reserved_name", *_GROUP_FLAGS.values())
+                    if key in groups_by_name.get(hierarchy_name, {})
+                },
             }
             for hierarchy_name in item["group_hierarchy"]
         ]
@@ -350,17 +425,23 @@ def parse_tally_xml(
     fallback_period_start: date | None = None,
     fallback_period_end: date | None = None,
     require_status: bool = False,
+    balance_sign: BalanceSign = "debit_positive",
 ) -> Dict[str, Any]:
-    """Parse and validate entity, account, balance, and voucher data."""
+    """Parse and validate entity, account, balance, and voucher data.
+
+    Company and period come from the XML when present, else from the fallbacks
+    (TDL collection exports carry neither, so callers pass request metadata).
+    """
     if not xml_content:
         raise TallyConnectorError("Tally response was empty.")
     try:
         root = etree.fromstring(
-            xml_content,
+            _prepare_xml(xml_content),
             parser=etree.XMLParser(recover=False, remove_blank_text=True, resolve_entities=False),
         )
-    except (etree.XMLSyntaxError, TypeError, ValueError) as error:
+    except (etree.XMLSyntaxError, TypeError, ValueError, UnicodeDecodeError) as error:
         raise TallyConnectorError("TallyPrime returned invalid XML.") from error
+    _remove_company_info(root)
 
     status_nodes = _descendants(root, "STATUS")
     status = status_nodes[0].text.strip() if status_nodes and status_nodes[0].text else None
@@ -378,7 +459,7 @@ def parse_tally_xml(
         fallback_period_start=fallback_period_start,
         fallback_period_end=fallback_period_end,
     )
-    ledgers, groups = _parse_ledgers(root, report_name)
+    ledgers, groups = _parse_ledgers(root, report_name, balance_sign)
     vouchers = _parse_vouchers(root)
     return {
         "entity": {

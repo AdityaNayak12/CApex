@@ -177,6 +177,8 @@ class LedgerAccount(Base):
     external_code: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     group_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # Tally group chain, leaf first, without "Primary": [{"name": ..., "reserved_name": ...}]
+    group_path: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     normal_balance: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # 'debit' or 'credit'
 
     # Relationships

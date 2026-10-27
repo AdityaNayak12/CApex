@@ -132,7 +132,7 @@ def backend_ledger_request(company, date_from, date_to):
       </COLLECTION>
       <COLLECTION NAME="LedgerScrutinyGroups" ISINITIALIZE="Yes">
         <TYPE>Group</TYPE>
-        <FETCH>Name, GUID, MasterID, Parent</FETCH>
+        <FETCH>Name, GUID, MasterID, Parent, ReservedName, IsRevenue, IsDeemedPositive, AffectsGrossProfit</FETCH>
       </COLLECTION>
       <COLLECTION NAME="LedgerScrutinyLedgers" ISINITIALIZE="Yes">
         <TYPE>Ledger</TYPE>
