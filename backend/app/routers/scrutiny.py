@@ -79,6 +79,8 @@ class EntityResponse(BaseModel):
     gstin: Optional[str] = None
     sector: Optional[str] = None
     rule_pack: Optional[str] = None
+    tally_company_guid: Optional[str] = None
+    tally_company_name: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

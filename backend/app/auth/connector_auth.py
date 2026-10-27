@@ -67,7 +67,10 @@ def get_connector_token(
     now = _naive_utc_now()
     if row.last_used_at is None or now - row.last_used_at > LAST_USED_THROTTLE:
         row.last_used_at = now
-        db.commit()
+        try:
+            db.commit()
+        except Exception:  # best-effort bookkeeping must never fail a valid request
+            db.rollback()
     return row
 
 

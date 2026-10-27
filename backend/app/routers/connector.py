@@ -1,14 +1,17 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from app.auth.connector_auth import mint_token, require_token_manager
+from app.auth.connector_auth import get_connector_token, mint_token, require_token_manager
 from app.auth.security import get_current_user
-from app.db.models import ConnectorToken, User
+from app.db.models import ConnectorToken, Entity, Organization, User
 from app.db.session import get_db
+from app.ingestion import connector_upload
+
+MIN_CONNECTOR_VERSION = "0.1.0"
 
 router = APIRouter(prefix="/connector", tags=["connector"])
 
@@ -103,3 +106,100 @@ def revoke_token(
         row.revoked_at = datetime.now(timezone.utc).replace(tzinfo=None)
         db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- token-authenticated endpoints used by the desktop connector ---
+
+
+class WhoamiResponse(BaseModel):
+    organization_id: int
+    organization_name: str
+    token_name: str
+    token_prefix: str
+    scopes: str
+    min_connector_version: str
+
+
+class ConnectorEntity(BaseModel):
+    id: int
+    name: str
+    tally_company_guid: Optional[str] = None
+    tally_company_name: Optional[str] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class BindCompanyRequest(BaseModel):
+    company_guid: str = Field(min_length=1, max_length=64)
+    company_name: str = Field(min_length=1, max_length=255)
+
+
+class UploadResponse(BaseModel):
+    import_batch_id: int
+    entity_id: int
+    idempotent_replay: bool
+    ledgers: int
+    vouchers: int
+    message: str
+
+
+@router.get("/whoami", response_model=WhoamiResponse)
+def whoami(
+    token: ConnectorToken = Depends(get_connector_token),
+    db: Session = Depends(get_db),
+):
+    organization = db.get(Organization, token.organization_id)
+    return WhoamiResponse(
+        organization_id=token.organization_id,
+        organization_name=organization.name if organization is not None else "",
+        token_name=token.name,
+        token_prefix=token.token_prefix,
+        scopes=token.scopes,
+        min_connector_version=MIN_CONNECTOR_VERSION,
+    )
+
+
+@router.get("/entities", response_model=list[ConnectorEntity])
+def list_entities(
+    token: ConnectorToken = Depends(get_connector_token),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(Entity)
+        .filter(Entity.organization_id == token.organization_id)
+        .order_by(Entity.name, Entity.id)
+        .all()
+    )
+
+
+@router.post("/entities/{entity_id}/bind-company", response_model=ConnectorEntity)
+def bind_company(
+    entity_id: int,
+    payload: BindCompanyRequest,
+    rebind: bool = Query(False),
+    token: ConnectorToken = Depends(get_connector_token),
+    db: Session = Depends(get_db),
+):
+    guid = payload.company_guid.strip()
+    name = payload.company_name.strip()
+    if not guid or not name:
+        raise connector_upload.error(
+            422, "invalid_metadata", "company_guid and company_name must not be blank."
+        )
+    entity = connector_upload.get_org_entity(db, token.organization_id, entity_id)
+    changed = connector_upload.plan_binding(db, token.organization_id, entity, guid, rebind=rebind)
+    if changed or entity.tally_company_name != name:
+        connector_upload.apply_binding(db, entity, guid, name)
+        db.commit()
+        db.refresh(entity)
+    return entity
+
+
+@router.post("/uploads", response_model=UploadResponse)
+async def upload_export(
+    file: Optional[UploadFile] = File(None),
+    metadata: str = Form(""),
+    token: ConnectorToken = Depends(get_connector_token),
+    db: Session = Depends(get_db),
+):
+    return await connector_upload.process_upload(db, token=token, file=file, metadata_raw=metadata)

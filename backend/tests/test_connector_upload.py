@@ -1,0 +1,515 @@
+import gzip
+import hashlib
+import json
+import logging
+import re
+import uuid
+import zlib
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.db.models import Entity, ImportBatch, User
+from app.ingestion import connector_upload
+from app.main import app
+from conftest import TestingSessionLocal
+from test_connector_tokens import INVALID_BODY, _make_user, _mint
+
+client = TestClient(app)
+FIXTURE = Path(__file__).parent / "fixtures" / "tally_prime_collection_synthetic.xml"
+COMPANY = "Synthetic Traders LLP"
+GUID = "guid-synthetic-traders-0001"
+PERIOD_START = "2025-04-01"
+PERIOD_END = "2026-03-31"
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    connector_upload.rate_limiter.reset()
+    yield
+    connector_upload.rate_limiter.reset()
+
+
+def _xml() -> bytes:
+    return FIXTURE.read_bytes()
+
+
+def _empty_voucher_xml() -> bytes:
+    return re.sub(rb"<VOUCHER\b.*?</VOUCHER>", b"", _xml(), flags=re.S)
+
+
+def _create_entity(org_id: int, name: str = "Synthetic Traders", **kwargs) -> int:
+    with TestingSessionLocal() as db:
+        entity = Entity(organization_id=org_id, name=name, materiality_threshold=Decimal("1000"), **kwargs)
+        db.add(entity)
+        db.commit()
+        return entity.id
+
+
+def _setup(role: str = "admin"):
+    jwt, user_id, org_id = _make_user(role)
+    minted = _mint(jwt).json()
+    entity_id = _create_entity(org_id)
+    return {
+        "jwt": jwt,
+        "user_id": user_id,
+        "org_id": org_id,
+        "token": minted["token"],
+        "token_id": minted["id"],
+        "token_prefix": minted["token_prefix"],
+        "entity_id": entity_id,
+    }
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _metadata(xml: bytes | None = None, **overrides) -> dict:
+    xml = _xml() if xml is None else xml
+    meta = {
+        "company_guid": GUID,
+        "company_name": COMPANY,
+        "report_type": "ledger_vouchers",
+        "period_start": PERIOD_START,
+        "period_end": PERIOD_END,
+        "connector_version": "0.1.0",
+        "idempotency_key": hashlib.sha256(xml).hexdigest(),
+    }
+    meta.update(overrides)
+    return {k: v for k, v in meta.items() if v is not None}
+
+
+def _upload(token: str, *, xml: bytes | None = None, gz: bytes | None = None, raw_metadata=None, **overrides):
+    xml = _xml() if xml is None else xml
+    body = gzip.compress(xml) if gz is None else gz
+    metadata = json.dumps(_metadata(xml, **overrides)) if raw_metadata is None else raw_metadata
+    return client.post(
+        "/connector/uploads",
+        headers=_bearer(token),
+        files={"file": ("tally.xml.gz", body, "application/gzip")},
+        data={"metadata": metadata},
+    )
+
+
+def _batches(entity_id: int) -> list[ImportBatch]:
+    with TestingSessionLocal() as db:
+        return list(db.scalars(select(ImportBatch).where(ImportBatch.entity_id == entity_id).order_by(ImportBatch.id)))
+
+
+def _entity_row(entity_id: int) -> Entity:
+    with TestingSessionLocal() as db:
+        entity = db.get(Entity, entity_id)
+        db.expunge(entity)
+        return entity
+
+
+# --- whoami / entities ---
+
+
+def test_whoami_ok_and_revoked_401():
+    ctx = _setup()
+    response = client.get("/connector/whoami", headers=_bearer(ctx["token"]))
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["organization_id"] == ctx["org_id"]
+    assert body["organization_name"].startswith("Firm ")
+    assert body["token_name"] == "Office PC"
+    assert body["token_prefix"] == ctx["token_prefix"]
+    assert body["scopes"] == "ingest"
+    assert body["min_connector_version"] == "0.1.0"
+
+    assert client.delete(f"/connector/tokens/{ctx['token_id']}", headers=ctx["jwt"]).status_code == 204
+    revoked = client.get("/connector/whoami", headers=_bearer(ctx["token"]))
+    assert revoked.status_code == 401
+    assert revoked.json() == INVALID_BODY
+
+
+def test_entities_scoped_to_org_and_ordered_by_name():
+    ctx = _setup()
+    _create_entity(ctx["org_id"], name="Aardvark Co", tally_company_guid="g-a", tally_company_name="Aardvark Tally")
+    other = _setup()
+    _create_entity(other["org_id"], name="Other Org Entity")
+    response = client.get("/connector/entities", headers=_bearer(ctx["token"]))
+    assert response.status_code == 200
+    rows = response.json()
+    assert [r["name"] for r in rows] == ["Aardvark Co", "Synthetic Traders"]
+    assert set(rows[0]) == {"id", "name", "tally_company_guid", "tally_company_name"}
+    assert rows[0]["tally_company_guid"] == "g-a"
+    assert rows[1]["tally_company_guid"] is None
+
+
+# --- bind-company ---
+
+
+def _bind(ctx, entity_id=None, guid=GUID, name=COMPANY, rebind=None):
+    params = {} if rebind is None else {"rebind": str(rebind).lower()}
+    return client.post(
+        f"/connector/entities/{entity_id or ctx['entity_id']}/bind-company",
+        headers=_bearer(ctx["token"]),
+        params=params,
+        json={"company_guid": guid, "company_name": name},
+    )
+
+
+def test_bind_company_ok_and_idempotent():
+    ctx = _setup()
+    first = _bind(ctx)
+    assert first.status_code == 200, first.text
+    assert first.json() == {
+        "id": ctx["entity_id"],
+        "name": "Synthetic Traders",
+        "tally_company_guid": GUID,
+        "tally_company_name": COMPANY,
+    }
+    assert _bind(ctx).json() == first.json()
+    row = _entity_row(ctx["entity_id"])
+    assert (row.tally_company_guid, row.tally_company_name) == (GUID, COMPANY)
+
+
+def test_bind_guid_bound_elsewhere_409():
+    ctx = _setup()
+    second = _create_entity(ctx["org_id"], name="Second")
+    assert _bind(ctx).status_code == 200
+    response = _bind(ctx, entity_id=second)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "guid_bound_elsewhere"
+    assert _entity_row(second).tally_company_guid is None
+
+
+def test_bind_entity_bound_to_other_company_409_then_rebind():
+    ctx = _setup()
+    assert _bind(ctx).status_code == 200
+    conflict = _bind(ctx, guid="guid-other", name="Other Co")
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["code"] == "entity_bound_to_other_company"
+    assert _entity_row(ctx["entity_id"]).tally_company_guid == GUID
+
+    rebound = _bind(ctx, guid="guid-other", name="Other Co", rebind=True)
+    assert rebound.status_code == 200
+    assert rebound.json()["tally_company_guid"] == "guid-other"
+    assert _entity_row(ctx["entity_id"]).tally_company_name == "Other Co"
+
+
+def test_bind_wrong_org_404():
+    ctx = _setup()
+    other = _setup()
+    response = _bind(ctx, entity_id=other["entity_id"])
+    assert response.status_code == 404
+    assert _entity_row(other["entity_id"]).tally_company_guid is None
+    assert _bind(ctx, entity_id=999999).status_code == 404
+
+
+def test_bind_requires_valid_token():
+    ctx = _setup()
+    response = client.post(
+        f"/connector/entities/{ctx['entity_id']}/bind-company",
+        headers=_bearer("tcn_nope"),
+        json={"company_guid": GUID, "company_name": COMPANY},
+    )
+    assert response.status_code == 401
+
+
+# --- uploads ---
+
+
+def test_upload_happy_path_creates_active_batch():
+    ctx = _setup()
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"])
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["entity_id"] == ctx["entity_id"]
+    assert body["idempotent_replay"] is False
+    assert body["ledgers"] == 12
+    assert body["vouchers"] == 7
+    assert isinstance(body["message"], str)
+
+    batches = _batches(ctx["entity_id"])
+    assert [b.id for b in batches] == [body["import_batch_id"]]
+    batch = batches[0]
+    assert batch.status == "ACTIVE"
+    assert batch.source == "tally_connector"
+    assert batch.uploaded_by_user_id == ctx["user_id"]
+    assert batch.content_sha256 == hashlib.sha256(_xml()).hexdigest()
+    assert batch.original_filename == "tally-connector-2026-03-31.xml"
+    metadata = batch.source_metadata
+    assert metadata["connector"] == "tally_connector"
+    assert metadata["token_id"] == ctx["token_id"]
+    assert metadata["company_guid"] == GUID
+    assert metadata["company_name"] == COMPANY
+    assert metadata["connector_version"] == "0.1.0"
+    assert metadata["report_type"] == "ledger_vouchers"
+    assert metadata["idempotency_key"] == hashlib.sha256(_xml()).hexdigest()
+
+    entity = _entity_row(ctx["entity_id"])
+    assert (entity.tally_company_guid, entity.tally_company_name) == (GUID, COMPANY)
+
+
+def test_second_upload_maps_by_guid_without_entity_id():
+    ctx = _setup()
+    assert _upload(ctx["token"], entity_id=ctx["entity_id"]).status_code == 200
+    # different content (extra trailing comment) so it is a new batch, same company
+    xml2 = _xml() + b"\n<!-- second run -->"
+    response = _upload(ctx["token"], xml=xml2)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["entity_id"] == ctx["entity_id"]
+    assert body["idempotent_replay"] is False
+    assert len(_batches(ctx["entity_id"])) == 2
+
+
+def test_unmapped_company_422():
+    ctx = _setup()
+    response = _upload(ctx["token"])
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "company_not_mapped"
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_replay_returns_same_batch():
+    ctx = _setup()
+    first = _upload(ctx["token"], entity_id=ctx["entity_id"]).json()
+    second = _upload(ctx["token"])
+    assert second.status_code == 200, second.text
+    body = second.json()
+    assert body["import_batch_id"] == first["import_batch_id"]
+    assert body["idempotent_replay"] is True
+    assert body["ledgers"] == 12 and body["vouchers"] == 7
+    assert len(_batches(ctx["entity_id"])) == 1
+
+
+def test_idempotency_key_mismatch_422():
+    ctx = _setup()
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"], idempotency_key="a" * 64)
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "idempotency_mismatch"
+    assert _batches(ctx["entity_id"]) == []
+    # binding must not persist when the upload is rejected before ingest
+    assert _entity_row(ctx["entity_id"]).tally_company_guid is None
+
+
+def test_non_active_duplicate_409():
+    ctx = _setup()
+    first = _upload(ctx["token"], entity_id=ctx["entity_id"]).json()
+    with TestingSessionLocal() as db:
+        db.get(ImportBatch, first["import_batch_id"]).status = "SUPERSEDED"
+        db.commit()
+    response = _upload(ctx["token"])
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "duplicate_inactive_batch"
+    assert len(_batches(ctx["entity_id"])) == 1
+
+
+def test_empty_voucher_xml_rejected_without_batch():
+    ctx = _setup()
+    xml = _empty_voucher_xml()
+    assert not re.search(rb"<VOUCHER[ >]", xml)
+    response = _upload(ctx["token"], xml=xml, entity_id=ctx["entity_id"])
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_tally_data"
+    assert _batches(ctx["entity_id"]) == []
+    assert _entity_row(ctx["entity_id"]).tally_company_guid is None
+
+
+def test_wrong_company_name_422():
+    ctx = _setup()
+    xml = _xml().replace(
+        b"<DATA>",
+        b"<DATA><COMPANY><RENAME>Body Company Pvt Ltd</RENAME><BOOKSFROM>20250401</BOOKSFROM>"
+        b"<BOOKSTO>20260331</BOOKSTO></COMPANY>",
+        1,
+    )
+    assert xml != _xml()
+    response = _upload(ctx["token"], xml=xml, entity_id=ctx["entity_id"])
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "invalid_tally_data"
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_oversize_compressed_413(monkeypatch):
+    ctx = _setup()
+    monkeypatch.setattr(connector_upload, "MAX_UPLOAD_BYTES", 100)
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"], gz=b"\x00" * 101)
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "payload_too_large"
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_gzip_bomb_413(monkeypatch):
+    ctx = _setup()
+    cap = 50_000
+    monkeypatch.setenv("MAX_CONNECTOR_XML_BYTES", str(cap))
+    bomb = gzip.compress(b"\x00" * (cap + 1))
+    assert len(bomb) < 1000
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"], gz=bomb)
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "payload_too_large"
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_corrupt_gzip_422():
+    ctx = _setup()
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"], gz=b"this is not gzip data at all")
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_gzip"
+    truncated = gzip.compress(_xml())[:-20]
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"], gz=truncated)
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_gzip"
+
+
+def test_ingest_failure_returns_422_and_rolls_back_binding(monkeypatch):
+    ctx = _setup()
+
+    def boom(*_args, **_kwargs):
+        raise ValueError("normalizer exploded")
+
+    monkeypatch.setattr("app.routers.scrutiny.normalize_tally_data", boom)
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"])
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "ingestion_failed"
+    assert detail["failed_batch_status"] == "FAILED"
+    assert detail["entity_id"] == ctx["entity_id"]
+    assert [b.status for b in _batches(ctx["entity_id"])] == ["FAILED"]
+    entity = _entity_row(ctx["entity_id"])
+    assert (entity.tally_company_guid, entity.tally_company_name) == (None, None)
+
+
+def test_read_gzip_bounded_unit():
+    data = b"hello world " * 100
+    assert connector_upload.read_gzip_bounded(gzip.compress(data), 10_000) == data
+    with pytest.raises(connector_upload.GzipTooLargeError):
+        connector_upload.read_gzip_bounded(gzip.compress(data), 100)
+    with pytest.raises(connector_upload.GzipTooLargeError):
+        connector_upload.read_gzip_bounded(gzip.compress(b"\x00" * 100_000), 10_000_000, max_ratio=200)
+    with pytest.raises(connector_upload.InvalidGzipError):
+        connector_upload.read_gzip_bounded(b"nope", 1000)
+    with pytest.raises(connector_upload.InvalidGzipError):
+        connector_upload.read_gzip_bounded(zlib.compress(data), 10_000)
+
+
+def test_revoked_token_upload_401():
+    ctx = _setup()
+    assert client.delete(f"/connector/tokens/{ctx['token_id']}", headers=ctx["jwt"]).status_code == 204
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"])
+    assert response.status_code == 401
+    assert response.json() == INVALID_BODY
+
+
+def test_cross_org_entity_id_404():
+    ctx = _setup()
+    other = _setup()
+    response = _upload(ctx["token"], entity_id=other["entity_id"])
+    assert response.status_code == 404
+    assert _batches(other["entity_id"]) == []
+    assert _entity_row(other["entity_id"]).tally_company_guid is None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"report_type": "trial_balance"},
+        {"period_start": "2026-04-01"},
+        {"period_start": "not-a-date"},
+        {"idempotency_key": "XYZ"},
+        {"company_guid": ""},
+        {"company_name": None},
+        {"connector_version": None},
+    ],
+)
+def test_bad_metadata_422(overrides):
+    ctx = _setup()
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"], **overrides)
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_metadata"
+
+
+def test_metadata_not_json_422():
+    ctx = _setup()
+    response = _upload(ctx["token"], raw_metadata="{not json")
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_metadata"
+
+
+def test_rate_limit_429(monkeypatch):
+    assert connector_upload.UPLOAD_RATE_LIMIT == 30
+    assert connector_upload.UPLOAD_RATE_WINDOW_SECONDS == 60
+    ctx = _setup()
+    other = _setup()
+    monkeypatch.setattr(connector_upload.rate_limiter, "limit", 3)
+    for _ in range(3):
+        assert _upload(ctx["token"], gz=b"junk").status_code == 422
+    blocked = _upload(ctx["token"], gz=b"junk")
+    assert blocked.status_code == 429
+    assert blocked.json()["detail"]["code"] == "rate_limited"
+    assert int(blocked.headers["Retry-After"]) >= 1
+    # other token is unaffected
+    assert _upload(other["token"], gz=b"junk").status_code == 422
+
+
+def test_token_owner_invalid_403():
+    ctx = _setup()
+    with TestingSessionLocal() as db:
+        db.get(User, ctx["user_id"]).role = "client"
+        db.commit()
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"])
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "token_owner_invalid"
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_token_never_logged(caplog):
+    ctx = _setup()
+    with caplog.at_level(logging.DEBUG):
+        client.get("/connector/whoami", headers=_bearer(ctx["token"]))
+        _upload(ctx["token"], entity_id=ctx["entity_id"])
+        _upload(ctx["token"], gz=b"junk")
+        client.get("/connector/whoami", headers=_bearer(ctx["token"] + "x"))
+    assert ctx["token"] not in caplog.text
+    assert "Synthetic Traders LLP" not in caplog.text or "<ENVELOPE" not in caplog.text
+
+
+def test_entity_response_exposes_tally_binding():
+    ctx = _setup()
+    assert _upload(ctx["token"], entity_id=ctx["entity_id"]).status_code == 200
+    response = client.get("/entities", headers=ctx["jwt"])
+    assert response.status_code == 200, response.text
+    row = next(r for r in response.json() if r["id"] == ctx["entity_id"])
+    assert row["tally_company_guid"] == GUID
+    assert row["tally_company_name"] == COMPANY
+
+
+def test_last_used_commit_failure_does_not_fail_request():
+    from types import SimpleNamespace
+
+    from app.auth.connector_auth import get_connector_token, hash_token
+
+    row = SimpleNamespace(
+        token_hash=hash_token("tcn_abc"), revoked_at=None, scopes="ingest", last_used_at=None
+    )
+
+    class StubDb:
+        rolled_back = False
+
+        def query(self, *_):
+            return self
+
+        def filter(self, *_):
+            return self
+
+        def first(self):
+            return row
+
+        def commit(self):
+            raise RuntimeError("db down")
+
+        def rollback(self):
+            self.rolled_back = True
+
+    db = StubDb()
+    assert get_connector_token("Bearer tcn_abc", db) is row
+    assert db.rolled_back
