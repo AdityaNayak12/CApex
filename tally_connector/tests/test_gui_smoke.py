@@ -36,11 +36,11 @@ def test_window_builds_and_destroys(root, fake_tally, fake_api, make_cfg):
 
     app = ConnectorApp(root, _vm(fake_tally, fake_api, make_cfg), warn=lambda *a: None)
     root.update()
+    app._tick()  # the first render normally comes from the 100 ms after() poll; drive it explicitly
     assert str(app.token_entry.cget("show")) == "*"
     assert str(app.log_text.cget("state")) == "disabled"
     assert str(app.sync_button.cget("state")) == "disabled"
     assert app.fy_combo.get() == "FY {}-{:02d}".format(*_expected_fy())
-    app._tick()
     root.destroy()
 
 
