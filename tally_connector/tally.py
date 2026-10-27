@@ -1,0 +1,357 @@
+"""Read-only TallyPrime transport and helpers.
+
+Vendored from tally_probe/tally_probe.py (assert_read_only, tcp_open,
+server_banner, post_to_file, company_collection_request, extract of company
+names) and from backend/app/ingestion/tally_http.py (build_ledger_request,
+which must stay byte-identical; see backend/tests/test_connector_request_parity.py).
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import codecs
+import hashlib
+import os
+import re
+import socket
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from datetime import date
+from typing import List, Union
+from xml.sax.saxutils import escape
+
+from .config import Config
+
+READ_CHUNK_BYTES = 1024 * 1024
+NO_COMPANY_HINT = "Open the company in Tally, then run check again."
+
+
+class TallyError(Exception):
+    pass
+
+
+class CompanyNotLoadedError(TallyError):
+    pass
+
+
+def fix_text(port: int) -> str:
+    return (
+        "Fix: open Tally, press F1 (Help) > Settings > Connectivity, set 'TallyPrime acts as' "
+        "to Server or Both, port {port}, then restart Tally and open the company you want to export."
+    ).format(port=port)
+
+
+# --- Safety -------------------------------------------------------------------
+
+def assert_read_only(body: Union[str, bytes]) -> None:
+    text = body.decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else body
+    upper = text.upper()
+    if "<TALLYREQUEST>EXPORT</TALLYREQUEST>" not in upper:
+        raise TallyError("Refusing to send a non-Export request to Tally.")
+    for word in ("IMPORT", "ALTER", "CREATE", "DELETE"):
+        if "<TALLYREQUEST>{}".format(word) in upper or "ACTION=\"{}\"".format(word) in upper:
+            raise TallyError("Refusing to send a write request to Tally.")
+
+
+# --- Transport ----------------------------------------------------------------
+
+# Never route localhost Tally traffic through a system/corporate proxy.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def tcp_open(host: str, port: int, timeout: float = 3) -> bool:
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def server_banner(host: str, port: int) -> str:
+    """GET / returns e.g. 'TallyPrime Server is Running'."""
+    try:
+        with _OPENER.open("http://{}:{}/".format(host, port), timeout=10) as resp:
+            return resp.read(4096).decode("utf-8", "replace").strip()
+    except Exception as exc:  # banner is informational only
+        return "unavailable: {}".format(type(exc).__name__)
+
+
+def _prepare(body: Union[str, bytes], port: int, host: str, encoding: str):
+    assert_read_only(body)
+    data = body if isinstance(body, (bytes, bytearray)) else body.encode(encoding)
+    return urllib.request.Request(
+        "http://{}:{}/".format(host, port),
+        data=bytes(data),
+        headers={"Content-Type": "text/xml;charset={}".format(encoding)},
+    )
+
+
+def _translate(exc: BaseException, port: int) -> TallyError:
+    reason = getattr(exc, "reason", exc)
+    if isinstance(exc, ConnectionRefusedError) or isinstance(reason, ConnectionRefusedError):
+        return TallyError("Cannot reach Tally on port {}. {}".format(port, fix_text(port)))
+    if isinstance(exc, (socket.timeout, TimeoutError)) or isinstance(reason, (socket.timeout, TimeoutError)):
+        return TallyError("Tally did not reply in time (port {}).".format(port))
+    if isinstance(exc, urllib.error.HTTPError):
+        return TallyError("Tally answered HTTP {}.".format(exc.code))
+    return TallyError("Tally request failed: {}.".format(type(reason).__name__))
+
+
+def post(host: str, port: int, body: Union[str, bytes], timeout: float, encoding: str = "utf-8") -> bytes:
+    """POST an Export request to Tally and return the raw reply bytes."""
+    request = _prepare(body, port, host, encoding)
+    try:
+        with _OPENER.open(request, timeout=timeout) as resp:
+            return resp.read()
+    except TallyError:
+        raise
+    except Exception as exc:  # URLError, HTTPError, OSError, http.client.HTTPException
+        raise _translate(exc, port) from None
+
+
+def post_to_file(host: str, port: int, body: Union[str, bytes], timeout: float, out_path: str,
+                 encoding: str = "utf-8") -> int:
+    """POST an Export request and stream the raw reply to out_path. Returns bytes written."""
+    request = _prepare(body, port, host, encoding)
+    size = 0
+    try:
+        with _OPENER.open(request, timeout=timeout) as resp:
+            with open(out_path, "wb") as out:
+                while True:
+                    chunk = resp.read(READ_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    size += len(chunk)
+    except TallyError:
+        raise
+    except Exception as exc:
+        raise _translate(exc, port) from None
+    return size
+
+
+# --- Reply decoding -----------------------------------------------------------
+
+def sniff_codec(head: bytes) -> str:
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16"
+    if head.startswith(b"\xef\xbb\xbf"):
+        return "utf-8-sig"
+    if len(head) > 1 and head[1:2] == b"\x00":
+        return "utf-16-le"
+    if len(head) > 1 and head[0:1] == b"\x00":
+        return "utf-16-be"
+    return "utf-8"
+
+
+def decode_reply(raw: bytes) -> str:
+    return raw.decode(sniff_codec(raw[:4096]), "replace").lstrip("﻿")
+
+
+# --- Companies ----------------------------------------------------------------
+
+# Tally writes control characters as numeric references (e.g. &#4;), which are
+# illegal in XML 1.0.
+_CONTROL_REF = re.compile(
+    r"&#(?:[xX]0*(?:[0-8bBcCeEfF]|1[0-9a-fA-F])|0*(?:[0-8]|1[124-9]|2[0-9]|3[01]));")
+_CONTROL_CHAR = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_XML_DECL = re.compile(r"^\s*<\?xml[^>]*\?>")
+# DESC/CMPINFO holds object counts such as <COMPANY>0</COMPANY>, not objects.
+_CMPINFO = re.compile(r"<CMPINFO\b.*?</CMPINFO>", re.IGNORECASE | re.DOTALL)
+
+
+def clean_reply_text(text: str) -> str:
+    text = _XML_DECL.sub("", text)
+    text = _CONTROL_REF.sub("", text)
+    text = _CONTROL_CHAR.sub("", text)
+    return _CMPINFO.sub("", text)
+
+
+@dataclass
+class Company:
+    name: str
+    guid: str = ""
+    books_from: str = ""  # YYYYMMDD exactly as Tally returns it ("" when absent)
+
+
+def company_collection_request() -> str:
+    # ID/collection name kept as proven on a real TallyPrime in the probe.
+    return _envelope_collection(
+        "ProbeCompanies", "Company", "Name, GUID, StartingFrom, BooksFrom, BasicCompanyFormalName")
+
+
+def _envelope_collection(name: str, object_type: str, fetch: str) -> str:
+    return (
+        "<ENVELOPE>"
+        "<HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>"
+        "<TYPE>Collection</TYPE><ID>{name}</ID></HEADER>"
+        "<BODY><DESC><STATICVARIABLES>"
+        "<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>"
+        "</STATICVARIABLES>"
+        "<TDL><TDLMESSAGE>"
+        '<COLLECTION NAME="{name}" ISINITIALIZE="Yes">'
+        "<TYPE>{type}</TYPE><FETCH>{fetch}</FETCH>"
+        "</COLLECTION>"
+        "</TDLMESSAGE></TDL></DESC></BODY>"
+        "</ENVELOPE>"
+    ).format(name=name, type=object_type, fetch=fetch)
+
+
+def _text(element) -> str:
+    return (element.text or "").strip() if element is not None else ""
+
+
+def parse_companies(raw: bytes) -> List[Company]:
+    text = clean_reply_text(decode_reply(raw))
+    try:
+        root = ET.fromstring(text.encode("utf-8"))
+    except ET.ParseError as exc:
+        raise TallyError("Could not read Tally's company list ({}).".format(exc)) from None
+    lineerror = root.find(".//LINEERROR")
+    if lineerror is not None:
+        raise TallyError("Tally replied with an error: {}".format(_text(lineerror)[:300]))
+    companies: List[Company] = []
+    seen = set()
+    for element in root.iter("COMPANY"):
+        children = list(element)
+        if not children and not element.get("NAME"):
+            continue  # count placeholder, not a company
+        name = _text(element.find("NAME")) or (element.get("NAME") or "").strip()
+        if not name:
+            continue
+        guid = _text(element.find("GUID"))
+        key = guid.lower() or name
+        if key in seen:
+            continue
+        seen.add(key)
+        companies.append(Company(name=name, guid=guid, books_from=_text(element.find("BOOKSFROM"))))
+    return companies
+
+
+def list_companies(cfg: Config) -> List[Company]:
+    raw = post(cfg.tally_host, cfg.tally_port, company_collection_request(), cfg.tally_timeout_s)
+    return parse_companies(raw)
+
+
+@dataclass
+class PreflightResult:
+    reachable: bool
+    banner: str = ""
+    companies: List[Company] = field(default_factory=list)
+    fix_hint: str = ""
+
+
+def preflight(cfg: Config) -> PreflightResult:
+    if not tcp_open(cfg.tally_host, cfg.tally_port):
+        return PreflightResult(False, "", [], fix_text(cfg.tally_port))
+    banner = server_banner(cfg.tally_host, cfg.tally_port)
+    try:
+        companies = list_companies(cfg)
+    except TallyError as exc:
+        return PreflightResult(True, banner, [], str(exc))
+    return PreflightResult(True, banner, companies, "" if companies else NO_COMPANY_HINT)
+
+
+def verify_company_loaded(cfg: Config, guid_or_name: str) -> Company:
+    wanted = (guid_or_name or "").strip().casefold()
+    companies = list_companies(cfg)
+    for company in companies:
+        if wanted and wanted in (company.guid.casefold(), company.name.casefold()):
+            return company
+    raise CompanyNotLoadedError(
+        "Company {!r} is not open in Tally. Open it in Tally, then try again.".format(guid_or_name))
+
+
+# --- Ledger export ------------------------------------------------------------
+
+def _tally_date(value: date) -> str:
+    # Same output as the backend's strftime("%-d-%b-%Y"), which Windows rejects.
+    return "{}-{}-{}".format(value.day, value.strftime("%b"), value.year)
+
+
+def build_ledger_request(company_name: str, period_start: date, period_end: date) -> bytes:
+    """Build one read-only TDL request for account master data and vouchers."""
+    company = escape(company_name)
+    return f"""<ENVELOPE>
+  <HEADER><VERSION>1</VERSION><TALLYREQUEST>EXPORT</TALLYREQUEST><TYPE>COLLECTION</TYPE><ID>LedgerScrutinyCollection</ID></HEADER>
+  <BODY><DESC>
+    <STATICVARIABLES>
+      <SVCURRENTCOMPANY>{company}</SVCURRENTCOMPANY>
+      <SVFROMDATE TYPE="Date">{_tally_date(period_start)}</SVFROMDATE>
+      <SVTODATE TYPE="Date">{_tally_date(period_end)}</SVTODATE>
+      <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+    </STATICVARIABLES>
+    <TDL><TDLMESSAGE>
+      <COLLECTION NAME="LedgerScrutinyCollection" ISINITIALIZE="Yes">
+        <COLLECTION>LedgerScrutinyLedgers, LedgerScrutinyGroups, LedgerScrutinyVouchers</COLLECTION>
+      </COLLECTION>
+      <COLLECTION NAME="LedgerScrutinyGroups" ISINITIALIZE="Yes">
+        <TYPE>Group</TYPE>
+        <FETCH>Name, GUID, MasterID, Parent, ReservedName, IsRevenue, IsDeemedPositive, AffectsGrossProfit</FETCH>
+      </COLLECTION>
+      <COLLECTION NAME="LedgerScrutinyLedgers" ISINITIALIZE="Yes">
+        <TYPE>Ledger</TYPE>
+        <FETCH>Name, GUID, MasterID, Parent, OpeningBalance, ClosingBalance</FETCH>
+      </COLLECTION>
+      <COLLECTION NAME="LedgerScrutinyVouchers" ISINITIALIZE="Yes">
+        <TYPE>Voucher</TYPE>
+        <FETCH>GUID, VCHKEY, MasterID, VoucherNumber, Date, VoucherTypeName, Narration, AllLedgerEntries.*</FETCH>
+      </COLLECTION>
+    </TDLMESSAGE></TDL>
+  </DESC></BODY>
+</ENVELOPE>""".encode("utf-8")
+
+
+@dataclass
+class PullResult:
+    path: str
+    bytes: int
+    sha256: str
+    voucher_count: int
+
+
+_VOUCHER_TOKEN = "<vouchertypename"
+
+
+def _scan_file(path: str):
+    """One streaming pass: size, sha256 of raw bytes, and VOUCHERTYPENAME count (as the probe does)."""
+    digest = hashlib.sha256()
+    size = 0
+    count = 0
+    decoder = None
+    tail = ""
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(READ_CHUNK_BYTES)
+            if not chunk:
+                break
+            if decoder is None:
+                decoder = codecs.getincrementaldecoder(sniff_codec(chunk[:4096]))("replace")
+            digest.update(chunk)
+            size += len(chunk)
+            text = tail + decoder.decode(chunk).lower()
+            count += text.count(_VOUCHER_TOKEN)
+            tail = text[-(len(_VOUCHER_TOKEN) - 1):]  # too short to hold a whole token, so no double count
+    return size, digest.hexdigest(), count
+
+
+def pull_ledger_vouchers(cfg: Config, company: Union[Company, str], start: date, end: date,
+                         dest_path: str) -> PullResult:
+    """Stream Tally's ledger export for [start, end] to dest_path (atomic: .part then rename)."""
+    name = company.name if isinstance(company, Company) else str(company)
+    directory = os.path.dirname(os.path.abspath(dest_path))
+    os.makedirs(directory, exist_ok=True)
+    part = dest_path + ".part"
+    try:
+        post_to_file(cfg.tally_host, cfg.tally_port, build_ledger_request(name, start, end),
+                     cfg.tally_timeout_s, part)
+        size, sha256, count = _scan_file(part)
+        os.replace(part, dest_path)
+    except BaseException:
+        if os.path.exists(part):
+            os.remove(part)
+        raise
+    return PullResult(path=dest_path, bytes=size, sha256=sha256, voucher_count=count)
