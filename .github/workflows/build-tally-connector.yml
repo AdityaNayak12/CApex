@@ -1,0 +1,68 @@
+name: Build Tally Connector (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "tally_connector/**"
+      - ".github/workflows/build-tally-connector.yml"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install build and test tools
+        run: python -m pip install pyinstaller==6.11.1 pytest
+
+      - name: Run tests
+        run: python -m pytest -q tally_connector/tests
+
+      - name: Build TallyConnector.exe (GUI)
+        run: pyinstaller --onefile --windowed --paths . --name TallyConnector tally_connector/build/entry_gui.py
+
+      - name: Build TallyConnectorCli.exe (CLI)
+        run: pyinstaller --onefile --console --paths . --name TallyConnectorCli tally_connector/build/entry_cli.py
+
+      - name: Smoke test (no Tally running, expect the connectivity fix message)
+        shell: pwsh
+        run: |
+          $env:TALLY_CONNECTOR_HOME = Join-Path $env:RUNNER_TEMP "tc_smoke_check"
+          $env:TALLY_CONNECTOR_INGEST_URL = "http://127.0.0.1:9"
+          $env:TALLY_PORT = "9"
+          $out = & dist\TallyConnectorCli.exe check 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output $out
+          if ($code -ne 2) { throw "expected exit code 2 with no Tally running, got $code" }
+          if ($out -notmatch "Settings > Connectivity") { throw "exe did not print the expected message" }
+          exit 0
+
+      - name: Smoke test (pair and sync against fake Tally and fake server)
+        shell: pwsh
+        run: |
+          $out = & python tally_connector/build/smoke.py --exe "$PWD\dist\TallyConnectorCli.exe" 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output $out
+          if ($code -ne 0) { throw "smoke.py failed with exit code $code" }
+          exit 0
+
+      - name: Smoke test (GUI builds and exits)
+        shell: pwsh
+        run: |
+          $proc = Start-Process -FilePath "dist\TallyConnector.exe" -ArgumentList "--selftest" -Wait -PassThru
+          $code = $proc.ExitCode
+          if ($code -ne 0) { throw "TallyConnector.exe --selftest exited $code" }
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TallyConnector-windows
+          path: |
+            dist/TallyConnector.exe
+            dist/TallyConnectorCli.exe
+            tally_connector/README.md
