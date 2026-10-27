@@ -1,5 +1,50 @@
 # Tally Connector — PRD Feature Audit
 
+## Status after implementation
+
+**Read this first.** Sections 1 to 6 below are the audit as written on 2026-10-26, against the prototype. They are kept as history and are no longer the current state. The connector was rebuilt on branch `feat/tally-connector` (base `f63b925`); the prototype files named in this report (`tally_connector_client/`, the mock `/connector/upload`) are superseded.
+
+Operating guides: `docs/tally-connector/RUNBOOK.md` (CA and operator) and `docs/tally-connector/ACCEPTANCE.md` (AC-1 to AC-8 checklist with test names).
+
+### Requirements
+
+| Req | Status now | Where it lives |
+|---|---|---|
+| FR-1 Connect to Tally | DONE (offline-tested) | `tally_connector/tally.py` (read-only guard, preflight, exact fix text, company list, `verify_company_loaded`), `tally_connector/cli.py` `check` |
+| FR-2 Pull reports | DONE, one combined masters + vouchers export per company and period (design option (a) in §4) | `tally_connector/tally.py` `build_ledger_request`, `pull_ledger_vouchers`; request is byte-identical to `backend/app/ingestion/tally_http.py` (parity test). Trial Balance is not pulled |
+| FR-3 Authenticate | DONE | `backend/app/auth/connector_auth.py`, `backend/app/routers/connector.py` (mint, list, revoke, whoami), `backend/alembic/versions/20261028_connector_tokens.py`; client `tally_connector/auth.py` (DPAPI) |
+| FR-4 Upload raw XML | DONE | `backend/app/ingestion/connector_upload.py` (`POST /connector/uploads`: gzip bound, idempotency key, same parse and validate path as the server pull), `tally_connector/api.py`, `tally_connector/sync.py` |
+| FR-5 Reliability | DONE | `tally_connector/api.py` (retry with jitter, `Retry-After`), `tally_connector/spool.py`, `tally_connector/sync.py` (drain first, spool on network failure) |
+| FR-6 GUI and CLI | DONE | `tally_connector/cli.py`, `tally_connector/gui.py`, `tally_connector/viewmodel.py`, `tally_connector/config.py`; web app: `frontend/src/components/ConnectorSettings.tsx` |
+| FR-7 Windows .exe | CODE DONE, NEVER BUILT | `.github/workflows/build-tally-connector.yml`, `tally_connector/build/` |
+
+### Acceptance criteria
+
+"Offline" means passing against fake Tally and a fake or in-process server. Test names are in `docs/tally-connector/ACCEPTANCE.md`.
+
+| AC | Status now |
+|---|---|
+| AC-1 `check` | Offline PASS |
+| AC-2 `pair`, bad token rejected | Offline PASS |
+| AC-3 `sync` for a company and period | Offline PASS |
+| AC-4 same parse as manual ingest | Automated PASS on a synthetic fixture (`backend/tests/test_connector_contract.py`). No real Tally export compared yet |
+| AC-5 re-run, no duplicate | Offline PASS |
+| AC-6 network drop recovers | Offline PASS |
+| AC-7 real Tally end to end | NOT RUN |
+| AC-8 double-click exe, no Python | NOT RUN (exe not built yet) |
+
+### Still open
+
+1. **Probe 0.3 has not been run on a real Tally.** Undecided: slim voucher fetch, the 30-day month date filter, and UTF-16 requests for the rupee sign (`docs/tally-connector-audit/PROBE_0_3_PLAN.md`). The connector uses the full-period `build_ledger_request` with a UTF-8 request, so none of these is exercised yet.
+2. **The Windows CI workflow has never run.** The exes do not exist until the branch is pushed and the workflow succeeds.
+3. **DPAPI token storage and the GUI exe are untested on real Windows.** The DPAPI round-trip test only runs on Windows, and the exe smoke tests only run in CI.
+4. **The exes are not code-signed.** Windows SmartScreen shows a warning (RUNBOOK A3).
+5. **The upload rate limiter is per server process** (30 per 60 s per token). With several workers the real limit is higher.
+6. **Spooled XML on the CA machine is not encrypted.** It holds ledger data until uploaded.
+7. **Real-Tally acceptance (AC-7) is pending**, including the edge cases in `ACCEPTANCE.md`: two companies, 30-day month, large Day Book, rupee sign narration, wrong company open, company not loaded.
+
+---
+
 Audited 2026-10-26 against "Tally Connector Product Requirements" (PRD dated 2026-10-06).
 Scope: `tally_connector_client/app.py`, `tally_connector_client/tally_source.py`,
 `backend/app/routers/connector.py`, `backend/app/main.py` (all uncommitted on `main`),
