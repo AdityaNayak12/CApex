@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { SegTabs } from "../components/module";
 import { Link, useParams } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, StateFlow, Stat, Th, Td } from "../components/ui/bits";
+import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, StateFlow, Stat, Th, Td, SegTabs } from "../components/ui/bits";
 import {
   createReconciliation,
   getReconciliation,

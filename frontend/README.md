@@ -52,9 +52,6 @@ when the user has no engagement, otherwise `/app`.
 | `/app/review` | review queue + approval | live |
 | `/app/audit-pack` | audit pack + exports | live |
 | `/app/settings` | settings | sample |
-| `/app/confidentiality` | confidentiality | sample |
-| `/app/modules` | module index | sample |
-| `/app/modules/tds`, `gst-details`, `gst-recon`, `income-tax`, `income-tax-fetch`, `gst-booked`, `tds-challans`, `tb-documents`, `pf-esic`, `customs` | tax modules | sample (no backend) |
 
 Sample-data pages read from `src/lib/mock-*.ts`. Live pages mark any remaining sample
 decoration with a "Sample data" chip; fields the API cannot supply show "—" or a muted "not available".
@@ -76,9 +73,7 @@ decoration with a "Sample data" chip; fields the API cannot supply show "—" or
 
 The backend is authoritative: roles are `admin`, `partner`, `manager`,
 `preparer`, `client`, and write controls follow `src/permissions.ts` using the
-real role. The CAPEX demo role used for chrome/labels maps as
-`partner → Partner`, `admin`/`manager → Manager`, `preparer`/`client → Article`
-(`toCapexRole` in `src/lib/live/session.ts`). Engagement approval and lock
+real role, which the shell also shows (title-cased). Engagement approval and lock
 accept `admin` or `partner`; final-pack opinion, approval, issuance and lock
 are partner-only. Foreign-organization records return `404`.
 

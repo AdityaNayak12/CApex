@@ -1,19 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
-import { Shell, moduleLinks } from "../components/shell";
+import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, Stat } from "../components/ui/bits";
-import { SegTabs } from "../components/module";
+import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SegTabs, SeverityDot, Stat } from "../components/ui/bits";
 import { activity, users } from "../lib/mock";
 import { getEvidence, listFindings, listReconciliations, listReviewPoints, listWorkpapers } from "../audit-api";
 import { displayCount, overviewDescription, settledValue, severityLabel, summarizeEvidence, summarizeFindings, summarizeReconciliations, summarizeReviewPoints, summarizeWorkpapers } from "../lib/live/overview";
 import { engagementCode } from "../lib/live/session";
 import { BASE_URL } from "../utils";
 import type { EvidenceRoom, Finding, Reconciliation, ReviewPoint, Workpaper } from "../types";
-import { ArrowRight, Grid2X2, Play } from "lucide-react";
-
-const moduleFlags: Record<string, number> = { M3: 9, M10: 4, M6: 2, M7: 4, M4: 5, M5: 9, M9: 6, M12: 4, M13: 5, M11: 7, M8: 0 };
+import { ArrowRight, Play } from "lucide-react";
 
 // null = that list endpoint failed (shown as the reference placeholder).
 interface OverviewData {
@@ -71,7 +68,6 @@ export default function OverviewPage() {
   const rc = data?.recons ? summarizeReconciliations(data.recons) : null;
   const wp = data?.workpapers ? summarizeWorkpapers(data.workpapers) : null;
   const open = fs?.open ?? [];
-  const totalModuleFlags = Object.values(moduleFlags).reduce((a, b) => a + b, 0);
   const rv = data?.reviewPoints ? summarizeReviewPoints(data.reviewPoints) : null;
   const openPoints = rv?.rows ?? [];
 
@@ -100,14 +96,13 @@ export default function OverviewPage() {
       />
 
       {data === null && <div className="mb-3 text-xs text-muted-foreground">Loading engagement figures…</div>}
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         <Stat label="Engagement progress" value="—" sub="Not available from API" tone="teal" />
         <Stat label="Open findings" value={displayCount(fs ? open.length : null)} sub={`${fs ? fs.critical : "—"} critical`} tone="critical" />
         <Stat label="Evidence pending" value={displayCount(ev ? ev.pending : null)} sub={`${ev ? ev.awaitingClient : "—"} awaiting client`} tone="high" />
-        <Stat label="Compliance flags" value={totalModuleFlags} sub={`across ${moduleLinks.length} modules · M3–M13`} tone="high" />
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[1.5fr_1fr]">
+      <div className="mt-4">
         <Card
           title="Findings needing attention"
           action={
@@ -135,33 +130,6 @@ export default function OverviewPage() {
               ))}
             </ul>
           )}
-        </Card>
-
-        <Card
-          title="Compliance modules"
-          action={
-            <Link to="/app/modules" className="flex items-center gap-1 text-[12px] text-teal hover:underline">
-              <Grid2X2 className="size-3" /> All modules →
-            </Link>
-          }
-          pad={false}
-        >
-          <ul>
-            {moduleLinks
-              .filter((m) => moduleFlags[m.code] > 0)
-              .sort((a, b) => moduleFlags[b.code] - moduleFlags[a.code])
-              .slice(0, 6)
-              .map((m) => (
-                <li key={m.code}>
-                  <Link to={m.to} className="flex items-center gap-3 border-b px-4 py-2.5 text-[13px] last:border-0 hover:bg-elevated/60">
-                    <span className="mono w-8 text-[11px] text-muted-foreground">{m.code}</span>
-                    <span className="flex-1 truncate">{m.label}</span>
-                    <Pill state={moduleFlags[m.code] > 5 ? "open" : "investigating"}>{moduleFlags[m.code]} flags</Pill>
-                  </Link>
-                </li>
-              ))}
-          </ul>
-          <div className="border-t px-4 py-2.5 text-[12px] text-muted-foreground">Each module: Input → Results → Exceptions → Summary · Export to Excel</div>
         </Card>
       </div>
 

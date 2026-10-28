@@ -4,14 +4,13 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { useFindingsData } from "../components/use-findings";
-import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, StateFlow, Th, Td } from "../components/ui/bits";
+import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, StateFlow, Th, Td, SegTabs } from "../components/ui/bits";
 import { inr } from "../lib/mock";
 import { updateException, updateFinding } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { allowedTransitions, appendNote, parseNotes } from "../lib/live/findings";
 import { cn } from "@/lib/utils";
-import { SegTabs } from "../components/module";
 import { ArrowLeft, Check, FileText, Fingerprint, Link2, MessageSquare, Paperclip, Send, ShieldAlert, UserPlus } from "lucide-react";
 
 type Status = string;

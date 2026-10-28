@@ -2,9 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { cn } from "@/lib/utils";
 import { useTheme } from "./theme";
-import { useRole } from "./role";
 import { useSession } from "./session";
-import { engagementCode, fiscalYearLabel } from "../lib/live/session";
+import { displayNameFromEmail, engagementCode, fiscalYearLabel, initialsFromUser } from "../lib/live/session";
 import { Avatar, Pill } from "./ui/bits";
 import { datasetPillState } from "../lib/live/dataset";
 import {
@@ -18,9 +17,7 @@ import {
   FolderOpen,
   GitCompareArrows,
   LayoutDashboard,
-  LayoutGrid,
   LineChart,
-  Lock,
   LogOut,
   Moon,
   Package,
@@ -33,20 +30,6 @@ import {
   UserRound,
   Workflow,
 } from "lucide-react";
-
-export const moduleLinks = [
-  { to: "/app/modules/tds", code: "M3", label: "TDS deducted or not" },
-  { to: "/app/modules/gst-details", code: "M4", label: "GST details" },
-  { to: "/app/modules/gst-recon", code: "M5", label: "GST reconciliation" },
-  { to: "/app/modules/income-tax", code: "M6", label: "Income tax details" },
-  { to: "/app/modules/income-tax-fetch", code: "M7", label: "26AS / AIS fetch" },
-  { to: "/app/confidentiality", code: "M8", label: "Confidentiality" },
-  { to: "/app/modules/gst-booked", code: "M9", label: "GST booked vs not" },
-  { to: "/app/modules/tds-challans", code: "M10", label: "TDS challans" },
-  { to: "/app/modules/tb-documents", code: "M11", label: "Documents vs TB" },
-  { to: "/app/modules/pf-esic", code: "M12", label: "PF & ESIC" },
-  { to: "/app/modules/customs", code: "M13", label: "Customs duty" },
-];
 
 const groups = [
   {
@@ -71,13 +54,6 @@ const groups = [
     ],
   },
   {
-    label: "Compliance modules",
-    items: [
-      { to: "/app/modules", icon: LayoutGrid, label: "All modules", badge: "11" },
-      { to: "/app/confidentiality", icon: Lock, label: "Confidentiality & access" },
-    ],
-  },
-  {
     label: "Organisation",
     items: [
       { to: "/setup", icon: Building2, label: "Org & entities" },
@@ -87,17 +63,15 @@ const groups = [
   },
 ];
 
-// Display-only: the role comes from the signed-in user's backend role.
+const roleLabel = (role?: string) => (role ? role.charAt(0).toUpperCase() + role.slice(1) : "—");
+
+// Display-only: the signed-in user's backend role.
 function RoleSwitcher() {
-  const { role } = useRole();
+  const { user } = useSession();
   return (
-    <div className="relative">
-      <button className="flex shrink-0 items-center gap-2 rounded-md border px-2.5 py-1.5 text-[12px] hover:bg-elevated" title="Demo role switcher">
-        <UserRound className="size-3.5 text-teal" />
-        <span className="hidden sm:inline">Viewing as</span>
-        <span className="font-semibold">{role === "Article" ? "Article / Staff" : role}</span>
-        <ChevronDown className="size-3" />
-      </button>
+    <div className="flex shrink-0 items-center gap-2 rounded-md border px-2.5 py-1.5 text-[12px]">
+      <UserRound className="size-3.5 text-teal" />
+      <span className="font-semibold">{roleLabel(user?.role)}</span>
     </div>
   );
 }
@@ -157,11 +131,9 @@ function EngagementSwitcher() {
 export function Shell({ children }: { children: React.ReactNode }) {
   const [loc] = useLocation();
   const { theme, toggle } = useTheme();
-  const { user, role } = useRole();
   const { user: authUser, logout, activeEngagement, activeEntity, activePeriod, lastIngestion, periodsLoading, periodsError } = useSession();
   const firmName = authUser?.organization_name ?? "";
   const fy = fiscalYearLabel(activeEngagement?.period_start, activeEngagement?.period_end);
-  const inModules = loc.startsWith("/app/modules");
   return (
     <div className="flex h-screen overflow-hidden">
       <aside className="flex w-[240px] shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
@@ -180,7 +152,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
             <div key={g.label} className="mt-3">
               <div className="caps px-3 pb-1 text-[10px]">{g.label}</div>
               {g.items.map((it) => {
-                const active = it.to === "/app" ? loc === "/app" : it.to === "/app/modules" ? loc === "/app/modules" : loc.startsWith(it.to);
+                const active = it.to === "/app" ? loc === "/app" : loc.startsWith(it.to);
                 return (
                   <Link
                     key={it.to}
@@ -192,47 +164,26 @@ export function Shell({ children }: { children: React.ReactNode }) {
                   >
                     <it.icon className={cn("size-4", active ? "text-teal" : "text-muted-foreground group-hover:text-foreground")} />
                     <span className="flex-1">{it.label}</span>
-                    {"badge" in it && it.badge && (
-                      <span className="mono rounded-full bg-elevated px-1.5 text-[10px] text-muted-foreground">{it.badge}</span>
-                    )}
                   </Link>
                 );
               })}
-              {g.label === "Compliance modules" && inModules && (
-                <div className="ml-4 mt-1 border-l pl-2">
-                  {moduleLinks
-                    .filter((m) => m.to.startsWith("/app/modules"))
-                    .map((m) => {
-                      const active = loc.startsWith(m.to);
-                      return (
-                        <Link key={m.to} to={m.to} className={cn("flex items-center gap-2 rounded-md px-2 py-[5px] text-[12px]", active ? "font-semibold text-teal" : "text-sidebar-foreground/70 hover:text-foreground")}>
-                          <span className="mono w-7 text-[10px] text-muted-foreground">{m.code}</span>
-                          <span className="truncate">{m.label}</span>
-                        </Link>
-                      );
-                    })}
-                </div>
-              )}
             </div>
           ))}
         </nav>
 
         <div className="border-t px-3 py-3">
           <div className="flex items-center gap-2.5">
-            <Avatar initials={user.initials} />
+            <Avatar initials={initialsFromUser(authUser?.email)} />
             <div className="min-w-0 flex-1 leading-tight">
-              <div className="truncate text-[13px] font-semibold">{user.name}</div>
+              <div className="truncate text-[13px] font-semibold">{displayNameFromEmail(authUser?.email)}</div>
               <div className="truncate text-[11px] text-muted-foreground">
-                {role === "Article" ? "Article / Staff" : role} · {firmName}
+                {roleLabel(authUser?.role)} · {firmName}
               </div>
             </div>
             <button onClick={logout} className="shrink-0 rounded-md p-2 hover:bg-elevated" aria-label="Sign out" title="Sign out">
               <LogOut className="size-4" />
             </button>
           </div>
-          <Link to="/app/confidentiality" className="mt-2.5 flex items-center gap-1.5 text-[10px] text-muted-foreground hover:text-teal">
-            <Lock className="size-3" /> Client data encrypted · every view logged
-          </Link>
         </div>
       </aside>
 
