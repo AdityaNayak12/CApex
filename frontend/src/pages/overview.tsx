@@ -144,7 +144,7 @@ export default function OverviewPage() {
             ].map(([k, v, to]) => (
               <Link key={k} to={to} className="rounded-md border p-3 hover:border-teal/50">
                 <div className="caps">{k}</div>
-                <div className="mt-1 font-medium">{v.includes("_") ? <Pill state={v} /> : v}</div>
+                <div className="mt-1 font-medium">{v}</div>
               </Link>
             ))}
           </div>

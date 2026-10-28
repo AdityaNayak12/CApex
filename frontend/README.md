@@ -1,8 +1,7 @@
 # CAPEX audit workspace (frontend)
 
-React 19 + Vite + TypeScript single-page app. UI is a replica of the CAPEX
-reference frontend (Tailwind CSS 4, `wouter` router, `lucide-react`), wired to
-the ledger-scrutiny backend API.
+React 19 + Vite + TypeScript single-page app for the ledger-scrutiny backend
+API (Tailwind CSS 4, `wouter` router, `lucide-react`).
 
 ## Run and verify
 
@@ -36,7 +35,7 @@ when the user has no engagement, otherwise `/app`.
 | Route | Page | Data |
 |---|---|---|
 | `/`, `/login` | login (`AuthScreen`) | live (`/auth/*`) |
-| `/setup` | entity + engagement setup | live |
+| `/setup` | client entity + financial period setup | live |
 | `/flow` | product flow | static map |
 | `/app` | overview | live |
 | `/app/planning` | planning | live |

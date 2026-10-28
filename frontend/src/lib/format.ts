@@ -8,5 +8,4 @@ export const inr = (n: number) => {
   return (neg ? "-" : "") + "₹" + (rest ? grouped + "," : "") + last3;
 };
 
-export const lakh = (n: number) => `₹${(n / 100000).toFixed(n >= 10000000 ? 0 : 1)}L`;
 export const crore = (n: number) => `₹${(n / 10000000).toFixed(2)} Cr`;

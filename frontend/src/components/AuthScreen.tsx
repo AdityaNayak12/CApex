@@ -14,7 +14,7 @@ declare global {
 let googleGisInitialized = false;
 let googleCredentialResponse: ((response: any) => void) | null = null;
 
-// CAPEX login chrome (markup moved verbatim from the reference pages/login.tsx); the card is passed in as children.
+// CAPEX login chrome; the card is passed in as children.
 function AuthLayout({ children }: { children: React.ReactNode }) {
   const { theme, toggle } = useTheme();
   return (
@@ -39,22 +39,9 @@ function AuthLayout({ children }: { children: React.ReactNode }) {
             Deterministic ledger scrutiny, evidence-linked workpapers, reconciliations and partner-controlled audit packs. From Tally file to signed pack, in one
             organisation-scoped workspace.
           </p>
-          <div className="mt-8 grid grid-cols-3 gap-3">
-            {[
-              ["100%", "of transactions tested"],
-              ["0", "LLM decisions in audit rules"],
-              ["SHA-256", "on every file and pack"],
-            ].map(([v, l]) => (
-              <div key={l} className="rounded-lg border border-mist/10 bg-ink-700/60 p-3">
-                <div className="mono text-xl font-semibold text-teal">{v}</div>
-                <div className="mt-1 text-[11px] text-mist/60">{l}</div>
-              </div>
-            ))}
-          </div>
         </div>
         <div className="relative flex items-center justify-between text-[11px] text-mist/50">
-          <span>© 2026 CAPEX · Prototype build</span>
-          <span className="mono">v0.9.0 · rules-core 2.4.1</span>
+          <span>© 2026 CAPEX</span>
         </div>
       </div>
 

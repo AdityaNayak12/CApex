@@ -38,7 +38,7 @@ const screens = [
 export default function FlowPage() {
   return (
     <Shell>
-      <PageHeader eyebrow="Prototype map" title="End-to-end product flow" desc="Every node below is a live screen in this prototype. Click a node to jump to it. This is the same pipeline the rail at the top of each workspace tracks." />
+      <PageHeader eyebrow="Product map" title="End-to-end product flow" desc="Every node below is a live screen. Click a node to jump to it. This is the same pipeline the rail at the top of each workspace tracks." />
 
       <div className="grid gap-5 xl:grid-cols-[1fr_320px]">
         <div className="space-y-2">
