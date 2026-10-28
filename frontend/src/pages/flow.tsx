@@ -18,17 +18,15 @@ const nodes = [
 
 const screens = [
   ["Login", "/login"],
-  ["Org & entity setup (3 steps)", "/setup"],
+  ["Client setup (3 steps)", "/setup"],
   ["Engagement overview", "/app"],
   ["Planning", "/app/planning"],
   ["Import data", "/app/import"],
   ["Dataset readiness", "/app/dataset"],
   ["Pre-audit scrutiny (run)", "/app/scrutiny"],
   ["Findings queue", "/app/findings"],
-  ["Finding detail", "/app/findings"],
   ["Evidence room", "/app/evidence"],
   ["Reconciliations", "/app/reconciliations"],
-  ["Reconciliation detail", "/app/reconciliations"],
   ["Analytics", "/app/analytics"],
   ["Workpapers", "/app/workpapers"],
   ["Review & controls", "/app/review"],
