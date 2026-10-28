@@ -4,8 +4,7 @@ import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Avatar, Card, Chip, Empty, PageHeader, Pill, Progress, Stat, Td, Th } from "../components/ui/bits";
-import { entity } from "../lib/mock";
+import { Avatar, Card, Empty, PageHeader, Pill, Progress, Stat, Td, Th } from "../components/ui/bits";
 import { addMember, createTask, getPlanning, isLatestPlanningRequest, nextPlanningActions, saveChecklist, saveMateriality, saveRisk, saveSampling, transitionPlanning, updateTask } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import {
@@ -384,16 +383,6 @@ export default function PlanningPage() {
               </div>
             )}
             {actionTargets.length === 0 && <p className="text-[12px] text-muted-foreground">{role ? "No actions are available for your role in this state." : "Your role is unavailable; planning actions are disabled."}</p>}
-          </Card>
-          <Card title="Rule packs in scope">
-            <div className="flex flex-wrap gap-1.5">
-              {entity.rulePacks.map((p) => (
-                <Chip key={p} className="border-teal/40 text-teal">
-                  {p}
-                </Chip>
-              ))}
-            </div>
-            <p className="mt-3 text-[12px] text-muted-foreground">Manufacturing pack enabled based on sector. Forensic pack always on for private limited companies above ₹50 Cr turnover per firm policy.</p>
           </Card>
           <Card title="Risk areas">
             {planning.risks.length === 0 ? (

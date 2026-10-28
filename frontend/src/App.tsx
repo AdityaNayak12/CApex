@@ -20,18 +20,6 @@ import WorkpapersPage from "./pages/workpapers";
 import ReviewPage from "./pages/review";
 import AuditPackPage from "./pages/audit-pack";
 import SettingsPage from "./pages/settings";
-import ModulesPage from "./pages/modules";
-import TdsApplicabilityPage from "./pages/tds-applicability";
-import GstDetailsPage from "./pages/gst-details";
-import GstReconPage from "./pages/gst-recon";
-import IncomeTaxPage from "./pages/income-tax";
-import IncomeTaxFetchPage from "./pages/income-tax-fetch";
-import ConfidentialityPage from "./pages/confidentiality";
-import GstBookedPage from "./pages/gst-booked";
-import TdsChallansPage from "./pages/tds-challans";
-import TbDocumentsPage from "./pages/tb-documents";
-import PfEsicPage from "./pages/pf-esic";
-import CustomsPage from "./pages/customs";
 
 // Guest-only: "/" and "/login". Public: also "/flow". Everything else needs a session.
 function Routes() {
@@ -77,18 +65,6 @@ function Routes() {
       <Route path="/app/review" component={ReviewPage} />
       <Route path="/app/audit-pack" component={AuditPackPage} />
       <Route path="/app/settings" component={SettingsPage} />
-      <Route path="/app/modules" component={ModulesPage} />
-      <Route path="/app/modules/tds" component={TdsApplicabilityPage} />
-      <Route path="/app/modules/gst-details" component={GstDetailsPage} />
-      <Route path="/app/modules/gst-recon" component={GstReconPage} />
-      <Route path="/app/modules/income-tax" component={IncomeTaxPage} />
-      <Route path="/app/modules/income-tax-fetch" component={IncomeTaxFetchPage} />
-      <Route path="/app/confidentiality" component={ConfidentialityPage} />
-      <Route path="/app/modules/gst-booked" component={GstBookedPage} />
-      <Route path="/app/modules/tds-challans" component={TdsChallansPage} />
-      <Route path="/app/modules/tb-documents" component={TbDocumentsPage} />
-      <Route path="/app/modules/pf-esic" component={PfEsicPage} />
-      <Route path="/app/modules/customs" component={CustomsPage} />
       <Route>
         <Redirect to="/" />
       </Route>

@@ -4,7 +4,7 @@ import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat, Th, Td } from "../components/ui/bits";
+import { Avatar, Card, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat, Th, Td } from "../components/ui/bits";
 import {
   canStartEvidenceReview,
   commentOnEvidenceFile,
@@ -648,7 +648,7 @@ export default function EvidencePage() {
                   <Check className="size-3.5 text-teal" /> Accept / reject restricted to Preparer, Manager, Partner.
                 </li>
                 <li className="flex items-center gap-2">
-                  <Check className="size-3.5 text-teal" /> Every action logged in <Chip>WP-16 audit trail</Chip>
+                  <Check className="size-3.5 text-teal" /> Every action logged in the audit trail
                 </li>
               </ul>
             </Card>

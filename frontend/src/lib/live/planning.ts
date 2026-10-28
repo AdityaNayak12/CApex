@@ -1,5 +1,5 @@
 // Pure helpers behind the Planning page. No React / browser imports so node --test can load this file.
-import { inr } from "../mock.ts";
+import { inr } from "../format.ts";
 
 export const stateLabel = (status: string) => status.replaceAll("_", " ");
 

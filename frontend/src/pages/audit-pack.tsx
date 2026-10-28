@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SegTabs } from "../components/module";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat } from "../components/ui/bits";
+import { Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat, SegTabs } from "../components/ui/bits";
 import { approveAuditPack, buildAuditPack, exportAuditPackFile, issueAuditPack, listAuditPacks, lockAuditPack, setAuditPackOpinion, type AuditPackExportKind } from "../audit-api";
 import { canApproveFinalPack } from "../permissions";
 import { saveBlob } from "../lib/download";
@@ -359,14 +358,6 @@ export default function AuditPackPage() {
                   {isPartner && draft && !actions.approve && <div className="text-center text-[11px] text-critical">Approve is disabled while blocking items remain.</div>}
                 </div>
               </Card>
-
-              <Link to="/app/confidentiality" className="card flex items-center justify-between gap-3 p-4 text-[13px] hover:border-teal/50">
-                <span>
-                  <span className="block font-semibold">Who can do what</span>
-                  <span className="text-[12px] text-muted-foreground">Partner approves, issues and locks · Manager reviews · Preparer works findings</span>
-                </span>
-                <span className="text-[12px] text-teal">Roles →</span>
-              </Link>
             </div>
           </div>
         </>

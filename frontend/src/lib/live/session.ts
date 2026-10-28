@@ -1,20 +1,5 @@
 // Pure helpers behind the session layer. No React / browser imports so node --test can load this file.
 
-export type CapexRole = "Partner" | "Manager" | "Article";
-
-// Backend role -> CAPEX demo role. Unknown roles get the least-privileged view.
-export function toCapexRole(role: string | null | undefined): CapexRole {
-  switch (role) {
-    case "partner":
-      return "Partner";
-    case "admin":
-    case "manager":
-      return "Manager";
-    default:
-      return "Article";
-  }
-}
-
 export function parseStoredEngagementId(raw: string | null | undefined): number | null {
   if (!raw || !/^\d+$/.test(raw)) return null;
   const id = Number(raw);

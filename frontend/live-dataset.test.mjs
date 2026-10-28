@@ -145,42 +145,31 @@ test("summarizeIngestion reads counts defensively", () => {
   assert.deepEqual(summarizeIngestion({}), { documents: null, lines: null, warnings: 0, errors: 0 });
 });
 
-test("readinessChecksFor marks every check unknown without ingestion", () => {
-  const mock = [{ id: "GAPS", label: "g", detail: "mock", state: "pass" }];
-  assert.deepEqual(readinessChecksFor(null, mock), [{ id: "GAPS", label: "g", detail: "Not available from API", state: "unknown" }]);
+test("readinessChecksFor lists nothing without ingestion", () => {
+  assert.deepEqual(readinessChecksFor(null), []);
+  assert.deepEqual(readinessChecksFor({}), []);
 });
 
-test("readinessChecksFor replaces backed checks with real values", () => {
-  const mock = [
-    { id: "GAPS", label: "Gaps", detail: "mock", state: "pass" },
-    { id: "OB_BASELINE", label: "Baseline", detail: "mock", state: "pass" },
-    { id: "DR_CR_SIGNS", label: "Signs", detail: "mock", state: "pass" },
-  ];
-  const out = readinessChecksFor(
-    { gaps: [{ start: "2025-06-01", end: "2025-06-30" }], baseline_coverage: { present: false, complete: false, reason: "missing" } },
-    mock,
-  );
+test("readinessChecksFor derives only backed checks", () => {
+  const out = readinessChecksFor({ gaps: [{ start: "2025-06-01", end: "2025-06-30" }], baseline_coverage: { present: false, complete: false, reason: "missing" } });
+  assert.deepEqual(out.map((c) => c.id), ["GAPS", "OB_BASELINE"]);
   assert.equal(out[0].state, "warn");
   assert.ok(out[0].detail.includes("2025-06-01"));
   assert.equal(out[1].state, "warn");
-  assert.equal(out[2].state, "unknown");
-  assert.equal(out[2].detail, "Not available from API");
-  const ok = readinessChecksFor({ gaps: [], baseline_coverage: { present: true, complete: true, account_count: 12 } }, mock);
+  const ok = readinessChecksFor({ gaps: [], baseline_coverage: { present: true, complete: true, account_count: 12 } });
   assert.equal(ok[0].state, "pass");
   assert.equal(ok[1].state, "pass");
   assert.ok(ok[1].detail.includes("12"));
 });
 
-test("summarizeChecks counts only derived checks and derives fail from INVALID", () => {
+test("summarizeChecks counts derived checks and derives fail from INVALID", () => {
   const checks = [
     { id: "GAPS", state: "warn" },
     { id: "OB_BASELINE", state: "pass" },
-    { id: "OVERLAP", state: "unknown" },
-    { id: "BALANCED_DOCS", state: "unknown" },
   ];
-  assert.deepEqual(summarizeChecks(checks, { readiness: "READY" }), { pass: 1, warn: 1, fail: 0, unknown: 2 });
-  assert.deepEqual(summarizeChecks(checks, { readiness: "INVALID" }), { pass: 1, warn: 1, fail: 1, unknown: 2 });
-  assert.deepEqual(summarizeChecks(checks, null), { pass: 1, warn: 1, fail: 0, unknown: 2 });
+  assert.deepEqual(summarizeChecks(checks, { readiness: "READY" }), { pass: 1, warn: 1, fail: 0 });
+  assert.deepEqual(summarizeChecks(checks, { readiness: "INVALID" }), { pass: 1, warn: 1, fail: 1 });
+  assert.deepEqual(summarizeChecks(checks, null), { pass: 1, warn: 1, fail: 0 });
 });
 
 test("monthCoverage marks months inside the period and outside gaps", () => {

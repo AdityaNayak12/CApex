@@ -5,7 +5,7 @@ import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { useFindingsData } from "../components/use-findings";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Stat } from "../components/ui/bits";
-import { inr } from "../lib/mock";
+import { inr } from "../lib/format";
 import { runScrutiny } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import EntityTallyBinding from "../components/EntityTallyBinding";

@@ -8,22 +8,7 @@ import {
   parseStoredEngagementId,
   resolveLandingRoute,
   resolveActiveEngagementId,
-  toCapexRole,
 } from "./src/lib/live/session.ts";
-
-test("toCapexRole maps backend roles to CAPEX demo roles", () => {
-  assert.equal(toCapexRole("partner"), "Partner");
-  assert.equal(toCapexRole("admin"), "Manager");
-  assert.equal(toCapexRole("manager"), "Manager");
-  assert.equal(toCapexRole("preparer"), "Article");
-  assert.equal(toCapexRole("client"), "Article");
-});
-
-test("toCapexRole falls back to least privilege for unknown or missing roles", () => {
-  assert.equal(toCapexRole(undefined), "Article");
-  assert.equal(toCapexRole(null), "Article");
-  assert.equal(toCapexRole("superuser"), "Article");
-});
 
 test("parseStoredEngagementId accepts positive integers only", () => {
   assert.equal(parseStoredEngagementId("12"), 12);

@@ -1,9 +1,7 @@
 # CAPEX audit workspace (frontend)
 
-React 19 + Vite + TypeScript single-page app. UI is a replica of the CAPEX
-reference frontend (Tailwind CSS 4, `wouter` router, `lucide-react`), wired to
-the ledger-scrutiny backend API where the backend supports a screen. Other
-screens keep CAPEX sample data.
+React 19 + Vite + TypeScript single-page app for the ledger-scrutiny backend
+API (Tailwind CSS 4, `wouter` router, `lucide-react`).
 
 ## Run and verify
 
@@ -37,8 +35,8 @@ when the user has no engagement, otherwise `/app`.
 | Route | Page | Data |
 |---|---|---|
 | `/`, `/login` | login (`AuthScreen`) | live (`/auth/*`) |
-| `/setup` | entity + engagement setup | live |
-| `/flow` | product flow | sample |
+| `/setup` | client entity + financial period setup | live |
+| `/flow` | product flow | static map |
 | `/app` | overview | live |
 | `/app/planning` | planning | live |
 | `/app/import` | import / upload | live |
@@ -47,17 +45,13 @@ when the user has no engagement, otherwise `/app`.
 | `/app/findings`, `/app/findings/:id` | findings inbox / detail | live |
 | `/app/evidence` | evidence | live |
 | `/app/reconciliations`, `/app/reconciliations/:id` | reconciliations | live |
-| `/app/analytics` | analytics | live (chart decoration without API source stays sample) |
+| `/app/analytics` | analytics | live |
 | `/app/workpapers` | workpapers | live |
 | `/app/review` | review queue + approval | live |
 | `/app/audit-pack` | audit pack + exports | live |
-| `/app/settings` | settings | sample |
-| `/app/confidentiality` | confidentiality | sample |
-| `/app/modules` | module index | sample |
-| `/app/modules/tds`, `gst-details`, `gst-recon`, `income-tax`, `income-tax-fetch`, `gst-booked`, `tds-challans`, `tb-documents`, `pf-esic`, `customs` | tax modules | sample (no backend) |
+| `/app/settings` | settings | session data |
 
-Sample-data pages read from `src/lib/mock-*.ts`. Live pages mark any remaining sample
-decoration with a "Sample data" chip; fields the API cannot supply show "—" or a muted "not available".
+Live pages show "—" or a muted "not available" for fields the API cannot supply.
 
 ## Live-data pattern
 
@@ -76,9 +70,7 @@ decoration with a "Sample data" chip; fields the API cannot supply show "—" or
 
 The backend is authoritative: roles are `admin`, `partner`, `manager`,
 `preparer`, `client`, and write controls follow `src/permissions.ts` using the
-real role. The CAPEX demo role used for chrome/labels maps as
-`partner → Partner`, `admin`/`manager → Manager`, `preparer`/`client → Article`
-(`toCapexRole` in `src/lib/live/session.ts`). Engagement approval and lock
+real role, which the shell also shows (title-cased). Engagement approval and lock
 accept `admin` or `partner`; final-pack opinion, approval, issuance and lock
 are partner-only. Foreign-organization records return `404`.
 

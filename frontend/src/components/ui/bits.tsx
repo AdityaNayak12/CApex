@@ -234,3 +234,16 @@ export function StateFlow({ states, current, branches }: { states: string[]; cur
 export function Empty({ text }: { text: string }) {
   return <div className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">{text}</div>;
 }
+
+export function SegTabs<T extends string>({ tabs, cur, set }: { tabs: { key: T; label: string; count?: number }[]; cur: T; set: (t: T) => void }) {
+  return (
+    <div className="inline-flex rounded-md border bg-card p-0.5 text-[12px]">
+      {tabs.map((t) => (
+        <button key={t.key} onClick={() => set(t.key)} className={cn("flex items-center gap-1.5 rounded px-3 py-1.5", cur === t.key ? "bg-teal/15 font-semibold text-teal" : "text-muted-foreground hover:text-foreground")}>
+          {t.label}
+          {t.count !== undefined && <span className="mono rounded-full bg-elevated px-1.5 text-[10px]">{t.count}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}

@@ -3,22 +3,11 @@ import { Link } from "wouter";
 import { useToast } from "../components/toast";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
-import { SegTabs } from "../components/module";
-import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Td, Th } from "../components/ui/bits";
-import { readinessChecks as mockChecks } from "../lib/mock";
+import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Td, Th, SegTabs } from "../components/ui/bits";
 import { buildImportRows, datasetPillState, formatCoverage, ingestionMatchesPeriod, monthCoverage, periodKey, readinessChecksFor, sourceFamily, summarizeChecks, summarizeIngestion, supersededBatchIds } from "../lib/live/dataset";
 import { fiscalYearLabel } from "../lib/live/session";
 import { cn } from "@/lib/utils";
 import { AlertTriangle, ArrowRight, CheckCircle2, Lock } from "lucide-react";
-
-const canonicalBase = [
-  { model: "ImportBatch", count: 5, desc: "Source, SHA-256, parser version, coverage, status, validation report" },
-  { model: "JournalEntry", count: 18432, desc: "One accounting document (voucher)" },
-  { model: "JournalLine", count: 41207, desc: "Individual Dr / Cr line" },
-  { model: "LedgerAccount", count: 412, desc: "Code, name, group, normal balance" },
-  { model: "BalanceCheckpoint", count: 824, desc: "Account-level opening and closing balance" },
-  { model: "TrialBalanceSnapshot", count: 13, desc: "Effective period balances used by scrutiny (12 monthly + 1 annual)" },
-];
 
 const months = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"];
 
@@ -29,7 +18,7 @@ export default function DatasetPage() {
     if (periodsError) toast("Could not load periods", periodsError, "info");
   }, [periodsError, toast]);
   const ing = activePeriod && ingestionMatchesPeriod(lastIngestion, activePeriod) ? lastIngestion : null;
-  const readinessChecks = readinessChecksFor(ing, mockChecks);
+  const readinessChecks = readinessChecksFor(ing);
   const importBatches = buildImportRows(activePeriod ? [activePeriod] : [], ing);
   const state = datasetPillState(activePeriod, lastIngestion, { loading: periodsLoading, error: periodsError });
   const unblocked = state === "READY" || state === "READY_WITH_WARNINGS";
@@ -39,12 +28,11 @@ export default function DatasetPage() {
   const cells = activePeriod ? monthCoverage(activePeriod, ing?.gaps) : [];
   const superseded = supersededBatchIds(ing);
   const summary = ing ? summarizeIngestion(ing) : null;
-  const canonical = canonicalBase.map((c) => {
-    if (c.model === "ImportBatch" && ing?.source_batch_ids) return { ...c, count: ing.source_batch_ids.length };
-    if (c.model === "JournalEntry" && summary?.documents != null) return { ...c, count: summary.documents };
-    if (c.model === "LedgerAccount" && typeof ing?.baseline_coverage?.account_count === "number") return { ...c, count: ing.baseline_coverage.account_count };
-    return c;
-  });
+  const canonical = [
+    ing?.source_batch_ids ? { model: "ImportBatch", count: ing.source_batch_ids.length, desc: "Source, SHA-256, parser version, coverage, status, validation report" } : null,
+    summary?.documents != null ? { model: "JournalEntry", count: summary.documents, desc: "One accounting document (voucher)" } : null,
+    typeof ing?.baseline_coverage?.account_count === "number" ? { model: "LedgerAccount", count: ing.baseline_coverage.account_count, desc: "Code, name, group, normal balance" } : null,
+  ].filter((c) => c !== null);
   return (
     <Shell>
       <FlowRail active="readiness" />
@@ -72,7 +60,7 @@ export default function DatasetPage() {
             <div>
               <div className="caps">Checks</div>
               <div className="mono mt-1 text-lg font-semibold">
-                <span className="text-success">{counts.pass} pass</span> · <span className="text-high">{counts.warn} warn</span> · <span className={counts.fail ? "text-critical" : "text-muted-foreground"}>{counts.fail} fail</span> · <span className="text-muted-foreground">{counts.unknown} unknown</span>
+                <span className="text-success">{counts.pass} pass</span> · <span className="text-high">{counts.warn} warn</span> · <span className={counts.fail ? "text-critical" : "text-muted-foreground"}>{counts.fail} fail</span>
               </div>
             </div>
             <div className="h-10 w-px bg-border" />
@@ -100,10 +88,13 @@ export default function DatasetPage() {
           </div>
 
           <Card title="Readiness checks" pad={false}>
+            {readinessChecks.length === 0 ? (
+              <div className="p-4"><Empty text="No readiness checks reported for this dataset yet." /></div>
+            ) : (
             <ul>
               {readinessChecks.map((c) => (
                 <li key={c.id} className="flex items-start gap-3 border-b px-4 py-3 last:border-0">
-                  {c.state === "pass" ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" /> : c.state === "unknown" ? <AlertTriangle className="mt-0.5 size-4 shrink-0 text-muted-foreground" /> : <AlertTriangle className="mt-0.5 size-4 shrink-0 text-high" />}
+                  {c.state === "pass" ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" /> : <AlertTriangle className="mt-0.5 size-4 shrink-0 text-high" />}
                   <div className="flex-1">
                     <div className="flex items-center gap-2 text-[13px] font-semibold">
                       {c.label} <Chip>{c.id}</Chip>
@@ -114,6 +105,7 @@ export default function DatasetPage() {
                 </li>
               ))}
             </ul>
+            )}
           </Card>
 
           <Card
@@ -153,6 +145,9 @@ export default function DatasetPage() {
           </Card>
 
           <Card title="Canonical model" pad={false}>
+            {canonical.length === 0 ? (
+              <div className="p-4"><Empty text="Record counts appear after an import." /></div>
+            ) : (
             <table className="w-full">
               <thead>
                 <tr className="border-b">
@@ -171,6 +166,7 @@ export default function DatasetPage() {
                 ))}
               </tbody>
             </table>
+            )}
           </Card>
         </div>
 

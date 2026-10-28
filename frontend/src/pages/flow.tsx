@@ -18,17 +18,15 @@ const nodes = [
 
 const screens = [
   ["Login", "/login"],
-  ["Org & entity setup (6 steps)", "/setup"],
+  ["Client setup (3 steps)", "/setup"],
   ["Engagement overview", "/app"],
   ["Planning", "/app/planning"],
   ["Import data", "/app/import"],
   ["Dataset readiness", "/app/dataset"],
   ["Pre-audit scrutiny (run)", "/app/scrutiny"],
   ["Findings queue", "/app/findings"],
-  ["Finding detail", "/app/findings/F-0031"],
   ["Evidence room", "/app/evidence"],
   ["Reconciliations", "/app/reconciliations"],
-  ["Reconciliation detail", "/app/reconciliations/RC-01"],
   ["Analytics", "/app/analytics"],
   ["Workpapers", "/app/workpapers"],
   ["Review & controls", "/app/review"],
@@ -38,7 +36,7 @@ const screens = [
 export default function FlowPage() {
   return (
     <Shell>
-      <PageHeader eyebrow="Prototype map" title="End-to-end product flow" desc="Every node below is a live screen in this prototype. Click a node to jump to it. This is the same pipeline the rail at the top of each workspace tracks." />
+      <PageHeader eyebrow="Product map" title="End-to-end product flow" desc="Every node below is a live screen. Click a node to jump to it. This is the same pipeline the rail at the top of each workspace tracks." />
 
       <div className="grid gap-5 xl:grid-cols-[1fr_320px]">
         <div className="space-y-2">

@@ -23,11 +23,11 @@ import {
 } from "../lib/live/analytics";
 import type { ScheduleRow } from "../lib/live/analytics";
 import type { AccountMapping, AnalyticsReport } from "../types";
-import { crore, inr, monthlyTrend } from "../lib/mock";
+import { crore, inr } from "../lib/format";
 import { cn } from "@/lib/utils";
 import { ArrowRight, Download, Info } from "lucide-react";
 
-const tabs = ["Schedule III", "Ageing", "Trends", "Ratios"] as const;
+const tabs = ["Schedule III", "Ageing", "Trends"] as const;
 type Statement = "balance_sheet" | "profit_loss";
 
 const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
@@ -462,22 +462,7 @@ export default function AnalyticsPage() {
 
       {view && tab === "Trends" && (
         <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_340px]">
-          <Card
-            title="Monthly revenue vs expenses · ₹ lakh"
-            action={
-              <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
-                <Chip>Sample data</Chip>
-                <span className="flex items-center gap-1">
-                  <span className="size-2 rounded-sm bg-teal" /> Revenue
-                </span>
-                <span className="flex items-center gap-1">
-                  <span className="size-2 rounded-sm bg-muted-foreground/50" /> Expenses
-                </span>
-              </div>
-            }
-          >
-            <TrendChart />
-            <div className="mt-3 text-[12px] text-muted-foreground">The chart above is illustrative. The API returns net journal movement per month, listed below.</div>
+          <Card title="Monthly net movement">
             {view.monthly.length === 0 ? (
               <div className="mt-2 rounded-md border p-2 text-[12px] text-muted-foreground">Monthly movement is not available from the API (needs journal entries with posting dates).</div>
             ) : (
@@ -525,38 +510,6 @@ export default function AnalyticsPage() {
         </div>
       )}
 
-      {view && tab === "Ratios" && (
-        <>
-          <div className="mt-4 flex items-center gap-2 text-[12px] text-muted-foreground">
-            <Chip>Sample data</Chip> Ratios are not computed by the API; the tiles below are illustrative.
-          </div>
-          <div className="mt-2 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {[
-              ["Current ratio", "0.87", "1.12", "SA 570 indicator", "high"],
-              ["Debt-equity", "0.89", "1.07", "Improving", "success"],
-              ["Debtor days", "46.6", "44.1", "Within sector band 40–55", "teal"],
-              ["Creditor days", "71.2", "58.9", "Stretching · MSME 45-day check", "high"],
-              ["Inventory days", "78.4", "74.0", "Q4 count pending", "teal"],
-              ["Gross margin", "27.8%", "26.9%", "Stable", "success"],
-              ["Net margin", "8.1%", "7.4%", "Stable", "success"],
-              ["Return on equity", "12.6%", "11.8%", "Stable", "success"],
-              ["Interest coverage", "3.4×", "2.9×", "Improving", "success"],
-            ].map(([k, cy, py, note, tone]) => (
-              <div key={String(k)} className="card rise p-4">
-                <div className="caps">{k}</div>
-                <div className="mt-2 flex items-baseline gap-3">
-                  <span className="mono text-2xl font-semibold">{cy}</span>
-                  <span className="mono text-[12px] text-muted-foreground">PY {py}</span>
-                </div>
-                <div className="mt-2 flex items-center gap-2 text-[12px]">
-                  <Pill state={tone === "high" ? "High" : tone === "success" ? "pass" : "Medium"}>{tone === "high" ? "attention" : tone === "success" ? "ok" : "monitor"}</Pill>
-                  <span className="text-muted-foreground">{note}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
     </Shell>
   );
 }
@@ -751,39 +704,5 @@ function ScheduleTable({ title, rows, total, totalPy, asAt, asAtPy }: { title: s
         </tbody>
       </table>
     </Card>
-  );
-}
-
-// Decoration only: the API has no revenue/expense series, so this chart always renders the CAPEX sample data.
-function TrendChart() {
-  const w = 720;
-  const h = 220;
-  const pad = 28;
-  const max = 60;
-  const x = (i: number) => pad + (i / (monthlyTrend.length - 1)) * (w - pad * 2);
-  const y = (v: number) => h - pad - (v / max) * (h - pad * 2);
-  const path = (k: "rev" | "exp") => monthlyTrend.map((m, i) => `${i === 0 ? "M" : "L"}${x(i)},${y(m[k])}`).join(" ");
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="w-full">
-      {[0, 20, 40, 60].map((g) => (
-        <g key={g}>
-          <line x1={pad} x2={w - pad} y1={y(g)} y2={y(g)} className="stroke-border" strokeDasharray="3 3" />
-          <text x={4} y={y(g) + 3} className="mono fill-muted-foreground" fontSize={9}>
-            {g}
-          </text>
-        </g>
-      ))}
-      <path d={path("exp")} fill="none" className="stroke-muted-foreground/50" strokeWidth={2} />
-      <path d={`${path("rev")} L${x(11)},${y(0)} L${x(0)},${y(0)} Z`} className="fill-teal/10" />
-      <path d={path("rev")} fill="none" className="stroke-teal" strokeWidth={2.5} />
-      {monthlyTrend.map((m, i) => (
-        <g key={m.m}>
-          <circle cx={x(i)} cy={y(m.rev)} r={3} className="fill-teal" />
-          <text x={x(i)} y={h - 8} textAnchor="middle" className="mono fill-muted-foreground" fontSize={10}>
-            {m.m}
-          </text>
-        </g>
-      ))}
-    </svg>
   );
 }

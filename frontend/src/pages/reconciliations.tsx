@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { SegTabs } from "../components/module";
 import { Link, useParams } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, StateFlow, Stat, Th, Td } from "../components/ui/bits";
+import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, StateFlow, Stat, Th, Td, SegTabs } from "../components/ui/bits";
 import {
   createReconciliation,
   getReconciliation,
@@ -35,7 +34,7 @@ import {
   sourceFileLabel,
 } from "../lib/live/reconciliations";
 import type { Reconciliation, ReconciliationKind, ReconciliationStatus } from "../types";
-import { inr } from "../lib/mock";
+import { inr } from "../lib/format";
 import { cn } from "@/lib/utils";
 import { ArrowLeft, ArrowRight, Check, Download, FileUp, GitCompareArrows, Settings2, Upload } from "lucide-react";
 
@@ -251,7 +250,7 @@ export default function ReconciliationsPage() {
               <>
                 <label className={labelCls}>
                   Source rows (JSON array)
-                  <textarea rows={4} value={sourceJson} onChange={(e) => setSourceJson(e.target.value)} placeholder='[{"gstin":"27AAAAA0000A1Z5","invoice_number":"INV-1","total_amount":"1000.00"}]' className={cn(inputCls, "mono")} />
+                  <textarea rows={4} value={sourceJson} onChange={(e) => setSourceJson(e.target.value)} placeholder='[{"gstin":"…","invoice_number":"…","total_amount":"…"}]' className={cn(inputCls, "mono")} />
                 </label>
                 <label className={labelCls}>
                   Book rows (JSON array)
