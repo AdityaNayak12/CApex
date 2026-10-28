@@ -1,6 +1,6 @@
 // Pure helpers behind the Overview page. No React / browser imports so node --test can load this file.
 import { fiscalYearLabel } from "./session.ts";
-import { inr } from "../mock.ts";
+import { inr } from "../format.ts";
 import { reviewPointRow } from "./review.ts";
 import type { ReviewPoint } from "../../types";
 

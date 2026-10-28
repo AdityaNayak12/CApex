@@ -213,23 +213,26 @@ export interface ReadinessCheck {
   state: string;
 }
 
-const NOT_AVAILABLE = "Not available from API";
-
-// Only checks the backend reports (gaps, baseline) carry a real state; every other check is "unknown".
-export function readinessChecksFor(ing: IngestionLike | null | undefined, base: ReadinessCheck[]): ReadinessCheck[] {
-  return base.map((c) => {
-    if (ing && c.id === "GAPS" && Array.isArray(ing.gaps)) {
-      return ing.gaps.length === 0
-        ? { ...c, state: "pass", detail: "No coverage gaps reported for this dataset" }
-        : { ...c, state: "warn", detail: `Coverage gaps: ${ing.gaps.map(gapText).join(", ")}` };
-    }
-    if (ing && c.id === "OB_BASELINE" && ing.baseline_coverage) {
-      const b = ing.baseline_coverage;
-      if (b.complete) return { ...c, state: "pass", detail: `${b.account_count ?? 0} ledger accounts have opening checkpoints` };
-      return { ...c, state: "warn", detail: b.reason || (b.present ? "Opening baseline present but incomplete" : "Opening baseline required and not present") };
-    }
-    return { ...c, state: "unknown", detail: NOT_AVAILABLE };
-  });
+// Only checks the backend reports (gaps, baseline) are listed; nothing is shown for an unknown state.
+export function readinessChecksFor(ing: IngestionLike | null | undefined): ReadinessCheck[] {
+  const out: ReadinessCheck[] = [];
+  if (ing && Array.isArray(ing.gaps)) {
+    out.push(
+      ing.gaps.length === 0
+        ? { id: "GAPS", label: "Missing periods or gaps", state: "pass", detail: "No coverage gaps reported for this dataset" }
+        : { id: "GAPS", label: "Missing periods or gaps", state: "warn", detail: `Coverage gaps: ${ing.gaps.map(gapText).join(", ")}` },
+    );
+  }
+  if (ing && ing.baseline_coverage) {
+    const b = ing.baseline_coverage;
+    const label = "Account-level opening baseline";
+    out.push(
+      b.complete
+        ? { id: "OB_BASELINE", label, state: "pass", detail: `${b.account_count ?? 0} ledger accounts have opening checkpoints` }
+        : { id: "OB_BASELINE", label, state: "warn", detail: b.reason || (b.present ? "Opening baseline present but incomplete" : "Opening baseline required and not present") },
+    );
+  }
+  return out;
 }
 
 // Counts over derived checks only; a failure is derived from an INVALID ingestion readiness.
@@ -238,7 +241,6 @@ export function summarizeChecks(checks: ReadonlyArray<{ state: string }>, ing: I
     pass: checks.filter((c) => c.state === "pass").length,
     warn: checks.filter((c) => c.state === "warn").length,
     fail: ing?.readiness === "INVALID" ? 1 : 0,
-    unknown: checks.filter((c) => c.state === "unknown").length,
   };
 }
 

@@ -3,9 +3,8 @@ import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, Stat, Th, Td } from "../components/ui/bits";
+import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, Stat } from "../components/ui/bits";
 import { approveEngagement, listReviewPoints, lockEngagement, transitionReviewPoint } from "../audit-api";
-import { activity, controls } from "../lib/mock";
 import { canApproveEngagement } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { needsResolution, reviewActionsFor, reviewPointRow, reviewStats } from "../lib/live/review";
@@ -118,7 +117,7 @@ export default function ReviewPage() {
       <PageHeader
         eyebrow="Manager & partner workspace"
         title="Review & controls"
-        desc="Review points raised by managers and partners on findings, workpapers and recons. Controls testing summary feeds the opinion memo. Everything is logged to the audit trail."
+        desc="Review points raised by managers and partners on findings, workpapers and recons."
         actions={
           <button disabled title={NA} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">
             <Plus className="size-4" /> Raise review point
@@ -208,50 +207,6 @@ export default function ReviewPage() {
         </Card>
 
         <div className="space-y-4">
-          <Card title="Controls testing summary" action={<Chip>Sample data</Chip>} pad={false}>
-            <table className="w-full">
-              <thead>
-                <tr className="border-b">
-                  <Th>Area</Th>
-                  <Th>Control</Th>
-                  <Th right>Tested</Th>
-                  <Th right>Exc.</Th>
-                  <Th>Conclusion</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {controls.map((c) => (
-                  <tr key={c.area} className="border-b last:border-0">
-                    <Td className="font-medium">{c.area}</Td>
-                    <Td className="text-muted-foreground">{c.control}</Td>
-                    <Td right mono>
-                      {c.tested}
-                    </Td>
-                    <Td right mono className={c.exceptions ? "font-semibold text-high" : "text-success"}>
-                      {c.exceptions}
-                    </Td>
-                    <Td>
-                      <Pill state={c.exceptions ? "warn" : "pass"}>{c.conclusion}</Pill>
-                    </Td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </Card>
-
-          <Card title="Audit activity trail" action={<Chip>Sample data</Chip>} pad={false}>
-            <ul>
-              {activity.map((a, i) => (
-                <li key={i} className="flex items-start gap-3 border-b px-4 py-2.5 text-[12px] last:border-0">
-                  <span className="mono w-24 shrink-0 text-muted-foreground">{a.at}</span>
-                  <span>
-                    <span className="font-semibold">{a.who}</span> {a.what}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </Card>
-
           <Card title="Engagement approval" action={<Pill state={engagementStatus} />}>
             <p className="text-[12px] text-muted-foreground">Partners and administrators can approve and lock the audit file. Blocking review points must be resolved before approval.</p>
             <div className="mt-3 flex flex-wrap items-center gap-2">

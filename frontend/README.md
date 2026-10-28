@@ -2,8 +2,7 @@
 
 React 19 + Vite + TypeScript single-page app. UI is a replica of the CAPEX
 reference frontend (Tailwind CSS 4, `wouter` router, `lucide-react`), wired to
-the ledger-scrutiny backend API where the backend supports a screen. Other
-screens keep CAPEX sample data.
+the ledger-scrutiny backend API.
 
 ## Run and verify
 
@@ -38,7 +37,7 @@ when the user has no engagement, otherwise `/app`.
 |---|---|---|
 | `/`, `/login` | login (`AuthScreen`) | live (`/auth/*`) |
 | `/setup` | entity + engagement setup | live |
-| `/flow` | product flow | sample |
+| `/flow` | product flow | static map |
 | `/app` | overview | live |
 | `/app/planning` | planning | live |
 | `/app/import` | import / upload | live |
@@ -47,14 +46,13 @@ when the user has no engagement, otherwise `/app`.
 | `/app/findings`, `/app/findings/:id` | findings inbox / detail | live |
 | `/app/evidence` | evidence | live |
 | `/app/reconciliations`, `/app/reconciliations/:id` | reconciliations | live |
-| `/app/analytics` | analytics | live (chart decoration without API source stays sample) |
+| `/app/analytics` | analytics | live |
 | `/app/workpapers` | workpapers | live |
 | `/app/review` | review queue + approval | live |
 | `/app/audit-pack` | audit pack + exports | live |
-| `/app/settings` | settings | sample |
+| `/app/settings` | settings | session data |
 
-Sample-data pages read from `src/lib/mock-*.ts`. Live pages mark any remaining sample
-decoration with a "Sample data" chip; fields the API cannot supply show "—" or a muted "not available".
+Live pages show "—" or a muted "not available" for fields the API cannot supply.
 
 ## Live-data pattern
 

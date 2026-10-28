@@ -4,7 +4,7 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useFindingsData } from "../components/use-findings";
 import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, Stat, Th, Td } from "../components/ui/bits";
-import { inr } from "../lib/mock";
+import { inr } from "../lib/format";
 import { filterFindings, summarizeFindings } from "../lib/live/findings";
 import { cn } from "@/lib/utils";
 import { ArrowRight, Download, Filter, Search } from "lucide-react";
@@ -104,7 +104,7 @@ export default function FindingsPage() {
               Request evidence
             </button>
             <button disabled title="Not available from API" className="rounded-md border bg-card px-2 py-1 hover:bg-elevated disabled:opacity-50">
-              Add to WP-12
+              Add to workpaper
             </button>
             <button onClick={() => setSel([])} className="ml-auto text-muted-foreground hover:text-foreground">
               Clear

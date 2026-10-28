@@ -3,8 +3,7 @@ import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SegTabs, SeverityDot, Stat } from "../components/ui/bits";
-import { activity, users } from "../lib/mock";
+import { Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, Stat } from "../components/ui/bits";
 import { getEvidence, listFindings, listReconciliations, listReviewPoints, listWorkpapers } from "../audit-api";
 import { displayCount, overviewDescription, settledValue, severityLabel, summarizeEvidence, summarizeFindings, summarizeReconciliations, summarizeReviewPoints, summarizeWorkpapers } from "../lib/live/overview";
 import { engagementCode } from "../lib/live/session";
@@ -27,7 +26,6 @@ export default function OverviewPage() {
   const engagementId = activeEngagement?.id ?? null;
   const [data, setData] = useState<OverviewData | null>(null);
   const requestSeq = useRef(0);
-  const [tab, setTab] = useState<"status" | "activity" | "team">("status");
 
   useEffect(() => {
     const requestId = ++requestSeq.current;
@@ -134,66 +132,22 @@ export default function OverviewPage() {
       </div>
 
       <div className="mt-4 grid gap-4 xl:grid-cols-[1.5fr_1fr]">
-        <Card
-          title="Workspace"
-          action={
-            <SegTabs
-              tabs={[
-                { key: "status", label: "Status" },
-                { key: "activity", label: "Activity" },
-                { key: "team", label: "Team" },
-              ]}
-              cur={tab}
-              set={setTab}
-            />
-          }
-        >
-          {tab === "status" && (
-            <div className="grid grid-cols-2 gap-3 text-[13px] md:grid-cols-3">
-              {[
-                ["Planning", activeEngagement.status.replace(/_/g, " "), "/app/planning"],
-                ["Dataset", "—", "/app/dataset"],
-                ["Evidence", `${displayCount(ev ? ev.pending : null)} pending`, "/app/evidence"],
-                ["Recons", `${displayCount(rc ? rc.withExceptions : null)} with exceptions`, "/app/reconciliations"],
-                ["Workpapers", `${wp ? wp.approved : "—"}/${wp ? wp.total : "—"} approved`, "/app/workpapers"],
-                ["Audit pack", "—", "/app/audit-pack"],
-              ].map(([k, v, to]) => (
-                <Link key={k} to={to} className="rounded-md border p-3 hover:border-teal/50">
-                  <div className="caps">{k}</div>
-                  <div className="mt-1 font-medium">{v.includes("_") ? <Pill state={v} /> : v}</div>
-                </Link>
-              ))}
-            </div>
-          )}
-          {tab === "activity" && (
-            <>
-              <Chip>Sample data</Chip>
-              <ul className="mt-2.5 space-y-2.5">
-              {activity.slice(0, 6).map((a, i) => (
-                <li key={i} className="flex gap-3 text-[12px]">
-                  <span className="mono w-24 shrink-0 text-muted-foreground">{a.at}</span>
-                  <span>
-                    <span className="font-semibold">{a.who}</span> {a.what}
-                  </span>
-                </li>
-              ))}
-              </ul>
-            </>
-          )}
-          {tab === "team" && (
-            <>
-              <Chip>Sample data</Chip>
-              <ul className="mt-2.5 grid gap-2 md:grid-cols-2">
-              {users.map((u) => (
-                <li key={u.email} className="flex items-center gap-2.5 text-[13px]">
-                  <Avatar initials={u.initials} size={6} />
-                  <span className="flex-1">{u.name}</span>
-                  <span className="text-[11px] text-muted-foreground">{u.role}</span>
-                </li>
-              ))}
-              </ul>
-            </>
-          )}
+        <Card title="Workspace">
+          <div className="grid grid-cols-2 gap-3 text-[13px] md:grid-cols-3">
+            {[
+              ["Planning", activeEngagement.status.replace(/_/g, " "), "/app/planning"],
+              ["Dataset", "—", "/app/dataset"],
+              ["Evidence", `${displayCount(ev ? ev.pending : null)} pending`, "/app/evidence"],
+              ["Recons", `${displayCount(rc ? rc.withExceptions : null)} with exceptions`, "/app/reconciliations"],
+              ["Workpapers", `${wp ? wp.approved : "—"}/${wp ? wp.total : "—"} approved`, "/app/workpapers"],
+              ["Audit pack", "—", "/app/audit-pack"],
+            ].map(([k, v, to]) => (
+              <Link key={k} to={to} className="rounded-md border p-3 hover:border-teal/50">
+                <div className="caps">{k}</div>
+                <div className="mt-1 font-medium">{v.includes("_") ? <Pill state={v} /> : v}</div>
+              </Link>
+            ))}
+          </div>
         </Card>
 
         <Card title="Open review points" action={<Link to="/app/review" className="text-[12px] text-teal hover:underline">Review →</Link>}>
