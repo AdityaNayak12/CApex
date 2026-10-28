@@ -1,0 +1,405 @@
+import datetime as dt
+import hashlib
+import os
+import threading
+
+import pytest
+
+from tally_connector import __version__, sync
+from tally_connector.spool import Spool
+from tally_connector.sync import ItemResult, SyncRequest, SyncSummary, default_period, inspect_reply, run_sync
+from tally_connector.tests import fake_tally as ft
+
+GUID_A = "a64a1111-2222-3333-4444-555566667777"
+GUID_B = "b77b0000-aaaa-bbbb-cccc-ddddeeeeffff"
+START, END = dt.date(2025, 4, 1), dt.date(2026, 3, 31)
+NO_SLEEP = lambda seconds: None  # noqa: E731
+
+
+def _req(guid=GUID_A, entity_id=None):
+    return SyncRequest(company_guid=guid, period_start=START, period_end=END, entity_id=entity_id)
+
+
+@pytest.fixture
+def env(fake_tally, fake_api, make_cfg):
+    fake_tally.ledger_reply = ft.voucher_xml(3)
+    cfg = make_cfg(fake_tally.port, ingest_base_url=fake_api.url, max_retries=2)
+    logs = []
+
+    def run(requests=None, token=None, cfg_=None, **kw):
+        kw.setdefault("sleep", NO_SLEEP)
+        return run_sync(cfg_ or cfg, token or fake_api.token, [_req()] if requests is None else requests,
+                        logs.append, **kw)
+
+    class Env:
+        pass
+
+    e = Env()
+    e.tally, e.api, e.cfg, e.logs, e.run = fake_tally, fake_api, cfg, logs, run
+    e.spool = Spool(cfg.spool_dir)
+    e.ledger_requests = lambda: [b for b in fake_tally.bodies if "LedgerScrutinyCollection" in b]
+    return e
+
+
+def test_happy_path_uploads_one_batch(env):
+    summary = env.run([_req(entity_id=1)])
+    assert [(i.status, i.company_name) for i in summary.items] == [("uploaded", "ABC & Sons Pvt Ltd")]
+    assert summary.items[0].import_batch_id == 1 and summary.exit_code == 0
+    key, batch = next(iter(env.api.batches.items()))
+    assert hashlib.sha256(batch["xml"]).hexdigest() == key
+    assert batch["xml"] == ft.voucher_xml(3)
+    assert batch["metadata"] == {
+        "company_guid": GUID_A, "company_name": "ABC & Sons Pvt Ltd", "report_type": "ledger_vouchers",
+        "period_start": "2025-04-01", "period_end": "2026-03-31", "connector_version": __version__,
+        "idempotency_key": key, "entity_id": 1}
+    assert env.spool.pending() == []
+    assert not os.path.isdir(os.path.join(env.cfg.config_dir, "work")) or os.listdir(
+        os.path.join(env.cfg.config_dir, "work")) == []
+
+
+def test_metadata_omits_entity_when_not_given(env):
+    env.run()
+    assert "entity_id" not in next(iter(env.api.batches.values()))["metadata"]
+
+
+def test_rerun_same_data_is_replay(env):
+    env.run()
+    again = env.run()
+    assert again.items[0].status == "replay" and again.exit_code == 0
+    assert len(env.api.batches) == 1
+
+
+def test_empty_period_skips_without_upload(env):
+    env.tally.ledger_reply = ft.voucher_xml(0)
+    summary = env.run()
+    assert summary.items[0].status == "skipped_empty" and summary.exit_code == 5
+    assert env.api.uploads() == [] and env.spool.pending() == []
+
+
+def test_company_not_open_fails_without_pulling(env):
+    summary = env.run([_req(guid="no-such-guid")])
+    item = summary.items[0]
+    assert item.status == "failed" and "not open in Tally" in item.message
+    assert summary.exit_code == 2
+    assert env.ledger_requests() == [] and env.api.uploads() == []
+
+
+def test_one_company_failing_does_not_block_the_other(env):
+    summary = env.run([_req(guid="missing"), _req(guid=GUID_B)])
+    assert [i.status for i in summary.items] == ["failed", "uploaded"]
+    assert summary.exit_code == 2
+    assert len(env.api.batches) == 1
+    assert next(iter(env.api.batches.values()))["metadata"]["company_name"] == "Zed Traders"
+
+
+def test_tally_unreachable_fails_all_with_fix_text(env, free_port, make_cfg):
+    cfg = make_cfg(free_port, ingest_base_url=env.api.url)
+    summary = env.run([_req(), _req(guid=GUID_B)], cfg_=cfg)
+    assert [i.status for i in summary.items] == ["failed", "failed"]
+    assert summary.exit_code == 2
+    assert "F1 (Help) > Settings > Connectivity" in summary.items[0].message
+    assert env.api.uploads() == []
+
+
+# --- Tally error replies (Task 4 review pointer) ---
+
+LINEERROR = (b"<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>0</STATUS></HEADER><BODY><DATA>"
+             b"<LINEERROR>Could not set 'SVCurrentCompany' to 'ABC'</LINEERROR></DATA></BODY></ENVELOPE>")
+
+
+def test_lineerror_reply_is_failed_with_tally_text_not_empty(env):
+    env.tally.ledger_reply = LINEERROR
+    summary = env.run()
+    item = summary.items[0]
+    assert item.status == "failed" and summary.exit_code == 2
+    assert "Could not set 'SVCurrentCompany' to 'ABC'" in item.message
+    assert "<" not in item.message
+    assert env.api.uploads() == []
+
+
+def test_status_zero_reply_without_lineerror_is_failed(env):
+    env.tally.ledger_reply = (b"<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>0</STATUS></HEADER>"
+                              b"<BODY><DATA></DATA></BODY></ENVELOPE>")
+    summary = env.run()
+    assert summary.items[0].status == "failed" and "STATUS 0" in summary.items[0].message
+
+
+def test_truncated_reply_is_failed_incomplete(env):
+    env.tally.ledger_reply = ft.voucher_xml(3)[:-30]
+    summary = env.run()
+    assert summary.items[0].status == "failed" and summary.items[0].message.startswith("Tally reply was incomplete")
+    assert summary.exit_code == 2 and env.api.uploads() == []
+
+
+def test_utf16_well_formed_reply_uploads_and_trailing_whitespace_ok(env):
+    env.tally.ledger_reply = ("\ufeff" + ft.voucher_xml(2).decode("utf-8") + "\r\n\r\n").encode("utf-16")
+    summary = env.run()
+    assert summary.items[0].status == "uploaded"
+
+
+def test_utf16_truncated_reply_is_failed(env):
+    env.tally.ledger_reply = ("\ufeff" + ft.voucher_xml(2).decode("utf-8")[:-20]).encode("utf-16")
+    assert env.run().items[0].status == "failed"
+
+
+def test_inspect_reply_finds_lineerror_split_across_chunks(tmp_path, monkeypatch):
+    monkeypatch.setattr(sync, "READ_CHUNK_BYTES", 7)
+    path = tmp_path / "r.xml"
+    path.write_bytes(LINEERROR)
+    assert "Could not set 'SVCurrentCompany'" in inspect_reply(str(path))
+
+
+def test_inspect_reply_accepts_well_formed(tmp_path):
+    path = tmp_path / "r.xml"
+    path.write_bytes(ft.voucher_xml(1) + b"\n  \n")
+    assert inspect_reply(str(path)) is None
+    path.write_bytes(b"")
+    assert "incomplete" in inspect_reply(str(path))
+
+
+# --- server side outcomes ---
+
+def test_503_then_ok_retries_with_jittered_sleep(env):
+    env.api.script += [("status", 503, {"detail": "busy"}), ("status", 503, {"detail": "busy"})]
+    sleeps = []
+    summary = env.run(sleep=sleeps.append)
+    assert summary.items[0].status == "uploaded"
+    assert len(sleeps) == 2 and all(0 <= s <= 2 for s in sleeps)
+    assert len(env.api.batches) == 1
+
+
+def test_429_retry_after_is_honoured(env):
+    env.api.script.append(("status", 429, {"detail": {"code": "rate_limited", "message": "slow"}}, {"Retry-After": "4"}))
+    sleeps = []
+    assert env.run(sleep=sleeps.append).items[0].status == "uploaded"
+    assert sleeps == [4]
+
+
+def test_permanent_error_is_failed_dropped_and_not_retried(env):
+    env.api.script.append(("status", 422, {"detail": {"code": "company_not_mapped", "message": "Pick an entity."}}))
+    sleeps = []
+    summary = env.run(sleep=sleeps.append)
+    item = summary.items[0]
+    assert item.status == "failed" and "Pick an entity." in item.message and "company_not_mapped" in item.message
+    assert summary.exit_code == 1 and sleeps == []
+    assert len(env.api.uploads()) == 1 and env.spool.pending() == []
+
+
+def test_persistent_503_is_spooled_exit_4(env):
+    env.api.script += [("status", 503, {"detail": "down"})] * 3
+    summary = env.run()
+    assert summary.items[0].status == "spooled" and summary.exit_code == 4
+    pending = env.spool.pending()
+    assert len(pending) == 1 and pending[0].attempts == 1 and pending[0].last_error
+
+
+def test_network_drop_mid_upload_spools_then_next_run_drains_ac6(env):
+    env.api.script += [("drop_before",)] * 3
+    first = env.run()
+    assert first.items[0].status == "spooled" and first.exit_code == 4
+    assert env.api.batches == {} and len(env.spool.pending()) == 1
+    second = env.run([])  # drain only
+    assert [i.status for i in second.items] == ["uploaded"] and second.exit_code == 0
+    assert len(env.api.batches) == 1 and env.spool.pending() == []
+
+
+def test_response_lost_after_server_stored_batch_does_not_duplicate(env):
+    env.api.script += [("drop_after",)] * 3
+    assert env.run().items[0].status == "spooled"
+    assert len(env.api.batches) == 1
+    drained = env.run([])
+    assert [i.status for i in drained.items] == ["replay"]
+    assert len(env.api.batches) == 1 and env.spool.pending() == []
+
+
+def test_drain_runs_before_new_pull_and_same_data_replays(env):
+    env.api.script += [("drop_before",)] * 3
+    env.run()
+    again = env.run()  # drains the queued export, then pulls identical data
+    assert [i.status for i in again.items] == ["uploaded", "replay"]
+    assert again.items[0].message.startswith("(queued)")
+    assert len(env.api.batches) == 1
+
+
+# --- auth ---
+
+def test_auth_error_on_fresh_upload_keeps_spool_exit_3(env):
+    summary = env.run(token="tcn_" + "w" * 43)
+    assert summary.exit_code == 3 and summary.items[-1].status == "failed"
+    assert len(env.spool.pending()) == 1 and env.api.batches == {}
+
+
+def test_auth_error_during_drain_keeps_spool_and_skips_pull(env):
+    env.api.script += [("drop_before",)] * 3
+    env.run()
+    before = len(env.ledger_requests())
+    summary = env.run(token="tcn_" + "w" * 43)
+    assert summary.exit_code == 3
+    assert len(env.spool.pending()) == 1
+    assert len(env.ledger_requests()) == before  # stopped before touching Tally again
+
+
+def test_auth_error_stops_remaining_companies(env):
+    summary = env.run([_req(), _req(guid=GUID_B)], token="tcn_" + "w" * 43)
+    assert summary.exit_code == 3
+    assert len(env.ledger_requests()) == 1
+
+
+# --- logging / cancel / misc ---
+
+def test_logs_never_contain_token_or_xml(env):
+    secret = env.api.token
+    env.api.script.append(("status", 422, {"detail": {"code": "invalid_metadata", "message": "bad " + secret}}))
+    summary = env.run()
+    text = "\n".join(env.logs) + summary.items[0].message
+    assert secret not in text
+    assert "<ENVELOPE" not in text and "VOUCHER" not in text
+    assert any("bytes" in line for line in env.logs)
+
+
+def test_cancel_before_start_fails_items_without_work(env):
+    event = threading.Event()
+    event.set()
+    summary = env.run(cancel=event)
+    assert summary.items[0].status == "failed" and "Cancelled" in summary.items[0].message
+    assert env.ledger_requests() == [] and env.api.uploads() == []
+
+
+def test_bad_ingest_url_fails_cleanly(env, make_cfg):
+    cfg = make_cfg(env.tally.port, ingest_base_url="http://example.com")
+    summary = env.run(cfg_=cfg)
+    assert summary.items[0].status == "failed" and "HTTPS" in summary.items[0].message
+    assert summary.exit_code == 1
+
+
+def test_company_without_guid_is_failed(env):
+    env.tally.companies = ft.COMPANY_REPLY_TEMPLATE.format(
+        companies='<COMPANY NAME="No Guid Co"><BOOKSFROM TYPE="Date">20230401</BOOKSFROM></COMPANY>').encode()
+    summary = env.run([_req(guid="No Guid Co")])
+    assert summary.items[0].status == "failed" and "GUID" in summary.items[0].message
+
+
+@pytest.mark.parametrize("items,code", [
+    ([], 0),
+    ([("uploaded", None)], 0),
+    ([("replay", None)], 0),
+    ([("uploaded", None), ("skipped_empty", None)], 0),
+    ([("skipped_empty", None)], 5),
+    ([("spooled", None)], 4),
+    ([("uploaded", None), ("spooled", None)], 4),
+    ([("failed", "other")], 1),
+    ([("failed", "tally"), ("uploaded", None)], 2),
+    ([("failed", "other"), ("spooled", None)], 1),
+    ([("failed", "tally"), ("failed", "auth")], 3),
+])
+def test_exit_code_table(items, code):
+    summary = SyncSummary([ItemResult("c", status, "m", error_kind=kind) for status, kind in items])
+    assert summary.exit_code == code
+
+
+def test_default_period_is_last_completed_indian_fy():
+    assert default_period(dt.date(2026, 10, 27)) == (dt.date(2025, 4, 1), dt.date(2026, 3, 31))
+    assert default_period(dt.date(2026, 4, 1)) == (dt.date(2025, 4, 1), dt.date(2026, 3, 31))
+    assert default_period(dt.date(2026, 3, 31)) == (dt.date(2024, 4, 1), dt.date(2025, 3, 31))
+
+
+def test_cancel_during_backoff_stops_retrying_and_keeps_export(env):
+    event = threading.Event()
+    sleeps = []
+
+    def cancelling_sleep(delay):
+        sleeps.append(delay)
+        event.set()
+
+    busy = {"detail": {"code": "busy", "message": "try later"}}
+    env.api.script.extend([("status", 503, busy, {"Retry-After": "30"})] * 5)
+    cfg = env.cfg
+    cfg.max_retries = 5
+    summary = env.run(cancel=event, sleep=cancelling_sleep)
+    assert len(env.api.uploads()) == 1 and sleeps == [30.0]
+    assert summary.items[0].status == "spooled" and "Cancelled" in summary.items[0].message
+    assert len(env.spool.pending()) == 1
+
+
+# --- spool robustness (final review I2) ---
+
+def _queue(env, name, xml, age):
+    """Put a ready export straight into the spool; older `age` sorts first."""
+    import gzip
+    gz = os.path.join(env.cfg.config_dir, name + ".gz")
+    os.makedirs(env.cfg.config_dir, exist_ok=True)
+    with open(gz, "wb") as handle:
+        handle.write(gzip.compress(xml))
+    meta = {"company_guid": GUID_A, "company_name": name, "report_type": "ledger_vouchers",
+            "period_start": "2025-04-01", "period_end": "2026-03-31", "connector_version": __version__,
+            "idempotency_key": hashlib.sha256(xml).hexdigest()}
+    item = env.spool.add(gz, meta)
+    stamp = 1_700_000_000 - age
+    os.utime(item.meta_path, (stamp, stamp))
+    return item
+
+
+def test_drain_continues_past_unreadable_spool_item(env, monkeypatch):
+    from tally_connector import api as api_module
+    bad = _queue(env, "Bad Co", b"<ENVELOPE>bad</ENVELOPE>", age=100)
+    good = _queue(env, "Good Co", b"<ENVELOPE>good</ENVELOPE>", age=50)
+    real_open = open
+
+    def fake_open(path, *args, **kwargs):
+        if str(path) == bad.gz_path:
+            raise PermissionError(13, "locked by another process")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(api_module, "open", fake_open, raising=False)
+    summary = env.run([])
+    assert [(i.company_name, i.status) for i in summary.items] == [("Bad Co", "failed"), ("Good Co", "uploaded")]
+    assert summary.items[0].error_kind == "other" and "stays queued" in summary.items[0].message
+    assert summary.exit_code == 1
+    remaining = env.spool.pending()
+    assert [r.key for r in remaining] == [bad.key] and remaining[0].attempts == 1 and remaining[0].last_error
+    assert good.key in env.api.batches
+
+
+def test_drain_survives_unexpected_exception_in_one_item(env, monkeypatch):
+    first = _queue(env, "First", b"<ENVELOPE>one</ENVELOPE>", age=100)
+    _queue(env, "Second", b"<ENVELOPE>two</ENVELOPE>", age=50)
+    real_upload = env.api  # noqa: F841
+    from tally_connector.api import ApiClient
+    original = ApiClient.upload
+
+    def flaky(self, gz_path, metadata):
+        if metadata["company_name"] == "First":
+            raise RuntimeError("boom")
+        return original(self, gz_path, metadata)
+
+    monkeypatch.setattr(ApiClient, "upload", flaky)
+    summary = env.run([])
+    assert [(i.company_name, i.status) for i in summary.items] == [("First", "failed"), ("Second", "uploaded")]
+    assert [p.key for p in env.spool.pending()] == [first.key]
+
+
+def test_network_failure_opens_circuit_breaker_for_rest_of_run(env):
+    for index in range(3):
+        _queue(env, "Co{}".format(index), "<ENVELOPE>{}</ENVELOPE>".format(index).encode(), age=100 - index)
+    env.api.script += [("drop_before",)] * 20
+    summary = env.run([])
+    # max_retries=2 -> 3 attempts on the first item only; the other two are never tried
+    assert len(env.api.uploads()) == 3
+    assert [i.status for i in summary.items] == ["spooled"] and summary.exit_code == 4
+    assert len(env.spool.pending()) == 3 and env.api.batches == {}
+
+
+def test_circuit_breaker_also_skips_fresh_pull_upload(env):
+    env.api.script += [("drop_before",)] * 20
+    summary = env.run([_req(), _req(guid=GUID_B)])
+    assert len(env.api.uploads()) == 3  # first company burns the retries, second is not attempted
+    assert [i.status for i in summary.items] == ["spooled", "spooled"] and summary.exit_code == 4
+    assert len(env.spool.pending()) == 1  # both companies pulled identical data -> one idempotency key
+
+
+def test_503_does_not_open_circuit_breaker(env):
+    for index in range(2):
+        _queue(env, "Co{}".format(index), "<ENVELOPE>{}</ENVELOPE>".format(index).encode(), age=100 - index)
+    env.api.script += [("status", 503, {"detail": "down"})] * 3
+    summary = env.run([])
+    assert [i.status for i in summary.items] == ["spooled", "uploaded"]

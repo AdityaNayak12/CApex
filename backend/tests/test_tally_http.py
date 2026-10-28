@@ -24,7 +24,7 @@ def _stream_response(response):
 RESPONSE = b"""<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><BODY><DATA>
 <COMPANY><RENAME>Example Company</RENAME><BOOKSFROM>20250401</BOOKSFROM><BOOKSTO>20260331</BOOKSTO></COMPANY>
 <COLLECTION>
-<LEDGER NAME="Cash" GUID="LEDGER-CASH"><PARENT>Cash-in-hand</PARENT><OPENINGBALANCE>100.00</OPENINGBALANCE><CLOSINGBALANCE>150.00</CLOSINGBALANCE></LEDGER>
+<LEDGER NAME="Cash" GUID="LEDGER-CASH"><PARENT>Cash-in-hand</PARENT><OPENINGBALANCE>-100.00</OPENINGBALANCE><CLOSINGBALANCE>-150.00</CLOSINGBALANCE></LEDGER>
 <LEDGER NAME="Capital" GUID="LEDGER-CAPITAL"><PARENT>Capital Account</PARENT><OPENINGBALANCE>100.00 Cr</OPENINGBALANCE><CLOSINGBALANCE>150.00 Cr</CLOSINGBALANCE></LEDGER>
 </COLLECTION>
 <VOUCHER VCHTYPE="Receipt" GUID="VOUCHER-1"><DATE>20250401</DATE><VOUCHERNUMBER>RCPT-1</VOUCHERNUMBER>
@@ -98,7 +98,7 @@ def test_tally_connector_request_selects_company_and_period():
     assert "<ID>LedgerScrutinyCollection</ID>" in request
     assert "<COLLECTION>LedgerScrutinyLedgers, LedgerScrutinyGroups, LedgerScrutinyVouchers</COLLECTION>" in request
     assert "<FETCH>Name, GUID, MasterID, Parent, OpeningBalance, ClosingBalance</FETCH>" in request
-    assert "<FETCH>Name, GUID, MasterID, Parent</FETCH>" in request
+    assert "<FETCH>Name, GUID, MasterID, Parent, ReservedName, IsRevenue, IsDeemedPositive, AffectsGrossProfit</FETCH>" in request
     assert "<FETCH>GUID, VCHKEY, MasterID, VoucherNumber, Date, VoucherTypeName, Narration, AllLedgerEntries.*</FETCH>" in request
     assert "<NATIVEMETHOD>AllLedgerEntries</NATIVEMETHOD>" not in request
 

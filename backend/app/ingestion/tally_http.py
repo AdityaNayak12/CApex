@@ -89,7 +89,7 @@ def build_ledger_request(company_name: str, period_start: date, period_end: date
       </COLLECTION>
       <COLLECTION NAME="LedgerScrutinyGroups" ISINITIALIZE="Yes">
         <TYPE>Group</TYPE>
-        <FETCH>Name, GUID, MasterID, Parent</FETCH>
+        <FETCH>Name, GUID, MasterID, Parent, ReservedName, IsRevenue, IsDeemedPositive, AffectsGrossProfit</FETCH>
       </COLLECTION>
       <COLLECTION NAME="LedgerScrutinyLedgers" ISINITIALIZE="Yes">
         <TYPE>Ledger</TYPE>
@@ -122,6 +122,32 @@ def _read_response_limited(response: httpx.Response) -> bytes:
             raise TallyConnectorError("Tally response exceeds the maximum allowed size.")
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+def validate_parsed_tally(
+    parsed: dict,
+    *,
+    company_name: str,
+    period_start: date,
+    period_end: date,
+) -> None:
+    """Post-parse checks shared by the server pull and the connector upload."""
+    if parsed["entity"]["name"] != company_name:
+        raise TallyConnectorError("Tally response company does not match the requested company.")
+    if (
+        parsed["entity"]["financial_year_start"] != period_start
+        or parsed["entity"]["financial_year_end"] != period_end
+    ):
+        raise TallyConnectorError("Tally response period does not match the requested period.")
+    for ledger in parsed["ledgers"]:
+        if ledger.get("closing_balance") is None:
+            raise TallyConnectorError(
+                "Tally response omitted a required closing balance."
+            )
+    if not parsed["vouchers"]:
+        raise TallyConnectorError(
+            "Tally response returned no vouchers. Check the selected company, period, and export configuration."
+        )
 
 
 def fetch_trial_balance(
@@ -167,21 +193,12 @@ def fetch_trial_balance(
         fallback_period_start=period_start,
         fallback_period_end=period_end,
         require_status=True,
+        balance_sign="tally",
     )
-    if parsed_data["entity"]["name"] != company_name:
-        raise TallyConnectorError("Tally response company does not match the requested company.")
-    if (
-        parsed_data["entity"]["financial_year_start"] != period_start
-        or parsed_data["entity"]["financial_year_end"] != period_end
-    ):
-        raise TallyConnectorError("Tally response period does not match the requested period.")
-    for ledger in parsed_data["ledgers"]:
-        if ledger.get("closing_balance") is None:
-            raise TallyConnectorError(
-                "Tally response omitted a required closing balance."
-            )
-    if not parsed_data["vouchers"]:
-        raise TallyConnectorError(
-            "Tally response returned no vouchers. Check the selected company, period, and export configuration."
-        )
+    validate_parsed_tally(
+        parsed_data,
+        company_name=company_name,
+        period_start=period_start,
+        period_end=period_end,
+    )
     return parsed_data, raw_xml

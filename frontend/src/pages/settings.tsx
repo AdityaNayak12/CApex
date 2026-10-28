@@ -4,10 +4,14 @@ import { useSession } from "../components/session";
 import { Card, PageHeader } from "../components/ui/bits";
 import { cn } from "@/lib/utils";
 import { Moon, Sun } from "lucide-react";
+import ConnectorSettings from "../components/ConnectorSettings";
+import { canManageConnector } from "../permissions";
+import { BASE_URL } from "../utils";
 
 export default function SettingsPage() {
   const { theme, toggle } = useTheme();
-  const { user } = useSession();
+  const { authFetch, user } = useSession();
+  const role = user?.role ?? null;
   return (
     <Shell>
       <PageHeader eyebrow={user?.organization_name ?? "Settings"} title="Settings" />
@@ -39,6 +43,11 @@ export default function SettingsPage() {
           </dl>
         </Card>
       </div>
+      {canManageConnector(role) && (
+        <div className="mt-4">
+          <ConnectorSettings baseUrl={BASE_URL} authFetch={authFetch} role={role} />
+        </div>
+      )}
     </Shell>
   );
 }

@@ -3,6 +3,7 @@ from decimal import Decimal
 from typing import List, Optional
 
 from app.db.models import AuditException, Entity, LedgerAccount, TrialBalanceSnapshot
+from app.rules.account_groups import account_in_group
 
 INVENTORY_TOLERANCE_RATE = Decimal("0.01")
 GROSS_MARGIN_SHIFT_THRESHOLD = Decimal("10.00")
@@ -26,17 +27,17 @@ def _metrics(
         return snapshot.ledger_account or accounts_by_id.get(snapshot.ledger_account_id)
 
     sales = -sum(
-        (snapshot.closing_balance for snapshot in rows if account_for(snapshot) and account_for(snapshot).group_name == "Sales Accounts"),
+        (snapshot.closing_balance for snapshot in rows if account_for(snapshot) and account_in_group(account_for(snapshot), "Sales Accounts")),
         Decimal("0.00"),
     )
     direct_costs = sum(
-        (snapshot.closing_balance for snapshot in rows if account_for(snapshot) and account_for(snapshot).group_name in {"Purchase Accounts", "Direct Expenses"}),
+        (snapshot.closing_balance for snapshot in rows if account_for(snapshot) and account_in_group(account_for(snapshot), "Purchase Accounts", "Direct Expenses")),
         Decimal("0.00"),
     )
     inventory = [
         (account_for(snapshot), snapshot)
         for snapshot in rows
-        if account_for(snapshot) and account_for(snapshot).group_name == "Stock-in-hand"
+        if account_for(snapshot) and account_in_group(account_for(snapshot), "Stock-in-hand")
     ]
     opening_inventory = sum((snapshot.opening_balance for _, snapshot in inventory), Decimal("0.00"))
     closing_inventory = sum((snapshot.closing_balance for _, snapshot in inventory), Decimal("0.00"))

@@ -64,6 +64,9 @@ class Entity(Base):
     Represents a client business entity belonging to an Organization.
     """
     __tablename__ = "entities"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "tally_company_guid", name="uq_entity_org_tally_company_guid"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
@@ -73,6 +76,8 @@ class Entity(Base):
     sector: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     rule_pack: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     forensic_settings: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    tally_company_guid: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    tally_company_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     # Relationships
     organization: Mapped["Organization"] = relationship("Organization", back_populates="entities")
@@ -97,6 +102,33 @@ class Entity(Base):
     account_mappings: Mapped[list["AccountMapping"]] = relationship(
         "AccountMapping", back_populates="entity", cascade="all, delete-orphan"
     )
+
+class ConnectorToken(Base):
+    """
+    Long-lived bearer credential for the Tally desktop connector. Only the
+    sha256 hash is stored; the plaintext is shown once at mint time.
+    """
+    __tablename__ = "connector_tokens"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_by_user_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    token_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    scopes: Mapped[str] = mapped_column(String(100), nullable=False, default="ingest", server_default="ingest")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), default=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+    )
+    last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+    created_by: Mapped[Optional["User"]] = relationship("User", foreign_keys=[created_by_user_id])
+
 
 class FinancialPeriod(Base):
     """
@@ -177,6 +209,8 @@ class LedgerAccount(Base):
     external_code: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     group_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # Tally group chain, leaf first, without "Primary": [{"name": ..., "reserved_name": ...}]
+    group_path: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     normal_balance: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # 'debit' or 'credit'
 
     # Relationships

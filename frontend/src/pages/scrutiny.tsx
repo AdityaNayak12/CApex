@@ -8,6 +8,7 @@ import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Stat } from ".
 import { inr } from "../lib/format";
 import { runScrutiny } from "../audit-api";
 import { canWriteAudit } from "../permissions";
+import EntityTallyBinding from "../components/EntityTallyBinding";
 import { BASE_URL, requestErrorMessage, responseError } from "../utils";
 import { datasetPillState, ingestionMatchesPeriod, periodKey } from "../lib/live/dataset";
 import { nextProgress, scrutinyBlocked, stageFor } from "../lib/live/findings";
@@ -171,6 +172,7 @@ export default function ScrutinyPage() {
         desc="Deterministic rules only. No LLM or ML decision is used. The same dataset fingerprint and configuration always produce the same findings, and previously reviewed findings keep their status through stable fingerprints."
         actions={
           <>
+            {activeEntity && <EntityTallyBinding entity={activeEntity} />}
             <Link to="/app/findings" className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated">
               Findings queue <ArrowRight className="size-4" />
             </Link>
