@@ -61,6 +61,7 @@ from app.routers.workpapers import router as workpapers_router
 from app.routers.controls import router as controls_router
 from app.routers.audit_packs import router as audit_packs_router
 from app.routers.connector import router as connector_router
+from app.routers.tds import router as tds_router
 
 app = FastAPI(
     title="Audit Scrutiny Engine API",
@@ -118,3 +119,4 @@ app.include_router(workpapers_router)
 app.include_router(controls_router)
 app.include_router(audit_packs_router)
 app.include_router(connector_router)
+app.include_router(tds_router)

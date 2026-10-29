@@ -1,0 +1,167 @@
+import copy
+import hashlib
+import json
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from app.ingestion.source_common import AdapterValidationError
+from app.tds import rulepack
+from app.tds.challan import parse_challans
+from app.tds.engine import compute, deductee_class
+
+PACK = rulepack.pack_for_date(date(2025, 6, 1))
+AS_OF = date(2026, 3, 31)
+
+EXPENSE, TDS, BANK, VENDOR = 1, 2, 3, 4
+
+
+def _accounts(vendor_details=None, expense_nature="Payment to Contractors"):
+    return [
+        {"id": EXPENSE, "name": "Contract Labour", "tax_details": {"nature_of_payment": expense_nature}},
+        {"id": TDS, "name": "TDS Payable 194C", "tax_details": {"tax_type": "TDS", "nature_of_payment": "Payment to Contractors"}},
+        {"id": BANK, "name": "HDFC Bank", "is_cash_bank": True, "tax_details": {}},
+        {"id": VENDOR, "name": "Acme Builders", "is_party_group": True, "tax_details": {"pan": "AAACA1234A", "deductee_type": "Company - Resident", **(vendor_details or {})}},
+    ]
+
+
+_line_ids = iter(range(1000, 9999))
+
+
+def _bill(entry_id, on, amount, tds=None):
+    lines = [{"id": next(_line_ids), "ledger_account_id": EXPENSE, "amount": Decimal(amount)}]
+    if tds is not None:
+        lines.append({"id": next(_line_ids), "ledger_account_id": TDS, "amount": -Decimal(tds)})
+    lines.append({"id": next(_line_ids), "ledger_account_id": VENDOR, "amount": -(Decimal(amount) - Decimal(tds or 0))})
+    return {"id": entry_id, "posting_date": on, "source_document_id": f"PUR-{entry_id}", "lines": lines}
+
+
+def _challan(on, amount, serial="00001", section="94C"):
+    return {"cin": f"0510308{on.strftime('%d%m%Y')}{serial}", "deposit_date": on, "section_code": section, "tax_amount": Decimal(amount)}
+
+
+def _codes(result):
+    return sorted(e["code"] for e in result["exceptions"])
+
+
+def test_shipped_pack_loads_and_is_marked_unsigned():
+    assert PACK.version == "2025-26.1"
+    assert PACK.signed_off is False
+    assert PACK.nature_for_tally_name("  payment TO contractors ") == "CONTRACT_WORK"
+    with pytest.raises(rulepack.RulePackError):
+        rulepack.pack_for_date(date(2030, 1, 1))
+
+
+def test_pack_rejects_unknown_mechanisms_and_bad_rates():
+    data = copy.deepcopy(PACK.data)
+    data["natures"]["CONTRACT_WORK"]["threshold"]["kind"] = "eval"
+    with pytest.raises(rulepack.RulePackError, match="not a registered mechanism"):
+        rulepack.validate(data, "x")
+    data = copy.deepcopy(PACK.data)
+    data["natures"]["CONTRACT_WORK"]["rates"] = {"individual_huf": "1"}
+    with pytest.raises(rulepack.RulePackError, match="include 'other'"):
+        rulepack.validate(data, "x")
+
+
+def test_pack_hash_is_the_file_hash():
+    path = rulepack.PACK_DIR / "itax1961_fy2025-26.json"
+    assert PACK.sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+    json.loads(path.read_text())
+
+
+def test_due_dates_and_month_counting():
+    assert PACK.deposit_due_date(date(2025, 6, 15)) == date(2025, 7, 7)
+    assert PACK.deposit_due_date(date(2025, 12, 31)) == date(2026, 1, 7)
+    assert PACK.deposit_due_date(date(2026, 3, 10)) == date(2026, 4, 30)
+    assert PACK.months(date(2025, 6, 15), date(2025, 7, 8)) == 2
+    assert PACK.months(date(2025, 6, 15), date(2025, 6, 15)) == 0
+
+
+def test_deductee_classes():
+    assert deductee_class({"deductee_type": "Individual/HUF - Resident"}) == "individual_huf"
+    assert deductee_class({"deductee_type": "Company - Resident"}) == "company"
+    assert deductee_class({"deductee_type": "Partnership Firm"}) == "other"
+    assert deductee_class({"deductee_type": "Company - Non Resident"}) is None
+
+
+def test_fully_compliant_contractor_has_no_exceptions():
+    entries = [_bill(1, date(2025, 5, 10), "50000", "1000")]
+    result = compute(PACK, _accounts(), entries, {}, [_challan(date(2025, 6, 5), "1000")], as_of=AS_OF)
+    assert result["exceptions"] == []
+    row = result["liabilities"][0]
+    assert (row["section"], row["rate"], row["tds_required"], row["tds_deducted"]) == ("194C", Decimal("2"), Decimal("1000"), Decimal("1000"))
+    assert result["summary"]["deposit_match_rate"] == 1.0
+
+
+def test_below_threshold_is_not_liable():
+    entries = [_bill(1, date(2025, 5, 10), "20000"), _bill(2, date(2025, 8, 10), "20000")]
+    result = compute(PACK, _accounts(), entries, {}, [], as_of=AS_OF)
+    assert result["exceptions"] == []
+    assert result["liabilities"][0]["tds_required"] == 0
+
+
+def test_aggregate_crossing_makes_earlier_bills_liable_and_not_deducted():
+    entries = [_bill(i, date(2025, m, 10), "25000") for i, m in enumerate((4, 5, 6, 7, 8), 1)]
+    result = compute(PACK, _accounts(), entries, {}, [], as_of=AS_OF)
+    assert _codes(result) == ["NOT_DEDUCTED"]
+    exc = result["exceptions"][0]
+    assert exc["amount"] == Decimal("2500")  # 2% of 1,25,000 once the 1,00,000 aggregate is crossed in August
+    assert exc["base_amount"] == Decimal("125000")
+    assert exc["interest"] > 0
+
+
+def test_short_late_and_individual_rate():
+    entries = [_bill(1, date(2025, 5, 10), "40000", "200")]
+    result = compute(PACK, _accounts({"deductee_type": "Individual/HUF - Resident"}), entries, {}, [_challan(date(2025, 6, 5), "200")], as_of=AS_OF)
+    assert result["liabilities"][0]["rate"] == Decimal("1")
+    assert _codes(result) == ["SHORT_DEDUCTION"]
+    assert result["exceptions"][0]["amount"] == Decimal("200")
+
+
+def test_no_pan_applies_206aa_rate():
+    accounts = _accounts({"pan": None})
+    result = compute(PACK, accounts, [_bill(1, date(2025, 5, 10), "50000", "10000")], {}, [_challan(date(2025, 6, 5), "10000")], as_of=AS_OF)
+    assert result["liabilities"][0]["rate"] == Decimal("20")
+    assert _codes(result) == ["PAN_INOPERATIVE"]
+
+
+def test_late_and_missing_deposits_and_unconsumed_challan():
+    entries = [_bill(1, date(2025, 5, 10), "50000", "1000"), _bill(2, date(2025, 9, 10), "50000", "1000")]
+    challans = [_challan(date(2025, 8, 1), "1000", "00001"), _challan(date(2026, 1, 5), "500", "00002", section="194J")]
+    result = compute(PACK, _accounts(), entries, {}, challans, as_of=AS_OF)
+    by_code = {e["code"]: e for e in result["exceptions"]}
+    assert sorted(by_code) == ["LATE_DEPOSIT", "NOT_DEPOSITED", "UNCONSUMED_CHALLAN"]
+    assert by_code["LATE_DEPOSIT"]["interest"] == Decimal("60")  # 1000 x 1.5% x 4 months (May..Aug)
+    assert by_code["NOT_DEPOSITED"]["period"] == "2025-09"
+    assert by_code["UNCONSUMED_CHALLAN"]["lineage"]["challan_cins"] == [challans[1]["cin"]]
+
+
+def test_override_mapping_and_unmapped_nature_review():
+    accounts = _accounts(expense_nature="Some Custom Nature")
+    result = compute(PACK, accounts, [_bill(1, date(2025, 5, 10), "50000")], {}, [], as_of=AS_OF)
+    assert "NEEDS_REVIEW" in _codes(result)
+    result = compute(PACK, accounts, [_bill(1, date(2025, 5, 10), "60000")], {EXPENSE: "PROFESSIONAL_FEES"}, [], as_of=AS_OF)
+    assert _codes(result) == ["NOT_DEDUCTED"]
+    assert result["exceptions"][0]["amount"] == Decimal("6000")
+
+
+def test_result_is_deterministic():
+    entries = [_bill(1, date(2025, 5, 10), "50000", "900")]
+    first = compute(PACK, _accounts(), entries, {}, [], as_of=AS_OF)
+    second = compute(PACK, _accounts(), entries, {}, [], as_of=AS_OF)
+    assert first == second
+
+
+def test_challan_parser_builds_cin_and_skips_demands():
+    csv = (
+        "BSR Code,Date of Deposit,Challan Serial No,Section,Minor Head,TDS,Surcharge,Education Cess,Interest,Fee,Total\n"
+        "0510308,05/06/2025,123,94C,200,1000,0,0,15,0,1015\n"
+        "0510308,06/06/2025,124,94C,400,500,0,0,0,0,500\n"
+    ).encode()
+    rows = parse_challans(csv, "challans.csv")
+    assert len(rows) == 1
+    assert rows[0]["cin"] == "05103080506202500123"
+    assert rows[0]["tax_amount"] == Decimal("1000")
+    with pytest.raises(AdapterValidationError, match="duplicate challan"):
+        parse_challans(csv.replace(b",400,", b",200,").replace(b"06/06/2025,124", b"05/06/2025,123"), "c.csv")

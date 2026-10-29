@@ -11,6 +11,7 @@ from app.audit import reconciliations  # noqa: F401 - register reconciliation me
 from app.audit import workpapers  # noqa: F401 - register workpaper metadata
 from app.audit import controls  # noqa: F401 - register controls metadata
 from app.audit import packs  # noqa: F401 - register final audit pack metadata
+from app.tds import models as tds_models  # noqa: F401 - register TDS metadata
 
 config = context.config
 config.set_main_option("sqlalchemy.url", os.getenv("DATABASE_URL", config.get_main_option("sqlalchemy.url")))

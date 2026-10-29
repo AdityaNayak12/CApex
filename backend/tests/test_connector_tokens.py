@@ -269,7 +269,7 @@ def test_migration_upgrade_and_downgrade(tmp_path):
     uniques = {u["name"] for u in inspector.get_unique_constraints("entities")}
     assert "uq_entity_org_tally_company_guid" in uniques
 
-    down = _alembic(db_path, "downgrade", "-1")
+    down = _alembic(db_path, "downgrade", "20261027_ledger_group_path")
     assert down.returncode == 0, down.stderr
     inspector = inspect(create_engine(f"sqlite:///{db_path}"))
     assert not inspector.has_table("connector_tokens")

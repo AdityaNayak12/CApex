@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { exceptionTotals, ledgerGaps, matchRateLabel, money, tdsCodeLabel } from "./src/lib/live/tds.ts";
+
+test("TDS helpers total open exceptions and interest from decimal strings", () => {
+  const rows = [
+    { state: "open", amount: "6000.00", interest: "540.00" },
+    { state: "reviewed", amount: "100.00", interest: "15.00" },
+  ];
+  assert.deepEqual(exceptionTotals(rows), { open: 1, openAmount: 6000, interest: 555 });
+  assert.equal(money(null), 0);
+});
+
+test("TDS ledger gaps count parties without PAN and unmapped expense ledgers", () => {
+  const ledgers = [
+    { role: "party", pan_missing: true },
+    { role: "party", pan_missing: false },
+    { role: "expense", nature_code: null, mapping_source: null },
+    { role: "expense", nature_code: null, mapping_source: "user" },
+    { role: "expense", nature_code: "CONTRACT_WORK", mapping_source: "tally" },
+  ];
+  assert.deepEqual(ledgerGaps(ledgers), { partiesWithoutPan: 1, unmappedExpenses: 1 });
+});
+
+test("TDS labels and match rate", () => {
+  assert.equal(tdsCodeLabel("NOT_DEDUCTED"), "Not deducted");
+  assert.equal(tdsCodeLabel("NEW_CODE"), "NEW_CODE");
+  assert.equal(matchRateLabel(null), "—");
+  assert.equal(matchRateLabel(0.9876), "98.8%");
+});

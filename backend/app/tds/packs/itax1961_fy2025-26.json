@@ -1,0 +1,93 @@
+{
+  "pack": "itax1961",
+  "version": "2025-26.1",
+  "law": "income_tax_act_1961",
+  "source": "Finance Act 2025 rates and thresholds for FY 2025-26. Unverified: needs CA sign-off before use in an issued audit.",
+  "effective_from": "2025-04-01",
+  "effective_to": "2026-03-31",
+  "approved_by": null,
+  "month_basis": "calendar_inclusive",
+  "inoperative_pan": {"kind": "max_of", "rate": "20", "multiplier": "2"},
+  "due_dates": {
+    "deposit": {"kind": "day_of_next_month", "day": 7, "exceptions": {"3": "04-30"}}
+  },
+  "interest": {
+    "late_deduction": {"kind": "per_month_or_part", "rate": "1"},
+    "late_deposit": {"kind": "per_month_or_part", "rate": "1.5"}
+  },
+  "tolerances": {"amount": "10"},
+  "natures": {
+    "CONTRACT_WORK": {
+      "section": "194C",
+      "challan_codes": ["94C"],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {"kind": "single_or_aggregate", "single": "30000", "aggregate": "100000"},
+      "rates": {"individual_huf": "1", "other": "2"},
+      "tally_names": ["Payment to Contractors", "Payment to Contractors - Individual/HUF", "Payment to Contractors - Others", "Payment to Contractors (Advertisement Contractors)"]
+    },
+    "PROFESSIONAL_FEES": {
+      "section": "194J(b)",
+      "challan_codes": ["94J", "4JB"],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {"kind": "aggregate_fy", "aggregate": "50000"},
+      "rates": {"individual_huf": "10", "other": "10"},
+      "tally_names": ["Fees for Professional Services", "Fees for Professional or Technical Services"]
+    },
+    "TECHNICAL_FEES": {
+      "section": "194J(a)",
+      "challan_codes": ["94J", "4JA"],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {"kind": "aggregate_fy", "aggregate": "50000"},
+      "rates": {"individual_huf": "2", "other": "2"},
+      "tally_names": ["Fees for Technical Services", "Fees for Technical Services (Call Centre)"]
+    },
+    "COMMISSION": {
+      "section": "194H",
+      "challan_codes": ["94H"],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {"kind": "aggregate_fy", "aggregate": "20000"},
+      "rates": {"individual_huf": "2", "other": "2"},
+      "tally_names": ["Commission or Brokerage", "Commission or Brokerage (Section 194H)"]
+    },
+    "INSURANCE_COMMISSION": {
+      "section": "194D",
+      "challan_codes": ["94D"],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {"kind": "aggregate_fy", "aggregate": "20000"},
+      "rates": {"individual_huf": "2", "company": "10", "other": "2"},
+      "tally_names": ["Insurance Commission"]
+    },
+    "RENT_PLANT": {
+      "section": "194I(a)",
+      "challan_codes": ["94I", "4IA"],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {"kind": "per_month", "amount": "50000"},
+      "rates": {"individual_huf": "2", "other": "2"},
+      "tally_names": ["Rent on Plant/Machinery", "Rent of Plant and Machinery"]
+    },
+    "RENT_LAND_BUILDING": {
+      "section": "194I(b)",
+      "challan_codes": ["94I", "4IB"],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {"kind": "per_month", "amount": "50000"},
+      "rates": {"individual_huf": "10", "other": "10"},
+      "tally_names": ["Rent on Land/Building/Furniture", "Rent of Land, Building or Furniture"]
+    },
+    "INTEREST_OTHER": {
+      "section": "194A",
+      "challan_codes": ["94A"],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {"kind": "aggregate_fy", "aggregate": "10000"},
+      "rates": {"individual_huf": "10", "other": "10"},
+      "tally_names": ["Interest other than Interest on Securities", "Interest Other than Interest on Securities"]
+    },
+    "PARTNER_REMUNERATION": {
+      "section": "194T",
+      "challan_codes": ["94T"],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {"kind": "aggregate_fy", "aggregate": "20000"},
+      "rates": {"individual_huf": "10", "other": "10"},
+      "tally_names": ["Payment to Partners", "Payments to Partners of Firms", "Salary, Remuneration, Interest, Bonus or Commission to Partners"]
+    }
+  }
+}
