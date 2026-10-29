@@ -448,3 +448,52 @@ the next starts.
    disputed nature)? Or should a dispute always be a disposition on the
    exception?
 3. Retention period for uploaded PAN data after the engagement locks.
+
+## 12. Implementation status (P0 + P1, branch `feat/tds-reconciliation`)
+
+Built:
+
+- **Rule packs.** `backend/app/tds/rulepack.py` loads JSON packs from
+  `backend/app/tds/packs/`. It validates them against the closed set of
+  mechanism kinds, hashes them, and resolves a pack by date.
+  `itax1961_fy2025-26.json` is seeded from Finance Act 2025 with
+  `approved_by: null`. The UI and every run show it as not signed off.
+- **Engine.** `backend/app/tds/engine.py` covers:
+  - books liability per deductee and nature;
+  - thresholds (single, aggregate, and per month);
+  - 206AA when PAN is missing;
+  - the Tally lower-rate flag;
+  - FIFO allocation of deductions and challans;
+  - 201(1A) interest;
+  - the variance codes in §6.3 except `PAN_MISMATCH`, `SECTION_MISMATCH`,
+    `QUARTER_ERROR`, `NOT_REPORTED`, `LATE_FILING`, `LDC_EXCEEDED` and
+    `TIMING`, which need statements or 26AS (P2/P4).
+- **Challans.** `backend/app/tds/challan.py` parses OLTAS / TRACES CSV or
+  XLSX exports and derives the CIN.
+- **Tally.** The ledger fetch now requests `IncomeTaxNumber`,
+  `IsTDSApplicable`, `TDSApplicable`, `TDSDeducteeType`, `TaxType`,
+  `TDSDeducteeIsSpecialRate` and `TDSDeducteeSpecialRate`. These are stored
+  as `ledger_accounts.tax_details`. The probe adds `masters_ledgers_all_fields`
+  so a CA run can confirm the tag names on a TDS-enabled company. Until that
+  run, the names come from the TallyPrime ledger schema and are unverified on
+  real Tally (see the connector acceptance item AC-7).
+- **API and UI.** `/tds/*` and `/engagements/{id}/tds/*` routes are in
+  `backend/app/routers/tds.py`, and the `/app/tds` page is in
+  `frontend/src/pages/tds.tsx`.
+
+Deviations from this PRD:
+
+- **Rule pack format.** Packs are JSON, not YAML, to avoid a new dependency.
+  Worked vectors live in `backend/tests/test_tds_engine.py` instead of a
+  per-pack `vectors.yaml`.
+- **PAN storage.** PAN is stored in plain JSON and masked in API output.
+  Encryption at rest is still open.
+- **Party data source.** Party data comes from Tally only. There is no
+  party-master CSV; this was a product decision.
+- **Matching.** Matching is FIFO allocation with tolerance. Confidence
+  scoring and the fuzzy pass come with P2, when statements give a second
+  identity to match on.
+- **Liability trigger.** The trigger is the booking date of the expense line.
+  Advances paid before booking are not yet treated as a trigger.
+- **Not in P1.** Exceptions are not mirrored into findings. The workpaper
+  registry is not wired up yet (P3).

@@ -1,0 +1,382 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "wouter";
+import { Shell } from "../components/shell";
+import { useSession } from "../components/session";
+import { useToast } from "../components/toast";
+import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Stat, Th, Td } from "../components/ui/bits";
+import {
+  createTdsRun,
+  getTdsRun,
+  listTdsChallans,
+  listTdsLedgers,
+  listTdsRulePacks,
+  listTdsRuns,
+  setTdsNatureMapping,
+  updateTdsException,
+  uploadTdsChallans,
+} from "../audit-api";
+import { canWriteAudit } from "../permissions";
+import { BASE_URL, requestErrorMessage } from "../utils";
+import { inr } from "../lib/format";
+import { exceptionTotals, ledgerGaps, matchRateLabel, money, tdsCodeLabel } from "../lib/live/tds";
+import type { TdsChallanSource, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun } from "../lib/live/tds";
+import { AlertTriangle, Play, Upload } from "lucide-react";
+
+const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
+const STATES: TdsExceptionState[] = ["open", "reviewed", "resolved", "accepted"];
+
+type Draft = { id: number; value: string; rationale: string };
+
+export default function TdsPage() {
+  const { authFetch, user, activeEngagement, loading: sessionLoading } = useSession();
+  const { toast } = useToast();
+  const engagementId = activeEngagement?.id ?? null;
+  const canWrite = canWriteAudit(user?.role ?? null);
+
+  const [pack, setPack] = useState<TdsRulePack | null>(null);
+  const [ledgers, setLedgers] = useState<TdsLedger[]>([]);
+  const [challans, setChallans] = useState<TdsChallanSource[]>([]);
+  const [run, setRun] = useState<TdsRun | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [mapping, setMapping] = useState<Draft | null>(null);
+  const [disposition, setDisposition] = useState<Draft | null>(null);
+  const [fileKey, setFileKey] = useState(0);
+  const sequence = useRef(0);
+
+  const load = useCallback(async () => {
+    const requestId = ++sequence.current;
+    if (engagementId === null) return;
+    setLoading(true);
+    try {
+      const [packs, ledgerRows, challanRows, runs] = await Promise.all([
+        listTdsRulePacks(BASE_URL, authFetch),
+        listTdsLedgers(BASE_URL, authFetch, engagementId),
+        listTdsChallans(BASE_URL, authFetch, engagementId),
+        listTdsRuns(BASE_URL, authFetch, engagementId),
+      ]);
+      const latest = runs[0] ? await getTdsRun(BASE_URL, authFetch, engagementId, runs[0].id) : null;
+      if (requestId !== sequence.current) return;
+      const start = activeEngagement?.period_start ?? "";
+      setPack(packs.find((p) => p.effective_from <= start && start <= p.effective_to) ?? null);
+      setLedgers(ledgerRows);
+      setChallans(challanRows);
+      setRun(latest);
+    } catch (err: unknown) {
+      if (requestId === sequence.current) toast("Could not load TDS data", requestErrorMessage(err), "info");
+    } finally {
+      if (requestId === sequence.current) setLoading(false);
+    }
+  }, [authFetch, engagementId, activeEngagement?.period_start, toast]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const act = async (label: string, fn: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await fn();
+      toast(label);
+      await load();
+      return true;
+    } catch (err: unknown) {
+      toast(`${label} failed`, requestErrorMessage(err), "info");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!activeEngagement || engagementId === null) {
+    return (
+      <Shell>
+        <FlowRail active="analytics" />
+        <PageHeader eyebrow="Direct tax" title="TDS reconciliation" />
+        {sessionLoading ? (
+          <div className="text-sm text-muted-foreground">Loading engagement…</div>
+        ) : (
+          <>
+            <Empty text="No engagement yet. Create one in Setup to reconcile TDS." />
+            <Link to="/setup" className="mt-3 inline-block text-[12px] text-teal hover:underline">
+              Go to setup →
+            </Link>
+          </>
+        )}
+      </Shell>
+    );
+  }
+
+  const gaps = ledgerGaps(ledgers);
+  const exceptions = run?.exceptions ?? [];
+  const totals = exceptionTotals(exceptions);
+  const natures = pack ? Object.entries(pack.natures) : [];
+
+  const saveMapping = () => {
+    if (!mapping || mapping.rationale.trim().length < 3) return;
+    void act("Nature mapping saved", () =>
+      setTdsNatureMapping(BASE_URL, authFetch, engagementId, { ledger_account_id: mapping.id, nature_code: mapping.value || null, rationale: mapping.rationale.trim() }),
+    ).then((ok) => ok && setMapping(null));
+  };
+
+  const saveDisposition = () => {
+    if (!disposition || disposition.rationale.trim().length < 3) return;
+    void act("Exception updated", () =>
+      updateTdsException(BASE_URL, authFetch, engagementId, disposition.id, { state: disposition.value as TdsExceptionState, rationale: disposition.rationale.trim() }),
+    ).then((ok) => ok && setDisposition(null));
+  };
+
+  return (
+    <Shell>
+      <FlowRail active="analytics" />
+      <PageHeader
+        eyebrow="Direct tax"
+        title="TDS reconciliation"
+        desc="Starts from the books: TDS liability per deductee and nature of payment from Tally ledgers, matched to TDS deducted and to uploaded OLTAS/TRACES challans, with 201(1A) interest. Returns, Form 26AS and Clause 34 come in later phases."
+        actions={
+          <button
+            onClick={() => void act("TDS run complete", () => createTdsRun(BASE_URL, authFetch, engagementId))}
+            disabled={!canWrite || busy || !pack}
+            title={canWrite ? undefined : "This role has read-only access to TDS"}
+            className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Play className="size-4" /> Run TDS reconciliation
+          </button>
+        }
+      />
+
+      {pack && !pack.signed_off && (
+        <div role="status" className="mb-4 flex items-start gap-2 rounded-md border border-high/40 bg-high/10 p-3 text-[12px]">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-high" />
+          <span>
+            Rule pack <span className="mono">{pack.pack} {pack.version}</span> is not signed off by a CA. Rates and thresholds must be verified before results go into an issued audit.
+          </span>
+        </div>
+      )}
+      {!pack && !loading && <Empty text="No TDS rule pack covers this engagement's period start." />}
+
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <Stat label="TDS required (books)" value={run ? inr(money(run.summary.tds_required)) : "—"} sub={run ? `on ${inr(money(run.summary.liable_amount))} liable` : "Run to compute"} />
+        <Stat label="TDS deducted" value={run ? inr(money(run.summary.tds_deducted)) : "—"} sub={run ? `challans ${inr(money(run.summary.challan_total))}` : undefined} />
+        <Stat label="Deposit match" value={run ? matchRateLabel(run.summary.deposit_match_rate) : "—"} tone="success" sub="Deducted TDS covered by challans" />
+        <Stat label="Open exceptions" value={run ? totals.open : "—"} tone="high" sub={run ? `interest ${inr(totals.interest)}` : undefined} />
+      </div>
+
+      <Card className="mt-4" title="Exceptions" action={run && <Chip>run #{run.id} · as of {run.config.as_of} · {run.result_fingerprint.slice(0, 10)}</Chip>} pad={false}>
+        {!run ? (
+          <div className="p-4 text-[12px] text-muted-foreground">No run yet.</div>
+        ) : exceptions.length === 0 ? (
+          <div className="p-4 text-[12px] text-muted-foreground">No exceptions: books liability, deduction and deposit agree.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead>
+                <tr className="border-b">
+                  <Th>Code</Th>
+                  <Th>Deductee / section</Th>
+                  <Th>Period</Th>
+                  <Th right>Amount</Th>
+                  <Th right>Interest</Th>
+                  <Th>Explanation</Th>
+                  <Th>State</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {exceptions.map((e: TdsException) => (
+                  <tr key={e.id} className="border-b align-top last:border-0">
+                    <Td>
+                      <div className="font-medium">{tdsCodeLabel(e.code)}</div>
+                      <div className="mono text-[11px] text-muted-foreground">owner: {e.owner}</div>
+                    </Td>
+                    <Td>
+                      {e.party ?? "—"}
+                      <div className="mono text-[11px] text-muted-foreground">{e.section ?? ""}</div>
+                    </Td>
+                    <Td mono>{e.period ?? "FY"}</Td>
+                    <Td right mono>{inr(money(e.amount))}</Td>
+                    <Td right mono>{money(e.interest) ? inr(money(e.interest)) : "—"}</Td>
+                    <Td className="max-w-md text-[12px] text-muted-foreground">
+                      {e.explanation}
+                      {e.rationale && <div className="mt-1 text-foreground">Disposition: {e.rationale}</div>}
+                    </Td>
+                    <Td>
+                      {disposition?.id === e.id ? (
+                        <div className="flex min-w-56 flex-col gap-1">
+                          <label className="sr-only" htmlFor={`state-${e.id}`}>State</label>
+                          <select id={`state-${e.id}`} value={disposition.value} onChange={(ev) => setDisposition({ ...disposition, value: ev.target.value })} className={inputCls}>
+                            {STATES.map((s) => (
+                              <option key={s} value={s}>{s}</option>
+                            ))}
+                          </select>
+                          <label className="sr-only" htmlFor={`rationale-${e.id}`}>Rationale</label>
+                          <input id={`rationale-${e.id}`} value={disposition.rationale} onChange={(ev) => setDisposition({ ...disposition, rationale: ev.target.value })} placeholder="Rationale (required)" className={inputCls} />
+                          <div className="flex gap-2">
+                            <button onClick={saveDisposition} disabled={busy || disposition.rationale.trim().length < 3} className="text-[12px] font-semibold text-teal disabled:opacity-50">Save</button>
+                            <button onClick={() => setDisposition(null)} className="text-[12px] text-muted-foreground">Cancel</button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-start gap-1">
+                          <Pill state={e.state} />
+                          {canWrite && (
+                            <button onClick={() => setDisposition({ id: e.id, value: e.state, rationale: "" })} className="text-[12px] text-teal hover:underline">
+                              Disposition
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Card
+        className="mt-4"
+        title="Ledger data from Tally"
+        action={<Chip>{gaps.partiesWithoutPan} parties without PAN · {gaps.unmappedExpenses} unmapped expense ledgers</Chip>}
+        pad={false}
+      >
+        {ledgers.length === 0 ? (
+          <div className="p-4 text-[12px] text-muted-foreground">No ledger carries PAN or TDS details yet. Sync the company from the Tally connector; TDS fields come from the ledger masters.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead>
+                <tr className="border-b">
+                  <Th>Ledger</Th>
+                  <Th>Role</Th>
+                  <Th>PAN</Th>
+                  <Th>Deductee type</Th>
+                  <Th>Tally nature of payment</Th>
+                  <Th>Nature used</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {ledgers.map((l) => (
+                  <tr key={l.ledger_account_id} className="border-b align-top last:border-0">
+                    <Td>
+                      <div className="font-medium">{l.name}</div>
+                      <div className="text-[11px] text-muted-foreground">{l.group_name}</div>
+                    </Td>
+                    <Td>{l.role === "tds_duty" ? "TDS ledger" : l.role}</Td>
+                    <Td mono className={l.pan_missing ? "text-high" : ""}>{l.pan ?? (l.role === "party" ? "missing" : "—")}</Td>
+                    <Td>{l.deductee_type ?? "—"}</Td>
+                    <Td>{l.tally_nature_of_payment ?? "—"}</Td>
+                    <Td>
+                      {l.role !== "expense" ? (
+                        "—"
+                      ) : mapping?.id === l.ledger_account_id ? (
+                        <div className="flex min-w-56 flex-col gap-1">
+                          <label className="sr-only" htmlFor={`nature-${l.ledger_account_id}`}>Nature of payment</label>
+                          <select id={`nature-${l.ledger_account_id}`} value={mapping.value} onChange={(ev) => setMapping({ ...mapping, value: ev.target.value })} className={inputCls}>
+                            <option value="">Not applicable</option>
+                            {natures.map(([code, n]) => (
+                              <option key={code} value={code}>{n.section} · {code}</option>
+                            ))}
+                          </select>
+                          <label className="sr-only" htmlFor={`why-${l.ledger_account_id}`}>Rationale</label>
+                          <input id={`why-${l.ledger_account_id}`} value={mapping.rationale} onChange={(ev) => setMapping({ ...mapping, rationale: ev.target.value })} placeholder="Why (required)" className={inputCls} />
+                          <div className="flex gap-2">
+                            <button onClick={saveMapping} disabled={busy || mapping.rationale.trim().length < 3} className="text-[12px] font-semibold text-teal disabled:opacity-50">Save</button>
+                            <button onClick={() => setMapping(null)} className="text-[12px] text-muted-foreground">Cancel</button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-start gap-1">
+                          <span className={l.nature_code ? "" : "text-high"}>{l.nature_code ? `${l.section} · ${l.nature_code}` : l.mapping_source === "user" ? "Not applicable" : "Unmapped"}</span>
+                          {l.mapping_source === "user" && <span className="text-[11px] text-muted-foreground">by user: {l.mapping_rationale}</span>}
+                          {canWrite && (
+                            <button onClick={() => setMapping({ id: l.ledger_account_id, value: l.nature_code ?? "", rationale: "" })} className="text-[12px] text-teal hover:underline">
+                              Change
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Card
+        className="mt-4"
+        title="Challans (OLTAS / TRACES export)"
+        action={
+          canWrite && (
+            <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-teal hover:underline">
+              <Upload className="size-3.5" /> Upload CSV / XLSX
+              <input
+                key={fileKey}
+                type="file"
+                accept=".csv,.xlsx"
+                className="sr-only"
+                disabled={busy}
+                onChange={(ev) => {
+                  const file = ev.target.files?.[0];
+                  if (file) void act("Challans uploaded", () => uploadTdsChallans(BASE_URL, authFetch, engagementId, file)).then(() => setFileKey((k) => k + 1));
+                }}
+              />
+            </label>
+          )
+        }
+      >
+        {challans.length === 0 ? (
+          <div className="text-[12px] text-muted-foreground">No challans uploaded. Needed columns: BSR Code, Date of Deposit, Challan Serial No, Section, TDS (or Total). Minor head 400 rows are skipped.</div>
+        ) : (
+          <ul className="space-y-1 text-[12px]">
+            {challans.map((c) => (
+              <li key={c.id} className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">{c.original_filename}</span>
+                <Chip>{c.row_count} challans</Chip>
+                <Chip>{inr(c.rows.reduce((sum, r) => sum + money(r.tax_amount), 0))}</Chip>
+                <span className="mono text-muted-foreground">{c.content_sha256.slice(0, 12)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      {run?.liabilities && run.liabilities.length > 0 && (
+        <Card className="mt-4" title="Liability by deductee and nature" pad={false}>
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead>
+                <tr className="border-b">
+                  <Th>Deductee</Th>
+                  <Th>Section</Th>
+                  <Th right>Rate</Th>
+                  <Th right>Booked</Th>
+                  <Th right>Liable</Th>
+                  <Th right>Required</Th>
+                  <Th right>Deducted</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {run.liabilities.map((row) => (
+                  <tr key={`${row.party}-${row.nature_code}`} className="border-b last:border-0">
+                    <Td>{row.party}</Td>
+                    <Td mono>{row.section}</Td>
+                    <Td right mono>
+                      {row.rate}%{row.rate_basis !== "pack" && <span className="block text-[11px] text-high">{row.rate_basis === "206AA_no_pan" ? "206AA" : "lower rate"}</span>}
+                    </Td>
+                    <Td right mono>{inr(money(row.booked_amount))}</Td>
+                    <Td right mono>{inr(money(row.liable_amount))}</Td>
+                    <Td right mono>{inr(money(row.tds_required))}</Td>
+                    <Td right mono>{inr(money(row.tds_deducted))}</Td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+    </Shell>
+  );
+}

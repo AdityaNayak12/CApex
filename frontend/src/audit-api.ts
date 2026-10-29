@@ -35,6 +35,7 @@ import type {
   ConnectorToken,
   ConnectorTokenCreated,
 } from "./types";
+import type { TdsChallanSource, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun } from "./lib/live/tds";
 
 export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response>;
 
@@ -257,6 +258,44 @@ export function updateReconciliationException(baseUrl: string, authFetch: AuthFe
     ...json(payload),
     method: "PATCH",
   });
+}
+
+export function listTdsRulePacks(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<TdsRulePack[]>(authFetch, endpoint(baseUrl, "/tds/rule-packs"));
+}
+
+export function listTdsLedgers(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<TdsLedger[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/ledgers`));
+}
+
+export function setTdsNatureMapping(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { ledger_account_id: number; nature_code: string | null; rationale: string }) {
+  return requestJson<{ ledger_account_id: number; nature_code: string | null }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/nature-mappings`), { ...json(payload), method: "PUT" });
+}
+
+export function listTdsChallans(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<TdsChallanSource[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/challans`));
+}
+
+export function uploadTdsChallans(baseUrl: string, authFetch: AuthFetch, engagementId: number, file: File) {
+  const form = new FormData();
+  form.append("file", file);
+  return requestJson<TdsChallanSource>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/challans`), { method: "POST", body: form });
+}
+
+export function listTdsRuns(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<TdsRun[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/runs`));
+}
+
+export function getTdsRun(baseUrl: string, authFetch: AuthFetch, engagementId: number, runId: number) {
+  return requestJson<TdsRun>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/runs/${runId}`));
+}
+
+export function createTdsRun(baseUrl: string, authFetch: AuthFetch, engagementId: number, asOf?: string) {
+  return requestJson<TdsRun>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/runs`), json(asOf ? { as_of: asOf } : {}));
+}
+
+export function updateTdsException(baseUrl: string, authFetch: AuthFetch, engagementId: number, exceptionId: number, payload: { state: TdsExceptionState; rationale: string }) {
+  return requestJson<TdsException>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/exceptions/${exceptionId}`), { ...json(payload), method: "PATCH" });
 }
 
 export function listAccountMappings(baseUrl: string, authFetch: AuthFetch, engagementId: number) {

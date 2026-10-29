@@ -17,7 +17,7 @@ test("frontend capabilities mirror the backend role matrix", () => {
 });
 
 test("write controls are role-aware across the live pages", () => {
-  const pages = ["analytics", "reconciliations", "evidence", "finding-detail", "workpapers", "audit-pack"];
+  const pages = ["analytics", "reconciliations", "tds", "evidence", "finding-detail", "workpapers", "audit-pack"];
   for (const page of pages) {
     const source = readFileSync(new URL(`./src/pages/${page}.tsx`, import.meta.url), "utf8");
     assert.match(source, /canWriteAudit|canWriteEvidence|canApproveFinalPack/, page);
