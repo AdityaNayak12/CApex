@@ -433,6 +433,7 @@ def _upsert_accounts(
                 group_name=ledger["group_name"],
                 group_path=group_path,
                 normal_balance=normal_balance,
+                tax_details=ledger.get("tax_details"),
             )
             session.add(account)
             session.flush()
@@ -449,6 +450,7 @@ def _upsert_accounts(
             account.group_name = ledger["group_name"]
             account.group_path = group_path
             account.normal_balance = normal_balance
+            account.tax_details = ledger.get("tax_details")
         result[ledger["name"]] = account
     return result
 

@@ -211,6 +211,8 @@ class LedgerAccount(Base):
     group_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     # Tally group chain, leaf first, without "Primary": [{"name": ..., "reserved_name": ...}]
     group_path: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # Canonical statutory details (PAN, TDS deductee type, nature of payment); see app/tds.
+    tax_details: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     normal_balance: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # 'debit' or 'credit'
 
     # Relationships

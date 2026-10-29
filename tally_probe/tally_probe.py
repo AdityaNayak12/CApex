@@ -148,7 +148,7 @@ def backend_ledger_request(company, date_from, date_to):
       </COLLECTION>
       <COLLECTION NAME="LedgerScrutinyLedgers" ISINITIALIZE="Yes">
         <TYPE>Ledger</TYPE>
-        <FETCH>Name, GUID, MasterID, Parent, OpeningBalance, ClosingBalance</FETCH>
+        <FETCH>Name, GUID, MasterID, Parent, OpeningBalance, ClosingBalance, IncomeTaxNumber, IsTDSApplicable, TDSApplicable, TDSDeducteeType, TaxType, TDSDeducteeIsSpecialRate, TDSDeducteeSpecialRate</FETCH>
       </COLLECTION>
       <COLLECTION NAME="LedgerScrutinyVouchers" ISINITIALIZE="Yes">
         <TYPE>Voucher</TYPE>
@@ -327,6 +327,9 @@ def build_plan(company, date_from, date_to):
         ("masters_ledgers", "Ledgers with opening and closing balances",
          collection_request("ProbeLedgers", "Ledger", company, date_from, date_to,
                             fetch=LEDGER_FETCH), "utf-8"),
+        # Confirms the TDS/PAN tag names the backend fetch relies on (FETCH * = every scalar field).
+        ("masters_ledgers_all_fields", "Ledger collection, all fields (PAN, TDS deductee, nature of payment)",
+         collection_request("ProbeLedgersAll", "Ledger", company), "utf-8"),
         ("masters_groups_collection", "Group collection, all fields",
          collection_request("ProbeGroups", "Group", company), "utf-8"),
         ("masters_stockitems_collection", "Stock item collection, all fields",

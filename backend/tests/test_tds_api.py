@@ -1,0 +1,168 @@
+import os
+import sys
+import uuid
+from datetime import date
+
+from fastapi.testclient import TestClient
+
+from app.audit.planning import Engagement
+from app.db.models import AuditActivity, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount
+from app.ingestion.tally_parser import parse_tally_xml
+from app.main import app
+from conftest import TestingSessionLocal
+
+client = TestClient(app)
+
+
+def _register():
+    response = client.post("/auth/register", json={"organization_name": f"Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!"})
+    assert response.status_code == 201, response.text
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def _engagement(headers):
+    entity = client.post("/entities", headers=headers, json={"name": "Client", "materiality_threshold": "100"})
+    assert entity.status_code == 201, entity.text
+    engagement = client.post("/engagements", headers=headers, json={"entity_id": entity.json()["id"], "name": "FY25", "period_start": "2025-04-01", "period_end": "2026-03-31"})
+    assert engagement.status_code == 201, engagement.text
+    return engagement.json()["id"]
+
+
+def _seed_books(engagement_id):
+    """One contractor bill of 50,000 with 1,000 TDS, and one professional fee of 60,000 with no TDS."""
+    with TestingSessionLocal() as db:
+        engagement = db.get(Engagement, engagement_id)
+        period = db.query(FinancialPeriod).filter_by(entity_id=engagement.entity_id, period_start=date(2025, 4, 1)).one()
+        batch = ImportBatch(entity_id=engagement.entity_id, financial_period_id=period.id, source="tally", source_family="tally", original_filename="tally.xml", content_sha256="b" * 64, status="ACTIVE", coverage_start=date(2025, 4, 1), coverage_end=date(2026, 3, 31))
+        creditors = [{"name": "Sundry Creditors", "reserved_name": "Sundry Creditors"}]
+        accounts = {
+            "contract": LedgerAccount(entity_id=engagement.entity_id, name="Contract Labour", group_name="Indirect Expenses", tax_details={"nature_of_payment": "Payment to Contractors"}),
+            "legal": LedgerAccount(entity_id=engagement.entity_id, name="Legal Fees", group_name="Indirect Expenses", tax_details={"nature_of_payment": "Custom Legal Nature"}),
+            "tds": LedgerAccount(entity_id=engagement.entity_id, name="TDS Payable", group_name="Duties & Taxes", tax_details={"tax_type": "TDS", "nature_of_payment": "Payment to Contractors"}),
+            "acme": LedgerAccount(entity_id=engagement.entity_id, name="Acme Builders", group_name="Sundry Creditors", group_path=creditors, tax_details={"pan": "AAACA1234A", "deductee_type": "Company - Resident"}),
+            "lawyer": LedgerAccount(entity_id=engagement.entity_id, name="R K Associates", group_name="Sundry Creditors", group_path=creditors, tax_details={"pan": "AAAFR1234K", "deductee_type": "Partnership Firm"}),
+        }
+        db.add_all([batch, *accounts.values()])
+        db.flush()
+        for number, (on, lines) in enumerate([
+            (date(2025, 5, 10), [("contract", "50000", "debit"), ("tds", "-1000", "credit"), ("acme", "-49000", "credit")]),
+            (date(2025, 7, 1), [("legal", "60000", "debit"), ("lawyer", "-60000", "credit")]),
+        ], 1):
+            entry = JournalEntry(import_batch_id=batch.id, entity_id=engagement.entity_id, source_document_id=f"V-{number}", posting_date=on)
+            db.add(entry)
+            db.flush()
+            for row, (key, amount, side) in enumerate(lines, 1):
+                db.add(JournalLine(journal_entry_id=entry.id, ledger_account_id=accounts[key].id, source_row_number=row, amount=amount, side=side))
+        db.commit()
+        return {key: account.id for key, account in accounts.items()}
+
+
+CHALLANS = (
+    "BSR Code,Date of Deposit,Challan Serial No,Section,Minor Head,TDS,Interest,Fee,Total\n"
+    "0510308,05/06/2025,00011,94C,200,1000,0,0,1000\n"
+).encode()
+
+
+def test_tds_end_to_end_flow_is_scoped_logged_and_idempotent():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    ids = _seed_books(engagement_id)
+
+    packs = client.get("/tds/rule-packs", headers=headers).json()
+    assert packs[0]["version"] == "2025-26.1" and packs[0]["signed_off"] is False
+
+    ledgers = {row["name"]: row for row in client.get(f"/engagements/{engagement_id}/tds/ledgers", headers=headers).json()}
+    assert ledgers["Acme Builders"]["pan"] == "AAACA****A"
+    assert ledgers["Contract Labour"]["nature_code"] == "CONTRACT_WORK"
+    assert ledgers["Legal Fees"]["nature_code"] is None
+
+    upload = client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"file": ("challans.csv", CHALLANS, "text/csv")})
+    assert upload.status_code == 201, upload.text
+    again = client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"file": ("challans.csv", CHALLANS, "text/csv")})
+    assert again.status_code == 200 and again.json()["id"] == upload.json()["id"]
+
+    first = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={})
+    assert first.status_code == 201, first.text
+    codes = sorted(e["code"] for e in first.json()["exceptions"])
+    assert codes == ["NEEDS_REVIEW"]  # Legal Fees carries an unmapped Tally nature
+
+    mapped = client.put(f"/engagements/{engagement_id}/tds/nature-mappings", headers=headers, json={"ledger_account_id": ids["legal"], "nature_code": "PROFESSIONAL_FEES", "rationale": "Retainer for legal advice"})
+    assert mapped.status_code == 200, mapped.text
+    second = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={})
+    assert second.status_code == 201, second.text
+    run = second.json()
+    by_code = {e["code"]: e for e in run["exceptions"]}
+    assert sorted(by_code) == ["NOT_DEDUCTED"]
+    assert by_code["NOT_DEDUCTED"]["amount"] == "6000.00" and by_code["NOT_DEDUCTED"]["section"] == "194J(b)"
+    assert run["pack"]["signed_off"] is False and run["summary"]["deposit_match_rate"] == 1.0
+
+    repeat = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={})
+    assert repeat.status_code == 200 and repeat.json()["id"] == run["id"]
+
+    exception_id = by_code["NOT_DEDUCTED"]["id"]
+    missing = client.patch(f"/engagements/{engagement_id}/tds/exceptions/{exception_id}", headers=headers, json={"state": "reviewed"})
+    assert missing.status_code == 422
+    done = client.patch(f"/engagements/{engagement_id}/tds/exceptions/{exception_id}", headers=headers, json={"state": "reviewed", "rationale": "Client to deduct and deposit"})
+    assert done.status_code == 200 and done.json()["state"] == "reviewed"
+
+    with TestingSessionLocal() as db:
+        actions = {row.action for row in db.query(AuditActivity).filter_by(engagement_id=engagement_id)}
+    assert {"tds.challans.uploaded", "tds.run.created", "tds.nature_mapping.confirmed", "tds.exception.dispositioned"} <= actions
+
+    other = _register()
+    assert client.get(f"/engagements/{engagement_id}/tds/runs", headers=other).status_code == 404
+    assert client.get(f"/engagements/{engagement_id}/tds/runs/{run['id']}", headers=headers).status_code == 200
+
+
+def test_bad_challan_file_is_rejected():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    response = client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"file": ("c.csv", b"BSR Code,Section\n0510308,94C\n", "text/csv")})
+    assert response.status_code == 422
+
+
+def test_tally_ledger_tax_details_are_parsed_and_bad_pan_is_dropped():
+    xml = b"""<ENVELOPE><BODY><DATA><COLLECTION>
+      <GROUP NAME="Sundry Creditors" RESERVEDNAME="Sundry Creditors"><PARENT>&#4; Primary</PARENT></GROUP>
+      <LEDGER NAME="Acme Builders"><PARENT>Sundry Creditors</PARENT><OPENINGBALANCE>0</OPENINGBALANCE>
+        <INCOMETAXNUMBER>aaaca1234a</INCOMETAXNUMBER><ISTDSAPPLICABLE>Yes</ISTDSAPPLICABLE>
+        <TDSDEDUCTEETYPE>Company - Resident</TDSDEDUCTEETYPE></LEDGER>
+      <LEDGER NAME="Cash Vendor"><PARENT>Sundry Creditors</PARENT><OPENINGBALANCE>0</OPENINGBALANCE>
+        <INCOMETAXNUMBER>PANNOTAVBL</INCOMETAXNUMBER></LEDGER>
+      <LEDGER NAME="Contract Labour"><PARENT>Sundry Creditors</PARENT><OPENINGBALANCE>0</OPENINGBALANCE>
+        <TDSAPPLICABLE>&#4; Payment to Contractors</TDSAPPLICABLE></LEDGER>
+    </COLLECTION></DATA></BODY></ENVELOPE>"""
+    parsed = parse_tally_xml(xml, fallback_entity_name="X", fallback_period_start=date(2025, 4, 1), fallback_period_end=date(2026, 3, 31), balance_sign="tally")
+    details = {ledger["name"]: ledger.get("tax_details") for ledger in parsed["ledgers"]}
+    assert details["Acme Builders"] == {"pan": "AAACA1234A", "is_tds_applicable": "Yes", "deductee_type": "Company - Resident"}
+    assert details["Cash Vendor"] == {"pan_invalid": True}
+    assert details["Contract Labour"] == {"nature_of_payment": "Payment to Contractors"}
+
+
+def test_ledger_fetch_requests_tds_fields_in_server_and_connector():
+    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
+    from app.ingestion.tally_http import build_ledger_request
+    from tally_connector.tally import build_ledger_request as client_build
+
+    body = build_ledger_request("Co", date(2025, 4, 1), date(2026, 3, 31))
+    for field in (b"IncomeTaxNumber", b"TDSDeducteeType", b"TDSApplicable", b"TaxType"):
+        assert field in body
+    assert body == client_build("Co", date(2025, 4, 1), date(2026, 3, 31))
+
+
+def test_tds_migration_upgrade_and_downgrade(tmp_path):
+    from sqlalchemy import create_engine, inspect
+    from test_connector_tokens import _alembic
+
+    db_path = tmp_path / "m.db"
+    up = _alembic(db_path, "upgrade", "head")
+    assert up.returncode == 0, up.stderr
+    inspector = inspect(create_engine(f"sqlite:///{db_path}"))
+    assert {"tds_sources", "tds_nature_mappings", "tds_runs", "tds_exceptions"} <= set(inspector.get_table_names())
+    assert "tax_details" in {c["name"] for c in inspector.get_columns("ledger_accounts")}
+
+    down = _alembic(db_path, "downgrade", "20261028_connector_tokens")
+    assert down.returncode == 0, down.stderr
+    inspector = inspect(create_engine(f"sqlite:///{db_path}"))
+    assert not {"tds_sources", "tds_runs"} & set(inspector.get_table_names())
+    assert "tax_details" not in {c["name"] for c in inspector.get_columns("ledger_accounts")}

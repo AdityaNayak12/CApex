@@ -24,6 +24,17 @@ _XML_DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>")
 # "tally": unsuffixed ledger balances follow Tally's export convention (negative = debit).
 # "debit_positive": unsuffixed positive balances are debits (legacy fixtures).
 BalanceSign = Literal["debit_positive", "tally"]
+# Ledger statutory fields for TDS (TallyPrime tag -> canonical key).
+_TAX_FIELDS = {
+    "INCOMETAXNUMBER": "pan",
+    "ISTDSAPPLICABLE": "is_tds_applicable",
+    "TDSAPPLICABLE": "nature_of_payment",
+    "TDSDEDUCTEETYPE": "deductee_type",
+    "TAXTYPE": "tax_type",
+    "TDSDEDUCTEEISSPECIALRATE": "is_lower_rate",
+    "TDSDEDUCTEESPECIALRATE": "lower_rate",
+}
+_PAN = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
 _GROUP_FLAGS = {
     "ISREVENUE": "is_revenue",
     "ISDEEMEDPOSITIVE": "is_deemed_positive",
@@ -105,6 +116,23 @@ def _yes_no(value: str | None) -> bool | None:
     if lowered in {"no", "n", "false", "0"}:
         return False
     return None
+
+
+def _tax_details(ledger: etree._Element) -> dict[str, Any]:
+    details: dict[str, Any] = {}
+    for tag, key in _TAX_FIELDS.items():
+        value = _text(ledger, tag)
+        if value is not None:
+            details[key] = value
+    if "pan" in details:
+        pan = details["pan"].upper().replace(" ", "")
+        if _PAN.match(pan):
+            details["pan"] = pan
+        else:
+            # Tally accepts free text here ("PANNOTAVBL"); an unusable PAN counts as no PAN.
+            details.pop("pan")
+            details["pan_invalid"] = True
+    return details
 
 
 def _ledger_balance(value: str, balance_sign: BalanceSign) -> Decimal:
@@ -316,6 +344,9 @@ def _parse_ledgers(
         ]
         if external_id:
             item["external_id"] = external_id
+        tax_details = _tax_details(ledger)
+        if tax_details:
+            item["tax_details"] = tax_details
         ledgers.append(item)
     return ledgers, groups
 
