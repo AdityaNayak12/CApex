@@ -23,7 +23,8 @@ def upgrade() -> None:
     if inspector.has_table("engagements"):
         columns = {item["name"] for item in inspector.get_columns("engagements")}
         if {"period_start", "period_end"}.issubset(columns):
-            if bind.dialect.name != "sqlite":
+            existing_checks = {item["name"] for item in inspector.get_check_constraints("engagements")}
+            if bind.dialect.name != "sqlite" and "ck_engagement_period_order" not in existing_checks:
                 op.create_check_constraint("ck_engagement_period_order", "engagements", "period_start IS NULL OR period_end IS NULL OR period_start <= period_end")
 
     existing = set(inspector.get_table_names()) if hasattr(inspector, "get_table_names") else set()

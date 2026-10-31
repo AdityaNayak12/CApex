@@ -8,9 +8,14 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: ledger_scrutiny
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ledger_scrutiny"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
 
   backend:
     build:
@@ -19,16 +24,25 @@ services:
     container_name: ledger_scrutiny_backend
     restart: always
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/ledger_scrutiny
+      DATABASE_URL: postgresql+psycopg2://postgres:postgres@db:5432/ledger_scrutiny
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      GST_LOOKUP_MODE: ${GST_LOOKUP_MODE:-demo}
+      EVIDENCE_STORAGE_ROOT: /data/evidence
     ports:
       - "8000:8000"
     depends_on:
-      - db
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
     volumes:
       - ./backend:/backend
+      - evidence_data:/data/evidence
 
   frontend:
     build:
@@ -42,10 +56,12 @@ services:
       VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
       VITE_GOOGLE_CLIENT_ID: ${VITE_GOOGLE_CLIENT_ID:-}
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     volumes:
       - ./frontend:/frontend
       - /frontend/node_modules
 
 volumes:
   postgres_data:
+  evidence_data:
