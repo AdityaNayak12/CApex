@@ -26,7 +26,7 @@ import urllib.request
 import zipfile
 from xml.sax.saxutils import escape
 
-PROBE_VERSION = "0.3.0"
+PROBE_VERSION = "0.4.0"
 DEFAULT_HOST = "localhost"
 DEFAULT_PORT = 9000
 REQUEST_TIMEOUT_SECONDS = 600
