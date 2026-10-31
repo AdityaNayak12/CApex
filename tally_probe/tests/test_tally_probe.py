@@ -111,7 +111,7 @@ def test_dump_saves_raw_bytes_untouched(fake_tally, tmp_path):
         assert archive.read(companies) == COMPANIES_XML
         assert any(n.endswith("probe.log") for n in names)
     manifest = read_manifest(zip_path)
-    assert manifest["probe_version"] == "0.3.0"
+    assert manifest["probe_version"] == "0.4.0"
     assert manifest["company"] == "ABC & Sons Pvt Ltd"
     assert manifest["companies_seen"] == ["ABC &amp; Sons Pvt Ltd"]
     assert manifest["tally_banner"] == "<RESPONSE>TallyPrime Server is Running</RESPONSE>"
