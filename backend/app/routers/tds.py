@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -17,21 +17,30 @@ from app.audit.activity import append_activity, require_role
 from app.audit.immutability import require_mutable_engagement
 from app.audit.planning import Engagement
 from app.auth.security import get_current_user
-from app.db.models import LedgerAccount, User
+from app.db.models import AuditException, LedgerAccount, User
 from app.db.session import get_db
 from app.ingestion.limits import MAX_UPLOAD_BYTES, read_upload_limited
 from app.ingestion.source_common import AdapterValidationError
 from app.routers.analytics import _dataset_for_engagement
 from app.routers.reconciliations import WRITE_ROLES, _engagement
 from app.rules.account_groups import account_in_group
-from app.tds import rulepack
+from app.tds import clause34, rulepack
 from app.tds.challan import parse_challans
 from app.tds.engine import compute
+from app.tds.form26as import parse_form26as
+from app.tds.statement import parse_statement
 from app.tds.models import TdsException, TdsNatureMapping, TdsRun, TdsSource
 
 router = APIRouter(tags=["tds"])
 
-PARTY_GROUPS = ("Sundry Creditors", "Capital Account", "Current Liabilities", "Loans (Liability)", "Unsecured Loans")
+PARTY_GROUPS = ("Sundry Creditors", "Sundry Debtors", "Capital Account", "Current Liabilities", "Loans (Liability)", "Unsecured Loans")
+RECEIVABLE_GROUPS = ("Loans & Advances (Asset)", "Current Assets", "Deposits (Asset)")
+
+
+def _is_tds_receivable(account: LedgerAccount) -> bool:
+    """Customer-deducted TDS sits in an asset ledger named for TDS; the TDS payable duty ledger is excluded."""
+    details = account.tax_details or {}
+    return "tds" in account.name.casefold() and str(details.get("tax_type") or "").upper() != "TDS" and account_in_group(account, *RECEIVABLE_GROUPS)
 CASH_BANK_GROUPS = ("Bank Accounts", "Cash-in-hand", "Bank OD A/c")
 
 
@@ -63,9 +72,13 @@ def _pack(engagement: Engagement) -> rulepack.RulePack:
     if engagement.period_start is None:
         raise HTTPException(status_code=422, detail="Engagement needs a period start to choose a TDS rule pack")
     try:
-        return rulepack.pack_for_date(engagement.period_start)
+        pack = rulepack.pack_for_date(engagement.period_start)
     except rulepack.RulePackError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if engagement.period_end is not None and engagement.period_end > pack.effective_to:
+        # shortcut: one pack per run; split the engagement by financial year if a period ever spans two laws.
+        raise HTTPException(status_code=422, detail=f"Engagement period runs past {pack.effective_to.isoformat()}, the end of rule pack {pack.pack} {pack.version}; TDS runs must stay within one financial year")
+    return pack
 
 
 def _accounts(db: Session, engagement: Engagement) -> list[LedgerAccount]:
@@ -77,8 +90,30 @@ def _overrides(db: Session, engagement: Engagement) -> dict[int, TdsNatureMappin
     return {row.ledger_account_id: row for row in rows}
 
 
+def _sources(db: Session, engagement: Engagement, kind: str) -> list[TdsSource]:
+    return db.scalars(select(TdsSource).where(TdsSource.engagement_id == engagement.id, TdsSource.kind == kind).order_by(TdsSource.id)).all()
+
+
 def _challans(db: Session, engagement: Engagement) -> list[TdsSource]:
-    return db.scalars(select(TdsSource).where(TdsSource.engagement_id == engagement.id, TdsSource.kind == "challan").order_by(TdsSource.id)).all()
+    return _sources(db, engagement, "challan")
+
+
+def _latest_statements(db: Session, engagement: Engagement) -> list[dict[str, Any]]:
+    """Latest upload per quarter (a revised statement replaces the earlier one), with types restored."""
+    latest: dict[str, TdsSource] = {}
+    for source in _sources(db, engagement, "statement"):
+        latest[source.meta["quarter"]] = source
+    statements = []
+    for quarter in sorted(latest):
+        meta = latest[quarter].meta
+        statements.append({
+            **meta,
+            "due_date": date.fromisoformat(meta["due_date"]),
+            "filed_on": date.fromisoformat(meta["filed_on"]) if meta.get("filed_on") else None,
+            "challans": [{**c, "tax_amount": Decimal(c["tax_amount"]), "fee": Decimal(c["fee"]), "interest": Decimal(c["interest"]), "deposit_date": date.fromisoformat(c["deposit_date"]) if c.get("deposit_date") else None} for c in meta["challans"]],
+            "deductees": [{**r, "tds": Decimal(r["tds"])} for r in latest[quarter].rows],
+        })
+    return statements
 
 
 @router.get("/tds/rule-packs")
@@ -151,7 +186,62 @@ def put_nature_mapping(engagement_id: int, payload: NatureMappingInput, db: Sess
 
 
 def _source_payload(row: TdsSource) -> dict[str, Any]:
-    return {"id": row.id, "kind": row.kind, "original_filename": row.original_filename, "content_sha256": row.content_sha256, "row_count": row.row_count, "rows": row.rows, "created_at": row.created_at}
+    return {"id": row.id, "kind": row.kind, "original_filename": row.original_filename, "content_sha256": row.content_sha256, "row_count": row.row_count, "rows": row.rows, "meta": row.meta or {}, "created_at": row.created_at}
+
+
+async def _store_source(db: Session, engagement: Engagement, user: User, response: Response, *, kind: str, file: UploadFile, parse, action: str) -> dict[str, Any]:
+    """Shared upload path: size limit, parse, idempotent on content hash, evidence kept, activity logged."""
+    require_role(user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    try:
+        content = await read_upload_limited(file, MAX_UPLOAD_BYTES)
+    except ValueError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    sha = hashlib.sha256(content).hexdigest()
+    existing = db.scalar(select(TdsSource).where(TdsSource.engagement_id == engagement.id, TdsSource.kind == kind, TdsSource.content_sha256 == sha))
+    if existing is not None:
+        response.status_code = status.HTTP_200_OK
+        return _source_payload(existing)
+    try:
+        rows, meta = parse(content)
+    except AdapterValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    source = TdsSource(organization_id=user.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, kind=kind, original_filename=file.filename or kind, content_sha256=sha, row_count=len(rows), rows=_jsonable(rows), meta=_jsonable(meta), raw_evidence=content, uploaded_by_user_id=user.id)
+    db.add(source)
+    db.flush()
+    append_activity(db, actor_id=user.id, organization_id=user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action=action, object_type="tds_source", object_id=source.id, metadata={"rows": len(rows), "sha256": sha, **{k: v for k, v in _jsonable(meta).items() if k in ("quarter", "filed_on", "as_of")}})
+    db.commit()
+    return _source_payload(source)
+
+
+@router.post("/engagements/{engagement_id}/tds/statements", status_code=status.HTTP_201_CREATED)
+async def upload_statement(engagement_id: int, response: Response, file: UploadFile = File(...), filed_on: date = Form(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """26Q statement text (.txt/.fvu) plus the date it was filed, which the file does not carry."""
+    engagement = _engagement(db, engagement_id, current_user)
+
+    def parse(content: bytes):
+        statement = parse_statement(content)
+        deductees = statement.pop("deductees")
+        return deductees, {**statement, "filed_on": filed_on}
+
+    return await _store_source(db, engagement, current_user, response, kind="statement", file=file, parse=parse, action="tds.statement.uploaded")
+
+
+@router.post("/engagements/{engagement_id}/tds/form26as", status_code=status.HTTP_201_CREATED)
+async def upload_form26as(engagement_id: int, response: Response, file: UploadFile = File(...), as_of: date = Form(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """26AS (TRACES text or CSV/XLSX) plus the date it was downloaded; the latest upload is used."""
+    engagement = _engagement(db, engagement_id, current_user)
+    return await _store_source(db, engagement, current_user, response, kind="form26as", file=file, parse=lambda content: (parse_form26as(content, file.filename), {"as_of": as_of}), action="tds.form26as.uploaded")
+
+
+@router.get("/engagements/{engagement_id}/tds/form26as")
+def list_form26as(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return [_source_payload(row) for row in _sources(db, _engagement(db, engagement_id, current_user), "form26as")]
+
+
+@router.get("/engagements/{engagement_id}/tds/statements")
+def list_statements(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return [_source_payload(row) for row in _sources(db, _engagement(db, engagement_id, current_user), "statement")]
 
 
 @router.post("/engagements/{engagement_id}/tds/challans", status_code=status.HTTP_201_CREATED)
@@ -207,6 +297,13 @@ def _run_payload(row: TdsRun, *, with_details: bool = True) -> dict[str, Any]:
         "id": row.id, "engagement_id": row.engagement_id, "pack": {"id": row.pack_id, "version": row.pack_version, "sha256": row.pack_sha256, "signed_off": row.pack_signed_off},
         "config": row.config, "input_fingerprint": row.input_fingerprint, "result_fingerprint": row.result_fingerprint, "summary": row.summary, "created_at": row.created_at,
     }
+    open_codes = {item.code for item in row.exceptions if item.state == "open"}
+    gates = [
+        {**gate, "status": "passed" if gate["passed"] else ("waived" if gate.get("waivable") and not set(gate["codes"]) & open_codes else "failed")}
+        for gate in row.summary.get("gates", ())
+    ]
+    payload["gates"] = gates
+    payload["reconciled"] = bool(gates) and all(gate["status"] != "failed" for gate in gates)
     if with_details:
         payload["liabilities"] = row.liabilities
         payload["exceptions"] = [_exception_payload(item) for item in row.exceptions]
@@ -223,7 +320,7 @@ def create_run(engagement_id: int, payload: RunInput, response: Response, db: Se
     if as_of is None:
         raise HTTPException(status_code=422, detail="Provide as_of or set the engagement period end")
     accounts = [
-        {"id": a.id, "name": a.name, "tax_details": a.tax_details or {}, "is_party_group": account_in_group(a, *PARTY_GROUPS), "is_cash_bank": account_in_group(a, *CASH_BANK_GROUPS)}
+        {"id": a.id, "name": a.name, "tax_details": a.tax_details or {}, "is_party_group": account_in_group(a, *PARTY_GROUPS), "is_cash_bank": account_in_group(a, *CASH_BANK_GROUPS), "is_tds_receivable": _is_tds_receivable(a)}
         for a in _accounts(db, engagement)
     ]
     dataset = _dataset_for_engagement(db, engagement)
@@ -236,13 +333,18 @@ def create_run(engagement_id: int, payload: RunInput, response: Response, db: Se
         {**row, "deposit_date": date.fromisoformat(row["deposit_date"]), "tax_amount": Decimal(row["tax_amount"])}
         for source in _challans(db, engagement) for row in source.rows
     ]
+    statements = _latest_statements(db, engagement)
+    latest_26as = (_sources(db, engagement, "form26as") or [None])[-1]
+    form26as = [{**r, "transaction_date": date.fromisoformat(r["transaction_date"])} for r in latest_26as.rows] if latest_26as else []
+    form26as_as_of = date.fromisoformat(latest_26as.meta["as_of"]) if latest_26as else None
     config = {"as_of": as_of.isoformat()}
-    fingerprint = _digest({"pack": pack.sha256, "config": config, "accounts": accounts, "entries": entries, "overrides": overrides, "challans": challans})
+    fingerprint = _digest({"pack": pack.sha256, "config": config, "accounts": accounts, "entries": entries, "overrides": overrides, "challans": challans, "statements": statements, "form26as": form26as, "form26as_as_of": form26as_as_of})
     existing = db.scalar(select(TdsRun).where(TdsRun.engagement_id == engagement.id, TdsRun.input_fingerprint == fingerprint))
     if existing is not None:
         response.status_code = status.HTTP_200_OK
         return _run_payload(existing)
-    result = compute(pack, accounts, entries, overrides, challans, as_of=as_of)
+    result = compute(pack, accounts, entries, overrides, challans, as_of=as_of, statements=statements, form26as=form26as, form26as_as_of=form26as_as_of)
+    result["summary"]["disallowances"] = result.pop("disallowances")
     run = TdsRun(
         organization_id=current_user.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id,
         pack_id=pack.pack, pack_version=pack.version, pack_sha256=pack.sha256, pack_signed_off=pack.signed_off,
@@ -253,10 +355,57 @@ def create_run(engagement_id: int, payload: RunInput, response: Response, db: Se
     db.flush()
     for item in result["exceptions"]:
         db.add(TdsException(run_id=run.id, organization_id=run.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, **{**item, "lineage": _jsonable(item["lineage"])}))
+    _mirror_findings(db, engagement, result["exceptions"], as_of)
     append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="tds.run.created", object_type="tds_run", object_id=run.id, metadata={"pack": f"{pack.pack} {pack.version}", "pack_sha256": pack.sha256, "input_fingerprint": fingerprint, "exceptions": len(result["exceptions"])})
     db.commit()
     db.refresh(run)
     return _run_payload(run)
+
+
+FINDING_CODES = {"NOT_DEDUCTED", "SHORT_DEDUCTION", "NOT_DEPOSITED", "LATE_DEDUCTION", "LATE_DEPOSIT", "NOT_REPORTED", "PAN_MISMATCH", "SECTION_MISMATCH", "QUARTER_ERROR", "LATE_FILING", "PAN_INOPERATIVE", "CREDIT_NOT_IN_26AS"}
+
+
+def _mirror_findings(db: Session, engagement: Engagement, exceptions: list[dict[str, Any]], as_of: date) -> None:
+    """One finding per default; a re-run with the same default keeps the existing finding and its review state."""
+    start = engagement.period_start or as_of
+    end = engagement.period_end or as_of
+    for item in exceptions:
+        if item["code"] not in FINDING_CODES:
+            continue
+        fingerprint = hashlib.sha256(f"tds|{item['code']}|{item.get('party') or ''}|{item.get('section') or ''}|{item.get('period') or ''}".encode()).hexdigest()
+        if db.scalar(select(AuditException.id).where(AuditException.engagement_id == engagement.id, AuditException.fingerprint == fingerprint)) is not None:
+            continue
+        db.add(AuditException(
+            fingerprint=fingerprint, rule_version="tds-v1", engagement_id=engagement.id, entity_id=engagement.entity_id,
+            period_start=start, period_end=end, rule_name=f"tds_{item['code'].lower()}", rule_id=f"TDS-{item['code']}",
+            ledger_account_id=item.get("party_account_id"),
+            severity="error" if item["code"] in {"NOT_DEDUCTED", "SHORT_DEDUCTION", "NOT_DEPOSITED"} else "warning",
+            message=item["explanation"][:1000], status="open", professional_reference="Form 3CD Clause 34 / 21(b)",
+            journal_refs=item["lineage"]["journal_line_ids"], source_reference={"tds_code": item["code"], "challan_cins": item["lineage"]["challan_cins"]},
+        ))
+
+
+def _run_or_404(db: Session, engagement: Engagement, run_id: int) -> TdsRun:
+    row = db.scalar(select(TdsRun).where(TdsRun.id == run_id, TdsRun.engagement_id == engagement.id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="TDS run not found")
+    return row
+
+
+def clause34_schedule(row: TdsRun) -> dict[str, Any]:
+    try:
+        law = rulepack.pack_by_version(row.pack_id, row.pack_version).law
+    except rulepack.RulePackError:
+        law = "unknown"
+    return clause34.build(_run_payload(row), law=law)
+
+
+@router.get("/engagements/{engagement_id}/tds/runs/{run_id}/clause34")
+def get_clause34(engagement_id: int, run_id: int, format: Literal["json", "xlsx"] = "json", db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    schedule = clause34_schedule(_run_or_404(db, _engagement(db, engagement_id, current_user), run_id))
+    if format == "xlsx":
+        return Response(clause34.to_xlsx(schedule), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f'attachment; filename="clause34-run-{run_id}.xlsx"'})
+    return _jsonable(schedule)
 
 
 @router.get("/engagements/{engagement_id}/tds/runs")
@@ -268,11 +417,7 @@ def list_runs(engagement_id: int, db: Session = Depends(get_db), current_user: U
 
 @router.get("/engagements/{engagement_id}/tds/runs/{run_id}")
 def get_run(engagement_id: int, run_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    engagement = _engagement(db, engagement_id, current_user)
-    row = db.scalar(select(TdsRun).where(TdsRun.id == run_id, TdsRun.engagement_id == engagement.id))
-    if row is None:
-        raise HTTPException(status_code=404, detail="TDS run not found")
-    return _run_payload(row)
+    return _run_payload(_run_or_404(db, _engagement(db, engagement_id, current_user), run_id))
 
 
 class ExceptionUpdate(BaseModel):

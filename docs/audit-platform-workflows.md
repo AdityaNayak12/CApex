@@ -163,7 +163,7 @@ All routes require the existing bearer-token authentication unless noted.
   and a manifest SHA-256. The pack is a lineage snapshot; it does not copy
   hidden storage paths or infer unsupported schedules/opinions.
 
-## Workpaper registry (32 supported keys)
+## Workpaper registry (33 supported keys)
 
 The single registry is source-backed. A generator returns `missing_inputs`
 instead of inventing an empty schedule when the required source is absent.
@@ -175,7 +175,7 @@ account_rollforward, prior_period_comparison, monthly_trends, quarterly_trends,
 receivables_ageing, payables_ageing, fixed_assets, bank_reconciliation,
 related_party, loans_advances, contingent_liabilities, findings_summary,
 exception_register, journal_entry_testing, gst_2b_purchases, gstr1_sales,
-gstr3b_books, tds_26as, tds_deductor_deductee, pf_reconciliation,
+gstr3b_books, tds_26as, tds_deductor_deductee, tds_clause34, pf_reconciliation,
 pt_reconciliation, esi_reconciliation, evidence_index, audit_trail,
 workpaper_summary
 ```

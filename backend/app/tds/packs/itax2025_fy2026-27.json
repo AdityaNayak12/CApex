@@ -1,0 +1,242 @@
+{
+  "pack": "itax2025",
+  "version": "2026-27.1",
+  "law": "income_tax_act_2025",
+  "source": "Income-tax Act 2025 section 393 tables for tax year 2026-27, rates and thresholds carried from FY 2025-26 where the 2025 Act did not change them. Unverified: needs CA sign-off before use in an issued audit.",
+  "effective_from": "2026-04-01",
+  "effective_to": "2027-03-31",
+  "approved_by": null,
+  "review_notes": [
+    "Insurance commission (393(1) Table S.No. 1(i)): pack uses 2% for persons other than a company; incometaxindia.gov.in's TDS rate table showed 5% on 2026-11-01. Confirm against the Act and Finance Act 2026.",
+    "Interest other than on securities, payer not a bank (393(1) Table S.No. 5(iii)): pack uses a Rs 10,000 threshold; some secondary tables show Rs 5,000. Confirm.",
+    "Challan payment codes (4-digit) are from secondary sources; confirm against the e-pay tax payment code list.",
+    "Statement form is Form 140 (formerly 26Q); its file format is not yet supported by the statement parser."
+  ],
+  "month_basis": "calendar_inclusive",
+  "inoperative_pan": {
+    "kind": "max_of",
+    "rate": "20",
+    "multiplier": "2"
+  },
+  "due_dates": {
+    "deposit": {
+      "kind": "day_of_next_month",
+      "day": 7,
+      "exceptions": {
+        "3": "04-30"
+      }
+    }
+  },
+  "interest": {
+    "late_deduction": {
+      "kind": "per_month_or_part",
+      "rate": "1"
+    },
+    "late_deposit": {
+      "kind": "per_month_or_part",
+      "rate": "1.5"
+    }
+  },
+  "fees": {
+    "late_filing": {
+      "kind": "per_day_capped",
+      "amount": "200",
+      "cap": "tds_amount"
+    }
+  },
+  "disallowance": {
+    "resident": "30"
+  },
+  "tolerances": {
+    "amount": "10"
+  },
+  "natures": {
+    "CONTRACT_WORK": {
+      "section": "393(1) T6(i)",
+      "challan_codes": [
+        "1023",
+        "1024",
+        "94C"
+      ],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {
+        "kind": "single_or_aggregate",
+        "single": "30000",
+        "aggregate": "100000"
+      },
+      "rates": {
+        "individual_huf": "1",
+        "other": "2"
+      },
+      "tally_names": [
+        "Payment to Contractors",
+        "Payment to Contractors - Individual/HUF",
+        "Payment to Contractors - Others",
+        "Payment to Contractors (Advertisement Contractors)"
+      ]
+    },
+    "PROFESSIONAL_FEES": {
+      "section": "393(1) T6(iii)(b)",
+      "challan_codes": [
+        "1027",
+        "94J",
+        "4JB"
+      ],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {
+        "kind": "aggregate_fy",
+        "aggregate": "50000"
+      },
+      "rates": {
+        "individual_huf": "10",
+        "other": "10"
+      },
+      "tally_names": [
+        "Fees for Professional Services",
+        "Fees for Professional or Technical Services"
+      ]
+    },
+    "TECHNICAL_FEES": {
+      "section": "393(1) T6(iii)(a)",
+      "challan_codes": [
+        "1026",
+        "4JA"
+      ],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {
+        "kind": "aggregate_fy",
+        "aggregate": "50000"
+      },
+      "rates": {
+        "individual_huf": "2",
+        "other": "2"
+      },
+      "tally_names": [
+        "Fees for Technical Services",
+        "Fees for Technical Services (Call Centre)"
+      ]
+    },
+    "COMMISSION": {
+      "section": "393(1) T1(ii)",
+      "challan_codes": [
+        "1006",
+        "94H"
+      ],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {
+        "kind": "aggregate_fy",
+        "aggregate": "20000"
+      },
+      "rates": {
+        "individual_huf": "2",
+        "other": "2"
+      },
+      "tally_names": [
+        "Commission or Brokerage",
+        "Commission or Brokerage (Section 194H)"
+      ]
+    },
+    "INSURANCE_COMMISSION": {
+      "section": "393(1) T1(i)",
+      "challan_codes": [
+        "1005",
+        "94D"
+      ],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {
+        "kind": "aggregate_fy",
+        "aggregate": "20000"
+      },
+      "rates": {
+        "individual_huf": "2",
+        "company": "10",
+        "other": "2"
+      },
+      "tally_names": [
+        "Insurance Commission"
+      ]
+    },
+    "RENT_PLANT": {
+      "section": "393(1) T2(ii)(a)",
+      "challan_codes": [
+        "1008",
+        "4IA"
+      ],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {
+        "kind": "per_month",
+        "amount": "50000"
+      },
+      "rates": {
+        "individual_huf": "2",
+        "other": "2"
+      },
+      "tally_names": [
+        "Rent on Plant/Machinery",
+        "Rent of Plant and Machinery"
+      ]
+    },
+    "RENT_LAND_BUILDING": {
+      "section": "393(1) T2(ii)(b)",
+      "challan_codes": [
+        "1009",
+        "94I",
+        "4IB"
+      ],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {
+        "kind": "per_month",
+        "amount": "50000"
+      },
+      "rates": {
+        "individual_huf": "10",
+        "other": "10"
+      },
+      "tally_names": [
+        "Rent on Land/Building/Furniture",
+        "Rent of Land, Building or Furniture"
+      ]
+    },
+    "INTEREST_OTHER": {
+      "section": "393(1) T5(iii)",
+      "challan_codes": [
+        "1022",
+        "94A"
+      ],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {
+        "kind": "aggregate_fy",
+        "aggregate": "10000"
+      },
+      "rates": {
+        "individual_huf": "10",
+        "other": "10"
+      },
+      "tally_names": [
+        "Interest other than Interest on Securities",
+        "Interest Other than Interest on Securities"
+      ]
+    },
+    "PARTNER_REMUNERATION": {
+      "section": "393(3) T7",
+      "challan_codes": [
+        "1067",
+        "94T"
+      ],
+      "trigger": "earlier_of_credit_or_payment",
+      "threshold": {
+        "kind": "aggregate_fy",
+        "aggregate": "20000"
+      },
+      "rates": {
+        "individual_huf": "10",
+        "other": "10"
+      },
+      "tally_names": [
+        "Payment to Partners",
+        "Payments to Partners of Firms",
+        "Salary, Remuneration, Interest, Bonus or Commission to Partners"
+      ]
+    }
+  }
+}

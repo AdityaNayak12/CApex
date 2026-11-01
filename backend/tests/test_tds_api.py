@@ -69,7 +69,7 @@ def test_tds_end_to_end_flow_is_scoped_logged_and_idempotent():
     ids = _seed_books(engagement_id)
 
     packs = client.get("/tds/rule-packs", headers=headers).json()
-    assert packs[0]["version"] == "2025-26.1" and packs[0]["signed_off"] is False
+    assert packs[0]["version"] == "2025-26.2" and packs[0]["signed_off"] is False
 
     ledgers = {row["name"]: row for row in client.get(f"/engagements/{engagement_id}/tds/ledgers", headers=headers).json()}
     assert ledgers["Acme Builders"]["pan"] == "AAACA****A"
@@ -166,3 +166,109 @@ def test_tds_migration_upgrade_and_downgrade(tmp_path):
     inspector = inspect(create_engine(f"sqlite:///{db_path}"))
     assert not {"tds_sources", "tds_runs"} & set(inspector.get_table_names())
     assert "tax_details" not in {c["name"] for c in inspector.get_columns("ledger_accounts")}
+
+
+def test_statement_upload_drives_gates_and_waiver():
+    from tds_fixtures import statement_26q
+
+    headers = _register()
+    engagement_id = _engagement(headers)
+    ids = _seed_books(engagement_id)
+    client.put(f"/engagements/{engagement_id}/tds/nature-mappings", headers=headers, json={"ledger_account_id": ids["legal"], "nature_code": "PROFESSIONAL_FEES", "rationale": "Retainer for legal advice"})
+    assert client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"file": ("c.csv", CHALLANS, "text/csv")}).status_code == 201
+
+    no_date = client.post(f"/engagements/{engagement_id}/tds/statements", headers=headers, files={"file": ("q1.txt", statement_26q(), "text/plain")})
+    assert no_date.status_code == 422
+    bad = client.post(f"/engagements/{engagement_id}/tds/statements", headers=headers, data={"filed_on": "2025-07-20"}, files={"file": ("q1.txt", b"not a statement", "text/plain")})
+    assert bad.status_code == 422
+
+    q1 = statement_26q(challans=[("1", "0510308", "00011", "05062025", "1000.00", "0.00")], deductees=[("1", "AAACA1234A", "Acme Builders", "94C", "1000.00", "50000.00", "10052025", "10052025")])
+    up = client.post(f"/engagements/{engagement_id}/tds/statements", headers=headers, data={"filed_on": "2025-07-20"}, files={"file": ("q1.txt", q1, "text/plain")})
+    assert up.status_code == 201, up.text
+    assert up.json()["meta"]["quarter"] == "Q1" and up.json()["row_count"] == 1
+
+    run = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()
+    gates = {g["key"]: g["status"] for g in run["gates"]}
+    assert gates["books_vs_statements"] == "passed" and gates["statements_vs_challans"] == "passed"
+    assert gates["defaults_disallowance"] == "passed"
+    assert run["reconciled"] is True  # the open NOT_DEDUCTED for 194J(b) carries a disallowance row
+    assert run["summary"]["disallowances"][0]["disallowance"] == "18000"  # 30% of 60,000
+
+    q1_missing = statement_26q(challans=[("1", "0510308", "00011", "05062025", "1000.00", "0.00")])
+    client.post(f"/engagements/{engagement_id}/tds/statements", headers=headers, data={"filed_on": "2025-07-20"}, files={"file": ("q1-rev.txt", q1_missing, "text/plain")})  # revised Q1 replaces the first
+    rerun = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()
+    not_reported = next(e for e in rerun["exceptions"] if e["code"] == "NOT_REPORTED")
+    assert {g["key"]: g["status"] for g in rerun["gates"]}["books_vs_statements"] == "failed"
+    client.patch(f"/engagements/{engagement_id}/tds/exceptions/{not_reported['id']}", headers=headers, json={"state": "accepted", "rationale": "Correction statement filed for Q1"})
+    after = client.get(f"/engagements/{engagement_id}/tds/runs/{rerun['id']}", headers=headers).json()
+    assert {g["key"]: g["status"] for g in after["gates"]}["books_vs_statements"] == "waived"
+
+
+def test_clause34_export_findings_and_workpaper():
+    import io
+
+    from openpyxl import load_workbook
+    from tds_fixtures import statement_26q
+
+    headers = _register()
+    engagement_id = _engagement(headers)
+    ids = _seed_books(engagement_id)
+    client.put(f"/engagements/{engagement_id}/tds/nature-mappings", headers=headers, json={"ledger_account_id": ids["legal"], "nature_code": "PROFESSIONAL_FEES", "rationale": "Retainer"})
+    client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"file": ("c.csv", CHALLANS, "text/csv")})
+    q1 = statement_26q(challans=[("1", "0510308", "00011", "05062025", "1000.00", "0.00")], deductees=[("1", "AAACA1234A", "Acme Builders", "94C", "1000.00", "50000.00", "10052025", "10052025")])
+    client.post(f"/engagements/{engagement_id}/tds/statements", headers=headers, data={"filed_on": "2025-08-04"}, files={"file": ("q1.txt", q1, "text/plain")})
+    run = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()
+
+    schedule = client.get(f"/engagements/{engagement_id}/tds/runs/{run['id']}/clause34", headers=headers).json()
+    rows = {r["section"]: r for r in schedule["clause_34a"]}
+    assert rows["194C"]["tan"] == "MUMA12345B"
+    assert (rows["194C"]["col_4"], rows["194C"]["col_6"], rows["194C"]["col_7"]) == ("50000.00", "50000.00", "1000.00")
+    assert (rows["194J(b)"]["col_5"], rows["194J(b)"]["col_6"], rows["194J(b)"]["col_10"]) == ("60000.00", "0.00", "0.00")
+    assert schedule["clause_34b"][0]["all_transactions_reported"] is True and schedule["clause_34b"][0]["filed_on"] == "2025-08-04"
+    assert schedule["clause_34c"][0]["interest_payable_201_1a"] == "540.00"  # 6000 x 1% x 9 months (Jul..Mar)
+    assert schedule["clause_21b"][0]["disallowance"] == "18000"
+
+    xlsx = client.get(f"/engagements/{engagement_id}/tds/runs/{run['id']}/clause34?format=xlsx", headers=headers)
+    assert xlsx.status_code == 200
+    book = load_workbook(io.BytesIO(xlsx.content))
+    assert book.sheetnames[:4] == ["34(a)", "34(b)", "34(c)", "21(b)"]
+
+    codes = sorted(f["rule_id"] for f in client.get(f"/engagements/{engagement_id}/findings", headers=headers).json())
+    assert codes == ["TDS-LATE_FILING", "TDS-NOT_DEDUCTED"]
+    client.put(f"/engagements/{engagement_id}/tds/nature-mappings", headers=headers, json={"ledger_account_id": ids["contract"], "nature_code": "CONTRACT_WORK", "rationale": "Confirm Tally nature"})
+    client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={})
+    assert len(client.get(f"/engagements/{engagement_id}/findings", headers=headers).json()) == 2  # re-run does not duplicate
+
+    workpaper = client.post(f"/engagements/{engagement_id}/workpapers", headers=headers, json={"workpaper_type": "tds_clause34"})
+    assert workpaper.status_code == 201, workpaper.text
+
+
+def test_form26as_upload_requires_as_of_and_feeds_run():
+    from tds_fixtures import FORM26AS_TEXT
+
+    headers = _register()
+    engagement_id = _engagement(headers)
+    _seed_books(engagement_id)
+    url = f"/engagements/{engagement_id}/tds/form26as"
+    assert client.post(url, headers=headers, files={"file": ("26as.txt", FORM26AS_TEXT, "text/plain")}).status_code == 422
+    up = client.post(url, headers=headers, data={"as_of": "2025-12-01"}, files={"file": ("26as.txt", FORM26AS_TEXT, "text/plain")})
+    assert up.status_code == 201, up.text
+    assert up.json()["row_count"] == 2 and up.json()["meta"]["as_of"] == "2025-12-01"
+    run = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()
+    assert "CREDIT_NOT_IN_BOOKS" in {e["code"] for e in run["exceptions"]}  # the books have no TDS receivable
+    assert run["summary"]["receivable"]["form26as"] == "10000.00"
+
+
+def test_engagement_spanning_two_packs_is_rejected_and_2025_act_schedule_is_provisional():
+    headers = _register()
+    entity = client.post("/entities", headers=headers, json={"name": "Odd Year Co", "materiality_threshold": "100"}).json()
+    span = client.post("/engagements", headers=headers, json={"entity_id": entity["id"], "name": "Long period", "period_start": "2025-04-01", "period_end": "2026-06-30"}).json()
+    response = client.post(f"/engagements/{span['id']}/tds/runs", headers=headers, json={})
+    assert response.status_code == 422 and "one financial year" in response.json()["detail"]
+
+    fy27 = client.post("/engagements", headers=headers, json={"entity_id": entity["id"], "name": "FY27", "period_start": "2026-04-01", "period_end": "2027-03-31"}).json()
+    run = client.post(f"/engagements/{fy27['id']}/tds/runs", headers=headers, json={})
+    assert run.status_code == 201, run.text
+    assert run.json()["pack"]["version"] == "2026-27.1"
+    schedule = client.get(f"/engagements/{fy27['id']}/tds/runs/{run.json()['id']}/clause34", headers=headers).json()
+    assert any("Provisional" in note for note in schedule["notes"])

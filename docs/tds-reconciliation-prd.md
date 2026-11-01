@@ -497,3 +497,66 @@ Deviations from this PRD:
   Advances paid before booking are not yet treated as a trigger.
 - **Not in P1.** Exceptions are not mirrored into findings. The workpaper
   registry is not wired up yet (P3).
+
+## 13. Plan for P2–P5 (branch `feat/tds-phases-2-5`)
+
+Research done on 2026-11-01:
+
+- **Statement file.** The 26Q statement text layout follows the published
+  Protean file format (`^`-delimited `FH`/`BH`/`CD`/`DD` records).
+- **26AS text file.** TRACES has no public spec for the 26AS text download.
+  The parser accepts both that text file and its common CSV/XLSX conversion,
+  and stays unverified until a real file is tested.
+- **New Act.** From 1 Apr 2026, under the Income-tax Act 2025:
+  - sections become `393(1) Table S.No …`;
+  - the statement form becomes Form 140 and 26AS becomes Form 168;
+  - challans use 4-digit payment codes (for example `1023`/`1024` for
+    contractors and `1027` for professional fees).
+
+| Phase | Build | Done when |
+| --- | --- | --- |
+| P2 | `tds/statement.py` parses 26Q `.txt`/`.fvu`. Statement upload with filing date. Four-way checks on books deduction, statement rows and challans: `NOT_REPORTED`, `PAN_MISMATCH` (difflib name match, review only), `SECTION_MISMATCH`, `QUARTER_ERROR`, `LATE_FILING` with the 234E fee capped at the TDS amount, and statement challans not found among uploaded challans. The five gates sit in the run summary; a gate counts as waived once every exception behind it is dispositioned. | Engine and API tests cover each code and gate. |
+| P3 | `tds/clause34.py` builds the 34(a)/(b)/(c) schedules and the Clause 21(b) disallowance list (40(a)(ia) at 30%, 40(a)(i) at 100%). JSON and XLSX export. Open TDS exceptions are mirrored as findings. | Clause 34 export is checked against hand-computed totals. |
+| P4 | `tds/form26as.py` reads the TRACES text or CSV/XLSX. Deductee-side check: TDS receivable in books (customer voucher lines) against 26AS Part I, by deductor and quarter. Codes: `CREDIT_NOT_IN_26AS`, `CREDIT_NOT_IN_BOOKS`, and `TIMING` when the 26AS as-of date is before the deductor's statement due date plus 15 days. | Receivable test cases pass. Real-file check is pending. |
+| P5 | `itax2025_fy2026-27.json` pack: 393 labels, 4-digit challan codes, unsigned. A run whose period spans two packs is rejected with a clear error (FY-aligned engagements never span two). Clause 34 for FY 2026-27 keeps the 3CD layout and is labelled provisional until the new audit form is notified. | Pack vectors pass. A cross-pack period returns 422. |
+
+Deferred, with reasons:
+
+- **24Q/27Q statement parsing.** Their record layouts differ, and salary and
+  non-resident computation are out of scope.
+- **Form 140 file format.** Not published yet.
+- **AIS JSON.** 26AS covers TDS credits.
+- **`LDC_EXCEEDED`.** Tally has no certificate limit to check against.
+- **Correction-return file generation.** Filing is a non-goal.
+
+### P2–P5 status (2026-11-01)
+
+All four phases are built on `feat/tds-phases-2-5`, and the page `/app/tds`
+shows the new parts: gates, statements, 26AS, and Clause 34 export.
+
+- **P2.** Built:
+  - `backend/app/tds/statement.py`, which reads 26Q files only;
+  - checks on statements against books and challans (`_statements` in the
+    engine);
+  - the 234E late-filing fee;
+  - the five gates, with waivers.
+- **P3.** Built:
+  - `backend/app/tds/clause34.py`, with JSON and XLSX export;
+  - TDS findings in the findings list (`rule_version tds-v1`);
+  - the `tds_clause34` workpaper (the registry now has 33 types).
+- **P4.** Built `backend/app/tds/form26as.py` and the receivable check
+  (`_receivable` in the engine). The 26AS text parser is still unverified on
+  a real file.
+- **P5.** Built the `itax2025_fy2026-27.json` pack, which is not signed off.
+  A run whose period spans two packs is rejected.
+
+Other changes:
+
+- **Rule pack version.** The FY 2025-26 pack is now `2025-26.2`. Version `.1`
+  had no fee or disallowance blocks.
+- **How deductions are matched.** A deduction now settles the bill in its own
+  voucher first, then the oldest open bill.
+- **Before release, check with real files:**
+  - a 26AS text file;
+  - a 26Q statement produced by an actual RPU;
+  - the review notes in both rule packs.

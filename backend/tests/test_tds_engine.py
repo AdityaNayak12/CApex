@@ -46,7 +46,7 @@ def _codes(result):
 
 
 def test_shipped_pack_loads_and_is_marked_unsigned():
-    assert PACK.version == "2025-26.1"
+    assert PACK.version == "2025-26.2"
     assert PACK.signed_off is False
     assert PACK.nature_for_tally_name("  payment TO contractors ") == "CONTRACT_WORK"
     with pytest.raises(rulepack.RulePackError):
@@ -165,3 +165,144 @@ def test_challan_parser_builds_cin_and_skips_demands():
     assert rows[0]["tax_amount"] == Decimal("1000")
     with pytest.raises(AdapterValidationError, match="duplicate challan"):
         parse_challans(csv.replace(b",400,", b",200,").replace(b"06/06/2025,124", b"05/06/2025,123"), "c.csv")
+
+
+# --- P2: statements, four-way checks, gates -------------------------------------
+
+from app.tds.statement import parse_statement, statement_due_date  # noqa: E402
+from tds_fixtures import statement_26q  # noqa: E402
+
+
+def _statement(quarter="Q1", deductees=(), challans=(), filed_on=date(2025, 7, 20)):
+    parsed = parse_statement(statement_26q(quarter=quarter, challans=challans, deductees=deductees))
+    return {**parsed, "filed_on": filed_on}
+
+
+Q1_CHALLAN = ("1", "0510308", "00001", "05062025", "1000.00", "0.00")
+ACME_Q1 = ("1", "AAACA1234A", "Acme Builders", "94C", "1000.00", "50000.00", "10052025", "10052025")
+
+
+def test_statement_parser_reads_header_challans_and_deductees():
+    st = _statement(challans=[Q1_CHALLAN], deductees=[ACME_Q1])
+    assert (st["tan"], st["quarter"], st["financial_year"], st["due_date"]) == ("MUMA12345B", "Q1", "2025-26", date(2025, 7, 31))
+    assert st["challans"][0]["cin"] == "05103080506202500001"
+    row = st["deductees"][0]
+    assert (row["pan"], row["section_code"], row["tds"], row["challan_cin"]) == ("AAACA1234A", "94C", Decimal("1000.00"), "05103080506202500001")
+    assert statement_due_date(2025, "Q4") == date(2026, 5, 31)
+
+
+def test_statement_parser_rejects_other_forms_and_orphans():
+    with pytest.raises(AdapterValidationError, match="not a 26Q"):
+        parse_statement(statement_26q().replace(b"NS1", b"SL1"))
+    with pytest.raises(AdapterValidationError, match="missing"):
+        parse_statement(statement_26q(deductees=[ACME_Q1]))
+
+
+def test_matching_statement_passes_books_and_challan_gates():
+    entries = [_bill(1, date(2025, 5, 10), "50000", "1000")]
+    challans = [_challan(date(2025, 6, 5), "1000")]
+    result = compute(PACK, _accounts(), entries, {}, challans, as_of=AS_OF, statements=[_statement(challans=[Q1_CHALLAN], deductees=[ACME_Q1])])
+    assert result["exceptions"] == []
+    gates = {g["key"]: g["passed"] for g in result["summary"]["gates"]}
+    assert gates == {"books_population": True, "clause34_arithmetic": True, "books_vs_statements": True, "statements_vs_challans": True, "defaults_disallowance": True}
+
+
+def test_four_way_codes():
+    entries = [_bill(1, date(2025, 5, 10), "50000", "1000")]
+    challans = [_challan(date(2025, 6, 5), "1000")]
+
+    def codes(deductees, quarter="Q1"):
+        result = compute(PACK, _accounts(), entries, {}, challans, as_of=AS_OF, statements=[_statement(quarter=quarter, challans=[Q1_CHALLAN], deductees=deductees)])
+        return sorted(e["code"] for e in result["exceptions"])
+
+    assert codes([]) == ["NOT_REPORTED"]
+    assert codes([("1", "AAACA1234A", "Acme Builders", "94J", "1000.00", "50000.00", "10052025", "10052025")]) == ["SECTION_MISMATCH"]
+    assert codes([("1", "AAACA9999Z", "ACME BUILDERS", "94C", "1000.00", "50000.00", "10052025", "10052025")]) == ["PAN_MISMATCH"]
+    assert codes([ACME_Q1], quarter="Q2") == ["NEEDS_REVIEW", "QUARTER_ERROR"]  # also: no Q1 statement uploaded
+    assert codes([("1", "AAACA1234A", "Acme Builders", "94C", "600.00", "30000.00", "10052025", "10052025")]) == ["NOT_REPORTED"]
+
+
+def test_late_filing_fee_is_capped_at_tds_and_net_of_fee_paid():
+    entries = [_bill(1, date(2025, 5, 10), "50000", "1000")]
+    st = _statement(challans=[("1", "0510308", "00001", "05062025", "1000.00", "200.00")], deductees=[ACME_Q1], filed_on=date(2025, 8, 5))
+    result = compute(PACK, _accounts(), entries, {}, [_challan(date(2025, 6, 5), "1000")], as_of=AS_OF, statements=[st])
+    fee = next(e for e in result["exceptions"] if e["code"] == "LATE_FILING")
+    assert (fee["base_amount"], fee["amount"]) == (Decimal("1000"), Decimal("800"))  # 5 days x 200 = 1000, 200 already paid
+    late = _statement(challans=[Q1_CHALLAN], deductees=[ACME_Q1], filed_on=date(2025, 12, 31))
+    fee = next(e for e in compute(PACK, _accounts(), entries, {}, [_challan(date(2025, 6, 5), "1000")], as_of=AS_OF, statements=[late])["exceptions"] if e["code"] == "LATE_FILING")
+    assert fee["base_amount"] == Decimal("1000")  # 153 days x 200 capped at TDS of 1000
+
+
+def test_statement_challan_not_uploaded_fails_gate_and_disallowance_rows():
+    entries = [_bill(1, date(2025, 5, 10), "50000"), _bill(2, date(2025, 6, 10), "40000", "800")]
+    result = compute(PACK, _accounts(), entries, {}, [], as_of=AS_OF, statements=[_statement(challans=[Q1_CHALLAN], deductees=[ACME_Q1[:4] + ("800.00", "40000.00", "10062025", "10062025")])])
+    gates = {g["key"]: g for g in result["summary"]["gates"]}
+    assert not gates["statements_vs_challans"]["passed"]
+    reasons = sorted((d["reason"], d["disallowance"]) for d in result["disallowances"])
+    assert reasons == [("not_deducted", Decimal("15000")), ("not_deposited", Decimal("12000"))]  # 30% of 50,000 and of 40,000
+    assert gates["defaults_disallowance"]["passed"]
+
+
+# --- P4: deductee side (26AS) ------------------------------------------------------
+
+from app.tds.form26as import parse_form26as  # noqa: E402
+from tds_fixtures import FORM26AS_TEXT  # noqa: E402
+
+RECEIVABLE, CUSTOMER, SALES = 20, 21, 22
+
+
+def _receivable_accounts():
+    return _accounts() + [
+        {"id": RECEIVABLE, "name": "TDS Receivable", "is_tds_receivable": True, "tax_details": {}},
+        {"id": CUSTOMER, "name": "Acme Buyers Pvt Ltd", "is_party_group": True, "tax_details": {}},
+        {"id": SALES, "name": "Sales", "tax_details": {}},
+    ]
+
+
+def _receipt(entry_id, on, gross, tds):
+    return {"id": entry_id, "posting_date": on, "source_document_id": f"RCT-{entry_id}", "lines": [
+        {"id": next(_line_ids), "ledger_account_id": BANK, "amount": Decimal(gross) - Decimal(tds)},
+        {"id": next(_line_ids), "ledger_account_id": RECEIVABLE, "amount": Decimal(tds)},
+        {"id": next(_line_ids), "ledger_account_id": CUSTOMER, "amount": -Decimal(gross)},
+    ]}
+
+
+def test_form26as_text_and_csv_parse_part_one_only():
+    rows = parse_form26as(FORM26AS_TEXT, "26as.txt")
+    assert [(r["deductor_name"], r["tan"], r["section"], r["status"], r["tax_deducted"]) for r in rows] == [
+        ("ACME BUYERS PRIVATE LIMITED", "MUMA11111A", "194C", "F", Decimal("10000.00")),
+        ("GLOBEX LTD", "DELG22222B", "194J", "U", Decimal("2000.00")),
+    ]
+    csv = b"Name of Deductor,TAN of Deductor,Section,Transaction Date,Status of Booking,Amount Paid / Credited,Tax Deducted,TDS Deposited\nAcme,MUMA11111A,194C,15-May-2025,F,500000,10000,10000\n"
+    assert parse_form26as(csv, "26as.csv")[0]["transaction_date"] == date(2025, 5, 15)
+    with pytest.raises(AdapterValidationError):
+        parse_form26as(b"nothing here", "26as.txt")
+
+
+def test_receivable_matches_26as_and_flags_gaps():
+    rows = parse_form26as(FORM26AS_TEXT, "26as.txt")
+    late = date(2025, 12, 1)
+
+    def codes(entries, as_of=late):
+        return sorted(e["code"] for e in compute(PACK, _receivable_accounts(), entries, {}, [], as_of=AS_OF, form26as=rows, form26as_as_of=as_of)["exceptions"])
+
+    assert codes([_receipt(1, date(2025, 5, 20), "500000", "10000")]) == []  # Globex row is status U: not counted
+    assert codes([_receipt(1, date(2025, 5, 20), "500000", "10000"), _receipt(2, date(2025, 8, 20), "100000", "2000")]) == ["CREDIT_NOT_IN_26AS"]
+    assert codes([_receipt(1, date(2025, 5, 20), "500000", "10000"), _receipt(2, date(2025, 8, 20), "100000", "2000")], as_of=date(2025, 9, 1)) == ["TIMING"]
+    assert codes([]) == ["CREDIT_NOT_IN_BOOKS"]
+    summary = compute(PACK, _receivable_accounts(), [], {}, [], as_of=AS_OF, form26as=rows, form26as_as_of=late)["summary"]["receivable"]
+    assert (summary["form26as"], summary["not_final"]) == (Decimal("10000.00"), Decimal("2000.00"))
+
+
+# --- P5: Income-tax Act 2025 pack ----------------------------------------------------
+
+def test_2025_act_pack_resolves_by_date_and_uses_new_labels_and_codes():
+    pack = rulepack.pack_for_date(date(2026, 6, 1))
+    assert (pack.law, pack.version, pack.signed_off) == ("income_tax_act_2025", "2026-27.1", False)
+    assert rulepack.pack_for_date(date(2026, 3, 31)).law == "income_tax_act_1961"
+    entries = [_bill(1, date(2026, 5, 10), "50000", "1000")]
+    result = compute(pack, _accounts(), entries, {}, [_challan(date(2026, 6, 5), "1000", section="1024")], as_of=date(2027, 3, 31))
+    assert result["exceptions"] == []
+    assert result["liabilities"][0]["section"] == "393(1) T6(i)"
+    for item in pack.natures.values():
+        assert item["challan_codes"][0].isdigit() and len(item["challan_codes"][0]) == 4

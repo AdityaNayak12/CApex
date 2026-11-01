@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { exceptionTotals, ledgerGaps, matchRateLabel, money, tdsCodeLabel } from "./src/lib/live/tds.ts";
+import { exceptionTotals, gatePill, ledgerGaps, matchRateLabel, money, tdsCodeLabel } from "./src/lib/live/tds.ts";
 
 test("TDS helpers total open exceptions and interest from decimal strings", () => {
   const rows = [
@@ -27,4 +27,9 @@ test("TDS labels and match rate", () => {
   assert.equal(tdsCodeLabel("NEW_CODE"), "NEW_CODE");
   assert.equal(matchRateLabel(null), "—");
   assert.equal(matchRateLabel(0.9876), "98.8%");
+});
+
+test("TDS gate statuses map to pass/warn/fail pills and new codes have labels", () => {
+  assert.deepEqual(["passed", "waived", "failed"].map(gatePill), ["pass", "warn", "fail"]);
+  for (const code of ["NOT_REPORTED", "LATE_FILING", "CREDIT_NOT_IN_26AS", "TIMING"]) assert.notEqual(tdsCodeLabel(code), code);
 });

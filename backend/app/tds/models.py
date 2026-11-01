@@ -31,6 +31,8 @@ class TdsSource(Base):
     content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     rows: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    # Statement header/challans/filing date, or the 26AS as-of date.
+    meta: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     raw_evidence: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
     uploaded_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
