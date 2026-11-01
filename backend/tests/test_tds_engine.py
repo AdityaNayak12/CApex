@@ -241,3 +241,54 @@ def test_statement_challan_not_uploaded_fails_gate_and_disallowance_rows():
     reasons = sorted((d["reason"], d["disallowance"]) for d in result["disallowances"])
     assert reasons == [("not_deducted", Decimal("15000")), ("not_deposited", Decimal("12000"))]  # 30% of 50,000 and of 40,000
     assert gates["defaults_disallowance"]["passed"]
+
+
+# --- P4: deductee side (26AS) ------------------------------------------------------
+
+from app.tds.form26as import parse_form26as  # noqa: E402
+from tds_fixtures import FORM26AS_TEXT  # noqa: E402
+
+RECEIVABLE, CUSTOMER, SALES = 20, 21, 22
+
+
+def _receivable_accounts():
+    return _accounts() + [
+        {"id": RECEIVABLE, "name": "TDS Receivable", "is_tds_receivable": True, "tax_details": {}},
+        {"id": CUSTOMER, "name": "Acme Buyers Pvt Ltd", "is_party_group": True, "tax_details": {}},
+        {"id": SALES, "name": "Sales", "tax_details": {}},
+    ]
+
+
+def _receipt(entry_id, on, gross, tds):
+    return {"id": entry_id, "posting_date": on, "source_document_id": f"RCT-{entry_id}", "lines": [
+        {"id": next(_line_ids), "ledger_account_id": BANK, "amount": Decimal(gross) - Decimal(tds)},
+        {"id": next(_line_ids), "ledger_account_id": RECEIVABLE, "amount": Decimal(tds)},
+        {"id": next(_line_ids), "ledger_account_id": CUSTOMER, "amount": -Decimal(gross)},
+    ]}
+
+
+def test_form26as_text_and_csv_parse_part_one_only():
+    rows = parse_form26as(FORM26AS_TEXT, "26as.txt")
+    assert [(r["deductor_name"], r["tan"], r["section"], r["status"], r["tax_deducted"]) for r in rows] == [
+        ("ACME BUYERS PRIVATE LIMITED", "MUMA11111A", "194C", "F", Decimal("10000.00")),
+        ("GLOBEX LTD", "DELG22222B", "194J", "U", Decimal("2000.00")),
+    ]
+    csv = b"Name of Deductor,TAN of Deductor,Section,Transaction Date,Status of Booking,Amount Paid / Credited,Tax Deducted,TDS Deposited\nAcme,MUMA11111A,194C,15-May-2025,F,500000,10000,10000\n"
+    assert parse_form26as(csv, "26as.csv")[0]["transaction_date"] == date(2025, 5, 15)
+    with pytest.raises(AdapterValidationError):
+        parse_form26as(b"nothing here", "26as.txt")
+
+
+def test_receivable_matches_26as_and_flags_gaps():
+    rows = parse_form26as(FORM26AS_TEXT, "26as.txt")
+    late = date(2025, 12, 1)
+
+    def codes(entries, as_of=late):
+        return sorted(e["code"] for e in compute(PACK, _receivable_accounts(), entries, {}, [], as_of=AS_OF, form26as=rows, form26as_as_of=as_of)["exceptions"])
+
+    assert codes([_receipt(1, date(2025, 5, 20), "500000", "10000")]) == []  # Globex row is status U: not counted
+    assert codes([_receipt(1, date(2025, 5, 20), "500000", "10000"), _receipt(2, date(2025, 8, 20), "100000", "2000")]) == ["CREDIT_NOT_IN_26AS"]
+    assert codes([_receipt(1, date(2025, 5, 20), "500000", "10000"), _receipt(2, date(2025, 8, 20), "100000", "2000")], as_of=date(2025, 9, 1)) == ["TIMING"]
+    assert codes([]) == ["CREDIT_NOT_IN_BOOKS"]
+    summary = compute(PACK, _receivable_accounts(), [], {}, [], as_of=AS_OF, form26as=rows, form26as_as_of=late)["summary"]["receivable"]
+    assert (summary["form26as"], summary["not_final"]) == (Decimal("10000.00"), Decimal("2000.00"))

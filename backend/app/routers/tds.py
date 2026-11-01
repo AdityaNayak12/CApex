@@ -27,12 +27,20 @@ from app.rules.account_groups import account_in_group
 from app.tds import clause34, rulepack
 from app.tds.challan import parse_challans
 from app.tds.engine import compute
+from app.tds.form26as import parse_form26as
 from app.tds.statement import parse_statement
 from app.tds.models import TdsException, TdsNatureMapping, TdsRun, TdsSource
 
 router = APIRouter(tags=["tds"])
 
-PARTY_GROUPS = ("Sundry Creditors", "Capital Account", "Current Liabilities", "Loans (Liability)", "Unsecured Loans")
+PARTY_GROUPS = ("Sundry Creditors", "Sundry Debtors", "Capital Account", "Current Liabilities", "Loans (Liability)", "Unsecured Loans")
+RECEIVABLE_GROUPS = ("Loans & Advances (Asset)", "Current Assets", "Deposits (Asset)")
+
+
+def _is_tds_receivable(account: LedgerAccount) -> bool:
+    """Customer-deducted TDS sits in an asset ledger named for TDS; the TDS payable duty ledger is excluded."""
+    details = account.tax_details or {}
+    return "tds" in account.name.casefold() and str(details.get("tax_type") or "").upper() != "TDS" and account_in_group(account, *RECEIVABLE_GROUPS)
 CASH_BANK_GROUPS = ("Bank Accounts", "Cash-in-hand", "Bank OD A/c")
 
 
@@ -219,6 +227,18 @@ async def upload_statement(engagement_id: int, response: Response, file: UploadF
     return await _store_source(db, engagement, current_user, response, kind="statement", file=file, parse=parse, action="tds.statement.uploaded")
 
 
+@router.post("/engagements/{engagement_id}/tds/form26as", status_code=status.HTTP_201_CREATED)
+async def upload_form26as(engagement_id: int, response: Response, file: UploadFile = File(...), as_of: date = Form(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """26AS (TRACES text or CSV/XLSX) plus the date it was downloaded; the latest upload is used."""
+    engagement = _engagement(db, engagement_id, current_user)
+    return await _store_source(db, engagement, current_user, response, kind="form26as", file=file, parse=lambda content: (parse_form26as(content, file.filename), {"as_of": as_of}), action="tds.form26as.uploaded")
+
+
+@router.get("/engagements/{engagement_id}/tds/form26as")
+def list_form26as(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return [_source_payload(row) for row in _sources(db, _engagement(db, engagement_id, current_user), "form26as")]
+
+
 @router.get("/engagements/{engagement_id}/tds/statements")
 def list_statements(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     return [_source_payload(row) for row in _sources(db, _engagement(db, engagement_id, current_user), "statement")]
@@ -300,7 +320,7 @@ def create_run(engagement_id: int, payload: RunInput, response: Response, db: Se
     if as_of is None:
         raise HTTPException(status_code=422, detail="Provide as_of or set the engagement period end")
     accounts = [
-        {"id": a.id, "name": a.name, "tax_details": a.tax_details or {}, "is_party_group": account_in_group(a, *PARTY_GROUPS), "is_cash_bank": account_in_group(a, *CASH_BANK_GROUPS)}
+        {"id": a.id, "name": a.name, "tax_details": a.tax_details or {}, "is_party_group": account_in_group(a, *PARTY_GROUPS), "is_cash_bank": account_in_group(a, *CASH_BANK_GROUPS), "is_tds_receivable": _is_tds_receivable(a)}
         for a in _accounts(db, engagement)
     ]
     dataset = _dataset_for_engagement(db, engagement)
@@ -314,13 +334,16 @@ def create_run(engagement_id: int, payload: RunInput, response: Response, db: Se
         for source in _challans(db, engagement) for row in source.rows
     ]
     statements = _latest_statements(db, engagement)
+    latest_26as = (_sources(db, engagement, "form26as") or [None])[-1]
+    form26as = [{**r, "transaction_date": date.fromisoformat(r["transaction_date"])} for r in latest_26as.rows] if latest_26as else []
+    form26as_as_of = date.fromisoformat(latest_26as.meta["as_of"]) if latest_26as else None
     config = {"as_of": as_of.isoformat()}
-    fingerprint = _digest({"pack": pack.sha256, "config": config, "accounts": accounts, "entries": entries, "overrides": overrides, "challans": challans, "statements": statements})
+    fingerprint = _digest({"pack": pack.sha256, "config": config, "accounts": accounts, "entries": entries, "overrides": overrides, "challans": challans, "statements": statements, "form26as": form26as, "form26as_as_of": form26as_as_of})
     existing = db.scalar(select(TdsRun).where(TdsRun.engagement_id == engagement.id, TdsRun.input_fingerprint == fingerprint))
     if existing is not None:
         response.status_code = status.HTTP_200_OK
         return _run_payload(existing)
-    result = compute(pack, accounts, entries, overrides, challans, as_of=as_of, statements=statements)
+    result = compute(pack, accounts, entries, overrides, challans, as_of=as_of, statements=statements, form26as=form26as, form26as_as_of=form26as_as_of)
     result["summary"]["disallowances"] = result.pop("disallowances")
     run = TdsRun(
         organization_id=current_user.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id,

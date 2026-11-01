@@ -241,3 +241,19 @@ def test_clause34_export_findings_and_workpaper():
 
     workpaper = client.post(f"/engagements/{engagement_id}/workpapers", headers=headers, json={"workpaper_type": "tds_clause34"})
     assert workpaper.status_code == 201, workpaper.text
+
+
+def test_form26as_upload_requires_as_of_and_feeds_run():
+    from tds_fixtures import FORM26AS_TEXT
+
+    headers = _register()
+    engagement_id = _engagement(headers)
+    _seed_books(engagement_id)
+    url = f"/engagements/{engagement_id}/tds/form26as"
+    assert client.post(url, headers=headers, files={"file": ("26as.txt", FORM26AS_TEXT, "text/plain")}).status_code == 422
+    up = client.post(url, headers=headers, data={"as_of": "2025-12-01"}, files={"file": ("26as.txt", FORM26AS_TEXT, "text/plain")})
+    assert up.status_code == 201, up.text
+    assert up.json()["row_count"] == 2 and up.json()["meta"]["as_of"] == "2025-12-01"
+    run = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()
+    assert "CREDIT_NOT_IN_BOOKS" in {e["code"] for e in run["exceptions"]}  # the books have no TDS receivable
+    assert run["summary"]["receivable"]["form26as"] == "10000.00"

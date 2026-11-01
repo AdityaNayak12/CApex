@@ -17,12 +17,12 @@ import re
 from collections import defaultdict
 from difflib import SequenceMatcher
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Iterable, Mapping
 
 from app.tds.rulepack import RulePack
-from app.tds.statement import quarter_of
+from app.tds.statement import quarter_of, statement_due_date
 
 ZERO = Decimal("0")
 
@@ -142,7 +142,7 @@ def _apply_threshold(events: list[_Event], threshold: Mapping[str, Any]) -> list
 
 def compute(pack: RulePack, accounts: list[Mapping[str, Any]], entries: list[Mapping[str, Any]],
             nature_overrides: Mapping[int, str | None], challans: list[Mapping[str, Any]], *, as_of: date,
-            statements: list[Mapping[str, Any]] = ()) -> dict[str, Any]:
+            statements: list[Mapping[str, Any]] = (), form26as: list[Mapping[str, Any]] = (), form26as_as_of: date | None = None) -> dict[str, Any]:
     tolerance = pack.amount_tolerance
     by_id = {account["id"]: account for account in accounts}
     exceptions: list[dict[str, Any]] = []
@@ -172,7 +172,7 @@ def compute(pack: RulePack, accounts: list[Mapping[str, Any]], entries: list[Map
     def is_party(account_id: int) -> bool:
         account = by_id.get(account_id) or {}
         details = account.get("tax_details") or {}
-        if account_id in nature_of or account_id in tds_ledgers or account.get("is_cash_bank"):
+        if account_id in nature_of or account_id in tds_ledgers or account.get("is_cash_bank") or account.get("is_tds_receivable"):
             return False
         return bool(details.get("pan") or _yes(details.get("is_tds_applicable")) or details.get("deductee_type") or account.get("is_party_group"))
 
@@ -287,6 +287,8 @@ def compute(pack: RulePack, accounts: list[Mapping[str, Any]], entries: list[Map
     exceptions.extend(_deposits(pack, deposit_events, challans, as_of=as_of))
     statement_exceptions, statement_totals = _statements(pack, deposit_events, by_id, statements, challans, tolerance=tolerance)
     exceptions.extend(statement_exceptions)
+    receivable_exceptions, receivable = _receivable(pack, entries, by_id, is_party, form26as, form26as_as_of, tolerance=tolerance)
+    exceptions.extend(receivable_exceptions)
     disallowances = _disallowances(pack, liabilities, exceptions)
     gates = _gates(liabilities, exceptions, statement_totals, disallowances, tolerance=tolerance)
     deducted_total = sum((event.amount for _, event, _, _, _ in deposit_events), ZERO)
@@ -300,6 +302,7 @@ def compute(pack: RulePack, accounts: list[Mapping[str, Any]], entries: list[Map
         "exception_counts": {code: sum(1 for e in exceptions if e["code"] == code) for code in sorted({e["code"] for e in exceptions})},
         "interest_total": sum((e["interest"] for e in exceptions), ZERO),
         "statements": statement_totals,
+        "receivable": receivable,
         "gates": gates,
     }
     return {"liabilities": liabilities, "exceptions": exceptions, "summary": summary, "disallowances": disallowances}
@@ -492,3 +495,63 @@ def _gates(liabilities: list[Mapping[str, Any]], exceptions: list[Mapping[str, A
         {"key": "statements_vs_challans", "label": "TDS per statements = challans consumed", "passed": bool(statements) and not returns_vs_challans, "detail": ("quarters differ: " + ", ".join(returns_vs_challans)) if returns_vs_challans else (f"{len(statements)} statements agree" if statements else "no statements uploaded"), "codes": ["NEEDS_REVIEW", "NOT_DEPOSITED", "UNCONSUMED_CHALLAN"], "waivable": bool(statements)},
         {"key": "defaults_disallowance", "label": "Every default carries a Clause 21(b) disallowance", "passed": not uncovered, "detail": f"{len(defaults)} defaults, {len(uncovered)} without a disallowance row", "codes": ["NOT_DEDUCTED", "NOT_DEPOSITED"], "waivable": True},
     ]
+
+
+COUNTED_26AS_STATUS = {"F", "O", "P"}
+
+
+def _receivable(pack: RulePack, entries: list[Mapping[str, Any]], by_id: Mapping[int, Mapping[str, Any]], is_party, form26as: list[Mapping[str, Any]],
+                as_of: date | None, *, tolerance: Decimal) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Deductee side: TDS receivable booked against customers vs 26AS Part I credits, by deductor and quarter."""
+    books: dict[tuple[str, str, int], dict[str, Any]] = {}
+    exceptions: list[dict[str, Any]] = []
+    for entry in entries:
+        claimed = [line for line in entry["lines"] if (by_id.get(line["ledger_account_id"]) or {}).get("is_tds_receivable") and Decimal(line["amount"]) > 0]
+        if not claimed:
+            continue
+        customers = sorted({line["ledger_account_id"] for line in entry["lines"] if is_party(line["ledger_account_id"])})
+        amount = sum((Decimal(line["amount"]) for line in claimed), ZERO)
+        if len(customers) != 1:
+            exceptions.append(_exception("NEEDS_REVIEW", explanation=f"TDS receivable in voucher '{entry['source_document_id']}' cannot be tied to one customer.", amount=amount, period=entry["posting_date"].isoformat(), line_ids=[l["id"] for l in claimed]))
+            continue
+        name = by_id[customers[0]]["name"]
+        row = books.setdefault((name, quarter_of(entry["posting_date"]), _fy(entry["posting_date"])), {"amount": ZERO, "lines": [], "party": customers[0]})
+        row["amount"] += amount
+        row["lines"].extend(l["id"] for l in claimed)
+    if not form26as:
+        return exceptions, ({"books": sum((r["amount"] for r in books.values()), ZERO), "form26as": None, "as_of": None} if books else None)
+    credits: dict[tuple[str, str, str, int], dict[str, Any]] = {}
+    not_final = ZERO
+    for row in form26as:
+        if row["status"] not in COUNTED_26AS_STATUS:
+            not_final += Decimal(row["tax_deducted"])
+            continue
+        key = (row["deductor_name"], row["tan"], quarter_of(row["transaction_date"]), _fy(row["transaction_date"]))
+        credits.setdefault(key, {"amount": ZERO})["amount"] += Decimal(row["tax_deducted"])
+    for (name, quarter, fy), row in sorted(books.items()):
+        candidates = [(k, _similar(name, k[0])) for k in sorted(credits) if k[2] == quarter and k[3] == fy]
+        best = max(candidates, key=lambda item: item[1], default=None)
+        got = ZERO
+        if best and best[1] >= 0.85:
+            got = credits.pop(best[0])["amount"]
+        common = {"party": name, "party_account_id": row["party"], "period": f"FY{fy}-{quarter}", "line_ids": row["lines"]}
+        if row["amount"] - got > tolerance:
+            settle_by = statement_due_date(fy, quarter) + timedelta(days=15)
+            if as_of and as_of < settle_by:
+                exceptions.append(_exception("TIMING", explanation=f"26AS as of {as_of.isoformat()} predates {settle_by.isoformat()}, when {quarter} credits from '{name}' should appear; recheck after the next download.", amount=row["amount"] - got, **common))
+            else:
+                exceptions.append(_exception("CREDIT_NOT_IN_26AS", explanation=f"TDS receivable of {rupees(row['amount'])} from '{name}' in {quarter}; 26AS shows {rupees(got)}. Ask the customer to file or correct its statement.", amount=row["amount"] - got, **common))
+        elif got - row["amount"] > tolerance:
+            exceptions.append(_exception("CREDIT_NOT_IN_BOOKS", explanation=f"26AS shows {rupees(got)} from '{name}' in {quarter} but the books record {rupees(row['amount'])}.", amount=got - row["amount"], **common))
+    for (name, tan, quarter, fy), row in sorted(credits.items()):
+        exceptions.append(_exception("CREDIT_NOT_IN_BOOKS", explanation=f"26AS credit of {rupees(row['amount'])} from '{name}' ({tan}) in {quarter} has no TDS receivable in the books.", amount=row["amount"], party=name, period=f"FY{fy}-{quarter}"))
+    return exceptions, {
+        "books": sum((r["amount"] for r in books.values()), ZERO),
+        "form26as": sum((Decimal(r["tax_deducted"]) for r in form26as if r["status"] in COUNTED_26AS_STATUS), ZERO),
+        "not_final": not_final,
+        "as_of": as_of,
+    }
+
+
+def _fy(on: date) -> int:
+    return on.year if on.month >= 4 else on.year - 1
