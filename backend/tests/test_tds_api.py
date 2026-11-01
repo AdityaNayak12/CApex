@@ -202,3 +202,42 @@ def test_statement_upload_drives_gates_and_waiver():
     client.patch(f"/engagements/{engagement_id}/tds/exceptions/{not_reported['id']}", headers=headers, json={"state": "accepted", "rationale": "Correction statement filed for Q1"})
     after = client.get(f"/engagements/{engagement_id}/tds/runs/{rerun['id']}", headers=headers).json()
     assert {g["key"]: g["status"] for g in after["gates"]}["books_vs_statements"] == "waived"
+
+
+def test_clause34_export_findings_and_workpaper():
+    import io
+
+    from openpyxl import load_workbook
+    from tds_fixtures import statement_26q
+
+    headers = _register()
+    engagement_id = _engagement(headers)
+    ids = _seed_books(engagement_id)
+    client.put(f"/engagements/{engagement_id}/tds/nature-mappings", headers=headers, json={"ledger_account_id": ids["legal"], "nature_code": "PROFESSIONAL_FEES", "rationale": "Retainer"})
+    client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"file": ("c.csv", CHALLANS, "text/csv")})
+    q1 = statement_26q(challans=[("1", "0510308", "00011", "05062025", "1000.00", "0.00")], deductees=[("1", "AAACA1234A", "Acme Builders", "94C", "1000.00", "50000.00", "10052025", "10052025")])
+    client.post(f"/engagements/{engagement_id}/tds/statements", headers=headers, data={"filed_on": "2025-08-04"}, files={"file": ("q1.txt", q1, "text/plain")})
+    run = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()
+
+    schedule = client.get(f"/engagements/{engagement_id}/tds/runs/{run['id']}/clause34", headers=headers).json()
+    rows = {r["section"]: r for r in schedule["clause_34a"]}
+    assert rows["194C"]["tan"] == "MUMA12345B"
+    assert (rows["194C"]["col_4"], rows["194C"]["col_6"], rows["194C"]["col_7"]) == ("50000.00", "50000.00", "1000.00")
+    assert (rows["194J(b)"]["col_5"], rows["194J(b)"]["col_6"], rows["194J(b)"]["col_10"]) == ("60000.00", "0.00", "0.00")
+    assert schedule["clause_34b"][0]["all_transactions_reported"] is True and schedule["clause_34b"][0]["filed_on"] == "2025-08-04"
+    assert schedule["clause_34c"][0]["interest_payable_201_1a"] == "540.00"  # 6000 x 1% x 9 months (Jul..Mar)
+    assert schedule["clause_21b"][0]["disallowance"] == "18000"
+
+    xlsx = client.get(f"/engagements/{engagement_id}/tds/runs/{run['id']}/clause34?format=xlsx", headers=headers)
+    assert xlsx.status_code == 200
+    book = load_workbook(io.BytesIO(xlsx.content))
+    assert book.sheetnames[:4] == ["34(a)", "34(b)", "34(c)", "21(b)"]
+
+    codes = sorted(f["rule_id"] for f in client.get(f"/engagements/{engagement_id}/findings", headers=headers).json())
+    assert codes == ["TDS-LATE_FILING", "TDS-NOT_DEDUCTED"]
+    client.put(f"/engagements/{engagement_id}/tds/nature-mappings", headers=headers, json={"ledger_account_id": ids["contract"], "nature_code": "CONTRACT_WORK", "rationale": "Confirm Tally nature"})
+    client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={})
+    assert len(client.get(f"/engagements/{engagement_id}/findings", headers=headers).json()) == 2  # re-run does not duplicate
+
+    workpaper = client.post(f"/engagements/{engagement_id}/workpapers", headers=headers, json={"workpaper_type": "tds_clause34"})
+    assert workpaper.status_code == 201, workpaper.text

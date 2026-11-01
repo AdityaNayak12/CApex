@@ -121,6 +121,12 @@ def _source_data(db: Session, engagement: Engagement, workpaper_type: str) -> di
     if workpaper_type == "workpaper_summary":
         rows = db.scalars(select(Workpaper).where(Workpaper.engagement_id == engagement.id).order_by(Workpaper.id)).all()
         return {**source, "workpapers": [{"id": item.id, "type": item.workpaper_type, "status": item.status} for item in rows]} if rows else None
+    if workpaper_type == "tds_clause34":
+        from app.routers.tds import clause34_schedule
+        from app.tds.models import TdsRun
+
+        run = db.scalar(select(TdsRun).where(TdsRun.engagement_id == engagement.id).order_by(TdsRun.id.desc()))
+        return {**source, "tds": {"run_id": run.id, "pack": f"{run.pack_id} {run.pack_version}", "clause34": clause34_schedule(run)}} if run else None
     recon_types = {key.removesuffix("_reconciliation") for key in ("gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee", "pf_reconciliation", "pt_reconciliation", "esi_reconciliation")}
     recon_kind = workpaper_type.removesuffix("_reconciliation")
     if workpaper_type in recon_types or recon_kind in {"gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee", "pf", "pt", "esi"}:

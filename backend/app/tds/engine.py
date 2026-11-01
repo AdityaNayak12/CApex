@@ -414,7 +414,9 @@ def _statements(pack: RulePack, deposit_events: list[tuple[str, _Event, str, int
             fee = min(Decimal(fee_rule["amount"]) * (filed_on - due).days, stmt_tds)
             fee_paid = sum((Decimal(c["fee"]) for c in statement["challans"]), ZERO)
             exceptions.append(_exception("LATE_FILING", explanation=f"26Q {quarter} was filed on {filed_on.isoformat()}, {(filed_on - due).days} days after {due.isoformat()}; 234E fee {rupees(fee)}, {rupees(fee_paid)} paid.", amount=max(fee - fee_paid, ZERO), base_amount=fee, period=quarter))
-        totals.append({"quarter": quarter, "tan": statement.get("tan"), "due_date": due, "filed_on": filed_on, "statement_tds": stmt_tds,
+        paid_interest = [c for c in statement["challans"] if Decimal(c.get("interest") or 0) > 0]
+        totals.append({"quarter": quarter, "tan": statement.get("tan"), "form": statement.get("form"), "due_date": due, "filed_on": filed_on, "statement_tds": stmt_tds,
+                       "interest_paid": sum((Decimal(c["interest"]) for c in paid_interest), ZERO), "interest_paid_on": max((c["deposit_date"] for c in paid_interest if c.get("deposit_date")), default=None),
                        "books_tds": sum((row["amount"] for key, row in books.items() if key[2] == quarter), ZERO), "challan_tax": challan_tax, "challans_missing": missing})
 
     def emit(code: str, row: Mapping[str, Any], amount: Decimal, explanation: str, period: str, lines: Iterable[int] = ()) -> None:

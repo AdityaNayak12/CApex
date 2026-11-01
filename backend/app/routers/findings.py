@@ -20,11 +20,10 @@ ANALYTICS_FINDING_IDS = ("ANALYTICS-MAPPING", "ANALYTICS-VARIANCE")
 
 
 def _finding_scope(latest_run_id: int | None):
-    """Keep latest-run findings plus only source-lineaged analytics rows."""
-    analytics = (
-        AuditException.scrutiny_run_id.is_(None)
-        & (AuditException.rule_version == "analytics-v1")
-        & AuditException.rule_id.in_(ANALYTICS_FINDING_IDS)
+    """Keep latest-run findings plus only source-lineaged analytics and TDS rows."""
+    analytics = AuditException.scrutiny_run_id.is_(None) & (
+        ((AuditException.rule_version == "analytics-v1") & AuditException.rule_id.in_(ANALYTICS_FINDING_IDS))
+        | (AuditException.rule_version == "tds-v1")
     )
     if latest_run_id is None:
         return analytics
