@@ -292,3 +292,17 @@ def test_receivable_matches_26as_and_flags_gaps():
     assert codes([]) == ["CREDIT_NOT_IN_BOOKS"]
     summary = compute(PACK, _receivable_accounts(), [], {}, [], as_of=AS_OF, form26as=rows, form26as_as_of=late)["summary"]["receivable"]
     assert (summary["form26as"], summary["not_final"]) == (Decimal("10000.00"), Decimal("2000.00"))
+
+
+# --- P5: Income-tax Act 2025 pack ----------------------------------------------------
+
+def test_2025_act_pack_resolves_by_date_and_uses_new_labels_and_codes():
+    pack = rulepack.pack_for_date(date(2026, 6, 1))
+    assert (pack.law, pack.version, pack.signed_off) == ("income_tax_act_2025", "2026-27.1", False)
+    assert rulepack.pack_for_date(date(2026, 3, 31)).law == "income_tax_act_1961"
+    entries = [_bill(1, date(2026, 5, 10), "50000", "1000")]
+    result = compute(pack, _accounts(), entries, {}, [_challan(date(2026, 6, 5), "1000", section="1024")], as_of=date(2027, 3, 31))
+    assert result["exceptions"] == []
+    assert result["liabilities"][0]["section"] == "393(1) T6(i)"
+    for item in pack.natures.values():
+        assert item["challan_codes"][0].isdigit() and len(item["challan_codes"][0]) == 4

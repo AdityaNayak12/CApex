@@ -257,3 +257,18 @@ def test_form26as_upload_requires_as_of_and_feeds_run():
     run = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()
     assert "CREDIT_NOT_IN_BOOKS" in {e["code"] for e in run["exceptions"]}  # the books have no TDS receivable
     assert run["summary"]["receivable"]["form26as"] == "10000.00"
+
+
+def test_engagement_spanning_two_packs_is_rejected_and_2025_act_schedule_is_provisional():
+    headers = _register()
+    entity = client.post("/entities", headers=headers, json={"name": "Odd Year Co", "materiality_threshold": "100"}).json()
+    span = client.post("/engagements", headers=headers, json={"entity_id": entity["id"], "name": "Long period", "period_start": "2025-04-01", "period_end": "2026-06-30"}).json()
+    response = client.post(f"/engagements/{span['id']}/tds/runs", headers=headers, json={})
+    assert response.status_code == 422 and "one financial year" in response.json()["detail"]
+
+    fy27 = client.post("/engagements", headers=headers, json={"entity_id": entity["id"], "name": "FY27", "period_start": "2026-04-01", "period_end": "2027-03-31"}).json()
+    run = client.post(f"/engagements/{fy27['id']}/tds/runs", headers=headers, json={})
+    assert run.status_code == 201, run.text
+    assert run.json()["pack"]["version"] == "2026-27.1"
+    schedule = client.get(f"/engagements/{fy27['id']}/tds/runs/{run.json()['id']}/clause34", headers=headers).json()
+    assert any("Provisional" in note for note in schedule["notes"])
