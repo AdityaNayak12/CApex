@@ -21,6 +21,7 @@ PACK_DIR = Path(__file__).parent / "packs"
 TRIGGER_KINDS = {"earlier_of_credit_or_payment"}
 THRESHOLD_KINDS = {"single_or_aggregate", "aggregate_fy", "per_month", "none"}
 FORMULA_KINDS = {"per_month_or_part"}
+FEE_KINDS = {"per_day_capped"}
 DUE_DATE_KINDS = {"day_of_next_month"}
 INOPERATIVE_PAN_KINDS = {"max_of"}
 MONTH_BASES = {"calendar_inclusive"}
@@ -126,7 +127,7 @@ class RulePack:
 
 
 def validate(data: dict[str, Any], sha256: str) -> RulePack:
-    for key in ("pack", "version", "law", "effective_from", "effective_to", "natures", "due_dates", "interest", "tolerances", "inoperative_pan", "month_basis"):
+    for key in ("pack", "version", "law", "effective_from", "effective_to", "natures", "due_dates", "interest", "fees", "disallowance", "tolerances", "inoperative_pan", "month_basis"):
         if key not in data:
             raise RulePackError(f"rule pack is missing '{key}'")
     try:
@@ -149,6 +150,12 @@ def validate(data: dict[str, Any], sha256: str) -> RulePack:
         _kind(block, FORMULA_KINDS, f"interest.{name}")
         _decimal(block.get("rate"), f"interest.{name}.rate")
     _decimal(data["tolerances"].get("amount"), "tolerances.amount")
+    late_filing = data["fees"].get("late_filing") or {}
+    _kind(late_filing, FEE_KINDS, "fees.late_filing")
+    _decimal(late_filing.get("amount"), "fees.late_filing.amount")
+    if late_filing.get("cap") != "tds_amount":
+        raise RulePackError("fees.late_filing.cap must be 'tds_amount'")
+    _decimal(data["disallowance"].get("resident"), "disallowance.resident")
     if not data["natures"]:
         raise RulePackError("rule pack defines no natures")
     seen_names: dict[str, str] = {}

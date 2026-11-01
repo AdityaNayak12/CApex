@@ -69,7 +69,7 @@ def test_tds_end_to_end_flow_is_scoped_logged_and_idempotent():
     ids = _seed_books(engagement_id)
 
     packs = client.get("/tds/rule-packs", headers=headers).json()
-    assert packs[0]["version"] == "2025-26.1" and packs[0]["signed_off"] is False
+    assert packs[0]["version"] == "2025-26.2" and packs[0]["signed_off"] is False
 
     ledgers = {row["name"]: row for row in client.get(f"/engagements/{engagement_id}/tds/ledgers", headers=headers).json()}
     assert ledgers["Acme Builders"]["pan"] == "AAACA****A"
@@ -166,3 +166,39 @@ def test_tds_migration_upgrade_and_downgrade(tmp_path):
     inspector = inspect(create_engine(f"sqlite:///{db_path}"))
     assert not {"tds_sources", "tds_runs"} & set(inspector.get_table_names())
     assert "tax_details" not in {c["name"] for c in inspector.get_columns("ledger_accounts")}
+
+
+def test_statement_upload_drives_gates_and_waiver():
+    from tds_fixtures import statement_26q
+
+    headers = _register()
+    engagement_id = _engagement(headers)
+    ids = _seed_books(engagement_id)
+    client.put(f"/engagements/{engagement_id}/tds/nature-mappings", headers=headers, json={"ledger_account_id": ids["legal"], "nature_code": "PROFESSIONAL_FEES", "rationale": "Retainer for legal advice"})
+    assert client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"file": ("c.csv", CHALLANS, "text/csv")}).status_code == 201
+
+    no_date = client.post(f"/engagements/{engagement_id}/tds/statements", headers=headers, files={"file": ("q1.txt", statement_26q(), "text/plain")})
+    assert no_date.status_code == 422
+    bad = client.post(f"/engagements/{engagement_id}/tds/statements", headers=headers, data={"filed_on": "2025-07-20"}, files={"file": ("q1.txt", b"not a statement", "text/plain")})
+    assert bad.status_code == 422
+
+    q1 = statement_26q(challans=[("1", "0510308", "00011", "05062025", "1000.00", "0.00")], deductees=[("1", "AAACA1234A", "Acme Builders", "94C", "1000.00", "50000.00", "10052025", "10052025")])
+    up = client.post(f"/engagements/{engagement_id}/tds/statements", headers=headers, data={"filed_on": "2025-07-20"}, files={"file": ("q1.txt", q1, "text/plain")})
+    assert up.status_code == 201, up.text
+    assert up.json()["meta"]["quarter"] == "Q1" and up.json()["row_count"] == 1
+
+    run = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()
+    gates = {g["key"]: g["status"] for g in run["gates"]}
+    assert gates["books_vs_statements"] == "passed" and gates["statements_vs_challans"] == "passed"
+    assert gates["defaults_disallowance"] == "passed"
+    assert run["reconciled"] is True  # the open NOT_DEDUCTED for 194J(b) carries a disallowance row
+    assert run["summary"]["disallowances"][0]["disallowance"] == "18000"  # 30% of 60,000
+
+    q1_missing = statement_26q(challans=[("1", "0510308", "00011", "05062025", "1000.00", "0.00")])
+    client.post(f"/engagements/{engagement_id}/tds/statements", headers=headers, data={"filed_on": "2025-07-20"}, files={"file": ("q1-rev.txt", q1_missing, "text/plain")})  # revised Q1 replaces the first
+    rerun = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()
+    not_reported = next(e for e in rerun["exceptions"] if e["code"] == "NOT_REPORTED")
+    assert {g["key"]: g["status"] for g in rerun["gates"]}["books_vs_statements"] == "failed"
+    client.patch(f"/engagements/{engagement_id}/tds/exceptions/{not_reported['id']}", headers=headers, json={"state": "accepted", "rationale": "Correction statement filed for Q1"})
+    after = client.get(f"/engagements/{engagement_id}/tds/runs/{rerun['id']}", headers=headers).json()
+    assert {g["key"]: g["status"] for g in after["gates"]}["books_vs_statements"] == "waived"
