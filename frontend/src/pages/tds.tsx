@@ -6,7 +6,11 @@ import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Stat, Th, Td } from "../components/ui/bits";
 import {
   createTdsRun,
+  exportTdsClause34,
+  getTdsClause34,
   getTdsRun,
+  listTdsFiles,
+  uploadTdsFile,
   listTdsChallans,
   listTdsLedgers,
   listTdsRulePacks,
@@ -18,9 +22,10 @@ import {
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
-import { exceptionTotals, ledgerGaps, matchRateLabel, money, tdsCodeLabel } from "../lib/live/tds";
-import type { TdsChallanSource, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun } from "../lib/live/tds";
-import { AlertTriangle, Play, Upload } from "lucide-react";
+import { saveBlob } from "../lib/download";
+import { exceptionTotals, gatePill, ledgerGaps, matchRateLabel, money, tdsCodeLabel } from "../lib/live/tds";
+import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "../lib/live/tds";
+import { AlertTriangle, Download, Play, Upload } from "lucide-react";
 
 const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const STATES: TdsExceptionState[] = ["open", "reviewed", "resolved", "accepted"];
@@ -42,6 +47,11 @@ export default function TdsPage() {
   const [mapping, setMapping] = useState<Draft | null>(null);
   const [disposition, setDisposition] = useState<Draft | null>(null);
   const [fileKey, setFileKey] = useState(0);
+  const [statements, setStatements] = useState<TdsSourceFile[]>([]);
+  const [form26as, setForm26as] = useState<TdsSourceFile[]>([]);
+  const [clause34, setClause34] = useState<TdsClause34 | null>(null);
+  const [filedOn, setFiledOn] = useState("");
+  const [asOf, setAsOf] = useState("");
   const sequence = useRef(0);
 
   const load = useCallback(async () => {
@@ -49,19 +59,25 @@ export default function TdsPage() {
     if (engagementId === null) return;
     setLoading(true);
     try {
-      const [packs, ledgerRows, challanRows, runs] = await Promise.all([
+      const [packs, ledgerRows, challanRows, runs, statementRows, form26asRows] = await Promise.all([
         listTdsRulePacks(BASE_URL, authFetch),
         listTdsLedgers(BASE_URL, authFetch, engagementId),
         listTdsChallans(BASE_URL, authFetch, engagementId),
         listTdsRuns(BASE_URL, authFetch, engagementId),
+        listTdsFiles(BASE_URL, authFetch, engagementId, "statements"),
+        listTdsFiles(BASE_URL, authFetch, engagementId, "form26as"),
       ]);
       const latest = runs[0] ? await getTdsRun(BASE_URL, authFetch, engagementId, runs[0].id) : null;
+      const schedule = latest ? await getTdsClause34(BASE_URL, authFetch, engagementId, latest.id) : null;
       if (requestId !== sequence.current) return;
       const start = activeEngagement?.period_start ?? "";
       setPack(packs.find((p) => p.effective_from <= start && start <= p.effective_to) ?? null);
       setLedgers(ledgerRows);
       setChallans(challanRows);
       setRun(latest);
+      setStatements(statementRows);
+      setForm26as(form26asRows);
+      setClause34(schedule);
     } catch (err: unknown) {
       if (requestId === sequence.current) toast("Could not load TDS data", requestErrorMessage(err), "info");
     } finally {
@@ -132,7 +148,7 @@ export default function TdsPage() {
       <PageHeader
         eyebrow="Direct tax"
         title="TDS reconciliation"
-        desc="Starts from the books: TDS liability per deductee and nature of payment from Tally ledgers, matched to TDS deducted and to uploaded OLTAS/TRACES challans, with 201(1A) interest. Returns, Form 26AS and Clause 34 come in later phases."
+        desc="Starts from the books: TDS liability per deductee and nature of payment from Tally ledgers, matched to TDS deducted, uploaded challans and 26Q statements, with 201(1A) interest, 234E fees and the five reconciliation gates. Form 26AS checks TDS deducted from this entity. Output: Form 3CD Clause 34 and 21(b)."
         actions={
           <button
             onClick={() => void act("TDS run complete", () => createTdsRun(BASE_URL, authFetch, engagementId))}
@@ -161,6 +177,21 @@ export default function TdsPage() {
         <Stat label="Deposit match" value={run ? matchRateLabel(run.summary.deposit_match_rate) : "—"} tone="success" sub="Deducted TDS covered by challans" />
         <Stat label="Open exceptions" value={run ? totals.open : "—"} tone="high" sub={run ? `interest ${inr(totals.interest)}` : undefined} />
       </div>
+
+      {run?.gates && (
+        <Card className="mt-4" title="Reconciliation gates" action={<Pill state={run.reconciled ? "pass" : "fail"}>{run.reconciled ? "Reconciled" : "Not reconciled"}</Pill>}>
+          <ul className="space-y-2 text-[12px]">
+            {run.gates.map((g) => (
+              <li key={g.key} className="flex flex-wrap items-center gap-2">
+                <Pill state={gatePill(g.status)}>{g.status}</Pill>
+                <span className="font-medium">{g.label}</span>
+                <span className="text-muted-foreground">{g.detail}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-[11px] text-muted-foreground">A failed gate is waived once every exception behind it is dispositioned. Column arithmetic can never be waived.</p>
+        </Card>
+      )}
 
       <Card className="mt-4" title="Exceptions" action={run && <Chip>run #{run.id} · as of {run.config.as_of} · {run.result_fingerprint.slice(0, 10)}</Chip>} pad={false}>
         {!run ? (
@@ -343,6 +374,69 @@ export default function TdsPage() {
         )}
       </Card>
 
+      {(["statements", "form26as"] as const).map((kind) => {
+        const files = kind === "statements" ? statements : form26as;
+        const date = kind === "statements" ? filedOn : asOf;
+        const setDate = kind === "statements" ? setFiledOn : setAsOf;
+        const dateLabel = kind === "statements" ? "Filed on" : "Downloaded on";
+        return (
+          <Card
+            key={kind}
+            className="mt-4"
+            title={kind === "statements" ? "Quarterly statements (26Q text / FVU)" : "Form 26AS (TDS deducted from this entity)"}
+            action={
+              canWrite && (
+                <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                  <label className="flex items-center gap-1 text-muted-foreground">
+                    {dateLabel}
+                    <input type="date" value={date} onChange={(ev) => setDate(ev.target.value)} className={inputCls} />
+                  </label>
+                  <label className={`flex items-center gap-1.5 ${date ? "cursor-pointer text-teal hover:underline" : "cursor-not-allowed text-muted-foreground"}`}>
+                    <Upload className="size-3.5" /> Upload
+                    <input
+                      key={fileKey}
+                      type="file"
+                      accept={kind === "statements" ? ".txt,.fvu" : ".txt,.csv,.xlsx"}
+                      className="sr-only"
+                      disabled={busy || !date}
+                      onChange={(ev) => {
+                        const file = ev.target.files?.[0];
+                        if (file) void act(kind === "statements" ? "Statement uploaded" : "26AS uploaded", () => uploadTdsFile(BASE_URL, authFetch, engagementId, kind, file, date)).then(() => setFileKey((k) => k + 1));
+                      }}
+                    />
+                  </label>
+                </div>
+              )
+            }
+          >
+            {files.length === 0 ? (
+              <div className="text-[12px] text-muted-foreground">
+                {kind === "statements"
+                  ? "No 26Q statements yet. Upload the statement text file per quarter with its filing date; a revised file replaces that quarter."
+                  : "No 26AS yet. Upload the TRACES text file or its CSV/XLSX conversion with the download date. Only the latest file is used."}
+              </div>
+            ) : (
+              <ul className="space-y-1 text-[12px]">
+                {files.map((f) => (
+                  <li key={f.id} className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">{f.original_filename}</span>
+                    {f.meta.quarter && <Chip>{f.meta.quarter} · due {f.meta.due_date} · filed {f.meta.filed_on}</Chip>}
+                    {f.meta.as_of && <Chip>as of {f.meta.as_of}</Chip>}
+                    <Chip>{f.row_count} rows</Chip>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {kind === "form26as" && run?.summary.receivable && (
+              <div className="mt-2 text-[12px] text-muted-foreground">
+                TDS receivable in books {inr(money(run.summary.receivable.books))} · 26AS credit {run.summary.receivable.form26as ? inr(money(run.summary.receivable.form26as)) : "—"}
+                {money(run.summary.receivable.not_final) > 0 && ` · ${inr(money(run.summary.receivable.not_final))} not final in 26AS`}
+              </div>
+            )}
+          </Card>
+        );
+      })}
+
       {run?.liabilities && run.liabilities.length > 0 && (
         <Card className="mt-4" title="Liability by deductee and nature" pad={false}>
           <div className="overflow-x-auto">
@@ -374,6 +468,58 @@ export default function TdsPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+        </Card>
+      )}
+      {run && clause34 && (
+        <Card
+          className="mt-4"
+          title="Form 3CD Clause 34 and 21(b)"
+          action={
+            <button
+              onClick={() => void exportTdsClause34(BASE_URL, authFetch, engagementId, run.id).then((blob) => saveBlob(blob, `clause34-run-${run.id}.xlsx`)).catch((err: unknown) => toast("Export failed", requestErrorMessage(err), "info"))}
+              className="flex items-center gap-1 text-[12px] text-teal hover:underline"
+            >
+              <Download className="size-3.5" /> Export XLSX
+            </button>
+          }
+          pad={false}
+        >
+          {clause34.notes.map((note) => (
+            <div key={note} className="border-b px-4 py-2 text-[12px] text-high">{note}</div>
+          ))}
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead>
+                <tr className="border-b">
+                  <Th>Section</Th>
+                  <Th>Nature</Th>
+                  <Th right>(4) Paid</Th>
+                  <Th right>(5) Liable</Th>
+                  <Th right>(7) Deducted at rate</Th>
+                  <Th right>(9) Deducted below rate</Th>
+                  <Th right>(10) Not deposited</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {clause34.clause_34a.map((row) => (
+                  <tr key={`${row.section}-${row.nature}`} className="border-b last:border-0">
+                    <Td mono>{row.section}</Td>
+                    <Td>{row.nature}</Td>
+                    <Td right mono>{inr(money(row.col_4))}</Td>
+                    <Td right mono>{inr(money(row.col_5))}</Td>
+                    <Td right mono>{inr(money(row.col_7))}</Td>
+                    <Td right mono>{inr(money(row.col_9))}</Td>
+                    <Td right mono>{inr(money(row.col_10))}</Td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex flex-wrap gap-4 px-4 py-3 text-[12px] text-muted-foreground">
+            <span>34(b): {clause34.clause_34b.length} statements, {clause34.clause_34b.filter((r) => !r.all_transactions_reported).length} incomplete</span>
+            <span>34(c): interest {inr(clause34.clause_34c.reduce((sum, r) => sum + money(r.interest_payable_201_1a), 0))} payable, {inr(clause34.clause_34c.reduce((sum, r) => sum + money(r.interest_paid), 0))} paid</span>
+            <span>21(b): disallowance {inr(clause34.clause_21b.reduce((sum, r) => sum + money(r.disallowance), 0))}</span>
           </div>
         </Card>
       )}

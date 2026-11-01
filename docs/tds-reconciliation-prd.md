@@ -528,3 +528,35 @@ Deferred, with reasons:
 - **AIS JSON.** 26AS covers TDS credits.
 - **`LDC_EXCEEDED`.** Tally has no certificate limit to check against.
 - **Correction-return file generation.** Filing is a non-goal.
+
+### P2–P5 status (2026-11-01)
+
+All four phases are built on `feat/tds-phases-2-5`, and the page `/app/tds`
+shows the new parts: gates, statements, 26AS, and Clause 34 export.
+
+- **P2.** Built:
+  - `backend/app/tds/statement.py`, which reads 26Q files only;
+  - checks on statements against books and challans (`_statements` in the
+    engine);
+  - the 234E late-filing fee;
+  - the five gates, with waivers.
+- **P3.** Built:
+  - `backend/app/tds/clause34.py`, with JSON and XLSX export;
+  - TDS findings in the findings list (`rule_version tds-v1`);
+  - the `tds_clause34` workpaper (the registry now has 33 types).
+- **P4.** Built `backend/app/tds/form26as.py` and the receivable check
+  (`_receivable` in the engine). The 26AS text parser is still unverified on
+  a real file.
+- **P5.** Built the `itax2025_fy2026-27.json` pack, which is not signed off.
+  A run whose period spans two packs is rejected.
+
+Other changes:
+
+- **Rule pack version.** The FY 2025-26 pack is now `2025-26.2`. Version `.1`
+  had no fee or disallowance blocks.
+- **How deductions are matched.** A deduction now settles the bill in its own
+  voucher first, then the oldest open bill.
+- **Before release, check with real files:**
+  - a 26AS text file;
+  - a 26Q statement produced by an actual RPU;
+  - the review notes in both rule packs.

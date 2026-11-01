@@ -33,7 +33,29 @@ export type TdsChallanSource = {
   content_sha256: string;
   row_count: number;
   rows: Array<{ cin: string; deposit_date: string; section_code: string; tax_amount: string }>;
+  meta?: Record<string, unknown>;
   created_at: string;
+};
+
+// Statement (26Q) and 26AS uploads share the source shape; meta carries quarter/filed_on or as_of.
+export type TdsSourceFile = {
+  id: number;
+  kind: "statement" | "form26as";
+  original_filename: string;
+  content_sha256: string;
+  row_count: number;
+  meta: { quarter?: string; tan?: string; filed_on?: string; due_date?: string; as_of?: string };
+  created_at: string;
+};
+
+export type TdsGate = { key: string; label: string; passed: boolean; status: "passed" | "waived" | "failed"; detail: string };
+
+export type TdsClause34 = {
+  clause_34a: Array<{ tan: string | null; section: string; nature: string } & Record<`col_${4 | 5 | 6 | 7 | 8 | 9 | 10}`, string>>;
+  clause_34b: Array<{ tan: string | null; form: string; quarter: string; due_date: string; filed_on: string | null; all_transactions_reported: boolean; missing_details: string[] }>;
+  clause_34c: Array<{ tan: string | null; interest_payable_201_1a: string; interest_paid: string; date_of_payment: string | null }>;
+  clause_21b: Array<{ party: string | null; section: string | null; reason: string; base_amount: string; disallowance: string }>;
+  notes: string[];
 };
 
 export type TdsExceptionState = "open" | "reviewed" | "resolved" | "accepted";
@@ -81,7 +103,10 @@ export type TdsRun = {
     deposit_match_rate: number | null;
     exception_counts: Record<string, number>;
     interest_total: string;
+    receivable?: { books: string; form26as: string | null; not_final?: string; as_of: string | null } | null;
   };
+  gates?: TdsGate[];
+  reconciled?: boolean;
   created_at: string;
   liabilities?: TdsLiability[];
   exceptions?: TdsException[];
@@ -98,6 +123,14 @@ export const TDS_CODE_LABELS: Record<string, string> = {
   PAN_INOPERATIVE: "No / inoperative PAN",
   ROUNDING: "Rounding",
   NEEDS_REVIEW: "Needs review",
+  NOT_REPORTED: "Not reported in 26Q",
+  PAN_MISMATCH: "PAN mismatch",
+  SECTION_MISMATCH: "Section mismatch",
+  QUARTER_ERROR: "Wrong quarter",
+  LATE_FILING: "Late filing (234E)",
+  CREDIT_NOT_IN_26AS: "Credit missing in 26AS",
+  CREDIT_NOT_IN_BOOKS: "Credit not in books",
+  TIMING: "Timing (26AS not updated)",
 };
 
 export const tdsCodeLabel = (code: string) => TDS_CODE_LABELS[code] ?? code;
@@ -122,3 +155,6 @@ export function ledgerGaps(ledgers: TdsLedger[]) {
 }
 
 export const matchRateLabel = (rate: number | null) => (rate === null ? "—" : `${(rate * 100).toFixed(1)}%`);
+
+// Pill states: pass / warn / fail already carry success / high / critical tones.
+export const gatePill = (status: TdsGate["status"]) => ({ passed: "pass", waived: "warn", failed: "fail" })[status];

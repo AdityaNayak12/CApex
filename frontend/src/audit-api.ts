@@ -35,7 +35,7 @@ import type {
   ConnectorToken,
   ConnectorTokenCreated,
 } from "./types";
-import type { TdsChallanSource, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun } from "./lib/live/tds";
+import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
 
 export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response>;
 
@@ -280,6 +280,27 @@ export function uploadTdsChallans(baseUrl: string, authFetch: AuthFetch, engagem
   const form = new FormData();
   form.append("file", file);
   return requestJson<TdsChallanSource>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/challans`), { method: "POST", body: form });
+}
+
+export function listTdsFiles(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: "statements" | "form26as") {
+  return requestJson<TdsSourceFile[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/${kind}`));
+}
+
+export function uploadTdsFile(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: "statements" | "form26as", file: File, date: string) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append(kind === "statements" ? "filed_on" : "as_of", date);
+  return requestJson<TdsSourceFile>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/${kind}`), { method: "POST", body: form });
+}
+
+export function getTdsClause34(baseUrl: string, authFetch: AuthFetch, engagementId: number, runId: number) {
+  return requestJson<TdsClause34>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/runs/${runId}/clause34`));
+}
+
+export async function exportTdsClause34(baseUrl: string, authFetch: AuthFetch, engagementId: number, runId: number): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/tds/runs/${runId}/clause34?format=xlsx`));
+  if (!response.ok) throw new Error(`Export failed (HTTP ${response.status})`);
+  return response.blob();
 }
 
 export function listTdsRuns(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
