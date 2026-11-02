@@ -272,3 +272,30 @@ def test_engagement_spanning_two_packs_is_rejected_and_2025_act_schedule_is_prov
     assert run.json()["pack"]["version"] == "2026-27.1"
     schedule = client.get(f"/engagements/{fy27['id']}/tds/runs/{run.json()['id']}/clause34", headers=headers).json()
     assert any("Provisional" in note for note in schedule["notes"])
+
+
+def test_real_tally_shape_no_flags_and_empty_tags_are_not_deductees():
+    """Shape seen on a real TallyPrime export: every ledger carries ISTDSAPPLICABLE=No, TAXTYPE=Others and empty TDS tags."""
+    xml = b"""<ENVELOPE><BODY><DATA><COLLECTION>
+      <GROUP NAME="Indirect Expenses" RESERVEDNAME="Indirect Expenses"><PARENT>&#4; Primary</PARENT></GROUP>
+      <LEDGER NAME="Office Expenses"><PARENT>Indirect Expenses</PARENT><OPENINGBALANCE>0</OPENINGBALANCE>
+        <INCOMETAXNUMBER/><ISTDSAPPLICABLE>No</ISTDSAPPLICABLE><TAXTYPE>Others</TAXTYPE><TDSAPPLICABLE/><TDSRATENAME/>
+        <TDSDEDUCTEETYPE/><TDSDEDUCTEEISSPECIALRATE>No</TDSDEDUCTEEISSPECIALRATE><TDSDEDUCTEESPECIALRATE>0</TDSDEDUCTEESPECIALRATE></LEDGER>
+      <LEDGER NAME="Contract Labour"><PARENT>Indirect Expenses</PARENT><OPENINGBALANCE>0</OPENINGBALANCE>
+        <TDSAPPLICABLE>&#4; Any</TDSAPPLICABLE><TDSRATENAME>Payment to Contractors</TDSRATENAME></LEDGER>
+    </COLLECTION></DATA></BODY></ENVELOPE>"""
+    parsed = parse_tally_xml(xml, fallback_entity_name="X", fallback_period_start=date(2025, 4, 1), fallback_period_end=date(2026, 3, 31), balance_sign="tally")
+    details = {ledger["name"]: ledger.get("tax_details") for ledger in parsed["ledgers"]}
+    assert "nature_of_payment" not in details["Office Expenses"]
+    assert details["Contract Labour"]["nature_of_payment"] == "Payment to Contractors"  # TDSRATENAME wins
+
+    headers = _register()
+    engagement_id = _engagement(headers)
+    _seed_books(engagement_id)
+    with TestingSessionLocal() as db:
+        engagement = db.get(Engagement, engagement_id)
+        db.add(LedgerAccount(entity_id=engagement.entity_id, name="Office Expenses", group_name="Indirect Expenses", tax_details=details["Office Expenses"]))
+        db.commit()
+    ledgers = {row["name"]: row for row in client.get(f"/engagements/{engagement_id}/tds/ledgers", headers=headers).json()}
+    assert "Office Expenses" not in ledgers
+    assert ledgers["Acme Builders"]["role"] == "party"

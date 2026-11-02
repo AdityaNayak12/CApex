@@ -52,6 +52,10 @@ def rupees(value: Decimal) -> Decimal:
     return value.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
 
 
+# Tally fills unset statutory fields with these (after the &#4; control char is stripped).
+NOT_APPLICABLE = {"", "not applicable", "any", "undefined"}
+
+
 def _yes(value: Any) -> bool:
     return str(value or "").strip().casefold() in {"yes", "true", "1", "y"}
 
@@ -163,7 +167,7 @@ def compute(pack: RulePack, accounts: list[Mapping[str, Any]], entries: list[Map
         code = pack.nature_for_tally_name(tally_nature)
         if code:
             nature_of[account["id"]] = code
-        elif tally_nature and str(tally_nature).strip().casefold() not in {"not applicable", "any", "undefined"}:
+        elif str(tally_nature or "").strip().casefold() not in NOT_APPLICABLE:
             unmapped[account["id"]] = str(tally_nature)
 
     for account_id, tally_nature in sorted(unmapped.items()):
