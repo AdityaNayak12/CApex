@@ -26,7 +26,7 @@ from app.routers.reconciliations import WRITE_ROLES, _engagement
 from app.rules.account_groups import account_in_group
 from app.tds import clause34, rulepack
 from app.tds.challan import parse_challans
-from app.tds.engine import compute
+from app.tds.engine import NOT_APPLICABLE, _yes, compute
 from app.tds.form26as import parse_form26as
 from app.tds.statement import parse_statement
 from app.tds.models import TdsException, TdsNatureMapping, TdsRun, TdsSource
@@ -132,15 +132,18 @@ def list_tds_ledgers(engagement_id: int, db: Session = Depends(get_db), current_
         details = account.tax_details or {}
         override = overrides.get(account.id)
         tally_nature = details.get("nature_of_payment")
-        is_party = bool(details.get("pan") or details.get("deductee_type") or details.get("is_tds_applicable") or details.get("pan_invalid"))
-        if not (details or override):
+        # Tally writes ISTDSAPPLICABLE=No on every ledger, so only a Yes (or real PAN/deductee data) marks a deductee.
+        is_party = bool(details.get("pan") or details.get("deductee_type") or _yes(details.get("is_tds_applicable")) or details.get("pan_invalid"))
+        is_duty = str(details.get("tax_type") or "").upper() == "TDS"
+        has_nature = str(tally_nature or "").strip().casefold() not in NOT_APPLICABLE
+        if not (is_party or is_duty or has_nature or override):
             continue
         effective = override.nature_code if override else pack.nature_for_tally_name(tally_nature)
         result.append({
             "ledger_account_id": account.id,
             "name": account.name,
             "group_name": account.group_name,
-            "role": "tds_duty" if str(details.get("tax_type") or "").upper() == "TDS" else ("party" if is_party else "expense"),
+            "role": "tds_duty" if is_duty else ("party" if is_party else "expense"),
             "pan": mask_pan(details.get("pan")),
             "pan_missing": is_party and not details.get("pan"),
             "deductee_type": details.get("deductee_type"),

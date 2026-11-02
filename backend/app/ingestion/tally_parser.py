@@ -29,6 +29,8 @@ _TAX_FIELDS = {
     "INCOMETAXNUMBER": "pan",
     "ISTDSAPPLICABLE": "is_tds_applicable",
     "TDSAPPLICABLE": "nature_of_payment",
+    # TDSRATENAME wins over TDSAPPLICABLE. Assumed to name the nature-of-payment master (Tally's TDSRATE object); unverified, both were empty on the one real export.
+    "TDSRATENAME": "nature_of_payment",
     "TDSDEDUCTEETYPE": "deductee_type",
     "TAXTYPE": "tax_type",
     "TDSDEDUCTEEISSPECIALRATE": "is_lower_rate",
