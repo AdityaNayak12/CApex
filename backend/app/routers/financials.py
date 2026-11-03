@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -57,6 +58,11 @@ class AdjustmentPatch(BaseModel):
     kind: Literal["proposed", "agreed", "reclassification", "passed"] | None = None
     narration: str | None = Field(default=None, min_length=1, max_length=1000)
     lines: list[AdjustmentLineInput] | None = None
+
+
+def _utc(value: datetime | None) -> str | None:
+    # Stored naive in UTC; say so, or browsers read it as local time.
+    return value.replace(tzinfo=timezone.utc).isoformat() if value else None
 
 
 def _pack() -> formatpack.FormatPack:
@@ -227,7 +233,7 @@ def accept_suggestions(engagement_id: int, payload: BulkAcceptInput, db: Session
 
 
 def _adjustment_payload(row: Adjustment) -> dict[str, Any]:
-    return {"id": row.id, "kind": row.kind, "narration": row.narration, "lines": row.lines, "finding_id": row.finding_id, "created_by_user_id": row.created_by_user_id, "approved_by_user_id": row.approved_by_user_id, "created_at": row.created_at.isoformat() if row.created_at else None}
+    return {"id": row.id, "kind": row.kind, "narration": row.narration, "lines": row.lines, "finding_id": row.finding_id, "created_by_user_id": row.created_by_user_id, "approved_by_user_id": row.approved_by_user_id, "created_at": _utc(row.created_at)}
 
 
 def _clean_lines(db: Session, engagement: Engagement, lines: list[AdjustmentLineInput]) -> list[dict[str, Any]]:
@@ -348,7 +354,7 @@ def get_statements(engagement_id: int, include_proposed: bool = False, format: L
 
 
 def _draft_summary(row: FinancialStatementDraft) -> dict[str, Any]:
-    return {"id": row.id, "version": row.version, "pack": f"{row.pack_id} {row.pack_version}", "pack_sha256": row.pack_sha256, "input_fingerprint": row.input_fingerprint, "result_fingerprint": row.result_fingerprint, "released_by_user_id": row.released_by_user_id, "created_at": row.created_at.isoformat() if row.created_at else None}
+    return {"id": row.id, "version": row.version, "pack": f"{row.pack_id} {row.pack_version}", "pack_sha256": row.pack_sha256, "input_fingerprint": row.input_fingerprint, "result_fingerprint": row.result_fingerprint, "released_by_user_id": row.released_by_user_id, "created_at": _utc(row.created_at)}
 
 
 @router.post("/engagements/{engagement_id}/financials/drafts", status_code=status.HTTP_201_CREATED)

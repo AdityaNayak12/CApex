@@ -23,6 +23,8 @@ test("statement rows flatten sections, groups, lines and totals in order", () =>
   assert.equal(rows[2].current, 40000);
   assert.equal(rows[3].label, "Total assets");
   assert.equal(rows[3].prior, null);
+  const empty = { code: "PL.BT", label: "Exceptional items and tax", lines: [], groups: [], current: "0.00", prior: "0.00" };
+  assert.equal(statementRows([...tree, empty]).length, 4);
 });
 
 test("adjustment lines keep ledger and line-code targets and drop blank rows", () => {

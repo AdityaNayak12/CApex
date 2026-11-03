@@ -82,6 +82,7 @@ const num = (value: string | null | undefined) => (value === null || value === u
 export function statementRows(tree: FsNode[]): FsRow[] {
   const rows: FsRow[] = [];
   for (const node of tree) {
+    if (node.lines.length === 0 && node.groups.length === 0) continue;
     rows.push({ kind: "section", code: node.code, label: node.label, current: null, prior: null });
     for (const line of node.lines) rows.push({ kind: "line", code: line.code, label: line.label, current: num(line.current), prior: num(line.prior) });
     for (const group of node.groups) {
