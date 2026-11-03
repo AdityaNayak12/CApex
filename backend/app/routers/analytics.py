@@ -64,6 +64,7 @@ class AccountMappingResponse(BaseModel):
     statement_section: str | None
     schedule: str
     line_item: str | None
+    line_code: str | None = None
     review_state: str
     mapping_source: str | None
     confidence: float | None

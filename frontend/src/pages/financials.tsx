@@ -1,0 +1,478 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "wouter";
+import { Shell } from "../components/shell";
+import { useSession } from "../components/session";
+import { useToast } from "../components/toast";
+import { Card, Chip, Empty, PageHeader, Pill, SegTabs, Stat, Th, Td } from "../components/ui/bits";
+import {
+  acceptFsSuggestions,
+  createFsAdjustment,
+  deleteFsAdjustment,
+  exportFsStatements,
+  getFsMapping,
+  getFsStatements,
+  listFsAdjustments,
+  listFsDrafts,
+  listFsFormatPacks,
+  releaseFsDraft,
+  setFsMapping,
+  updateFsAdjustment,
+} from "../audit-api";
+import { canWriteAudit } from "../permissions";
+import { BASE_URL, requestErrorMessage } from "../utils";
+import { inr } from "../lib/format";
+import { saveBlob } from "../lib/download";
+import { KIND_LABELS, SOURCE_LABELS, adjustmentLines, mappingCounts, statementRows } from "../lib/live/financials";
+import type { FsAdjustment, FsAdjustmentKind, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
+import { AlertTriangle, CheckCheck, Download, Plus, Send } from "lucide-react";
+
+const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
+const KINDS: FsAdjustmentKind[] = ["proposed", "agreed", "reclassification", "passed"];
+const APPROVER_ROLES = ["admin", "partner", "manager"];
+type Tab = "mapping" | "adjustments" | "statements" | "release";
+type Entry = { target: string; debit: string; credit: string };
+const blankEntries = (): Entry[] => [{ target: "", debit: "", credit: "" }, { target: "", debit: "", credit: "" }];
+const amount = (value: number | string | null | undefined) => (value === null || value === undefined ? "—" : inr(Number(value)));
+
+function StatementTable({ tree, hasPrior, footer }: { tree: FsNode[]; hasPrior: boolean; footer?: Array<[string, string, string | null]> }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full">
+        <thead>
+          <tr className="border-b">
+            <Th>Particulars</Th>
+            <Th right>Current year</Th>
+            {hasPrior && <Th right>Previous year</Th>}
+          </tr>
+        </thead>
+        <tbody>
+          {statementRows(tree).map((row, i) => (
+            <tr key={`${row.kind}-${row.code}-${i}`} className={row.kind === "total" ? "border-b font-semibold" : "border-b last:border-0"}>
+              <Td className={row.kind === "section" ? "font-semibold" : row.kind === "group" ? "pl-6 font-medium" : row.kind === "line" ? "pl-10" : ""}>{row.label}</Td>
+              <Td right mono>{row.kind === "line" || row.kind === "total" ? amount(row.current) : ""}</Td>
+              {hasPrior && <Td right mono>{row.kind === "line" || row.kind === "total" ? amount(row.prior) : ""}</Td>}
+            </tr>
+          ))}
+          {footer?.map(([label, current, prior]) => (
+            <tr key={label} className="border-b font-semibold last:border-0">
+              <Td>{label}</Td>
+              <Td right mono>{amount(current)}</Td>
+              {hasPrior && <Td right mono>{amount(prior)}</Td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export default function FinancialsPage() {
+  const { authFetch, user, activeEngagement, loading: sessionLoading } = useSession();
+  const { toast } = useToast();
+  const engagementId = activeEngagement?.id ?? null;
+  const role = user?.role ?? null;
+  const canWrite = canWriteAudit(role);
+  const canApprove = role !== null && APPROVER_ROLES.includes(role);
+
+  const [tab, setTab] = useState<Tab>("mapping");
+  const [pack, setPack] = useState<FsFormatPack | null>(null);
+  const [rows, setRows] = useState<FsMappingRow[]>([]);
+  const [adjustments, setAdjustments] = useState<FsAdjustment[]>([]);
+  const [statements, setStatements] = useState<FsStatements | null>(null);
+  const [drafts, setDrafts] = useState<FsDraft[]>([]);
+  const [includeProposed, setIncludeProposed] = useState(false);
+  const [choice, setChoice] = useState<Record<number, { code: string; reason: string }>>({});
+  const [form, setForm] = useState<{ kind: FsAdjustmentKind; narration: string; entries: Entry[] }>({ kind: "proposed", narration: "", entries: blankEntries() });
+  const [busy, setBusy] = useState(false);
+  const sequence = useRef(0);
+
+  const load = useCallback(async () => {
+    const requestId = ++sequence.current;
+    if (engagementId === null) return;
+    try {
+      const [packs, mapping, adjustmentRows, statementSet, draftRows] = await Promise.all([
+        listFsFormatPacks(BASE_URL, authFetch),
+        getFsMapping(BASE_URL, authFetch, engagementId),
+        listFsAdjustments(BASE_URL, authFetch, engagementId),
+        getFsStatements(BASE_URL, authFetch, engagementId, includeProposed),
+        listFsDrafts(BASE_URL, authFetch, engagementId),
+      ]);
+      if (requestId !== sequence.current) return;
+      setPack(packs.find((p) => p.pack === mapping.pack) ?? null);
+      setRows(mapping.rows);
+      setAdjustments(adjustmentRows);
+      setStatements(statementSet);
+      setDrafts(draftRows);
+    } catch (err: unknown) {
+      if (requestId === sequence.current) toast("Could not load financial statements", requestErrorMessage(err), "info");
+    }
+  }, [authFetch, engagementId, includeProposed, toast]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const act = async (label: string, fn: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await fn();
+      toast(label);
+      await load();
+      return true;
+    } catch (err: unknown) {
+      toast(`${label} failed`, requestErrorMessage(err), "info");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const lineLabel = useMemo(() => Object.fromEntries((pack?.line_items ?? []).map((l) => [l.code, l.label])), [pack]);
+  // Rows needing a decision first: unmapped, then changed or new this year.
+  const sortedRows = useMemo(() => [...rows].sort((a, b) => Number(!!a.line_code) - Number(!!b.line_code) || Number(b.new_this_year || b.changed_from_prior) - Number(a.new_this_year || a.changed_from_prior) || a.name.localeCompare(b.name)), [rows]);
+
+  if (!activeEngagement || engagementId === null) {
+    return (
+      <Shell>
+        <PageHeader eyebrow="Reporting" title="Financial statements" />
+        {sessionLoading ? (
+          <div className="text-sm text-muted-foreground">Loading engagement…</div>
+        ) : (
+          <>
+            <Empty text="No engagement yet. Create one in Setup to draft financial statements." />
+            <Link to="/setup" className="mt-3 inline-block text-[12px] text-teal hover:underline">Go to setup →</Link>
+          </>
+        )}
+      </Shell>
+    );
+  }
+
+  const counts = mappingCounts(rows);
+  const hasPrior = statements?.prior_profit != null;
+  const failing = statements?.checks.filter((c) => c.status === "fail") ?? [];
+  const totalDebit = form.entries.reduce((s, e) => s + (Number(e.debit) || 0), 0);
+  const totalCredit = form.entries.reduce((s, e) => s + (Number(e.credit) || 0), 0);
+
+  const saveRow = (row: FsMappingRow) => {
+    const pick = choice[row.ledger_account_id];
+    if (!pick?.code) return;
+    void act("Mapping saved", () => setFsMapping(BASE_URL, authFetch, engagementId, { ledger_account_id: row.ledger_account_id, line_code: pick.code, reason: pick.reason.trim() || undefined }))
+      .then((ok) => ok && setChoice(({ [row.ledger_account_id]: _done, ...rest }) => rest));
+  };
+
+  const saveAdjustment = () => {
+    const lines = adjustmentLines(form.entries);
+    void act("Adjustment saved", () => createFsAdjustment(BASE_URL, authFetch, engagementId, { kind: form.kind, narration: form.narration.trim(), lines }))
+      .then((ok) => ok && setForm({ kind: "proposed", narration: "", entries: blankEntries() }));
+  };
+
+  const download = (draftId?: number) =>
+    void act("Excel downloaded", async () => saveBlob(await exportFsStatements(BASE_URL, authFetch, engagementId, draftId), draftId ? `financial-statements-v${draftId}.xlsx` : "financial-statements-draft.xlsx"));
+
+  const targetOptions = (
+    <>
+      <option value="">Ledger or head…</option>
+      <optgroup label="Ledgers">
+        {rows.map((r) => <option key={r.ledger_account_id} value={`ledger:${r.ledger_account_id}`}>{r.name}</option>)}
+      </optgroup>
+      <optgroup label="Schedule III heads (no ledger)">
+        {(pack?.line_items ?? []).map((l) => <option key={l.code} value={`code:${l.code}`}>{l.label}</option>)}
+      </optgroup>
+    </>
+  );
+
+  return (
+    <Shell>
+      <PageHeader
+        eyebrow="Reporting"
+        title="Financial statements"
+        desc="Drafts the balance sheet and statement of profit and loss from the trial balance, audit adjustments and a reviewed Schedule III mapping, with last year's figures alongside. A draft is released only when every check passes. The output is a draft for management to approve."
+        actions={
+          <button onClick={() => download()} disabled={busy || !statements} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50">
+            <Download className="size-4" /> Export Excel
+          </button>
+        }
+      />
+
+      {pack && !pack.signed_off && (
+        <div role="status" className="mb-4 flex items-start gap-2 rounded-md border border-high/40 bg-high/10 p-3 text-[12px]">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-high" />
+          <span>Format pack <span className="mono">{pack.pack} {pack.version}</span> is not signed off by a CA. Check line items and suggestions before a draft goes to a client.</span>
+        </div>
+      )}
+
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <Stat label="Ledgers to map" value={counts.unmapped} tone={counts.unmapped ? "high" : "success"} sub={`${counts.bulkReady} can be bulk-accepted`} />
+        <Stat label="Profit for the year" value={statements ? amount(statements.profit.profit_for_the_year) : "—"} sub={statements?.prior_profit ? `last year ${amount(statements.prior_profit.profit_for_the_year)}` : undefined} />
+        <Stat label="Adjustments" value={adjustments.length} sub={`${adjustments.filter((a) => a.kind === "proposed").length} proposed`} />
+        <Stat label="Release checks" value={statements ? (statements.ready ? "All pass" : `${failing.length} failing`) : "—"} tone={statements?.ready ? "success" : "high"} sub={drafts.length ? `latest draft v${drafts[drafts.length - 1].version}` : "No draft released"} />
+      </div>
+
+      <div className="mt-4">
+        <SegTabs<Tab>
+          tabs={[
+            { key: "mapping", label: "Mapping", count: counts.unmapped },
+            { key: "adjustments", label: "Adjustments", count: adjustments.length },
+            { key: "statements", label: "Statements" },
+            { key: "release", label: "Checks & release", count: failing.length },
+          ]}
+          cur={tab}
+          set={setTab}
+        />
+      </div>
+
+      {tab === "mapping" && (
+        <Card
+          className="mt-4"
+          title="Ledger to Schedule III head"
+          pad={false}
+          action={
+            <button onClick={() => void act("Suggestions accepted", () => acceptFsSuggestions(BASE_URL, authFetch, engagementId, ["carry_forward", "reserved_group"]))} disabled={!canWrite || busy || counts.bulkReady === 0} className="flex items-center gap-1.5 text-[12px] font-semibold text-teal disabled:opacity-50">
+              <CheckCheck className="size-4" /> Accept {counts.bulkReady} last-year and Tally-group suggestions
+            </button>
+          }
+        >
+          {rows.length === 0 ? (
+            <div className="p-4 text-[12px] text-muted-foreground">No trial balance for this period. Import or sync the books first.</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full">
+                <thead>
+                  <tr className="border-b">
+                    <Th>Ledger</Th>
+                    <Th right>Closing (Dr +)</Th>
+                    <Th>Suggestion</Th>
+                    <Th>Head</Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sortedRows.map((r) => {
+                    const pick = choice[r.ledger_account_id];
+                    const needsReason = pick && r.suggested_code && pick.code !== r.suggested_code;
+                    return (
+                      <tr key={r.ledger_account_id} className="border-b align-top last:border-0">
+                        <Td>
+                          <div className="font-medium">{r.name}</div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {r.group_name}
+                            {r.new_this_year && " · new this year"}
+                            {r.changed_from_prior && " · changed from last year"}
+                          </div>
+                        </Td>
+                        <Td right mono>{amount(r.closing_balance)}</Td>
+                        <Td>
+                          <div>{r.suggested_code ? lineLabel[r.suggested_code] ?? r.suggested_code : "—"}</div>
+                          <Chip>{SOURCE_LABELS[r.suggestion_source]}</Chip>
+                        </Td>
+                        <Td>
+                          {pick ? (
+                            <div className="flex min-w-64 flex-col gap-1">
+                              <label className="sr-only" htmlFor={`head-${r.ledger_account_id}`}>Head</label>
+                              <select id={`head-${r.ledger_account_id}`} value={pick.code} onChange={(ev) => setChoice({ ...choice, [r.ledger_account_id]: { ...pick, code: ev.target.value } })} className={inputCls}>
+                                <option value="">Choose head…</option>
+                                {(["balance_sheet", "profit_loss"] as const).map((statement) => (
+                                  <optgroup key={statement} label={statement === "balance_sheet" ? "Balance sheet" : "Profit and loss"}>
+                                    {(pack?.line_items ?? []).filter((l) => l.statement === statement).map((l) => <option key={l.code} value={l.code}>{l.label}</option>)}
+                                  </optgroup>
+                                ))}
+                              </select>
+                              {needsReason && (
+                                <>
+                                  <label className="sr-only" htmlFor={`reason-${r.ledger_account_id}`}>Reason</label>
+                                  <input id={`reason-${r.ledger_account_id}`} value={pick.reason} onChange={(ev) => setChoice({ ...choice, [r.ledger_account_id]: { ...pick, reason: ev.target.value } })} placeholder="Why this head (required)" className={inputCls} />
+                                </>
+                              )}
+                              <div className="flex gap-2">
+                                <button onClick={() => saveRow(r)} disabled={busy || !pick.code || (!!needsReason && pick.reason.trim().length < 3)} className="text-[12px] font-semibold text-teal disabled:opacity-50">Save</button>
+                                <button onClick={() => setChoice(({ [r.ledger_account_id]: _done, ...rest }) => rest)} className="text-[12px] text-muted-foreground">Cancel</button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex flex-col items-start gap-1">
+                              <span className={r.line_code ? "" : "text-high"}>{r.line_code ? lineLabel[r.line_code] ?? r.line_code : "Unmapped"}</span>
+                              {r.reason && <span className="text-[11px] text-muted-foreground">Reason: {r.reason}</span>}
+                              {canWrite && (
+                                <button onClick={() => setChoice({ ...choice, [r.ledger_account_id]: { code: r.line_code ?? r.suggested_code ?? "", reason: "" } })} className="text-[12px] text-teal hover:underline">
+                                  {r.line_code ? "Change" : "Confirm"}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </Td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {tab === "adjustments" && (
+        <>
+          {canWrite && (
+            <Card className="mt-4" title="New adjustment">
+              <div className="flex flex-wrap gap-2">
+                <label className="sr-only" htmlFor="adj-kind">Kind</label>
+                <select id="adj-kind" value={form.kind} onChange={(ev) => setForm({ ...form, kind: ev.target.value as FsAdjustmentKind })} className={inputCls}>
+                  {KINDS.filter((k) => k !== "agreed" || canApprove).map((k) => <option key={k} value={k}>{KIND_LABELS[k]}</option>)}
+                </select>
+                <label className="sr-only" htmlFor="adj-narration">Narration</label>
+                <input id="adj-narration" value={form.narration} onChange={(ev) => setForm({ ...form, narration: ev.target.value })} placeholder="Narration, e.g. Provision for audit fee" className={`${inputCls} min-w-72 flex-1`} />
+              </div>
+              <div className="mt-3 space-y-2">
+                {form.entries.map((entry, i) => (
+                  <div key={i} className="flex flex-wrap gap-2">
+                    <label className="sr-only" htmlFor={`adj-target-${i}`}>Ledger or head</label>
+                    <select id={`adj-target-${i}`} value={entry.target} onChange={(ev) => setForm({ ...form, entries: form.entries.map((e, j) => (j === i ? { ...e, target: ev.target.value } : e)) })} className={`${inputCls} min-w-72`}>
+                      {targetOptions}
+                    </select>
+                    <label className="sr-only" htmlFor={`adj-dr-${i}`}>Debit</label>
+                    <input id={`adj-dr-${i}`} inputMode="decimal" value={entry.debit} onChange={(ev) => setForm({ ...form, entries: form.entries.map((e, j) => (j === i ? { ...e, debit: ev.target.value } : e)) })} placeholder="Debit" className={`${inputCls} w-32`} />
+                    <label className="sr-only" htmlFor={`adj-cr-${i}`}>Credit</label>
+                    <input id={`adj-cr-${i}`} inputMode="decimal" value={entry.credit} onChange={(ev) => setForm({ ...form, entries: form.entries.map((e, j) => (j === i ? { ...e, credit: ev.target.value } : e)) })} placeholder="Credit" className={`${inputCls} w-32`} />
+                  </div>
+                ))}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-3 text-[12px]">
+                <button onClick={() => setForm({ ...form, entries: [...form.entries, { target: "", debit: "", credit: "" }] })} className="flex items-center gap-1 text-teal"><Plus className="size-3.5" /> Add line</button>
+                <span className={totalDebit === totalCredit ? "text-muted-foreground" : "text-high"}>Dr {inr(totalDebit)} · Cr {inr(totalCredit)}</span>
+                <button onClick={saveAdjustment} disabled={busy || !form.narration.trim() || totalDebit === 0 || totalDebit !== totalCredit} className="rounded-md bg-teal px-3 py-1.5 font-semibold text-ink-900 disabled:opacity-50">Save adjustment</button>
+              </div>
+            </Card>
+          )}
+          <Card className="mt-4" title="Adjustments" pad={false}>
+            {adjustments.length === 0 ? (
+              <div className="p-4 text-[12px] text-muted-foreground">No adjustments. The statements show the books as they are.</div>
+            ) : (
+              <table className="w-full">
+                <thead>
+                  <tr className="border-b"><Th>#</Th><Th>Kind</Th><Th>Narration and lines</Th><Th /></tr>
+                </thead>
+                <tbody>
+                  {adjustments.map((a) => (
+                    <tr key={a.id} className="border-b align-top last:border-0">
+                      <Td mono>{a.id}</Td>
+                      <Td><Pill state={a.kind === "agreed" ? "approved" : a.kind === "passed" ? "draft" : "reviewed"}>{KIND_LABELS[a.kind]}</Pill></Td>
+                      <Td>
+                        <div className="font-medium">{a.narration}</div>
+                        {a.lines.map((l, i) => (
+                          <div key={i} className="mono text-[11px] text-muted-foreground">
+                            {Number(l.debit) ? "Dr" : "Cr"} {l.line_code ? lineLabel[l.line_code] ?? l.line_code : rows.find((r) => r.ledger_account_id === l.ledger_account_id)?.name ?? `Ledger ${l.ledger_account_id}`} {inr(Number(l.debit) || Number(l.credit))}
+                          </div>
+                        ))}
+                      </Td>
+                      <Td>
+                        <div className="flex flex-col items-end gap-1">
+                          {a.kind === "proposed" && canApprove && (
+                            <button onClick={() => void act("Adjustment agreed", () => updateFsAdjustment(BASE_URL, authFetch, engagementId, a.id, { kind: "agreed" }))} disabled={busy} className="text-[12px] font-semibold text-teal">Mark agreed</button>
+                          )}
+                          {canWrite && (a.kind !== "agreed" || canApprove) && (
+                            <button onClick={() => void act("Adjustment deleted", () => deleteFsAdjustment(BASE_URL, authFetch, engagementId, a.id))} disabled={busy} className="text-[12px] text-muted-foreground hover:text-critical">Delete</button>
+                          )}
+                        </div>
+                      </Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </Card>
+        </>
+      )}
+
+      {tab === "statements" && statements && (
+        <>
+          <label className="mt-4 flex items-center gap-2 text-[12px]">
+            <input type="checkbox" checked={includeProposed} onChange={(ev) => setIncludeProposed(ev.target.checked)} />
+            Preview with proposed adjustments
+          </label>
+          <div className="mt-3 grid gap-4 xl:grid-cols-2">
+            <Card title="Balance sheet" pad={false} action={<Chip>{statements.pack.title}</Chip>}>
+              <StatementTable tree={statements.balance_sheet} hasPrior={hasPrior} />
+            </Card>
+            <Card title="Statement of profit and loss" pad={false}>
+              <StatementTable
+                tree={statements.profit_and_loss}
+                hasPrior={hasPrior}
+                footer={[
+                  ["Profit before exceptional and extraordinary items and tax", statements.profit.profit_before_exceptional_and_tax, statements.prior_profit?.profit_before_exceptional_and_tax ?? null],
+                  ["Profit (loss) for the year", statements.profit.profit_for_the_year, statements.prior_profit?.profit_for_the_year ?? null],
+                ]}
+              />
+            </Card>
+          </div>
+          {hasPrior && <p className="mt-2 text-[11px] text-muted-foreground">Previous-year figures are last year's books under this year's mapping.</p>}
+          <Card className="mt-4" title="Presentation reclassifications" pad={false}>
+            {statements.reclassifications.length === 0 ? (
+              <div className="p-4 text-[12px] text-muted-foreground">None needed.</div>
+            ) : (
+              <table className="w-full">
+                <thead><tr className="border-b"><Th>Ledger</Th><Th>Rule</Th><Th>Moved to</Th><Th right>Amount</Th></tr></thead>
+                <tbody>
+                  {statements.reclassifications.map((r) => (
+                    <tr key={`${r.rule}-${r.name}`} className="border-b last:border-0">
+                      <Td>{r.name}</Td>
+                      <Td className="text-[12px] text-muted-foreground">{r.label}</Td>
+                      <Td>{lineLabel[r.to] ?? r.to}</Td>
+                      <Td right mono>{amount(r.amount)}</Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </Card>
+        </>
+      )}
+
+      {tab === "release" && statements && (
+        <>
+          <Card
+            className="mt-4"
+            title="Release checks"
+            action={
+              <button onClick={() => void act("Draft released", () => releaseFsDraft(BASE_URL, authFetch, engagementId))} disabled={!canApprove || busy || !statements.ready} title={canApprove ? undefined : "Only a manager, partner or admin can release a draft"} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 disabled:cursor-not-allowed disabled:opacity-50">
+                <Send className="size-3.5" /> Release draft
+              </button>
+            }
+          >
+            <ul className="space-y-2 text-[12px]">
+              {statements.checks.map((c) => (
+                <li key={c.code} className="flex flex-wrap items-center gap-2">
+                  <Pill state={c.status === "not_applicable" ? "draft" : c.status}>{c.status.replace("_", " ")}</Pill>
+                  <span className="font-medium">{c.label}</span>
+                  {c.code === "BS_BALANCED" && c.status === "fail" && <span className="text-muted-foreground">difference {amount(String(c.detail?.difference ?? ""))}</span>}
+                  {c.code === "OPENING_CONTINUITY" && c.status === "not_applicable" && <span className="text-muted-foreground">no prior-year trial balance loaded</span>}
+                </li>
+              ))}
+            </ul>
+            {statements.unmapped.length > 0 && (
+              <p className="mt-3 text-[12px] text-high">Unmapped: {statements.unmapped.map((u) => u.name).join(", ")}</p>
+            )}
+          </Card>
+          <Card className="mt-4" title="Released drafts" pad={false}>
+            {drafts.length === 0 ? (
+              <div className="p-4 text-[12px] text-muted-foreground">No draft released yet.</div>
+            ) : (
+              <table className="w-full">
+                <thead><tr className="border-b"><Th>Version</Th><Th>Format pack</Th><Th>Released</Th><Th>Fingerprint</Th><Th /></tr></thead>
+                <tbody>
+                  {[...drafts].reverse().map((d) => (
+                    <tr key={d.id} className="border-b last:border-0">
+                      <Td mono>v{d.version}</Td>
+                      <Td>{d.pack}</Td>
+                      <Td>{d.created_at ? new Date(d.created_at).toLocaleString() : "—"}</Td>
+                      <Td mono className="text-[11px]">{d.result_fingerprint.slice(0, 12)}</Td>
+                      <Td right><button onClick={() => download(d.id)} className="text-[12px] text-teal hover:underline">Excel</button></Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </Card>
+        </>
+      )}
+    </Shell>
+  );
+}

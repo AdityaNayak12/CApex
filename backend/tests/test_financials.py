@@ -1,0 +1,206 @@
+import json
+import uuid
+from datetime import date
+from decimal import Decimal
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.audit.planning import Engagement
+from app.db.models import AccountMapping, User, FinancialPeriod, ImportBatch, LedgerAccount, TrialBalanceSnapshot
+from app.financials import engine, formatpack
+from app.main import app
+from conftest import TestingSessionLocal
+
+client = TestClient(app)
+PACK = formatpack.load("schedule_iii_div1")
+
+
+def _reserved(name):
+    return [{"name": name, "reserved_name": name}]
+
+
+# name: (group path, prior closing or None, current opening, current closing); balances debit-positive.
+LEDGERS = {
+    "Share Capital": (_reserved("Capital Account"), -100000, -100000, -100000),
+    "Profit & Loss A/c": (None, -12000, -20000, -20000),
+    "Furniture": (_reserved("Fixed Assets"), 20000, 20000, 20000),
+    "HDFC Bank": (_reserved("Bank Accounts"), 70000, 70000, 90000),
+    "Customer X": ([{"name": "Sundry Debtors", "reserved_name": "Sundry Debtors"}, {"name": "Current Assets", "reserved_name": "Current Assets"}], 40000, 40000, 40000),
+    "Acme Supplies": (_reserved("Sundry Creditors"), -10000, -10000, -30000),
+    "Beta Traders": (_reserved("Sundry Creditors"), None, 0, 5000),
+    "Sales": (_reserved("Sales Accounts"), -150000, 0, -200000),
+    "Purchases": (_reserved("Purchase Accounts"), 100000, 0, 120000),
+    "Salaries": (_reserved("Indirect Expenses"), 42000, 0, 60000),
+    "Rent": (_reserved("Indirect Expenses"), None, 0, 15000),
+}
+
+
+def _register(role=None):
+    email = f"{uuid.uuid4().hex}@example.com"
+    response = client.post("/auth/register", json={"organization_name": f"Firm {uuid.uuid4().hex}", "email": email, "password": "Password123!"})
+    assert response.status_code == 201, response.text
+    if role:
+        _set_role(email, role)
+    return {"Authorization": f"Bearer {response.json()['access_token']}", "X-Test-Email": email}
+
+
+def _set_role(email, role):
+    with TestingSessionLocal() as db:
+        db.query(User).filter_by(email=email).one().role = role
+        db.commit()
+
+
+def _snapshot(batch, entity_id, account_id, start, end, opening, closing):
+    movement = Decimal(closing - opening)
+    return TrialBalanceSnapshot(import_batch_id=batch.id, entity_id=entity_id, ledger_account_id=account_id, period_start=start, period_end=end, opening_balance=Decimal(opening), total_debits=max(movement, Decimal(0)), total_credits=max(-movement, Decimal(0)), closing_balance=Decimal(closing))
+
+
+def _setup(headers):
+    entity = client.post("/entities", headers=headers, json={"name": "Client Pvt Ltd", "materiality_threshold": "100"}).json()
+    engagement_id = client.post("/engagements", headers=headers, json={"entity_id": entity["id"], "name": "FY25", "period_start": "2025-04-01", "period_end": "2026-03-31"}).json()["id"]
+    with TestingSessionLocal() as db:
+        engagement = db.get(Engagement, engagement_id)
+        entity_id = engagement.entity_id
+        current = db.query(FinancialPeriod).filter_by(entity_id=entity_id, period_start=date(2025, 4, 1)).one()
+        prior = FinancialPeriod(entity_id=entity_id, period_start=date(2024, 4, 1), period_end=date(2025, 3, 31), source="tally")
+        db.add(prior)
+        db.flush()
+        batches = {}
+        for key, period, sha in (("current", current, "c" * 64), ("prior", prior, "p" * 64)):
+            batches[key] = ImportBatch(entity_id=entity_id, financial_period_id=period.id, source="tally", source_family="tally", original_filename=f"{key}.xml", content_sha256=sha, status="ACTIVE", coverage_start=period.period_start, coverage_end=period.period_end)
+            db.add(batches[key])
+        accounts = {name: LedgerAccount(entity_id=entity_id, name=name, group_name=(path[0]["name"] if path else "Primary"), group_path=path) for name, (path, *_rest) in LEDGERS.items()}
+        db.add_all(accounts.values())
+        db.flush()
+        for name, (_path, prior_closing, opening, closing) in LEDGERS.items():
+            db.add(_snapshot(batches["current"], entity_id, accounts[name].id, date(2025, 4, 1), date(2026, 3, 31), opening, closing))
+            if prior_closing is not None:
+                prior_opening = prior_closing if prior_closing and name in {"Share Capital", "Profit & Loss A/c", "Furniture", "Customer X"} else 0
+                db.add(_snapshot(batches["prior"], entity_id, accounts[name].id, date(2024, 4, 1), date(2025, 3, 31), prior_opening, prior_closing))
+        # Last year's reviewed mapping carries forward.
+        db.add(AccountMapping(entity_id=entity_id, ledger_account_id=accounts["Sales"].id, financial_year=2024, line_code="PL.IN.REV", line_item="Revenue from operations", statement_section="profit_loss", review_state="APPROVED"))
+        db.commit()
+        return engagement_id, {name: account.id for name, account in accounts.items()}
+
+
+def _line(statement, code):
+    for node in statement:
+        for line in [*node["lines"], *(l for g in node["groups"] for l in g["lines"])]:
+            if line["code"] == code:
+                return line
+    return None
+
+
+def _top(statement, code):
+    return next(node for node in statement if node["code"] == code)
+
+
+def test_draft_statements_end_to_end():
+    headers = _register()
+    engagement_id, ids = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+
+    rows = {row["name"]: row for row in client.get(f"{base}/mapping", headers=headers).json()["rows"]}
+    assert (rows["Sales"]["suggested_code"], rows["Sales"]["suggestion_source"]) == ("PL.IN.REV", "carry_forward")
+    assert (rows["Salaries"]["suggested_code"], rows["Salaries"]["suggestion_source"]) == ("PL.EX.EMP", "keyword")
+    assert (rows["Profit & Loss A/c"]["suggested_code"], rows["Profit & Loss A/c"]["suggestion_source"]) == ("BS.SF.RS", "keyword")
+    assert (rows["Customer X"]["suggested_code"], rows["Customer X"]["suggestion_source"]) == ("BS.CA.TR", "reserved_group")
+    assert rows["Beta Traders"]["new_this_year"] is True
+
+    draft = client.get(f"{base}/statements", headers=headers).json()
+    assert draft["ready"] is False
+    assert {c["code"]: c["status"] for c in draft["checks"]}["ALL_MAPPED"] == "fail"
+
+    accepted = client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["carry_forward", "reserved_group"]}).json()["accepted"]
+    assert {row["source"] for row in accepted} == {"carry_forward", "reserved_group"}
+    assert client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["keyword"]}).status_code == 422
+    for name in ("Salaries", "Profit & Loss A/c"):
+        assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": ids[name], "line_code": rows[name]["suggested_code"]}).status_code == 200
+    no_reason = client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": ids["Rent"], "line_code": "PL.EX.FIN"})
+    assert no_reason.status_code == 422 and "reason" in no_reason.json()["detail"]
+    assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": ids["Rent"], "line_code": "BS.XX"}).status_code == 422
+
+    draft = client.get(f"{base}/statements", headers=headers).json()
+    checks = {c["code"]: c["status"] for c in draft["checks"]}
+    assert checks == {"TB_BALANCED": "pass", "BS_BALANCED": "pass", "ALL_MAPPED": "pass", "OPENING_CONTINUITY": "pass"}, draft["checks"]
+    assert draft["profit"]["profit_for_the_year"] == "5000.00"
+    assert draft["prior_profit"]["profit_for_the_year"] == "8000.00"
+    assert _top(draft["balance_sheet"], "BS.AS")["current"] == "155000.00"
+    assert _top(draft["balance_sheet"], "BS.EL")["current"] == "155000.00"
+    assert _top(draft["balance_sheet"], "BS.AS")["prior"] == "130000.00"
+    # Debit balance in a creditor is presented as an advance, not a negative payable.
+    assert _line(draft["balance_sheet"], "BS.CL.TP")["current"] == "30000.00"
+    assert _line(draft["balance_sheet"], "BS.CA.STLA")["current"] == "5000.00"
+    assert [r["rule"] for r in draft["reclassifications"]] == ["DEBIT_CREDITORS"]
+    assert _line(draft["balance_sheet"], "BS.SF.RS")["current"] == "25000.00"
+    assert _line(draft["profit_and_loss"], "PL.EX.EMP")["current"] == "60000.00"
+
+    unbalanced = client.post(f"{base}/adjustments", headers=headers, json={"kind": "agreed", "narration": "Bad", "lines": [{"line_code": "PL.EX.OEX", "debit": "2000"}, {"line_code": "BS.CL.STP", "credit": "1000"}]})
+    assert unbalanced.status_code == 422
+    proposed = client.post(f"{base}/adjustments", headers=headers, json={"kind": "proposed", "narration": "Audit fee provision", "lines": [{"line_code": "PL.EX.OEX", "debit": "2000"}, {"line_code": "BS.CL.STP", "credit": "2000"}]})
+    assert proposed.status_code == 201, proposed.text
+    assert client.get(f"{base}/statements", headers=headers).json()["profit"]["profit_for_the_year"] == "5000.00"
+    assert client.get(f"{base}/statements", headers=headers, params={"include_proposed": True}).json()["profit"]["profit_for_the_year"] == "3000.00"
+    assert client.patch(f"{base}/adjustments/{proposed.json()['id']}", headers=headers, json={"kind": "agreed"}).status_code == 403
+    assert client.post(f"{base}/drafts", headers=headers).status_code == 403
+    _set_role(headers["X-Test-Email"], "manager")
+    agreed = client.patch(f"{base}/adjustments/{proposed.json()['id']}", headers=headers, json={"kind": "agreed"})
+    assert agreed.status_code == 200 and agreed.json()["approved_by_user_id"] is not None
+
+    draft = client.get(f"{base}/statements", headers=headers).json()
+    assert draft["ready"] is True
+    assert draft["profit"]["profit_for_the_year"] == "3000.00"
+    assert _line(draft["balance_sheet"], "BS.CL.STP")["current"] == "2000.00"
+    assert _top(draft["balance_sheet"], "BS.EL")["current"] == _top(draft["balance_sheet"], "BS.AS")["current"] == "155000.00"
+
+    first = client.post(f"{base}/drafts", headers=headers)
+    assert first.status_code == 201 and first.json()["version"] == 1
+    again = client.post(f"{base}/drafts", headers=headers)
+    assert again.status_code == 200 and again.json()["id"] == first.json()["id"]
+    xlsx = client.get(f"{base}/drafts/{first.json()['id']}", headers=headers, params={"format": "xlsx"})
+    assert xlsx.status_code == 200 and xlsx.content[:2] == b"PK"
+    assert client.get(f"{base}/statements", headers=headers, params={"format": "xlsx"}).content[:2] == b"PK"
+
+    other = _register()
+    assert client.get(f"{base}/statements", headers=other).status_code == 404
+
+
+def test_release_is_blocked_while_checks_fail():
+    headers = _register("manager")
+    engagement_id, _ = _setup(headers)
+    response = client.post(f"/engagements/{engagement_id}/financials/drafts", headers=headers)
+    assert response.status_code == 409
+    assert "Every ledger with a balance or movement has a reviewed mapping" in response.json()["detail"]["failing"]
+
+
+@pytest.mark.parametrize("name,group,expected", [
+    ("Designing Charges", "Indirect Expenses", ("PL.EX.OEX", "reserved_group")),
+    ("ESI Contribution", "Indirect Expenses", ("PL.EX.EMP", "keyword")),
+    ("TDS Receivable", "Current Assets", ("BS.CA.STLA", "keyword")),
+    ("Suspense", "Suspense A/c", (None, "none")),
+])
+def test_suggestions_match_whole_words_and_groups(name, group, expected):
+    assert engine.suggest_line({"name": name, "group_path": _reserved(group)}, PACK) == expected
+
+
+def test_engine_is_deterministic_and_flags_continuity_gaps():
+    accounts = [{"id": 1, "name": "Cash"}, {"id": 2, "name": "Capital"}]
+    snapshots = [
+        {"ledger_account_id": 1, "opening_balance": "100", "total_debits": "0", "total_credits": "0", "closing_balance": "100"},
+        {"ledger_account_id": 2, "opening_balance": "-100", "total_debits": "0", "total_credits": "0", "closing_balance": "-100"},
+    ]
+    prior = [{"ledger_account_id": 1, "closing_balance": "90"}, {"ledger_account_id": 2, "closing_balance": "-90"}]
+    args = dict(accounts=accounts, snapshots=snapshots, prior_snapshots=prior, mappings={1: "BS.CA.CCE", 2: "BS.SF.SC"}, adjustments=[], pack=PACK)
+    first, second = engine.build(**args), engine.build(**args)
+    assert first["result_fingerprint"] == second["result_fingerprint"]
+    assert first["input_fingerprint"] == second["input_fingerprint"]
+    continuity = {c["code"]: c for c in first["checks"]}["OPENING_CONTINUITY"]
+    assert continuity["status"] == "fail" and len(continuity["detail"]["differences"]) == 2
+
+
+def test_pack_rejects_unknown_line_codes():
+    data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
+    data["group_rules"]["Sundry Debtors"] = "BS.CA.NOPE"
+    with pytest.raises(formatpack.FormatPackError):
+        formatpack._build(json.dumps(data).encode())
