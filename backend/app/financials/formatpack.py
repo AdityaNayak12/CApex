@@ -14,6 +14,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from app.financials.disclosures import FIELD_TYPES, TIES
+
 PACK_DIR = Path(__file__).parent / "packs"
 SIDES = {"debit", "credit"}
 
@@ -58,6 +60,14 @@ class FormatPack:
     def profit_carried_to(self) -> str:
         return self.data["profit_carried_to"]
 
+    @property
+    def forms(self) -> dict[str, dict[str, Any]]:
+        return {form["code"]: form for form in self.data.get("forms", ())}
+
+    @property
+    def notes(self) -> list[dict[str, Any]]:
+        return self.data.get("notes", [])
+
     def summary(self) -> dict[str, Any]:
         return {
             "pack": self.pack,
@@ -99,7 +109,49 @@ def _build(raw: bytes) -> FormatPack:
             raise FormatPackError(f"pack references unknown line item {code}")
     if line_items[data["profit_carried_to"]]["statement"] != "balance_sheet":
         raise FormatPackError("profit must be carried to a balance sheet line")
+    _check_notes(data, line_items)
     return FormatPack(data["pack"], data["version"], data["title"], hashlib.sha256(raw).hexdigest(), data, sections, line_items)
+
+
+def _check_fields(form: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    fields = {}
+    for field in form["fields"]:
+        for item in [field, *field.get("columns", ())]:
+            if item["type"] not in FIELD_TYPES or (item["type"] == "enum" and not item.get("options")):
+                raise FormatPackError(f"form {form['code']} field {item['name']} has a bad type")
+            if item is not field and item["type"] == "table":
+                raise FormatPackError(f"form {form['code']} nests a table in {field['name']}")
+        fields[field["name"]] = field
+    return fields
+
+
+def _check_notes(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) -> None:
+    """Every line item sits in exactly one note, in face order; every form, tie and split a note names exists."""
+    forms = {form["code"]: _check_fields(form) for form in data.get("forms", ())}
+    if not data.get("notes"):
+        return
+    placed: dict[str, str] = {}
+    for note in data["notes"]:
+        for code in note.get("lines", ()):
+            if code not in line_items or code in placed:
+                raise FormatPackError(f"note {note['code']} names unknown or already-placed line {code}")
+            placed[code] = note["code"]
+        if note.get("form") and note["form"] not in forms:
+            raise FormatPackError(f"note {note['code']} names unknown form {note['form']}")
+        if note.get("tie") and (note["tie"] not in TIES or not note.get("form")):
+            raise FormatPackError(f"note {note['code']} names unknown tie {note['tie']} or has no form")
+        split = note.get("split")
+        if split:
+            table = forms.get(note.get("form"), {}).get(split["table"])
+            columns = {c["name"]: c["type"] for c in (table or {}).get("columns", ())}
+            if table is None or "ledger" not in columns.values() or (split.get("field") and columns.get(split["field"]) != "bool"):
+                raise FormatPackError(f"note {note['code']} splits on a table without a ledger column or bool field")
+    missing = sorted(set(line_items) - set(placed))
+    if missing:
+        raise FormatPackError(f"line items not in any note: {', '.join(missing)}")
+    # Notes are numbered in pack order, so they must follow the face, or note numbers jump about.
+    if list(placed) != [code for code in line_items if code in placed]:
+        raise FormatPackError("notes must list line items in the order they appear on the face")
 
 
 @lru_cache(maxsize=None)

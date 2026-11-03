@@ -6,15 +6,18 @@ import { useToast } from "../components/toast";
 import { Card, Chip, Empty, PageHeader, Pill, SegTabs, Stat, Th, Td } from "../components/ui/bits";
 import {
   acceptFsSuggestions,
+  confirmFsDisclosure,
   createFsAdjustment,
   deleteFsAdjustment,
   exportFsStatements,
   getFsMapping,
   getFsStatements,
   listFsAdjustments,
+  listFsDisclosures,
   listFsDrafts,
   listFsFormatPacks,
   releaseFsDraft,
+  saveFsDisclosure,
   setFsMapping,
   updateFsAdjustment,
 } from "../audit-api";
@@ -22,25 +25,28 @@ import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
-import { KIND_LABELS, SOURCE_LABELS, adjustmentLines, mappingCounts, statementRows } from "../lib/live/financials";
-import type { FsAdjustment, FsAdjustmentKind, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
+import { DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, mappingCounts, openChecklist, statementRows } from "../lib/live/financials";
+import type { FsAdjustment, FsAdjustmentKind, FsDisclosure, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
+import { NotesTab } from "./financials-notes";
+import type { DisclosureActions } from "./financials-notes";
 import { AlertTriangle, CheckCheck, Download, Plus, Send } from "lucide-react";
 
 const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const KINDS: FsAdjustmentKind[] = ["proposed", "agreed", "reclassification", "passed"];
 const APPROVER_ROLES = ["admin", "partner", "manager"];
-type Tab = "mapping" | "adjustments" | "statements" | "release";
+type Tab = "mapping" | "adjustments" | "statements" | "notes" | "release";
 type Entry = { target: string; debit: string; credit: string };
 const blankEntries = (): Entry[] => [{ target: "", debit: "", credit: "" }, { target: "", debit: "", credit: "" }];
 const amount = (value: number | string | null | undefined) => (value === null || value === undefined ? "—" : inr(Number(value)));
 
-function StatementTable({ tree, hasPrior, footer }: { tree: FsNode[]; hasPrior: boolean; footer?: Array<[string, string, string | null]> }) {
+function StatementTable({ tree, hasPrior, refs, footer }: { tree: FsNode[]; hasPrior: boolean; refs: Record<string, number>; footer?: Array<[string, string, string | null]> }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full">
         <thead>
           <tr className="border-b">
             <Th>Particulars</Th>
+            <Th right>Note</Th>
             <Th right>Current year</Th>
             {hasPrior && <Th right>Previous year</Th>}
           </tr>
@@ -49,6 +55,7 @@ function StatementTable({ tree, hasPrior, footer }: { tree: FsNode[]; hasPrior: 
           {statementRows(tree).map((row, i) => (
             <tr key={`${row.kind}-${row.code}-${i}`} className={row.kind === "total" ? "border-b font-semibold" : "border-b last:border-0"}>
               <Td className={row.kind === "section" ? "font-semibold" : row.kind === "group" ? "pl-6 font-medium" : row.kind === "line" ? "pl-10" : ""}>{row.label}</Td>
+              <Td right mono>{row.kind === "line" ? refs[row.code] ?? "" : ""}</Td>
               <Td right mono>{row.kind === "line" || row.kind === "total" ? amount(row.current) : ""}</Td>
               {hasPrior && <Td right mono>{row.kind === "line" || row.kind === "total" ? amount(row.prior) : ""}</Td>}
             </tr>
@@ -56,6 +63,7 @@ function StatementTable({ tree, hasPrior, footer }: { tree: FsNode[]; hasPrior: 
           {footer?.map(([label, current, prior]) => (
             <tr key={label} className="border-b font-semibold last:border-0">
               <Td>{label}</Td>
+              <Td />
               <Td right mono>{amount(current)}</Td>
               {hasPrior && <Td right mono>{amount(prior)}</Td>}
             </tr>
@@ -80,6 +88,7 @@ export default function FinancialsPage() {
   const [adjustments, setAdjustments] = useState<FsAdjustment[]>([]);
   const [statements, setStatements] = useState<FsStatements | null>(null);
   const [drafts, setDrafts] = useState<FsDraft[]>([]);
+  const [disclosures, setDisclosures] = useState<FsDisclosure[]>([]);
   const [includeProposed, setIncludeProposed] = useState(false);
   const [choice, setChoice] = useState<Record<number, { code: string; reason: string }>>({});
   const [form, setForm] = useState<{ kind: FsAdjustmentKind; narration: string; entries: Entry[] }>({ kind: "proposed", narration: "", entries: blankEntries() });
@@ -90,12 +99,13 @@ export default function FinancialsPage() {
     const requestId = ++sequence.current;
     if (engagementId === null) return;
     try {
-      const [packs, mapping, adjustmentRows, statementSet, draftRows] = await Promise.all([
+      const [packs, mapping, adjustmentRows, statementSet, draftRows, disclosureRows] = await Promise.all([
         listFsFormatPacks(BASE_URL, authFetch),
         getFsMapping(BASE_URL, authFetch, engagementId),
         listFsAdjustments(BASE_URL, authFetch, engagementId),
         getFsStatements(BASE_URL, authFetch, engagementId, includeProposed),
         listFsDrafts(BASE_URL, authFetch, engagementId),
+        listFsDisclosures(BASE_URL, authFetch, engagementId),
       ]);
       if (requestId !== sequence.current) return;
       setPack(packs.find((p) => p.pack === mapping.pack) ?? null);
@@ -103,6 +113,7 @@ export default function FinancialsPage() {
       setAdjustments(adjustmentRows);
       setStatements(statementSet);
       setDrafts(draftRows);
+      setDisclosures(disclosureRows);
     } catch (err: unknown) {
       if (requestId === sequence.current) toast("Could not load financial statements", requestErrorMessage(err), "info");
     }
@@ -150,6 +161,11 @@ export default function FinancialsPage() {
   const counts = mappingCounts(rows);
   const hasPrior = statements?.prior_profit != null;
   const failing = statements?.checks.filter((c) => c.status === "fail") ?? [];
+  const openItems = openChecklist(statements?.checklist ?? []);
+  const disclosureActions: DisclosureActions = {
+    save: (code, payload) => act("Inputs saved as draft", () => saveFsDisclosure(BASE_URL, authFetch, engagementId, code, payload)),
+    confirm: (code, body) => act(body.status === "confirmed" ? "Inputs confirmed" : "Marked not applicable", () => confirmFsDisclosure(BASE_URL, authFetch, engagementId, code, body)),
+  };
   const totalDebit = form.entries.reduce((s, e) => s + (Number(e.debit) || 0), 0);
   const totalCredit = form.entries.reduce((s, e) => s + (Number(e.credit) || 0), 0);
 
@@ -214,6 +230,7 @@ export default function FinancialsPage() {
             { key: "mapping", label: "Mapping", count: counts.unmapped },
             { key: "adjustments", label: "Adjustments", count: adjustments.length },
             { key: "statements", label: "Statements" },
+            { key: "notes", label: "Notes", count: openItems.length },
             { key: "release", label: "Checks & release", count: failing.length },
           ]}
           cur={tab}
@@ -390,12 +407,13 @@ export default function FinancialsPage() {
           </label>
           <div className="mt-3 grid gap-4 xl:grid-cols-2">
             <Card title="Balance sheet" pad={false} action={<Chip>{statements.pack.title}</Chip>}>
-              <StatementTable tree={statements.balance_sheet} hasPrior={hasPrior} />
+              <StatementTable tree={statements.balance_sheet} hasPrior={hasPrior} refs={statements.note_refs} />
             </Card>
             <Card title="Statement of profit and loss" pad={false}>
               <StatementTable
                 tree={statements.profit_and_loss}
                 hasPrior={hasPrior}
+                refs={statements.note_refs}
                 footer={[
                   ["Profit before exceptional and extraordinary items and tax", statements.profit.profit_before_exceptional_and_tax, statements.prior_profit?.profit_before_exceptional_and_tax ?? null],
                   ["Profit (loss) for the year", statements.profit.profit_for_the_year, statements.prior_profit?.profit_for_the_year ?? null],
@@ -426,6 +444,10 @@ export default function FinancialsPage() {
         </>
       )}
 
+      {tab === "notes" && statements && (
+        <NotesTab notes={statements.notes} disclosures={disclosures} ledgers={rows} hasPrior={hasPrior} canWrite={canWrite} busy={busy} actions={disclosureActions} />
+      )}
+
       {tab === "release" && statements && (
         <>
           <Card
@@ -444,12 +466,31 @@ export default function FinancialsPage() {
                   <span className="font-medium">{c.label}</span>
                   {c.code === "BS_BALANCED" && c.status === "fail" && <span className="text-muted-foreground">difference {amount(String(c.detail?.difference ?? ""))}</span>}
                   {c.code === "OPENING_CONTINUITY" && c.status === "not_applicable" && <span className="text-muted-foreground">no prior-year trial balance loaded</span>}
+                  {c.code === "NOTES_TIE" && c.status === "fail" && <span className="text-muted-foreground">see the notes marked with a difference</span>}
                 </li>
               ))}
             </ul>
             {statements.unmapped.length > 0 && (
               <p className="mt-3 text-[12px] text-high">Unmapped: {statements.unmapped.map((u) => u.name).join(", ")}</p>
             )}
+          </Card>
+          <Card className="mt-4" title="Disclosure checklist" pad={false}>
+            <table className="w-full">
+              <thead><tr className="border-b"><Th>Disclosure</Th><Th>Status</Th></tr></thead>
+              <tbody>
+                {statements.checklist.map((item) => (
+                  <tr key={item.form} className="border-b last:border-0">
+                    <Td>{item.title}</Td>
+                    <Td>
+                      <Pill state={item.status === "filled" ? "pass" : item.status === "not_applicable" ? "draft" : "fail"}>
+                        {item.status === "filled" ? DISCLOSURE_LABELS.confirmed : item.status === "missing" ? DISCLOSURE_LABELS.missing : DISCLOSURE_LABELS[item.status]}
+                      </Pill>
+                      {item.reason && <span className="ml-2 text-[11px] text-muted-foreground">{item.reason}</span>}
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </Card>
           <Card className="mt-4" title="Released drafts" pad={false}>
             {drafts.length === 0 ? (

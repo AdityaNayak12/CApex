@@ -96,6 +96,44 @@ def _top(statement, code):
     return next(node for node in statement if node["code"] == code)
 
 
+def _note(statements, code):
+    return next(note for note in statements["notes"] if note["code"] == code)
+
+
+def _fill_disclosures(base, headers, ids):
+    """Fill every disclosure the demo trial balance needs, checking ties and splits on the way."""
+    forms = {form["code"]: form for form in client.get(f"{base}/disclosures", headers=headers).json()}
+    assert forms["accounting_policies"]["source"] == "pack_default" and forms["share_capital"]["source"] == "none"
+    checklist = {item["form"] for item in client.get(f"{base}/statements", headers=headers).json()["checklist"]}
+    assert checklist == {"accounting_policies", "share_capital", "msme_parties", "ppe_movement", "related_parties", "contingencies"}
+
+    confirm = lambda code, **body: client.post(f"{base}/disclosures/{code}/confirm", headers=headers, json=body)
+    assert confirm("accounting_policies", status="confirmed", payload=forms["accounting_policies"]["payload"]).status_code == 200
+    capital = {"authorised": [{"class_name": "Equity", "number": "20000", "face_value": "10"}], "issued": [{"class_name": "Equity", "number": "9000", "face_value": "10", "paid_up_per_share": "10"}]}
+    over = {**capital, "holders_over_5": [{"name": "A Promoter", "class_name": "Equity", "number": "9500", "percent": "100"}]}
+    assert "more than the 9000 issued" in client.put(f"{base}/disclosures/share_capital", headers=headers, json={"payload": over}).json()["detail"]
+    assert client.put(f"{base}/disclosures/share_capital", headers=headers, json={"payload": capital}).json()["status"] == "draft"
+    tie = {c["code"]: c for c in client.get(f"{base}/statements", headers=headers).json()["checks"]}["NOTES_TIE"]
+    assert tie["status"] == "fail" and tie["detail"]["differences"][0]["difference"] == "-10000.00"
+    capital["issued"][0]["number"] = "10000"
+    assert confirm("share_capital", status="confirmed", payload=capital).json()["status"] == "confirmed"
+
+    assert client.put(f"{base}/disclosures/msme_parties", headers=headers, json={"payload": {"parties": [{"ledger": 999999}]}}).status_code == 422
+    assert confirm("msme_parties", status="confirmed", payload={"parties": [{"ledger": ids["Acme Supplies"]}], "principal_unpaid": "30000"}).status_code == 200
+    assert confirm("ppe_movement", status="confirmed", payload={"assets": [{"asset_class": "Furniture", "kind": "tangible", "gross_opening": "25000", "dep_opening": "5000"}]}).status_code == 200
+    assert confirm("related_parties", status="not_applicable").status_code == 422
+    for code in ("related_parties", "contingencies"):
+        assert confirm(code, status="not_applicable", reason="None during the year").status_code == 200
+
+    statements = client.get(f"{base}/statements", headers=headers).json()
+    payables = _note(statements, "N.TP")
+    assert (payables["split"]["in_total"], payables["split"]["out_total"]) == ("30000.00", "0.00")
+    assert _note(statements, "N.PPE")["tie"]["status"] == "pass"
+    assert statements["note_refs"]["BS.CL.TP"] == payables["number"]
+    assert statements["note_refs"]["BS.CA.CCE"] < statements["note_refs"]["BS.CA.STLA"]
+    assert "N.LTB" not in {note["code"] for note in statements["notes"]}
+
+
 def test_draft_statements_end_to_end():
     headers = _register()
     engagement_id, ids = _setup(headers)
@@ -123,7 +161,7 @@ def test_draft_statements_end_to_end():
 
     draft = client.get(f"{base}/statements", headers=headers).json()
     checks = {c["code"]: c["status"] for c in draft["checks"]}
-    assert checks == {"TB_BALANCED": "pass", "BS_BALANCED": "pass", "ALL_MAPPED": "pass", "OPENING_CONTINUITY": "pass"}, draft["checks"]
+    assert checks == {"TB_BALANCED": "pass", "BS_BALANCED": "pass", "ALL_MAPPED": "pass", "OPENING_CONTINUITY": "pass", "NOTES_TIE": "pass", "CHECKLIST": "fail"}, draft["checks"]
     assert draft["profit"]["profit_for_the_year"] == "5000.00"
     assert draft["prior_profit"]["profit_for_the_year"] == "8000.00"
     assert _top(draft["balance_sheet"], "BS.AS")["current"] == "155000.00"
@@ -148,8 +186,9 @@ def test_draft_statements_end_to_end():
     agreed = client.patch(f"{base}/adjustments/{proposed.json()['id']}", headers=headers, json={"kind": "agreed"})
     assert agreed.status_code == 200 and agreed.json()["approved_by_user_id"] is not None
 
+    _fill_disclosures(base, headers, ids)
     draft = client.get(f"{base}/statements", headers=headers).json()
-    assert draft["ready"] is True
+    assert draft["ready"] is True, draft["checks"]
     assert draft["profit"]["profit_for_the_year"] == "3000.00"
     assert _line(draft["balance_sheet"], "BS.CL.STP")["current"] == "2000.00"
     assert _top(draft["balance_sheet"], "BS.EL")["current"] == _top(draft["balance_sheet"], "BS.AS")["current"] == "155000.00"
@@ -203,4 +242,36 @@ def test_pack_rejects_unknown_line_codes():
     data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
     data["group_rules"]["Sundry Debtors"] = "BS.CA.NOPE"
     with pytest.raises(formatpack.FormatPackError):
+        formatpack._build(json.dumps(data).encode())
+
+
+def test_disclosures_carry_forward_to_next_year():
+    headers = _register("manager")
+    engagement_id, _ = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    policies = client.get(f"{base}/disclosures", headers=headers).json()[0]
+    assert client.post(f"{base}/disclosures/accounting_policies/confirm", headers=headers, json={"status": "confirmed", "payload": policies["payload"]}).status_code == 200
+    engagement = client.get(f"/engagements/{engagement_id}", headers=headers).json()
+    nxt = client.post("/engagements", headers=headers, json={"entity_id": engagement["entity_id"], "name": "Next year", "period_start": "2026-04-01", "period_end": "2027-03-31"})
+    assert nxt.status_code in (200, 201), nxt.text
+    forms = {f["code"]: f for f in client.get(f"/engagements/{nxt.json()['id']}/financials/disclosures", headers=headers).json()}
+    assert (forms["accounting_policies"]["status"], forms["accounting_policies"]["source"]) == ("missing", "carried_forward")
+    assert forms["accounting_policies"]["payload"] == policies["payload"]
+    # Editing a confirmed form sends it back to draft.
+    saved = client.put(f"{base}/disclosures/accounting_policies", headers=headers, json={"payload": policies["payload"]})
+    assert saved.json()["status"] == "draft"
+
+
+def test_pack_rejects_lines_outside_notes():
+    data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
+    data["notes"] = [note for note in data["notes"] if note["code"] != "N.TR"]
+    with pytest.raises(formatpack.FormatPackError, match="BS.CA.TR"):
+        formatpack._build(json.dumps(data).encode())
+    data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
+    data["notes"][1]["tie"] = "no_such_tie"
+    with pytest.raises(formatpack.FormatPackError):
+        formatpack._build(json.dumps(data).encode())
+    data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
+    data["notes"][2], data["notes"][3] = data["notes"][3], data["notes"][2]
+    with pytest.raises(formatpack.FormatPackError, match="order"):
         formatpack._build(json.dumps(data).encode())

@@ -26,13 +26,52 @@ export type FsAdjustmentLine = { ledger_account_id: number | null; line_code: st
 
 export type FsAdjustment = { id: number; kind: FsAdjustmentKind; narration: string; lines: FsAdjustmentLine[]; finding_id: number | null; approved_by_user_id: number | null; created_at: string | null };
 
-export type FsLine = { code: string; label: string; current: string; prior: string | null; ledgers: Array<{ key: string; name: string; amount: string }> };
+export type FsLedgerAmount = { key: string; name: string; amount: string; prior: string | null; split?: "in" | "out" };
+
+export type FsLine = { code: string; label: string; current: string; prior: string | null; ledgers: FsLedgerAmount[] };
 
 export type FsNode = { code: string; label: string; lines: FsLine[]; groups: Array<{ code: string; label: string; lines: FsLine[]; current: string; prior: string | null }>; current: string; prior: string | null };
 
 export type FsCheck = { code: string; label: string; status: "pass" | "fail" | "not_applicable"; detail: Record<string, unknown> | null };
 
 export type FsProfit = { total_income: string; total_expenses: string; profit_before_exceptional_and_tax: string; profit_for_the_year: string };
+
+export type FsFieldType = "text" | "longtext" | "money" | "number" | "percent" | "date" | "bool" | "enum" | "ledger" | "table";
+
+export type FsField = { name: string; label: string; type: FsFieldType; required?: boolean; options?: string[]; columns?: FsField[] };
+
+export type FsDisclosureStatus = "missing" | "draft" | "confirmed" | "not_applicable";
+
+export type FsPayload = Record<string, unknown>;
+
+export type FsDisclosure = {
+  code: string;
+  title: string;
+  fields: FsField[];
+  status: FsDisclosureStatus;
+  source: "saved" | "carried_forward" | "pack_default" | "none";
+  payload: FsPayload | null;
+  reason: string | null;
+  confirmed_at?: string | null;
+};
+
+export type FsNote = {
+  code: string;
+  number: number;
+  title: string;
+  form: string | null;
+  form_status: FsDisclosureStatus | null;
+  not_applicable_reason: string | null;
+  lines: FsLine[];
+  total: string;
+  prior_total: string | null;
+  inputs: FsPayload | null;
+  ledger_balances: Record<string, string>;
+  split: { tag: string; in_label: string; out_label: string; in_total: string; out_total: string; in_prior: string | null; out_prior: string | null } | null;
+  tie: { name: string; value: string; face: string; difference: string; status: "pass" | "fail" } | null;
+};
+
+export type FsChecklistItem = { form: string; title: string; status: "filled" | "not_applicable" | "draft" | "missing"; reason: string | null };
 
 export type FsStatements = {
   pack: { pack: string; version: string; sha256: string; title: string };
@@ -43,6 +82,9 @@ export type FsStatements = {
   reclassifications: Array<{ rule: string; label: string; name: string; from: string; to: string; amount: string }>;
   unmapped: Array<{ ledger_account_id: number; name: string; closing: string }>;
   checks: FsCheck[];
+  notes: FsNote[];
+  note_refs: Record<string, number>;
+  checklist: FsChecklistItem[];
   ready: boolean;
   input_fingerprint: string;
   result_fingerprint: string;
@@ -104,4 +146,31 @@ export function adjustmentLines(rows: Array<{ target: string; debit: string; cre
       debit: r.debit || "0",
       credit: r.credit || "0",
     }));
+}
+
+export const DISCLOSURE_LABELS: Record<FsDisclosureStatus, string> = {
+  missing: "Not filled",
+  draft: "Draft, not confirmed",
+  confirmed: "Confirmed",
+  not_applicable: "Not applicable",
+};
+
+// A blank table row: empty text for every column, unticked boxes.
+export function blankRow(columns: FsField[]): FsPayload {
+  return Object.fromEntries(columns.map((c) => [c.name, c.type === "bool" ? false : ""]));
+}
+
+// An editable copy of a form's payload with every field present, so inputs stay controlled.
+export function formDraft(fields: FsField[], payload: FsPayload | null): FsPayload {
+  return Object.fromEntries(fields.map((f) => {
+    const value = payload?.[f.name];
+    if (f.type === "table") return [f.name, Array.isArray(value) ? value.map((row) => ({ ...blankRow(f.columns ?? []), ...(row as FsPayload) })) : []];
+    if (f.type === "bool") return [f.name, value === true];
+    return [f.name, value === null || value === undefined ? "" : value];
+  }));
+}
+
+// Disclosures still blocking release: missing or saved but not confirmed.
+export function openChecklist(items: FsChecklistItem[]): FsChecklistItem[] {
+  return items.filter((i) => i.status === "missing" || i.status === "draft");
 }

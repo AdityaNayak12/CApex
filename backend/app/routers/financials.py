@@ -1,4 +1,4 @@
-"""Engagement-scoped draft financial statements API (PRD docs/financial-statements-prd.md, P1)."""
+"""Engagement-scoped draft financial statements API (docs/financial-statements-prd.md, docs/financial-statements-p2-plan.md)."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ from app.audit.planning import Engagement
 from app.auth.security import get_current_user
 from app.db.models import AccountMapping, AuditException, LedgerAccount, User
 from app.db.session import get_db
-from app.financials import engine, formatpack
-from app.financials.models import Adjustment, FinancialStatementDraft
+from app.financials import disclosures, engine, formatpack
+from app.financials.models import Adjustment, Disclosure, FinancialStatementDraft
 from app.financials.render import to_xlsx
 from app.routers.analytics import _dataset_for_engagement, _financial_year
 from app.routers.reconciliations import WRITE_ROLES, _engagement
@@ -52,6 +52,16 @@ class AdjustmentInput(BaseModel):
     narration: str = Field(min_length=1, max_length=1000)
     lines: list[AdjustmentLineInput]
     finding_id: int | None = None
+
+
+class DisclosureInput(BaseModel):
+    payload: dict[str, Any]
+
+
+class DisclosureConfirm(BaseModel):
+    status: Literal["confirmed", "not_applicable"]
+    reason: str | None = Field(default=None, max_length=2000)
+    payload: dict[str, Any] | None = None
 
 
 class AdjustmentPatch(BaseModel):
@@ -325,6 +335,109 @@ def delete_adjustment(engagement_id: int, adjustment_id: int, db: Session = Depe
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+def _saved_disclosures(db: Session, engagement_id: int) -> dict[str, Disclosure]:
+    return {row.form_code: row for row in db.scalars(select(Disclosure).where(Disclosure.engagement_id == engagement_id)).all()}
+
+
+def _prior_engagement(db: Session, engagement: Engagement) -> Engagement | None:
+    if engagement.period_start is None:
+        return None
+    return db.scalar(select(Engagement).where(
+        Engagement.organization_id == engagement.organization_id,
+        Engagement.entity_id == engagement.entity_id,
+        Engagement.period_end < engagement.period_start,
+    ).order_by(Engagement.period_end.desc(), Engagement.id.desc()))
+
+
+def _disclosure_payload(form: dict[str, Any], row: Disclosure | None, prior: Disclosure | None) -> dict[str, Any]:
+    """A form with its saved input; unsaved forms offer last year's confirmed input, else the pack default."""
+    base = {"code": form["code"], "title": form["title"], "fields": form["fields"]}
+    if row is not None:
+        return {**base, "status": row.status, "source": "saved", "payload": row.payload, "reason": row.reason, "confirmed_by_user_id": row.confirmed_by_user_id, "confirmed_at": _utc(row.confirmed_at), "updated_at": _utc(row.updated_at)}
+    if prior is not None and prior.status == "confirmed":
+        return {**base, "status": "missing", "source": "carried_forward", "payload": prior.payload, "reason": None}
+    if form.get("default") is not None:
+        return {**base, "status": "missing", "source": "pack_default", "payload": form["default"], "reason": None}
+    return {**base, "status": "missing", "source": "none", "payload": None, "reason": None}
+
+
+def _form(code: str) -> dict[str, Any]:
+    form = _pack().forms.get(code)
+    if form is None:
+        raise HTTPException(status_code=404, detail="Disclosure form not found")
+    return form
+
+
+def _clean_payload(db: Session, engagement: Engagement, form: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return disclosures.validate(form, payload, _accounts(db, engagement))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _disclosure_row(db: Session, engagement: Engagement, code: str) -> Disclosure:
+    row = _saved_disclosures(db, engagement.id).get(code)
+    if row is None:
+        row = Disclosure(organization_id=engagement.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, form_code=code, status="draft")
+        db.add(row)
+    return row
+
+
+@router.get("/engagements/{engagement_id}/financials/disclosures")
+def list_disclosures(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    saved = _saved_disclosures(db, engagement.id)
+    prior_engagement = _prior_engagement(db, engagement)
+    prior = _saved_disclosures(db, prior_engagement.id) if prior_engagement else {}
+    return engine.jsonable([_disclosure_payload(form, saved.get(code), prior.get(code)) for code, form in _pack().forms.items()])
+
+
+@router.put("/engagements/{engagement_id}/financials/disclosures/{form_code}")
+def save_disclosure(engagement_id: int, form_code: str, body: DisclosureInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Save a form as a draft. Editing a confirmed form sends it back to draft."""
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    form = _form(form_code)
+    row = _disclosure_row(db, engagement, form_code)
+    row.payload = _clean_payload(db, engagement, form, body.payload)
+    row.status, row.reason, row.confirmed_by_user_id, row.confirmed_at = "draft", None, None, None
+    row.updated_by_user_id = current_user.id
+    db.flush()
+    _log(db, current_user, engagement, "financials.disclosure.saved", "fs_disclosure", row.id, {"form": form_code, "payload": row.payload})
+    db.commit()
+    return engine.jsonable(_disclosure_payload(form, row, None))
+
+
+@router.post("/engagements/{engagement_id}/financials/disclosures/{form_code}/confirm")
+def confirm_disclosure(engagement_id: int, form_code: str, body: DisclosureConfirm, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Confirm a form for this year, or mark it not applicable with a reason."""
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    form = _form(form_code)
+    row = _disclosure_row(db, engagement, form_code)
+    if body.status == "not_applicable":
+        if len((body.reason or "").strip()) < 3:
+            raise HTTPException(status_code=422, detail="Say why this disclosure does not apply")
+        row.reason = body.reason.strip()
+    else:
+        if body.payload is not None:
+            row.payload = _clean_payload(db, engagement, form, body.payload)
+        elif row.payload is None:
+            raise HTTPException(status_code=422, detail="Fill the form before confirming it")
+        else:
+            row.payload = _clean_payload(db, engagement, form, row.payload)
+        row.reason = None
+    row.status = body.status
+    row.updated_by_user_id = row.confirmed_by_user_id = current_user.id
+    row.confirmed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.flush()
+    _log(db, current_user, engagement, f"financials.disclosure.{body.status}", "fs_disclosure", row.id, {"form": form_code, "payload": row.payload, "reason": row.reason})
+    db.commit()
+    return engine.jsonable(_disclosure_payload(form, row, None))
+
+
 def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[str, Any]:
     year = _year(engagement)
     pack = _pack()
@@ -338,6 +451,7 @@ def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[
         adjustments=[{"id": a.id, "kind": a.kind, "narration": a.narration, "lines": a.lines} for a in adjustments],
         pack=pack,
         include_proposed=include_proposed,
+        disclosures={code: {"status": row.status, "payload": row.payload, "reason": row.reason} for code, row in _saved_disclosures(db, engagement.id).items()},
     )
 
 
