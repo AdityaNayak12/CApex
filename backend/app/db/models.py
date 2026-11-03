@@ -264,6 +264,8 @@ class AccountMapping(Base):
     statement_section: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     schedule: Mapped[str] = mapped_column(String(100), nullable=False, default="Schedule III", server_default="Schedule III")
     line_item: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # Format-pack line code (app/financials/packs); line_item then holds its label.
+    line_code: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     review_state: Mapped[str] = mapped_column(String(30), nullable=False, default="PENDING", server_default="PENDING")
     mapping_source: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     confidence: Mapped[Optional[Decimal]] = mapped_column(Numeric(8, 4), nullable=True)

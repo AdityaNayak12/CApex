@@ -36,6 +36,7 @@ import type {
   ConnectorTokenCreated,
 } from "./types";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
+import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDraft, FsFormatPack, FsMappingRow, FsStatements } from "./lib/live/financials";
 
 export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response>;
 
@@ -579,4 +580,56 @@ export function uploadErpExport(baseUrl: string, authFetch: AuthFetch, entityId:
 
 export function importFromTally(baseUrl: string, authFetch: AuthFetch, entityId: number, payload: { endpoint: string; company_name: string; period_start: string; period_end: string }) {
   return authFetch(endpoint(baseUrl, `/entities/${entityId}/import-from-tally`), json(payload));
+}
+
+export function listFsFormatPacks(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<FsFormatPack[]>(authFetch, endpoint(baseUrl, "/financials/format-packs"));
+}
+
+export function getFsMapping(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<{ financial_year: number; pack: string; rows: FsMappingRow[] }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping`));
+}
+
+export function setFsMapping(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { ledger_account_id: number; line_code: string; reason?: string }) {
+  return requestJson<{ ledger_account_id: number; line_code: string }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping`), { ...json(payload), method: "PUT" });
+}
+
+export function acceptFsSuggestions(baseUrl: string, authFetch: AuthFetch, engagementId: number, sources: Array<"carry_forward" | "reserved_group">) {
+  return requestJson<{ accepted: unknown[] }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping/accept`), json({ sources }));
+}
+
+export function listFsAdjustments(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<FsAdjustment[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/adjustments`));
+}
+
+export function createFsAdjustment(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { kind: FsAdjustmentKind; narration: string; lines: FsAdjustmentLine[] }) {
+  return requestJson<FsAdjustment>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/adjustments`), json(payload));
+}
+
+export function updateFsAdjustment(baseUrl: string, authFetch: AuthFetch, engagementId: number, adjustmentId: number, payload: { kind?: FsAdjustmentKind; narration?: string }) {
+  return requestJson<FsAdjustment>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/adjustments/${adjustmentId}`), { ...json(payload), method: "PATCH" });
+}
+
+export async function deleteFsAdjustment(baseUrl: string, authFetch: AuthFetch, engagementId: number, adjustmentId: number) {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/financials/adjustments/${adjustmentId}`), { method: "DELETE" });
+  if (!response.ok) throw new Error(`Delete failed (HTTP ${response.status})`);
+}
+
+export function getFsStatements(baseUrl: string, authFetch: AuthFetch, engagementId: number, includeProposed = false) {
+  return requestJson<FsStatements>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/statements?include_proposed=${includeProposed}`));
+}
+
+export async function exportFsStatements(baseUrl: string, authFetch: AuthFetch, engagementId: number, draftId?: number): Promise<Blob> {
+  const path = draftId ? `/engagements/${engagementId}/financials/drafts/${draftId}?format=xlsx` : `/engagements/${engagementId}/financials/statements?format=xlsx`;
+  const response = await authFetch(endpoint(baseUrl, path));
+  if (!response.ok) throw new Error(`Export failed (HTTP ${response.status})`);
+  return response.blob();
+}
+
+export function listFsDrafts(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<FsDraft[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/drafts`));
+}
+
+export function releaseFsDraft(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<FsDraft>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/drafts`), { method: "POST" });
 }
