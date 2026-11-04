@@ -31,7 +31,7 @@ import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
 import { CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "../lib/live/financials";
 import type { FsAdjustment, FsAdjustmentKind, FsComparativeDifference, FsDisclosure, FsReclassOverride, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
-import { NotesTab } from "./financials-notes";
+import { DisclosureEditor, NotesTab } from "./financials-notes";
 import type { DisclosureActions } from "./financials-notes";
 import { AlertTriangle, CheckCheck, Download, Plus, Send } from "lucide-react";
 
@@ -198,8 +198,8 @@ export default function FinancialsPage() {
       .then((ok) => ok && setForm({ kind: "proposed", narration: "", entries: blankEntries() }));
   };
 
-  const download = (draftId?: number) =>
-    void act("Excel downloaded", async () => saveBlob(await exportFsStatements(BASE_URL, authFetch, engagementId, draftId), draftId ? `financial-statements-v${draftId}.xlsx` : "financial-statements-draft.xlsx"));
+  const download = (format: "xlsx" | "pdf", draft?: FsDraft) =>
+    void act(`${format === "pdf" ? "PDF" : "Excel"} downloaded`, async () => saveBlob(await exportFsStatements(BASE_URL, authFetch, engagementId, draft?.id, format), `financial-statements-${draft ? `v${draft.version}` : "draft"}.${format}`));
 
   const targetOptions = (
     <>
@@ -215,6 +215,12 @@ export default function FinancialsPage() {
 
   const supported = packForConstitution(packs, constitution);
   const general = disclosures.find((d) => d.code === "general");
+  // The general form's own screen holds signatures; rounding and comparative marks have their own controls.
+  const signatureForm = general && { ...general, fields: general.fields.filter((f) => f.name !== "rounding_unit" && f.name !== "comparative_marks") };
+  const signatureActions: DisclosureActions = {
+    save: (code, payload) => act("Signatures saved", () => saveFsDisclosure(BASE_URL, authFetch, engagementId, code, { ...(general?.payload ?? {}), ...payload })),
+    confirm: disclosureActions.confirm,
+  };
   const roundingUnit = (general?.payload?.rounding_unit as string | undefined) ?? "rupees";
   const rounded = statements?.rounding ?? null;
   const comparatives = (statements?.checks.find((c) => c.code === "COMPARATIVES")?.detail?.differences ?? []) as FsComparativeDifference[];
@@ -262,8 +268,11 @@ export default function FinancialsPage() {
         actions={
           <div className="flex flex-wrap items-center gap-3">
           {constitutionPicker}
-          <button onClick={() => download()} disabled={busy || !statements} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50">
-            <Download className="size-4" /> Export Excel
+          <button onClick={() => download("xlsx")} disabled={busy || !statements} className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">
+            <Download className="size-4" /> Excel
+          </button>
+          <button onClick={() => download("pdf")} disabled={busy || !statements} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50">
+            <Download className="size-4" /> PDF
           </button>
           </div>
         }
@@ -489,6 +498,11 @@ export default function FinancialsPage() {
             </Card>
           </div>
           {hasPrior && <p className="mt-2 text-[11px] text-muted-foreground">Previous-year figures are last year's books under this year's mapping.</p>}
+          {signatureForm && (
+            <Card className="mt-4" title="Signatures for the PDF">
+              <DisclosureEditor disclosure={signatureForm} ledgers={rows} balances={{}} canWrite={canWrite} busy={busy} actions={signatureActions} saveOnly />
+            </Card>
+          )}
           <Card className="mt-4" title="Presentation reclassifications" pad={false}>
             {statements.reclassifications.length === 0 ? (
               <div className="p-4 text-[12px] text-muted-foreground">None needed.</div>
@@ -634,7 +648,10 @@ export default function FinancialsPage() {
                       <Td>{d.pack}</Td>
                       <Td>{d.created_at ? new Date(d.created_at).toLocaleString() : "—"}</Td>
                       <Td mono className="text-[11px]">{d.result_fingerprint.slice(0, 12)}</Td>
-                      <Td right><button onClick={() => download(d.id)} className="text-[12px] text-teal hover:underline">Excel</button></Td>
+                      <Td right>
+                        <button onClick={() => download("xlsx", d)} className="text-[12px] text-teal hover:underline">Excel</button>
+                        <button onClick={() => download("pdf", d)} className="ml-3 text-[12px] text-teal hover:underline">PDF</button>
+                      </Td>
                     </tr>
                   ))}
                 </tbody>

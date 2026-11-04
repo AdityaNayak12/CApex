@@ -436,6 +436,10 @@ def build(
     notes, note_checks = build_notes(statements, pack, disclosures, _ageing_inputs(journals, period) if period and pack.data.get("ageing") else None)
     statements.update(notes)
     checks += note_checks
+    statements["period"] = {"start": period[0], "end": period[1]} if period else None
+    general = disclosures.get("general") or {}
+    # Signatories, place and date for the PDF; pinned with the draft.
+    statements["presentation"] = (general.get("payload") or {}) if general.get("status") != "not_applicable" else {}
     statements["rounding"] = None
     if pack.rounding:
         unit = _rounding_unit(pack, disclosures)
@@ -457,7 +461,7 @@ def build(
         "period": period,
         "prior_release": prior_release.get("result_fingerprint") if prior_release else None,
     })
-    statements["result_fingerprint"] = digest({k: statements[k] for k in ("balance_sheet", "profit_and_loss", "profit", "notes", "rounding", "checks")})
+    statements["result_fingerprint"] = digest({k: statements[k] for k in ("balance_sheet", "profit_and_loss", "profit", "notes", "rounding", "presentation", "checks")})
     return statements
 
 

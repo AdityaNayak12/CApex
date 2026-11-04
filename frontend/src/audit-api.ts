@@ -619,8 +619,8 @@ export function getFsStatements(baseUrl: string, authFetch: AuthFetch, engagemen
   return requestJson<FsStatements>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/statements?include_proposed=${includeProposed}`));
 }
 
-export async function exportFsStatements(baseUrl: string, authFetch: AuthFetch, engagementId: number, draftId?: number): Promise<Blob> {
-  const path = draftId ? `/engagements/${engagementId}/financials/drafts/${draftId}?format=xlsx` : `/engagements/${engagementId}/financials/statements?format=xlsx`;
+export async function exportFsStatements(baseUrl: string, authFetch: AuthFetch, engagementId: number, draftId?: number, format: "xlsx" | "pdf" = "xlsx"): Promise<Blob> {
+  const path = draftId ? `/engagements/${engagementId}/financials/drafts/${draftId}?format=${format}` : `/engagements/${engagementId}/financials/statements?format=${format}`;
   const response = await authFetch(endpoint(baseUrl, path));
   if (!response.ok) throw new Error(`Export failed (HTTP ${response.status})`);
   return response.blob();
