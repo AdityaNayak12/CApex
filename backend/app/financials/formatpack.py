@@ -175,6 +175,7 @@ def _check_notes(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) ->
             columns = {c["name"]: c["type"] for c in (table or {}).get("columns", ())}
             if table is None or "ledger" not in columns.values() or (split.get("field") and columns.get(split["field"]) != "bool"):
                 raise FormatPackError(f"note {note['code']} splits on a table without a ledger column or bool field")
+    _check_ratios(data, line_items, forms)
     maturity = data.get("current_maturity")
     if maturity:
         table = forms.get(maturity["form"], {}).get(maturity["table"])
@@ -187,6 +188,28 @@ def _check_notes(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) ->
     # Notes are numbered in pack order, so they must follow the face, or note numbers jump about.
     if list(placed) != [code for code in line_items if code in placed]:
         raise FormatPackError("notes must list line items in the order they appear on the face")
+
+
+def _check_ratios(data: dict[str, Any], line_items: dict[str, dict[str, Any]], forms: dict[str, dict[str, dict[str, Any]]]) -> None:
+    """Ratio terms name real lines, sections and ratio_inputs fields; explanation options are the ratio labels."""
+    ratios = data.get("ratios")
+    if not ratios:
+        return
+    fields = forms.get("ratio_inputs")
+    if fields is None or not any(note.get("ratios") for note in data.get("notes", ())):
+        raise FormatPackError("ratios need the ratio_inputs form and a note with ratios: true")
+    sections = {section["code"] for section in data["sections"]}
+    for ratio in ratios:
+        if ratio.get("unit") not in ("times", "percent"):
+            raise FormatPackError(f"ratio {ratio['code']} has no unit")
+        for term in [*ratio["numerator"], *ratio["denominator"]]:
+            known = {"lines": lambda v: set(v) <= set(line_items), "section": lambda v: v in sections, "profit": lambda v: True, "input": lambda v: v in fields and f"{v}_prior" in fields}
+            kind = next((k for k in known if k in term), None)
+            if kind is None or not known[kind](term[kind]) or ("scale_input" in term and term["scale_input"] not in fields):
+                raise FormatPackError(f"ratio {ratio['code']} has a bad term {term}")
+    options = next(c["options"] for c in fields["explanations"]["columns"] if c["name"] == "ratio")
+    if options != [ratio["label"] for ratio in ratios]:
+        raise FormatPackError("ratio explanation options must list the ratio labels in order")
 
 
 def _check_rounding(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) -> None:

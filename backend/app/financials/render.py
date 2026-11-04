@@ -72,6 +72,13 @@ def _note_sheet(book: Workbook, note: Mapping[str, Any], has_prior: bool) -> dic
         _bold_last(sheet)
         for row in note["allocation"]:
             sheet.append([row["name"], _n(row["share_percent"]), _n(row["capital"]), _n(row["current"]), _n(row["profit_share"]), _n(row["closing"])])
+    if note.get("ratios"):
+        sheet.append(["Ratio", "Current year", *(["Previous year", "Change %"] if has_prior else []), "Reason for a change over 25%"])
+        _bold_last(sheet)
+        for row in note["ratios"]:
+            sheet.append([f"{row['label']} ({'%' if row['unit'] == 'percent' else 'times'})", _n(row["current"]) if row["current"] is not None else row["note"],
+                          *([_n(row["prior"]) if row["prior"] is not None else row["prior_note"], _n(row["change_percent"])] if has_prior else []),
+                          row["reason"] or ("Reason required" if row["needs_reason"] else None)])
     ageing = note.get("ageing")
     if ageing:
         sheet.append([])

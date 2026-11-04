@@ -208,6 +208,16 @@ def _note(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units:
         parts.append(_table([["Owner", "Share", "Capital", "Current", "Share of profit", "Closing"]] + [
             [row["name"], f"{_d(row['share_percent']).normalize()}%", units.show(row["capital"]), units.show(row["current"]), units.show(row["profit_share"]), units.show(row["closing"])] for row in note["allocation"]
         ], [50 * mm, 16 * mm, 26 * mm, 26 * mm, 26 * mm, 26 * mm]))
+    if note.get("ratios"):
+        rows = [["Ratio", "Current year", *(["Previous year", "Change"] if has_prior else []), "Reason for a change over 25%"]]
+        for row in note["ratios"]:
+            shown = lambda v, n: (f"{_d(v)}{'%' if row['unit'] == 'percent' else ''}" if v is not None else (n or "n/a"))
+            rows.append([
+                _p(row["label"], SMALL), _p(shown(row["current"], row["note"]), SMALL),
+                *([_p(shown(row["prior"], row["prior_note"]), SMALL), f"{_d(row['change_percent'])}%" if row["change_percent"] is not None else ""] if has_prior else []),
+                _p(row["reason"] or ("Reason required" if row["needs_reason"] else ""), SMALL),
+            ])
+        parts.append(_table(rows, [42 * mm, 24 * mm, *([24 * mm, 18 * mm] if has_prior else []), 62 * mm]))
     ageing = note.get("ageing")
     if ageing:
         parts.append(_p(f"Ageing as at {ageing['as_of']}, from the date of the transaction (no due dates specified).", SMALL))

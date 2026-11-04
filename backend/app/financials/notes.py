@@ -14,6 +14,7 @@ from typing import Any, Mapping
 from app.financials.ageing import age
 from app.financials.disclosures import TIES, ZERO
 from app.financials.formatpack import FormatPack
+from app.financials.ratios import compute as compute_ratios
 
 CENT = Decimal("0.01")
 CHECKLIST_STATUS = {"confirmed": "filled", "not_applicable": "not_applicable", "draft": "draft"}
@@ -130,6 +131,7 @@ def build_notes(
             "split": None,
             "allocation": None,
             "ageing": None,
+            "ratios": compute_ratios(pack.data["ratios"], statements, payload) if spec.get("ratios") else None,
             "tie": None,
         }
         split = spec.get("split")
@@ -178,6 +180,10 @@ def build_notes(
         _check("NOTES_TIE", "Note inputs agree with the face of the statements", "fail" if tie_failures else "pass", {"differences": tie_failures}),
         _check("CHECKLIST", "Every required disclosure is confirmed or marked not applicable", "fail" if open_items else "pass", {"open": open_items}),
     ]
+    ratio_rows = [row for n in notes if n["ratios"] for row in n["ratios"]]
+    if ratio_rows:
+        unexplained = [row["label"] for row in ratio_rows if row["needs_reason"] and not row["reason"]]
+        checks.append(_check("RATIO_EXPLANATIONS", "Every ratio that moved more than 25% has a reason", "fail" if unexplained else "pass", {"unexplained": unexplained}))
     aged = [n for n in notes if n["ageing"]]
     if aged:
         unaged = [{"note": n["number"], "title": n["title"], **u} for n in aged for u in n["ageing"]["unaged"]]
