@@ -1,0 +1,217 @@
+import { useEffect, useState } from "react";
+import { Card, Pill, Th, Td } from "../components/ui/bits";
+import { inr } from "../lib/format";
+import { DISCLOSURE_LABELS, blankRow, formDraft } from "../lib/live/financials";
+import type { FsDisclosure, FsDisclosureStatus, FsField, FsMappingRow, FsNote, FsPayload } from "../lib/live/financials";
+import { Plus, Trash2 } from "lucide-react";
+
+const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50 disabled:opacity-60";
+const amount = (value: number | string | null | undefined) => (value === null || value === undefined ? "—" : inr(Number(value)));
+const STATUS_PILL: Record<FsDisclosureStatus, string> = { missing: "open", draft: "requested", confirmed: "approved", not_applicable: "draft" };
+const SOURCE_HINT: Partial<Record<FsDisclosure["source"], string>> = {
+  carried_forward: "Last year's confirmed inputs. Check them and confirm for this year.",
+  pack_default: "Standard wording from the format pack. Edit it to fit the client, then confirm.",
+};
+
+export type DisclosureActions = {
+  save: (code: string, payload: FsPayload) => Promise<boolean>;
+  confirm: (code: string, body: { status: "confirmed" | "not_applicable"; reason?: string; payload?: FsPayload }) => Promise<boolean>;
+};
+
+function FieldInput({ field, value, onChange, ledgers, disabled, id }: { field: FsField; value: unknown; onChange: (v: unknown) => void; ledgers: FsMappingRow[]; disabled: boolean; id: string }) {
+  const text = value === null || value === undefined ? "" : String(value);
+  switch (field.type) {
+    case "longtext":
+      return <textarea id={id} value={text} onChange={(e) => onChange(e.target.value)} disabled={disabled} rows={3} className={inputCls} />;
+    case "bool":
+      return <input id={id} type="checkbox" checked={value === true} onChange={(e) => onChange(e.target.checked)} disabled={disabled} />;
+    case "enum":
+      return (
+        <select id={id} value={text} onChange={(e) => onChange(e.target.value)} disabled={disabled} className={inputCls}>
+          <option value="">Choose…</option>
+          {field.options?.map((o) => <option key={o} value={o}>{o}</option>)}
+        </select>
+      );
+    case "ledger":
+      return (
+        <select id={id} value={text} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : "")} disabled={disabled} className={inputCls}>
+          <option value="">Choose ledger…</option>
+          {ledgers.map((l) => <option key={l.ledger_account_id} value={l.ledger_account_id}>{l.name}</option>)}
+        </select>
+      );
+    case "date":
+      return <input id={id} type="date" value={text} onChange={(e) => onChange(e.target.value)} disabled={disabled} className={inputCls} />;
+    case "money":
+    case "number":
+    case "percent":
+      return <input id={id} inputMode="decimal" value={text} onChange={(e) => onChange(e.target.value)} disabled={disabled} className={`${inputCls} text-right`} />;
+    default:
+      return <input id={id} value={text} onChange={(e) => onChange(e.target.value)} disabled={disabled} className={inputCls} />;
+  }
+}
+
+function DisclosureEditor({ disclosure, ledgers, balances, canWrite, busy, actions }: { disclosure: FsDisclosure; ledgers: FsMappingRow[]; balances: Record<string, string>; canWrite: boolean; busy: boolean; actions: DisclosureActions }) {
+  const [value, setValue] = useState<FsPayload>(() => formDraft(disclosure.fields, disclosure.payload));
+  const [reason, setReason] = useState(disclosure.reason ?? "");
+  useEffect(() => {
+    setValue(formDraft(disclosure.fields, disclosure.payload));
+    setReason(disclosure.reason ?? "");
+  }, [disclosure]);
+  const disabled = !canWrite || busy;
+  const set = (name: string, v: unknown) => setValue((cur) => ({ ...cur, [name]: v }));
+  const prefix = `fs-${disclosure.code}`;
+
+  return (
+    <div className="space-y-3 text-[12px]">
+      {SOURCE_HINT[disclosure.source] && disclosure.status === "missing" && <p className="rounded-md bg-teal/10 p-2">{SOURCE_HINT[disclosure.source]}</p>}
+      {disclosure.fields.map((field) => {
+        if (field.type !== "table") {
+          return (
+            <div key={field.name} className="grid gap-1 md:grid-cols-[16rem_1fr] md:items-center">
+              <label htmlFor={`${prefix}-${field.name}`} className="text-muted-foreground">{field.label}{field.required && " *"}</label>
+              <FieldInput id={`${prefix}-${field.name}`} field={field} value={value[field.name]} onChange={(v) => set(field.name, v)} ledgers={ledgers} disabled={disabled} />
+            </div>
+          );
+        }
+        const rows = (value[field.name] as FsPayload[]) ?? [];
+        const columns = field.columns ?? [];
+        const setCell = (i: number, name: string, v: unknown) => set(field.name, rows.map((r, j) => (j === i ? { ...r, [name]: v } : r)));
+        return (
+          <div key={field.name}>
+            <div className="mb-1 font-medium">{field.label}{field.required && " *"}</div>
+            <div className="overflow-x-auto rounded-md border">
+              <table className="w-full">
+                <thead>
+                  <tr className="border-b">
+                    {columns.map((c) => <Th key={c.name}>{c.label}</Th>)}
+                    <Th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.length === 0 && (
+                    <tr><Td className="text-muted-foreground">No rows.</Td></tr>
+                  )}
+                  {rows.map((row, i) => (
+                    <tr key={i} className="border-b align-top last:border-0">
+                      {columns.map((c) => (
+                        <Td key={c.name} className={c.type === "longtext" ? "min-w-64" : "min-w-28"}>
+                          <label htmlFor={`${prefix}-${field.name}-${i}-${c.name}`} className="sr-only">{c.label}</label>
+                          <FieldInput id={`${prefix}-${field.name}-${i}-${c.name}`} field={c} value={row[c.name]} onChange={(v) => setCell(i, c.name, v)} ledgers={ledgers} disabled={disabled} />
+                          {c.type === "ledger" && row[c.name] !== "" && balances[String(row[c.name])] !== undefined && (
+                            <div className="mt-0.5 text-[11px] text-muted-foreground">Closing (Dr +) {amount(balances[String(row[c.name])])}</div>
+                          )}
+                        </Td>
+                      ))}
+                      <Td>
+                        {canWrite && (
+                          <button onClick={() => set(field.name, rows.filter((_, j) => j !== i))} disabled={busy} aria-label="Remove row" className="text-muted-foreground hover:text-critical">
+                            <Trash2 className="size-3.5" />
+                          </button>
+                        )}
+                      </Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {canWrite && (
+              <button onClick={() => set(field.name, [...rows, blankRow(columns)])} disabled={busy} className="mt-1 flex items-center gap-1 text-teal"><Plus className="size-3.5" /> Add row</button>
+            )}
+          </div>
+        );
+      })}
+      {canWrite && (
+        <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+          <button onClick={() => void actions.save(disclosure.code, value)} disabled={busy} className="rounded-md border px-3 py-1.5 font-semibold disabled:opacity-50">Save draft</button>
+          <button onClick={() => void actions.confirm(disclosure.code, { status: "confirmed", payload: value })} disabled={busy} className="rounded-md bg-teal px-3 py-1.5 font-semibold text-ink-900 disabled:opacity-50">Confirm for this year</button>
+          <span className="mx-1 text-muted-foreground">or</span>
+          <label htmlFor={`${prefix}-na`} className="sr-only">Reason it does not apply</label>
+          <input id={`${prefix}-na`} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason it does not apply" className={`${inputCls} max-w-64`} />
+          <button onClick={() => void actions.confirm(disclosure.code, { status: "not_applicable", reason: reason.trim() })} disabled={busy || reason.trim().length < 3} className="text-[12px] font-semibold text-muted-foreground disabled:opacity-50">Mark not applicable</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function NoteLines({ note, hasPrior }: { note: FsNote; hasPrior: boolean }) {
+  return (
+    <table className="w-full">
+      <thead>
+        <tr className="border-b">
+          <Th>Particulars</Th>
+          <Th right>Current year</Th>
+          {hasPrior && <Th right>Previous year</Th>}
+        </tr>
+      </thead>
+      <tbody>
+        {note.lines.map((line) => [
+          <tr key={line.code} className="border-b font-medium">
+            <Td>{line.label}</Td>
+            <Td right mono>{amount(line.current)}</Td>
+            {hasPrior && <Td right mono>{amount(line.prior)}</Td>}
+          </tr>,
+          ...line.ledgers.map((l) => (
+            <tr key={`${line.code}-${l.key}`} className="border-b text-muted-foreground">
+              <Td className="pl-6">
+                {l.name}
+                {l.split === "in" && note.split && <span className="ml-2 text-[11px] text-teal">{note.split.tag}</span>}
+              </Td>
+              <Td right mono>{amount(l.amount)}</Td>
+              {hasPrior && <Td right mono>{amount(l.prior)}</Td>}
+            </tr>
+          )),
+        ])}
+        {note.split && (
+          <>
+            <tr className="border-b"><Td>{note.split.in_label}</Td><Td right mono>{amount(note.split.in_total)}</Td>{hasPrior && <Td right mono>{amount(note.split.in_prior)}</Td>}</tr>
+            <tr className="border-b"><Td>{note.split.out_label}</Td><Td right mono>{amount(note.split.out_total)}</Td>{hasPrior && <Td right mono>{amount(note.split.out_prior)}</Td>}</tr>
+          </>
+        )}
+        <tr className="font-semibold">
+          <Td>Total</Td>
+          <Td right mono>{amount(note.total)}</Td>
+          {hasPrior && <Td right mono>{amount(note.prior_total)}</Td>}
+        </tr>
+      </tbody>
+    </table>
+  );
+}
+
+export function NotesTab({ notes, disclosures, ledgers, hasPrior, canWrite, busy, actions }: { notes: FsNote[]; disclosures: FsDisclosure[]; ledgers: FsMappingRow[]; hasPrior: boolean; canWrite: boolean; busy: boolean; actions: DisclosureActions }) {
+  const byCode = Object.fromEntries(disclosures.map((d) => [d.code, d]));
+  return (
+    <div className="mt-4 space-y-4">
+      {notes.map((note) => {
+        const disclosure = note.form ? byCode[note.form] : undefined;
+        return (
+          <Card
+            key={note.code}
+            title={`Note ${note.number} · ${note.title}`}
+            pad={false}
+            action={disclosure && <Pill state={STATUS_PILL[disclosure.status]}>{DISCLOSURE_LABELS[disclosure.status]}</Pill>}
+          >
+            {note.lines.length > 0 && <div className="overflow-x-auto"><NoteLines note={note} hasPrior={hasPrior} /></div>}
+            {note.tie && (
+              <p className={`border-t px-4 py-2 text-[12px] ${note.tie.status === "pass" ? "text-muted-foreground" : "text-critical"}`}>
+                Inputs total {amount(note.tie.value)} against {amount(note.tie.face)} on the face
+                {note.tie.status === "fail" && ` — difference ${amount(note.tie.difference)}`}
+              </p>
+            )}
+            {disclosure && (
+              <details className="border-t px-4 py-3" open={disclosure.status === "missing" || disclosure.status === "draft"}>
+                <summary className="cursor-pointer text-[12px] font-semibold">
+                  {disclosure.title}
+                  {disclosure.status === "not_applicable" && disclosure.reason && <span className="ml-2 font-normal text-muted-foreground">Not applicable: {disclosure.reason}</span>}
+                </summary>
+                <div className="mt-3">
+                  <DisclosureEditor disclosure={disclosure} ledgers={ledgers} balances={note.ledger_balances} canWrite={canWrite} busy={busy} actions={actions} />
+                </div>
+              </details>
+            )}
+          </Card>
+        );
+      })}
+    </div>
+  );
+}

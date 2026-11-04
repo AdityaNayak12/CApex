@@ -1,6 +1,6 @@
 # Draft financial statements (balance sheet, P&L, notes) — product requirements
 
-Status: P1 implemented (`backend/app/financials/`, `/app/financials`) · Owner: TBD · Date: 2026-11-02
+Status: P1 implemented (`backend/app/financials/`, `/app/financials`); P2 in progress, see `financial-statements-p2-plan.md` · Owner: TBD · Date: 2026-11-02
 
 This document specifies a feature that drafts a client's financial statements
 from the audited trial balance: the balance sheet, the statement of profit and

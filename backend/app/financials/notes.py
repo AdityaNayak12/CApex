@@ -1,0 +1,125 @@
+"""Notes to the financial statements, built from the statement lines and the disclosure inputs.
+
+Pure functions over the engine's statements. A note shows its face lines and
+the ledgers behind them, the form inputs that go with it, an optional split
+of those ledgers by a form table (MSME creditors, secured loans), and an
+optional tie of a form total to the face (paid-up capital, net block).
+"""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from app.financials.disclosures import TIES, ZERO
+from app.financials.formatpack import FormatPack
+
+CHECKLIST_STATUS = {"confirmed": "filled", "not_applicable": "not_applicable", "draft": "draft"}
+
+
+def _face_lines(statements: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    lines = {}
+    for tree in (statements["balance_sheet"], statements["profit_and_loss"]):
+        for node in tree:
+            for line in [*node["lines"], *(line for group in node["groups"] for line in group["lines"])]:
+                lines[line["code"]] = line
+    return lines
+
+
+def _ledger_columns(form: Mapping[str, Any]) -> list[tuple[str, str | None]]:
+    """(field, column) pairs holding a ledger id; column is None for a top-level field."""
+    pairs = []
+    for field in form["fields"]:
+        if field["type"] == "ledger":
+            pairs.append((field["name"], None))
+        pairs += [(field["name"], column["name"]) for column in field.get("columns", ()) if column["type"] == "ledger"]
+    return pairs
+
+
+def _ledger_ids(form: Mapping[str, Any], payload: Mapping[str, Any]) -> set[int]:
+    ids = set()
+    for field, column in _ledger_columns(form):
+        values = [payload.get(field)] if column is None else [row.get(column) for row in payload.get(field) or ()]
+        ids.update(int(value) for value in values if value is not None)
+    return ids
+
+
+def _check(code: str, label: str, status: str, detail: Any) -> dict[str, Any]:
+    return {"code": code, "label": label, "status": status, "detail": detail}
+
+
+def build_notes(statements: Mapping[str, Any], pack: FormatPack, disclosures: Mapping[str, Mapping[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Return ({notes, note_refs, checklist}, [NOTES_TIE, CHECKLIST checks]).
+
+    `disclosures` maps form code to {"status", "payload", "reason"} for saved inputs only.
+    """
+    face = _face_lines(statements)
+    has_prior = statements.get("prior_profit") is not None
+    balances = {row["ledger_account_id"]: row["adjusted"] for row in statements["adjusted_trial_balance"] if row["ledger_account_id"] is not None}
+    forms = pack.forms
+    notes: list[dict[str, Any]] = []
+    refs: dict[str, int] = {}
+    form_applies: dict[str, bool] = {}
+    for spec in pack.notes:
+        note_lines = [face[code] for code in spec.get("lines", ()) if code in face]
+        visible = bool(note_lines) or not spec.get("lines")
+        form_code = spec.get("form")
+        if form_code:
+            form_applies[form_code] = form_applies.get(form_code, False) or visible
+        if not visible:
+            continue
+        entry = disclosures.get(form_code) if form_code else None
+        payload = entry["payload"] if entry and entry["status"] != "not_applicable" else None
+        number = len(notes) + 1
+        refs.update({line["code"]: number for line in note_lines})
+        lines = [{**line, "ledgers": [dict(ledger) for ledger in line["ledgers"]]} for line in note_lines]
+        total = sum((line["current"] for line in lines), ZERO)
+        note: dict[str, Any] = {
+            "code": spec["code"],
+            "number": number,
+            "title": spec["title"],
+            "form": form_code,
+            "form_status": (entry["status"] if entry else "missing") if form_code else None,
+            "not_applicable_reason": entry.get("reason") if entry and entry["status"] == "not_applicable" else None,
+            "lines": lines,
+            "total": total,
+            "prior_total": sum((line["prior"] or ZERO for line in lines), ZERO) if has_prior else None,
+            "inputs": payload,
+            "ledger_balances": {i: balances.get(i, ZERO) for i in sorted(_ledger_ids(forms[form_code], payload))} if payload else {},
+            "split": None,
+            "tie": None,
+        }
+        split = spec.get("split")
+        if split and payload is not None:
+            column = next(c["name"] for f in forms[form_code]["fields"] if f["name"] == split["table"] for c in f["columns"] if c["type"] == "ledger")
+            members = {row[column] for row in payload.get(split["table"]) or () if row.get(column) is not None and (not split.get("field") or row.get(split["field"]))}
+            sums = {"in": [ZERO, ZERO], "out": [ZERO, ZERO]}
+            for line in lines:
+                for ledger in line["ledgers"]:
+                    side = "in" if ledger["key"].startswith("ledger:") and int(ledger["key"].split(":")[1]) in members else "out"
+                    ledger["split"] = side
+                    sums[side][0] += ledger["amount"] or ZERO
+                    sums[side][1] += ledger.get("prior") or ZERO
+            note["split"] = {
+                "tag": split["tag"], "in_label": split["in"], "out_label": split["out"],
+                "in_total": sums["in"][0], "out_total": sums["out"][0],
+                "in_prior": sums["in"][1] if has_prior else None, "out_prior": sums["out"][1] if has_prior else None,
+            }
+        if spec.get("tie") and payload is not None:
+            value = TIES[spec["tie"]](payload)
+            note["tie"] = {"name": spec["tie"], "value": value, "face": total, "difference": value - total, "status": "pass" if value == total else "fail"}
+        notes.append(note)
+
+    checklist = []
+    for code, applies in form_applies.items():
+        if not applies:
+            continue
+        entry = disclosures.get(code)
+        checklist.append({"form": code, "title": forms[code]["title"], "status": CHECKLIST_STATUS.get(entry["status"], "missing") if entry else "missing", "reason": entry.get("reason") if entry else None})
+
+    tie_failures = [{"note": n["number"], "title": n["title"], "inputs_total": n["tie"]["value"], "face": n["tie"]["face"], "difference": n["tie"]["difference"]} for n in notes if n["tie"] and n["tie"]["status"] == "fail"]
+    open_items = [item["title"] for item in checklist if item["status"] in ("missing", "draft")]
+    checks = [
+        _check("NOTES_TIE", "Note inputs agree with the face of the statements", "fail" if tie_failures else "pass", {"differences": tie_failures}),
+        _check("CHECKLIST", "Every required disclosure is confirmed or marked not applicable", "fail" if open_items else "pass", {"open": open_items}),
+    ]
+    return {"notes": notes, "note_refs": refs, "checklist": checklist}, checks

@@ -17,6 +17,7 @@ from decimal import Decimal
 from typing import Any, Iterable, Mapping
 
 from app.financials.formatpack import FormatPack, _canon
+from app.financials.notes import build_notes
 
 ZERO = Decimal("0")
 APPLIED_KINDS = {"agreed", "reclassification"}
@@ -137,6 +138,16 @@ def _totals(lines: Mapping[str, list[dict[str, Any]]]) -> dict[str, Decimal]:
     return {code: sum((item["amount"] for item in items), ZERO) for code, items in lines.items()}
 
 
+def _ledgers(code: str, current: dict[str, Any], prior: dict[str, Any] | None, pack: FormatPack) -> list[dict[str, Any]]:
+    """The ledgers behind a line, this year's first, each with both years' amounts."""
+    rows: dict[str, dict[str, Any]] = {}
+    for year, data in (("amount", current), ("prior", prior)):
+        for ledger in (data["lines"].get(code, ()) if data else ()):
+            row = rows.setdefault(ledger["key"], {"key": ledger["key"], "name": ledger["name"], "amount": ZERO, "prior": ZERO if prior else None})
+            row[year] += _present(code, ledger["amount"], pack)
+    return list(rows.values())
+
+
 def _statement(statement: str, current: dict[str, Any], prior: dict[str, Any] | None, pack: FormatPack) -> list[dict[str, Any]]:
     tree = []
     for top in (s for s in pack.data["sections"] if not s.get("parent") and s["statement"] == statement):
@@ -150,7 +161,7 @@ def _statement(statement: str, current: dict[str, Any], prior: dict[str, Any] | 
                 pri = _present(code, prior["totals"].get(code, ZERO), pack) if prior else None
                 if cur == 0 and not pri:
                     continue
-                holder["lines"].append({"code": code, "label": item["label"], "current": cur, "prior": pri, "ledgers": [{**ledger, "amount": _present(code, ledger["amount"], pack)} for ledger in current["lines"].get(code, ())]})
+                holder["lines"].append({"code": code, "label": item["label"], "current": cur, "prior": pri, "ledgers": _ledgers(code, current, prior, pack)})
                 holder["current"] += cur
                 if prior:
                     holder["prior"] += pri
@@ -187,11 +198,14 @@ def build(
     adjustments: Iterable[Mapping[str, Any]],
     pack: FormatPack,
     include_proposed: bool = False,
+    disclosures: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Build the balance sheet, P&L, adjusted TB and release checks.
+    """Build the balance sheet, P&L, notes, adjusted TB and release checks.
 
-    `mappings` holds only reviewed line codes, keyed by ledger id.
+    `mappings` holds only reviewed line codes, keyed by ledger id. `disclosures`
+    maps form code to its saved {"status", "payload", "reason"}.
     """
+    disclosures = disclosures or {}
     accounts = {int(a["id"]): a for a in accounts}
     names = {f"ledger:{i}": a["name"] for i, a in accounts.items()}
     names.update({f"code:{code}": f"Adjustment: {item['label']}" for code, item in pack.line_items.items()})
@@ -270,9 +284,12 @@ def build(
         "applied_adjustment_ids": [a["id"] for a in applied],
         "unadjusted_misstatements": passed,
         "unmapped": unmapped,
-        "checks": checks,
-        "ready": all(check["status"] != "fail" for check in checks),
     }
+    notes, note_checks = build_notes(statements, pack, disclosures)
+    statements.update(notes)
+    checks += note_checks
+    statements["checks"] = checks
+    statements["ready"] = all(check["status"] != "fail" for check in checks)
     statements["input_fingerprint"] = digest({
         "pack": pack.sha256,
         "snapshots": sorted(((k, v) for k, v in unadjusted.items())),
@@ -280,8 +297,9 @@ def build(
         "mappings": sorted(mappings.items()),
         "adjustments": [{"id": a["id"], "kind": a["kind"], "lines": a["lines"]} for a in adjustments],
         "include_proposed": include_proposed,
+        "disclosures": sorted((code, entry.get("status"), entry.get("payload"), entry.get("reason")) for code, entry in disclosures.items()),
     })
-    statements["result_fingerprint"] = digest({k: statements[k] for k in ("balance_sheet", "profit_and_loss", "profit", "checks")})
+    statements["result_fingerprint"] = digest({k: statements[k] for k in ("balance_sheet", "profit_and_loss", "profit", "notes", "checks")})
     return statements
 
 

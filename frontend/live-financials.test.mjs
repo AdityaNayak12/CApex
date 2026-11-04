@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adjustmentLines, mappingCounts, statementRows } from "./src/lib/live/financials.ts";
+import { adjustmentLines, blankRow, formDraft, mappingCounts, openChecklist, statementRows } from "./src/lib/live/financials.ts";
 
 test("mapping counts split bulk-acceptable suggestions from row-by-row ones", () => {
   const rows = [
@@ -38,4 +38,20 @@ test("adjustment lines keep ledger and line-code targets and drop blank rows", (
     { ledger_account_id: null, line_code: "PL.EX.OEX", debit: "2000", credit: "0" },
     { ledger_account_id: 7, line_code: null, debit: "0", credit: "2000" },
   ]);
+});
+
+test("form drafts fill every field so inputs stay controlled, keeping saved rows", () => {
+  const fields = [
+    { name: "rights", label: "Rights", type: "longtext" },
+    { name: "listed", label: "Listed", type: "bool" },
+    { name: "issued", label: "Issued", type: "table", columns: [{ name: "class_name", label: "Class", type: "text" }, { name: "secured", label: "Secured", type: "bool" }] },
+  ];
+  assert.deepEqual(formDraft(fields, null), { rights: "", listed: false, issued: [] });
+  assert.deepEqual(formDraft(fields, { issued: [{ class_name: "Equity" }], rights: null }), { rights: "", listed: false, issued: [{ class_name: "Equity", secured: false }] });
+  assert.deepEqual(blankRow(fields[2].columns), { class_name: "", secured: false });
+});
+
+test("open checklist items are the missing and unconfirmed ones", () => {
+  const items = ["filled", "not_applicable", "draft", "missing"].map((status, i) => ({ form: `f${i}`, title: `F${i}`, status, reason: null }));
+  assert.deepEqual(openChecklist(items).map((i) => i.form), ["f2", "f3"]);
 });

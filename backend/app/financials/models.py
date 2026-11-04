@@ -1,4 +1,4 @@
-"""Persistence for audit adjustments and released financial statement drafts."""
+"""Persistence for audit adjustments, disclosure inputs and released financial statement drafts."""
 
 from __future__ import annotations
 
@@ -56,3 +56,29 @@ class FinancialStatementDraft(Base):
     statements: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     released_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+
+
+# draft: saved, not yet confirmed for this year; confirmed: reviewed for this year;
+# not_applicable: reviewed and left out, with a reason.
+DISCLOSURE_STATUSES = ("draft", "confirmed", "not_applicable")
+
+
+class Disclosure(Base):
+    """One filled disclosure form (pack `forms`) for an engagement."""
+
+    __tablename__ = "fs_disclosures"
+    __table_args__ = (UniqueConstraint("engagement_id", "form_code", name="uq_fs_disclosure_engagement_form"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    engagement_id: Mapped[int] = mapped_column(ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False, index=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    form_code: Mapped[str] = mapped_column(String(60), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
+    payload: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    reason: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
+    updated_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    confirmed_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow, server_default=func.now())
