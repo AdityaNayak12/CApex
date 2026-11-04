@@ -50,7 +50,7 @@ function FieldInput({ field, value, onChange, ledgers, disabled, id }: { field: 
   }
 }
 
-function DisclosureEditor({ disclosure, ledgers, balances, canWrite, busy, actions }: { disclosure: FsDisclosure; ledgers: FsMappingRow[]; balances: Record<string, string>; canWrite: boolean; busy: boolean; actions: DisclosureActions }) {
+export function DisclosureEditor({ disclosure, ledgers, balances, canWrite, busy, actions, saveOnly = false }: { disclosure: FsDisclosure; ledgers: FsMappingRow[]; balances: Record<string, string>; canWrite: boolean; busy: boolean; actions: DisclosureActions; saveOnly?: boolean }) {
   const [value, setValue] = useState<FsPayload>(() => formDraft(disclosure.fields, disclosure.payload));
   const [reason, setReason] = useState(disclosure.reason ?? "");
   useEffect(() => {
@@ -122,12 +122,16 @@ function DisclosureEditor({ disclosure, ledgers, balances, canWrite, busy, actio
       })}
       {canWrite && (
         <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-          <button onClick={() => void actions.save(disclosure.code, value)} disabled={busy} className="rounded-md border px-3 py-1.5 font-semibold disabled:opacity-50">Save draft</button>
+          <button onClick={() => void actions.save(disclosure.code, value)} disabled={busy} className="rounded-md border px-3 py-1.5 font-semibold disabled:opacity-50">{saveOnly ? "Save" : "Save draft"}</button>
+          {!saveOnly && (
+          <>
           <button onClick={() => void actions.confirm(disclosure.code, { status: "confirmed", payload: value })} disabled={busy} className="rounded-md bg-teal px-3 py-1.5 font-semibold text-ink-900 disabled:opacity-50">Confirm for this year</button>
           <span className="mx-1 text-muted-foreground">or</span>
           <label htmlFor={`${prefix}-na`} className="sr-only">Reason it does not apply</label>
           <input id={`${prefix}-na`} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason it does not apply" className={`${inputCls} max-w-64`} />
           <button onClick={() => void actions.confirm(disclosure.code, { status: "not_applicable", reason: reason.trim() })} disabled={busy || reason.trim().length < 3} className="text-[12px] font-semibold text-muted-foreground disabled:opacity-50">Mark not applicable</button>
+          </>
+          )}
         </div>
       )}
     </div>

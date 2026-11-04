@@ -18,6 +18,7 @@ from app.db.models import AccountMapping, AuditException, Entity, LedgerAccount,
 from app.db.session import get_db
 from app.financials import disclosures, engine, formatpack
 from app.financials.models import Adjustment, Disclosure, FinancialStatementDraft, ReclassOverride
+from app.financials.pdf import to_pdf
 from app.financials.render import to_xlsx
 from app.routers.analytics import _dataset_for_engagement, _financial_year
 from app.routers.reconciliations import WRITE_ROLES, _engagement
@@ -28,6 +29,7 @@ APPROVER_ROLES = ("admin", "partner", "manager")
 REVIEWED_STATES = ("APPROVED", "REVIEWED")
 BULK_SOURCES = {"carry_forward", "reserved_group"}
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+Format = Literal["json", "xlsx", "pdf"]
 
 
 class MappingInput(BaseModel):
@@ -521,16 +523,24 @@ def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[
     )
 
 
-def _respond(statements: dict[str, Any], format: str, filename: str):
+def _respond(db: Session, engagement: Engagement, statements: dict[str, Any], format: str, filename: str, version: str | None = None):
     if format == "xlsx":
         return Response(content=to_xlsx(statements), media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"'})
+    if format == "pdf":
+        entity = db.get(Entity, engagement.entity_id)
+        try:
+            forms = formatpack.load(statements["pack"]["pack"]).forms
+        except formatpack.FormatPackError:
+            forms = {}
+        meta = {"entity": entity.name, "constitution": entity.constitution, "period_end": (statements.get("period") or {}).get("end") or engagement.period_end, "version": version}
+        return Response(content=to_pdf(engine.jsonable(statements), meta, forms), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"'})
     return engine.jsonable(statements)
 
 
 @router.get("/engagements/{engagement_id}/financials/statements")
-def get_statements(engagement_id: int, include_proposed: bool = False, format: Literal["json", "xlsx"] = "json", db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def get_statements(engagement_id: int, include_proposed: bool = False, format: Format = "json", db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
-    return _respond(_build(db, engagement, include_proposed), format, f"financial-statements-draft-{engagement.id}")
+    return _respond(db, engagement, _build(db, engagement, include_proposed), format, f"financial-statements-draft-{engagement.id}")
 
 
 def _draft_summary(row: FinancialStatementDraft) -> dict[str, Any]:
@@ -568,11 +578,11 @@ def list_drafts(engagement_id: int, db: Session = Depends(get_db), current_user:
 
 
 @router.get("/engagements/{engagement_id}/financials/drafts/{draft_id}")
-def get_draft(engagement_id: int, draft_id: int, format: Literal["json", "xlsx"] = "json", db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def get_draft(engagement_id: int, draft_id: int, format: Format = "json", db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     row = db.scalar(select(FinancialStatementDraft).where(FinancialStatementDraft.id == draft_id, FinancialStatementDraft.engagement_id == engagement.id))
     if row is None:
         raise HTTPException(status_code=404, detail="Draft not found")
-    if format == "xlsx":
-        return _respond(row.statements, format, f"financial-statements-v{row.version}-{engagement.id}")
+    if format != "json":
+        return _respond(db, engagement, row.statements, format, f"financial-statements-v{row.version}-{engagement.id}", f"v{row.version}")
     return {**_draft_summary(row), "statements": row.statements}

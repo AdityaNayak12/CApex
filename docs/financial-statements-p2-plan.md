@@ -1,6 +1,6 @@
 # Draft financial statements — Phase 2 spec and plan
 
-Status: approved 2026-11-03. P2b, P2a and P2c built; P2d (PDF and Excel output) to follow.
+Status: approved 2026-11-03. All four slices built (P2b, P2a, P2c, P2d).
 Builds on P1 (PR #12, `backend/app/financials/`).
 Parent PRD: [financial-statements-prd.md](financial-statements-prd.md).
 
@@ -307,3 +307,26 @@ Differences from the design above, decided while building:
   the general form. Not applicable when there is no prior release.
 - **Netting** is not built: neither pack allows any, so the code would be
   unused. Add it with the first pack that needs it.
+
+## P2d as built
+
+- **PDF** (`app/financials/pdf.py`, `?format=pdf` on statements and released
+  drafts): cover, balance sheet, statement of profit and loss, notes, and
+  signature blocks after each statement and after the notes. Every page
+  carries the banner "DRAFT: prepared from the books of account, subject to
+  approval and adoption by management." Signatories, place, date, audit firm,
+  FRN, partner, membership number and UDIN come from the general form
+  ("Signatures for the PDF" on the Statements tab); blanks print as lines.
+- With a rounding unit, the face uses the engine's rounded figures and each
+  note line rounds its ledgers to the unit, adding a "Rounding difference"
+  row where they do not reach the face figure. Amounts use Indian digit
+  grouping; the base PDF fonts have no rupee sign, so captions say "Rs.".
+- Heading-and-wording tables (accounting policies) print as numbered
+  paragraphs. A note whose form is still blank says so.
+- **Excel**: one sheet per note with a SUM subtotal per line; the faces point
+  at those subtotals and every total is a formula, so the workbook stays
+  editable. The workbook is always in rupees; rounding applies to the PDF.
+- Released drafts now pin `presentation` (the general form) and `period`, so
+  a draft's PDF does not change when the form is edited later.
+- Not built: the workpaper feed from released drafts and version comparison
+  (P3).
