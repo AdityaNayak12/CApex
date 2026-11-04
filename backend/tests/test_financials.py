@@ -1,3 +1,4 @@
+import io
 import json
 import uuid
 from datetime import date
@@ -7,6 +8,7 @@ ZERO = Decimal("0")
 
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 
 from app.audit.planning import Engagement
 from app.db.models import AccountMapping, User, FinancialPeriod, ImportBatch, LedgerAccount, TrialBalanceSnapshot
@@ -211,6 +213,19 @@ def test_draft_statements_end_to_end():
     assert again.status_code == 200 and again.json()["id"] == first.json()["id"]
     xlsx = client.get(f"{base}/drafts/{first.json()['id']}", headers=headers, params={"format": "xlsx"})
     assert xlsx.status_code == 200 and xlsx.content[:2] == b"PK"
+    book = load_workbook(io.BytesIO(xlsx.content))
+    assert book.sheetnames[:3] == ["Balance Sheet", "Profit and Loss", "Note 1"]
+    face = {row[0].strip(): row for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0]}
+    payables_note = face["Trade payables"][1]
+    assert face["Trade payables"][2].startswith(f"='Note {payables_note}'!B")
+    assert face["Total assets"][2].startswith("=")
+    pdf = client.get(f"{base}/drafts/{first.json()['id']}", headers=headers, params={"format": "pdf"})
+    assert pdf.status_code == 200 and pdf.content[:5] == b"%PDF-"
+    pypdf = pytest.importorskip("pypdf")
+    text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.content)).pages)
+    assert "subject to approval and adoption by management" in text
+    assert "Balance Sheet as at 31 March 2026" in text and "Note 4: Trade payables" in text
+    assert "1,55,000.00" in text and "Draft v1" in text
     assert client.get(f"{base}/statements", headers=headers, params={"format": "xlsx"}).content[:2] == b"PK"
 
     other = _register()
@@ -431,3 +446,22 @@ def test_reclassification_switch_off_needs_a_reason():
     assert statements["reclassifications"][0]["switched_off"] is True
     assert client.delete(f"{base}/reclass-overrides/{created.json()['id']}", headers=headers).status_code == 204
     assert _line(client.get(f"{base}/statements", headers=headers).json()["balance_sheet"], "BS.CL.TP")["current"] == "30000.00"
+
+
+def test_pdf_rounds_notes_to_the_face_and_fills_signatures():
+    pypdf = pytest.importorskip("pypdf")
+    from app.financials import pdf
+    accounts = [{"id": 1, "name": "Cash"}, {"id": 2, "name": "Petty cash"}, {"id": 3, "name": "Capital"}]
+    snapshots = [{"ledger_account_id": 1, "closing_balance": "1400"}, {"ledger_account_id": 2, "closing_balance": "1400"}, {"ledger_account_id": 3, "closing_balance": "-2800"}]
+    general = {"general": {"status": "draft", "payload": {"rounding_unit": "thousands", "auditor_firm": "R & Co", "membership_no": "123456", "signatories": [{"name": "Asha Rao", "designation": "Director", "id_number": "DIN 00012345"}]}, "reason": None}}
+    statements = engine.jsonable(engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.CA.CCE", 3: "BS.SF.SC"}, adjustments=[], pack=PACK, disclosures=general))
+    text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(statements, {"entity": "Rao Industries Pvt Ltd", "constitution": "company", "period_end": "2026-03-31"}, PACK.forms))).pages)
+    # 1.40 + 1.40 thousand shows as 2.80 on the face: each ledger rounds to 1.40, so no rounding row is needed.
+    assert "Rs. thousands" in text and "2.80" in text and "Rounding difference" not in text
+    assert "For R & Co" in text and "Membership No. 123456" in text and "Asha Rao" in text and "Board of Directors" in text
+    # 1,333 + 1,333 + 1,334 is 4.00 thousand on the face but 3.99 by ledger: the note shows the 0.01.
+    accounts.append({"id": 4, "name": "Bank"})
+    snapshots = [{"ledger_account_id": 1, "closing_balance": "1333"}, {"ledger_account_id": 2, "closing_balance": "1333"}, {"ledger_account_id": 4, "closing_balance": "1334"}, {"ledger_account_id": 3, "closing_balance": "-4000"}]
+    statements = engine.jsonable(engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.CA.CCE", 3: "BS.SF.SC", 4: "BS.CA.CCE"}, adjustments=[], pack=PACK, disclosures=general))
+    text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(statements, {"entity": "Rao Industries Pvt Ltd", "constitution": "company", "period_end": "2026-03-31"}, PACK.forms))).pages)
+    assert "Rounding difference\n0.01" in text

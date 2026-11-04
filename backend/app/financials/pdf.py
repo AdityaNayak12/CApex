@@ -1,0 +1,283 @@
+"""Print layout of a drafted statement set: cover, balance sheet, statement of
+profit and loss, notes, and signature blocks.
+
+Every page carries the draft banner: the statements are prepared from the
+books for management to approve and adopt (PRD section 8, Section 144). When a
+rounding unit is chosen, the face uses the engine's rounded figures and each
+note line rounds its ledgers to the same unit, with any difference shown as a
+rounding row so the note still agrees with the face.
+"""
+
+from __future__ import annotations
+
+import io
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any, Mapping
+
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+BANNER = "DRAFT: prepared from the books of account, subject to approval and adoption by management."
+CENT = Decimal("0.01")
+STYLES = getSampleStyleSheet()
+BODY = ParagraphStyle("body", parent=STYLES["BodyText"], fontSize=8.5, leading=11)
+SMALL = ParagraphStyle("small", parent=BODY, fontSize=7.5, leading=9.5, textColor=colors.HexColor("#555555"))
+HEAD = ParagraphStyle("head", parent=STYLES["Heading3"], fontSize=11, spaceBefore=6, spaceAfter=4)
+TITLE = ParagraphStyle("title", parent=STYLES["Title"], fontSize=16)
+GRID = TableStyle([
+    ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+    ("LINEBELOW", (0, 0), (-1, 0), 0.6, colors.black),
+    ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
+    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+    ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+    ("TOPPADDING", (0, 0), (-1, -1), 2),
+])
+SIGNERS = {"company": "For and on behalf of the Board of Directors", "partnership": "For and on behalf of the partners"}
+
+
+def _d(value: Any) -> Decimal:
+    return Decimal(str(value)) if value not in (None, "") else Decimal("0")
+
+
+def _indian(value: Decimal) -> str:
+    """1234567.5 -> 12,34,567.50 (Indian digit grouping)."""
+    sign = "-" if value < 0 else ""
+    whole, _, fraction = f"{abs(value):.2f}".partition(".")
+    head, tail = whole[:-3], whole[-3:]
+    groups = []
+    while len(head) > 2:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    if head:
+        groups.insert(0, head)
+    return sign + ",".join([*groups, tail]) + "." + fraction
+
+
+class _Units:
+    """Formats amounts in rupees or in the chosen unit (lakhs, crores ...)."""
+
+    def __init__(self, rounding: Mapping[str, Any] | None):
+        self.divisor = _d(rounding["divisor"]) if rounding else Decimal("1")
+        # The base PDF fonts have no rupee glyph.
+        self.caption = f"(All amounts in Rs. {rounding['unit']}, unless stated otherwise)" if rounding else "(All amounts in Rs., unless stated otherwise)"
+
+    def value(self, amount: Any) -> Decimal:
+        return (_d(amount) / self.divisor).quantize(CENT, ROUND_HALF_UP)
+
+    def show(self, amount: Any, scaled: bool = False) -> str:
+        if amount is None:
+            return ""
+        return _indian(_d(amount) if scaled else self.value(amount))
+
+
+def _esc(text: Any) -> str:
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br/>")
+
+
+def _p(text: Any, style: ParagraphStyle = BODY, markup: bool = False) -> Paragraph:
+    """A paragraph of plain text; `markup` keeps reportlab tags the caller wrote."""
+    return Paragraph(str(text) if markup else _esc(text), style)
+
+
+def _table(rows: list[list[Any]], widths: list[float], bold_rows: tuple[int, ...] = ()) -> Table:
+    table = Table(rows, colWidths=widths, repeatRows=1)
+    style = TableStyle(GRID.getCommands() + [("FONTNAME", (0, r), (-1, r), "Helvetica-Bold") for r in (0, *bold_rows)])
+    table.setStyle(style)
+    return table
+
+
+def _face(tree: list[Mapping[str, Any]], refs: Mapping[str, int], units: _Units, has_prior: bool, rounded: bool) -> tuple[list[list[Any]], list[int]]:
+    rows: list[list[Any]] = [["Particulars", "Note", "Current year", *(["Previous year"] if has_prior else [])]]
+    bold = []
+    for node in tree:
+        if not node["lines"] and not node["groups"]:
+            continue
+        rows.append([node["label"], "", "", *([""] if has_prior else [])])
+        bold.append(len(rows) - 1)
+        for group in [{"label": None, "lines": node["lines"]}, *node["groups"]]:
+            if group["label"]:
+                rows.append([f"  {group['label']}", "", "", *([""] if has_prior else [])])
+            for line in group["lines"]:
+                rows.append([_p(f"&nbsp;&nbsp;&nbsp;&nbsp;{_esc(line['label'])}", markup=True), refs.get(line["code"], ""), units.show(line["current"], rounded), *([units.show(line["prior"], rounded)] if has_prior else [])])
+        rows.append([f"Total {node['label'].lower()}", "", units.show(node["current"], rounded), *([units.show(node["prior"], rounded)] if has_prior else [])])
+        bold.append(len(rows) - 1)
+    return rows, bold
+
+
+def _signatures(statements: Mapping[str, Any], meta: Mapping[str, Any]) -> Table:
+    sign = statements.get("presentation") or {}
+    blank = "__________"
+    auditor = [
+        "As per our report of even date attached",
+        f"For {sign.get('auditor_firm') or blank}",
+        "Chartered Accountants",
+        f"Firm Registration No. {sign.get('firm_registration_no') or blank}",
+        "", "",
+        sign.get("auditor_partner") or blank,
+        "Partner",
+        f"Membership No. {sign.get('membership_no') or blank}",
+        f"UDIN: {sign.get('udin') or blank}",
+    ]
+    entity = [SIGNERS.get(meta.get("constitution") or "", f"For {meta['entity']}"), meta["entity"] if meta.get("constitution") in SIGNERS else "", "", ""]
+    for person in sign.get("signatories") or ():
+        entity += [person.get("name") or blank, " ".join(filter(None, [person.get("designation"), f"({person['id_number']})" if person.get("id_number") else None])), ""]
+    place_date = [f"Place: {sign.get('place') or blank}", f"Date: {sign.get('signing_date') or blank}"]
+    left, right = auditor + [""] + place_date, entity + [""] + place_date
+    height = max(len(left), len(right))
+    rows = [[_p(a), _p(b)] for a, b in zip(left + [""] * (height - len(left)), right + [""] * (height - len(right)))]
+    table = Table(rows, colWidths=[85 * mm, 85 * mm])
+    table.setStyle(TableStyle([("FONTSIZE", (0, 0), (-1, -1), 8.5), ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+    return table
+
+
+def _note_lines(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units: _Units, has_prior: bool) -> list[Any]:
+    """The ledgers behind each line, rounded to the unit, with a rounding row where they do not add up to the face."""
+    rows: list[list[Any]] = [["Particulars", "Current year", *(["Previous year"] if has_prior else [])]]
+    bold = []
+    for line in note["lines"]:
+        rows.append([line["label"], "", *([""] if has_prior else [])])
+        bold.append(len(rows) - 1)
+        columns = [("amount", "current")] + ([("prior", "prior")] if has_prior else [])
+        shown = {col: [units.value(ledger.get(col)) for ledger in line["ledgers"]] for col, _ in columns}
+        for i, ledger in enumerate(line["ledgers"]):
+            rows.append([_p(f"&nbsp;&nbsp;&nbsp;&nbsp;{_esc(ledger['name'])}", markup=True), *(_indian(shown[col][i]) for col, _ in columns)])
+        target = face.get(line["code"], line)
+        gaps = [_d(target.get(key)) if face else units.value(line[key]) for _, key in columns]
+        gaps = [gap - sum(shown[col], Decimal("0")) for gap, (col, _) in zip(gaps, columns)]
+        if any(gaps):
+            rows.append(["    Rounding difference", *(_indian(g) for g in gaps)])
+        rows.append([f"Total {line['label'].lower()}", *(_indian(_d(target.get(key)) if face else units.value(line[key])) for _, key in columns)])
+        bold.append(len(rows) - 1)
+    return [_table(rows, [110 * mm, 30 * mm, 30 * mm][: len(rows[0])], tuple(bold))]
+
+
+def _inputs(form: Mapping[str, Any] | None, payload: Mapping[str, Any], names: Mapping[int, str], units: _Units) -> list[Any]:
+    """Form inputs, laid out from the form's own field list."""
+    if form is None:
+        return []
+    out: list[Any] = []
+
+    def text(field: Mapping[str, Any], value: Any) -> str:
+        if value in (None, ""):
+            return ""
+        if field["type"] == "ledger":
+            return names.get(int(value), f"Ledger {value}")
+        if field["type"] == "money":
+            return units.show(value)
+        if field["type"] == "bool":
+            return "Yes" if value else "No"
+        return str(value)
+
+    for field in form["fields"]:
+        value = payload.get(field["name"])
+        if field["type"] != "table":
+            if value not in (None, ""):
+                out.append(_p(f"<b>{_esc(field['label'])}:</b> {_esc(text(field, value))}", markup=True))
+            continue
+        if not value:
+            continue
+        columns = field["columns"]
+        if [c["type"] for c in columns] == ["text", "longtext"]:
+            # Heading-and-wording tables (accounting policies) read as numbered paragraphs.
+            for number, row in enumerate(value, start=1):
+                out.append(_p(f"<b>{number}. {_esc(row.get(columns[0]['name']) or '')}</b>", markup=True))
+                out.append(_p(row.get(columns[1]["name"]) or ""))
+                out.append(Spacer(1, 3))
+            continue
+        out.append(_p(f"<b>{_esc(field['label'])}</b>", markup=True))
+        width = 170 * mm / len(columns)
+        out.append(_table([[_p(c["label"], SMALL) for c in columns], *([_p(text(c, row.get(c["name"])), SMALL) for c in columns] for row in value)], [width] * len(columns)))
+        out.append(Spacer(1, 3))
+    return out
+
+
+def _note(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units: _Units, has_prior: bool, forms: Mapping[str, Any], names: Mapping[int, str]) -> list[Any]:
+    parts: list[Any] = [_p(f"Note {note['number']}: {note['title']}", HEAD)]
+    if note["lines"]:
+        parts += _note_lines(note, face, units, has_prior)
+    split = note.get("split")
+    if split:
+        parts.append(_table([["Of which", "Current year", *(["Previous year"] if has_prior else [])]] + [
+            [_p(split[f"{side}_label"]), units.show(split[f"{side}_total"]), *([units.show(split[f"{side}_prior"])] if has_prior else [])] for side in ("in", "out")
+        ], [110 * mm, 30 * mm, 30 * mm][: 3 if has_prior else 2]))
+    if note.get("allocation"):
+        parts.append(_table([["Owner", "Share", "Capital", "Current", "Share of profit", "Closing"]] + [
+            [row["name"], f"{_d(row['share_percent']).normalize()}%", units.show(row["capital"]), units.show(row["current"]), units.show(row["profit_share"]), units.show(row["closing"])] for row in note["allocation"]
+        ], [50 * mm, 16 * mm, 26 * mm, 26 * mm, 26 * mm, 26 * mm]))
+    ageing = note.get("ageing")
+    if ageing:
+        parts.append(_p(f"Ageing as at {ageing['as_of']}, from the date of the transaction (no due dates specified).", SMALL))
+        width = 120 * mm / (len(ageing["buckets"]) + 1)
+        rows = [[_p("Particulars", SMALL), *(_p(b, SMALL) for b in ageing["buckets"]), _p("Total", SMALL)]]
+        rows += [[_p(r["category"], SMALL), *(units.show(a) for a in r["amounts"]), units.show(r["total"])] for r in ageing["rows"] if _d(r["total"])]
+        parts.append(_table(rows, [50 * mm] + [width] * (len(ageing["buckets"]) + 1)))
+        if ageing.get("brought_forward_note"):
+            parts.append(_p(ageing["brought_forward_note"], SMALL))
+    if note.get("inputs"):
+        parts += _inputs(forms.get(note["form"]), note["inputs"], names, units)
+    if note.get("not_applicable_reason"):
+        parts.append(_p(f"Not applicable: {note['not_applicable_reason']}", SMALL))
+    elif note.get("form") and not note.get("inputs"):
+        parts.append(_p("[Inputs for this note have not been entered yet.]", SMALL))
+    parts.append(Spacer(1, 6))
+    return [KeepTogether(parts[:3]), *parts[3:]]
+
+
+def _face_lines(trees: list[list[Mapping[str, Any]]]) -> dict[str, Mapping[str, Any]]:
+    return {line["code"]: line for tree in trees for node in tree for line in [*node["lines"], *(l for g in node["groups"] for l in g["lines"])]}
+
+
+def to_pdf(statements: Mapping[str, Any], meta: Mapping[str, Any], forms: Mapping[str, Any]) -> bytes:
+    """Render the draft. `meta` holds entity, constitution, period_end and an optional version label."""
+    rounding = statements.get("rounding")
+    units = _Units(rounding)
+    has_prior = statements.get("prior_profit") is not None
+    refs = statements.get("note_refs", {})
+    names = {row["ledger_account_id"]: row["name"] for row in statements["adjusted_trial_balance"] if row["ledger_account_id"] is not None}
+    period_end = meta["period_end"] if isinstance(meta["period_end"], date) else date.fromisoformat(str(meta["period_end"]))
+    year_end = f"{period_end.day} {period_end.strftime('%B %Y')}"
+    bs, pl = (rounding or statements)["balance_sheet"], (rounding or statements)["profit_and_loss"]
+    profit = (rounding or statements)["profit"]
+    prior_profit = (rounding or statements).get("prior_profit")
+
+    def page(canvas: Any, doc: Any) -> None:
+        canvas.saveState()
+        canvas.setFont("Helvetica-Bold", 8)
+        canvas.setFillColor(colors.HexColor("#b42318"))
+        canvas.drawCentredString(A4[0] / 2, A4[1] - 12 * mm, BANNER)
+        canvas.setFillColor(colors.HexColor("#555555"))
+        canvas.setFont("Helvetica", 7.5)
+        canvas.drawString(20 * mm, 10 * mm, f"{meta['entity']}: financial statements for the year ended {year_end}")
+        canvas.drawRightString(A4[0] - 20 * mm, 10 * mm, f"Page {doc.page}")
+        canvas.restoreState()
+
+    story: list[Any] = [Spacer(1, 50 * mm), _p(meta["entity"], TITLE), _p(f"Financial statements for the year ended {year_end}", STYLES["Heading2"])]
+    story += [Spacer(1, 6), _p(statements["pack"]["title"], BODY), _p(f"Draft {meta.get('version') or 'preview (not released)'}", BODY), Spacer(1, 12), _p(BANNER, SMALL), PageBreak()]
+
+    for title, tree, extra in (
+        (f"Balance Sheet as at {year_end}", bs, []),
+        (f"Statement of Profit and Loss for the year ended {year_end}", pl, [
+            ("Profit before exceptional and extraordinary items and tax", "profit_before_exceptional_and_tax"),
+            ("Profit (loss) for the year", "profit_for_the_year"),
+        ]),
+    ):
+        rows, bold = _face(tree, refs, units, has_prior, rounding is not None)
+        for label, key in extra:
+            rows.append([label, "", units.show(profit[key], rounding is not None), *([units.show((prior_profit or {}).get(key), rounding is not None)] if has_prior else [])])
+            bold.append(len(rows) - 1)
+        story += [_p(title, HEAD), _p(units.caption, SMALL), Spacer(1, 4), _table(rows, [100 * mm, 14 * mm, 28 * mm, 28 * mm][: len(rows[0])], tuple(bold))]
+        story += [Spacer(1, 4), _p("The accompanying notes form an integral part of the financial statements.", SMALL), Spacer(1, 14), _signatures(statements, meta), PageBreak()]
+
+    face = _face_lines([bs, pl]) if rounding else {}
+    story += [_p("Notes to the financial statements", HEAD), _p(units.caption, SMALL)]
+    for note in statements.get("notes", ()):
+        story += _note(note, face, units, has_prior, forms, names)
+    story += [Spacer(1, 14), _signatures(statements, meta)]
+
+    buffer = io.BytesIO()
+    SimpleDocTemplate(buffer, pagesize=A4, leftMargin=20 * mm, rightMargin=20 * mm, topMargin=20 * mm, bottomMargin=18 * mm, title=f"{meta['entity']}: draft financial statements").build(story, onFirstPage=page, onLaterPages=page)
+    return buffer.getvalue()
