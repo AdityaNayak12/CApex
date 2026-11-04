@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adjustmentLines, blankRow, formDraft, mappingCounts, openChecklist, packForConstitution, statementRows } from "./src/lib/live/financials.ts";
+import { adjustmentLines, blankRow, formDraft, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "./src/lib/live/financials.ts";
 
 test("mapping counts split bulk-acceptable suggestions from row-by-row ones", () => {
   const rows = [
@@ -62,4 +62,13 @@ test("the entity's constitution picks its format pack, and LLPs have none yet", 
   assert.equal(packForConstitution(packs, "proprietorship").pack, "icai_nce_2024");
   assert.equal(packForConstitution(packs, "llp"), null);
   assert.equal(packForConstitution(packs, null), null);
+});
+
+test("comparative marks replace an earlier mark for the same line and keep other general inputs", () => {
+  const payload = { rounding_unit: "lakhs", comparative_marks: [{ line_code: "BS.CA.OCA", kind: "regrouping", reason: "old" }] };
+  const next = withComparativeMark(payload, { line_code: "BS.CA.OCA", kind: "restatement", reason: "Prior-period error" });
+  assert.equal(next.rounding_unit, "lakhs");
+  assert.deepEqual(next.comparative_marks, [{ line_code: "BS.CA.OCA", kind: "restatement", reason: "Prior-period error" }]);
+  assert.equal(ledgerIdFromKey("ledger:12"), 12);
+  assert.equal(ledgerIdFromKey("code:BS.CL.STP"), null);
 });

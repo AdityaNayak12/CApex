@@ -82,9 +82,28 @@ export type FsNote = {
   inputs: FsPayload | null;
   ledger_balances: Record<string, string>;
   split: { tag: string; in_label: string; out_label: string; in_total: string; out_total: string; in_prior: string | null; out_prior: string | null } | null;
+  extra_forms: string[];
+  ageing: FsAgeing | null;
   allocation: Array<{ name: string; share_percent: string; capital: string; current: string; profit_share: string; closing: string }> | null;
   tie: { name: string; value: string; face: string; difference: string; status: "pass" | "fail" } | null;
 };
+
+export type FsAgeing = {
+  kind: "receivables" | "payables";
+  as_of: string;
+  buckets: string[];
+  rows: Array<{ category: string; amounts: string[]; total: string }>;
+  credit_balances: string;
+  total: string;
+  unaged: Array<{ name: string; amount: string }>;
+  brought_forward_note: string | null;
+};
+
+export type FsReclass = { rule: string; label: string; key: string; name: string; from: string; to: string; amount: string; switched_off?: boolean; reason?: string; error?: string };
+
+export type FsReclassOverride = { id: number; rule: string; ledger_account_id: number; reason: string };
+
+export type FsComparativeDifference = { code: string; label: string; released: string; shown: string; difference: string; mark: { kind: string; reason: string } | null };
 
 export type FsRounding = {
   unit: string;
@@ -104,7 +123,7 @@ export type FsStatements = {
   profit_and_loss: FsNode[];
   profit: FsProfit;
   prior_profit: FsProfit | null;
-  reclassifications: Array<{ rule: string; label: string; name: string; from: string; to: string; amount: string }>;
+  reclassifications: FsReclass[];
   unmapped: Array<{ ledger_account_id: number; name: string; closing: string }>;
   checks: FsCheck[];
   notes: FsNote[];
@@ -199,4 +218,15 @@ export function formDraft(fields: FsField[], payload: FsPayload | null): FsPaylo
 // Disclosures still blocking release: missing or saved but not confirmed.
 export function openChecklist(items: FsChecklistItem[]): FsChecklistItem[] {
   return items.filter((i) => i.status === "missing" || i.status === "draft");
+}
+
+// "ledger:12" -> 12; line-code keys (direct adjustments) have no ledger.
+export function ledgerIdFromKey(key: string): number | null {
+  return key.startsWith("ledger:") ? Number(key.slice(7)) : null;
+}
+
+// The general form's payload with one comparative mark added or replaced, other fields kept.
+export function withComparativeMark(payload: FsPayload | null, mark: { line_code: string; kind: string; reason: string }): FsPayload {
+  const marks = ((payload?.comparative_marks as Array<{ line_code: string }> | undefined) ?? []).filter((m) => m.line_code !== mark.line_code);
+  return { ...(payload ?? {}), comparative_marks: [...marks, mark] };
 }

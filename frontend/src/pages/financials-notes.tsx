@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Card, Pill, Th, Td } from "../components/ui/bits";
 import { inr } from "../lib/format";
 import { DISCLOSURE_LABELS, blankRow, formDraft } from "../lib/live/financials";
-import type { FsDisclosure, FsDisclosureStatus, FsField, FsMappingRow, FsNote, FsPayload } from "../lib/live/financials";
+import type { FsAgeing, FsDisclosure, FsDisclosureStatus, FsField, FsMappingRow, FsNote, FsPayload } from "../lib/live/financials";
 import { Plus, Trash2 } from "lucide-react";
 
 const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50 disabled:opacity-60";
@@ -178,6 +178,42 @@ function NoteLines({ note, hasPrior }: { note: FsNote; hasPrior: boolean }) {
   );
 }
 
+function AgeingTable({ ageing }: { ageing: FsAgeing }) {
+  return (
+    <div className="overflow-x-auto border-t">
+      <div className="px-4 pt-3 text-[12px] font-semibold">Ageing as at {ageing.as_of}, from the voucher date (first in, first out)</div>
+      <table className="w-full">
+        <thead>
+          <tr className="border-b">
+            <Th>Particulars</Th>
+            {ageing.buckets.map((b) => <Th key={b} right>{b}</Th>)}
+            <Th right>Total</Th>
+          </tr>
+        </thead>
+        <tbody>
+          {ageing.rows.map((row) => (
+            <tr key={row.category} className="border-b">
+              <Td>{row.category}</Td>
+              {row.amounts.map((a, i) => <Td key={i} right mono>{amount(a)}</Td>)}
+              <Td right mono>{amount(row.total)}</Td>
+            </tr>
+          ))}
+          {Number(ageing.credit_balances) !== 0 && (
+            <tr className="border-b"><Td>Credit balances (not aged)</Td>{ageing.buckets.map((b) => <Td key={b} />)}<Td right mono>{amount(ageing.credit_balances)}</Td></tr>
+          )}
+          <tr className="font-semibold"><Td>Total</Td>{ageing.buckets.map((b) => <Td key={b} />)}<Td right mono>{amount(ageing.total)}</Td></tr>
+        </tbody>
+      </table>
+      {ageing.unaged.length > 0 && (
+        <p className="px-4 py-2 text-[12px] text-critical">
+          Not aged, no vouchers imported: {ageing.unaged.map((u) => `${u.name} ${amount(u.amount)}`).join(", ")}. Give the oldest unpaid bill date in the ageing inputs below.
+        </p>
+      )}
+      {ageing.brought_forward_note && <p className="px-4 py-2 text-[11px] text-muted-foreground">{ageing.brought_forward_note}</p>}
+    </div>
+  );
+}
+
 export function NotesTab({ notes, disclosures, ledgers, hasPrior, canWrite, busy, actions }: { notes: FsNote[]; disclosures: FsDisclosure[]; ledgers: FsMappingRow[]; hasPrior: boolean; canWrite: boolean; busy: boolean; actions: DisclosureActions }) {
   const byCode = Object.fromEntries(disclosures.map((d) => [d.code, d]));
   return (
@@ -219,17 +255,19 @@ export function NotesTab({ notes, disclosures, ledgers, hasPrior, canWrite, busy
                 {note.tie.status === "fail" && ` — difference ${amount(note.tie.difference)}`}
               </p>
             )}
-            {disclosure && (
-              <details className="border-t px-4 py-3" open={disclosure.status === "missing" || disclosure.status === "draft"}>
+            {note.ageing && <AgeingTable ageing={note.ageing} />}
+            {[disclosure, ...note.extra_forms.map((code) => byCode[code])].map((d, i) => d && (
+              <details key={d.code} className="border-t px-4 py-3" open={i === 0 && (d.status === "missing" || d.status === "draft")}>
                 <summary className="cursor-pointer text-[12px] font-semibold">
-                  {disclosure.title}
-                  {disclosure.status === "not_applicable" && disclosure.reason && <span className="ml-2 font-normal text-muted-foreground">Not applicable: {disclosure.reason}</span>}
+                  {d.title}
+                  {i > 0 && <span className="ml-2 font-normal text-muted-foreground">optional</span>}
+                  {d.status === "not_applicable" && d.reason && <span className="ml-2 font-normal text-muted-foreground">Not applicable: {d.reason}</span>}
                 </summary>
                 <div className="mt-3">
-                  <DisclosureEditor disclosure={disclosure} ledgers={ledgers} balances={note.ledger_balances} canWrite={canWrite} busy={busy} actions={actions} />
+                  <DisclosureEditor disclosure={d} ledgers={ledgers} balances={note.ledger_balances} canWrite={canWrite} busy={busy} actions={actions} />
                 </div>
               </details>
-            )}
+            ))}
           </Card>
         );
       })}

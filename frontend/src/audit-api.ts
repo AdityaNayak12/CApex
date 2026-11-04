@@ -36,7 +36,7 @@ import type {
   ConnectorTokenCreated,
 } from "./types";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
-import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsFormatPack, FsMappingRow, FsPayload, FsStatements } from "./lib/live/financials";
+import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
 
 export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response>;
 
@@ -640,6 +640,19 @@ export function saveFsDisclosure(baseUrl: string, authFetch: AuthFetch, engageme
 
 export function confirmFsDisclosure(baseUrl: string, authFetch: AuthFetch, engagementId: number, formCode: string, body: { status: "confirmed" | "not_applicable"; reason?: string; payload?: FsPayload }) {
   return requestJson<FsDisclosure>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/disclosures/${formCode}/confirm`), json(body));
+}
+
+export function listFsReclassOverrides(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<FsReclassOverride[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/reclass-overrides`));
+}
+
+export function createFsReclassOverride(baseUrl: string, authFetch: AuthFetch, engagementId: number, body: { rule: string; ledger_account_id: number; reason: string }) {
+  return requestJson<FsReclassOverride>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/reclass-overrides`), json(body));
+}
+
+export async function deleteFsReclassOverride(baseUrl: string, authFetch: AuthFetch, engagementId: number, overrideId: number) {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/financials/reclass-overrides/${overrideId}`), { method: "DELETE" });
+  if (!response.ok) throw new Error(`Delete failed (HTTP ${response.status})`);
 }
 
 export function listFsDrafts(baseUrl: string, authFetch: AuthFetch, engagementId: number) {

@@ -1,6 +1,6 @@
 # Draft financial statements — Phase 2 spec and plan
 
-Status: approved 2026-11-03. P2b (disclosures and notes) and P2a (packs and constitution) built; P2c and P2d to follow.
+Status: approved 2026-11-03. P2b, P2a and P2c built; P2d (PDF and Excel output) to follow.
 Builds on P1 (PR #12, `backend/app/financials/`).
 Parent PRD: [financial-statements-prd.md](financial-statements-prd.md).
 
@@ -281,3 +281,29 @@ Differences from the design above, decided while building:
 - Not built: crediting profit to current accounts instead of capital, and the
   P&L-to-capital check (4) as a separate gate; the engine already carries
   profit to the face line.
+
+## P2c as built
+
+- **Reclassification switch-off.** `fs_reclass_overrides` (migration
+  `20261106_fs_reclass_overrides`) holds one row per rule and ledger with a
+  mandatory reason. A switched-off reclassification stays listed with its
+  reason and is not applied. Overrides do not carry forward yet.
+- **Current maturities.** The borrowings form gained "Payable within 12
+  months" per loan. The pack's `current_maturity` rule moves that amount from
+  long-term to short-term borrowings for the current year only. A new
+  `CURRENT_MATURITY` check fails when it exceeds the loan balance.
+- **Ageing.** FIFO on voucher dates, as decided. Each party's balance is its
+  latest invoices; the rest is aged from the opening date with a note that it
+  may be older. Debtors use five buckets and four disputed/doubtful
+  categories; creditors use four buckets and MSME/others by disputed. Credit
+  balances on the line are shown, not aged. The optional `ageing_overrides`
+  form (shown under both notes) flags disputed and doubtful parties and can
+  give an oldest-unpaid-bill date that ages the whole balance. With a
+  trial-balance-only import there are no vouchers, so every party needs that
+  date or `AGEING_TIE` fails.
+- **Comparatives.** `COMPARATIVES` compares this year's previous-year column,
+  line by line, with the prior engagement's latest released draft. Each
+  difference needs a regrouping or restatement mark with a reason, saved in
+  the general form. Not applicable when there is no prior release.
+- **Netting** is not built: neither pack allows any, so the code would be
+  unused. Add it with the first pack that needs it.

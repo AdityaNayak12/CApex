@@ -70,6 +70,10 @@ class FormatPack:
         return self.data.get("notes", [])
 
     @property
+    def current_maturity(self) -> dict[str, Any] | None:
+        return self.data.get("current_maturity")
+
+    @property
     def rounding(self) -> dict[str, Any] | None:
         return self.data.get("rounding")
 
@@ -115,6 +119,9 @@ def _build(raw: bytes) -> FormatPack:
         if rule["when"] not in SIDES:
             raise FormatPackError(f"reclassification {rule['code']} has an unknown side")
         referenced += [rule["from"], rule["to"]]
+    maturity = data.get("current_maturity")
+    if maturity:
+        referenced += [maturity["from"], maturity["to"]]
     for code in referenced:
         if code not in line_items:
             raise FormatPackError(f"pack references unknown line item {code}")
@@ -156,12 +163,24 @@ def _check_notes(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) ->
             raise FormatPackError(f"note {note['code']} names unknown tie {note['tie']} or has no form")
         if note.get("allocate") and (note["allocate"] != "partners" or note.get("form") != "partners"):
             raise FormatPackError(f"note {note['code']} allocates without the partners form")
+        if not set(note.get("extra_forms", ())) <= set(forms):
+            raise FormatPackError(f"note {note['code']} names an unknown extra form")
+        if note.get("ageing"):
+            setup = data.get("ageing", {}).get(note["ageing"])
+            if setup is None or setup["line"] not in note.get("lines", ()) or "max_days" in setup["buckets"][-1]:
+                raise FormatPackError(f"note {note['code']} ages {note['ageing']} without a matching open-ended bucket set")
         split = note.get("split")
         if split:
             table = forms.get(note.get("form"), {}).get(split["table"])
             columns = {c["name"]: c["type"] for c in (table or {}).get("columns", ())}
             if table is None or "ledger" not in columns.values() or (split.get("field") and columns.get(split["field"]) != "bool"):
                 raise FormatPackError(f"note {note['code']} splits on a table without a ledger column or bool field")
+    maturity = data.get("current_maturity")
+    if maturity:
+        table = forms.get(maturity["form"], {}).get(maturity["table"])
+        columns = {c["name"]: c["type"] for c in (table or {}).get("columns", ())}
+        if columns.get(maturity["ledger_column"]) != "ledger" or columns.get(maturity["column"]) != "money":
+            raise FormatPackError("current_maturity names a form column that is missing or of the wrong type")
     missing = sorted(set(line_items) - set(placed))
     if missing:
         raise FormatPackError(f"line items not in any note: {', '.join(missing)}")

@@ -17,7 +17,7 @@ from app.auth.security import get_current_user
 from app.db.models import AccountMapping, AuditException, Entity, LedgerAccount, User
 from app.db.session import get_db
 from app.financials import disclosures, engine, formatpack
-from app.financials.models import Adjustment, Disclosure, FinancialStatementDraft
+from app.financials.models import Adjustment, Disclosure, FinancialStatementDraft, ReclassOverride
 from app.financials.render import to_xlsx
 from app.routers.analytics import _dataset_for_engagement, _financial_year
 from app.routers.reconciliations import WRITE_ROLES, _engagement
@@ -62,6 +62,12 @@ class DisclosureConfirm(BaseModel):
     status: Literal["confirmed", "not_applicable"]
     reason: str | None = Field(default=None, max_length=2000)
     payload: dict[str, Any] | None = None
+
+
+class ReclassOverrideInput(BaseModel):
+    rule: str = Field(min_length=1, max_length=60)
+    ledger_account_id: int
+    reason: str = Field(min_length=3, max_length=2000)
 
 
 class AdjustmentPatch(BaseModel):
@@ -442,11 +448,63 @@ def confirm_disclosure(engagement_id: int, form_code: str, body: DisclosureConfi
     return engine.jsonable(_disclosure_payload(form, row, None))
 
 
+def _overrides(db: Session, engagement: Engagement) -> list[ReclassOverride]:
+    return list(db.scalars(select(ReclassOverride).where(ReclassOverride.engagement_id == engagement.id).order_by(ReclassOverride.id)).all())
+
+
+def _override_payload(row: ReclassOverride) -> dict[str, Any]:
+    return {"id": row.id, "rule": row.rule, "ledger_account_id": row.ledger_account_id, "reason": row.reason, "created_by_user_id": row.created_by_user_id, "created_at": _utc(row.created_at)}
+
+
+@router.get("/engagements/{engagement_id}/financials/reclass-overrides")
+def list_reclass_overrides(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    return [_override_payload(row) for row in _overrides(db, engagement)]
+
+
+@router.post("/engagements/{engagement_id}/financials/reclass-overrides", status_code=status.HTTP_201_CREATED)
+def create_reclass_override(engagement_id: int, payload: ReclassOverrideInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Switch one engine reclassification off for one ledger; the reason is required."""
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    pack = _pack(db, engagement)
+    rules = {rule["code"] for rule in pack.reclassifications} | ({pack.current_maturity["code"]} if pack.current_maturity else set())
+    if payload.rule not in rules:
+        raise HTTPException(status_code=422, detail=f"'{payload.rule}' is not a reclassification in {pack.pack}")
+    if payload.ledger_account_id not in _accounts(db, engagement):
+        raise HTTPException(status_code=404, detail="Ledger account not found")
+    if any(o.rule == payload.rule and o.ledger_account_id == payload.ledger_account_id for o in _overrides(db, engagement)):
+        raise HTTPException(status_code=409, detail="This reclassification is already switched off")
+    row = ReclassOverride(organization_id=engagement.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, rule=payload.rule, ledger_account_id=payload.ledger_account_id, reason=payload.reason.strip(), created_by_user_id=current_user.id)
+    db.add(row)
+    db.flush()
+    _log(db, current_user, engagement, "financials.reclass.switched_off", "fs_reclass_override", row.id, {"rule": row.rule, "ledger_account_id": row.ledger_account_id, "reason": row.reason})
+    db.commit()
+    return _override_payload(row)
+
+
+@router.delete("/engagements/{engagement_id}/financials/reclass-overrides/{override_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_reclass_override(engagement_id: int, override_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    row = next((o for o in _overrides(db, engagement) if o.id == override_id), None)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Reclassification override not found")
+    _log(db, current_user, engagement, "financials.reclass.switched_on", "fs_reclass_override", row.id, {"rule": row.rule, "ledger_account_id": row.ledger_account_id, "reason": row.reason})
+    db.delete(row)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[str, Any]:
     year = _year(engagement)
     pack = _pack(db, engagement)
     dataset = _dataset_for_engagement(db, engagement)
     adjustments = db.scalars(select(Adjustment).where(Adjustment.engagement_id == engagement.id).order_by(Adjustment.id)).all()
+    prior_engagement = _prior_engagement(db, engagement)
+    prior_release = db.scalar(select(FinancialStatementDraft).where(FinancialStatementDraft.engagement_id == prior_engagement.id).order_by(FinancialStatementDraft.version.desc())) if prior_engagement else None
     return engine.build(
         accounts=[_account_payload(a) for a in _accounts(db, engagement).values()],
         snapshots=dataset["snapshots"],
@@ -456,6 +514,10 @@ def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[
         pack=pack,
         include_proposed=include_proposed,
         disclosures={code: {"status": row.status, "payload": row.payload, "reason": row.reason} for code, row in _saved_disclosures(db, engagement.id).items()},
+        reclass_overrides=[{"rule": o.rule, "ledger_account_id": o.ledger_account_id, "reason": o.reason} for o in _overrides(db, engagement)],
+        journals=[{"ledger_account_id": line["ledger_account_id"], "posting_date": entry["posting_date"], "side": line["side"], "amount": line["amount"]} for entry in dataset["journal_entries"] for line in entry["lines"]],
+        period=(dataset["period_start"], dataset["period_end"]),
+        prior_release={**prior_release.statements, "result_fingerprint": prior_release.result_fingerprint} if prior_release else None,
     )
 
 
