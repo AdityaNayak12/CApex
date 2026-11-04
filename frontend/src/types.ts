@@ -7,6 +7,7 @@ export interface Entity {
   gstin?: string | null;
   sector?: string | null;
   rule_pack?: string | null;
+  constitution?: string | null;
   tally_company_guid?: string | null;
   tally_company_name?: string | null;
   has_uploaded: boolean;

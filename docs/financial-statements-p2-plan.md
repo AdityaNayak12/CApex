@@ -1,6 +1,6 @@
 # Draft financial statements — Phase 2 spec and plan
 
-Status: approved 2026-11-03. P2b (disclosures and notes) built first; P2a, P2c and P2d to follow.
+Status: approved 2026-11-03. P2b (disclosures and notes) and P2a (packs and constitution) built; P2c and P2d to follow.
 Builds on P1 (PR #12, `backend/app/financials/`).
 Parent PRD: [financial-statements-prd.md](financial-statements-prd.md).
 
@@ -257,3 +257,27 @@ Differences from the design above, decided while building:
 - Ties shipped: paid-up capital to share capital, tangible net block to PPE,
   intangible net block to intangible assets. Splits: MSME creditors in trade
   payables, secured loans in borrowings.
+
+## P2a as built
+
+- `Entity.constitution` (migration `20261105_entity_constitution`), set from
+  the Financial statements page or `PATCH /entities/{id}`. Each pack lists the
+  constitutions it serves; financials endpoints answer 409
+  `constitution_required` while it is unset or an LLP.
+- `icai_nce_2024` reuses the Div I line codes where the heads match, so a
+  mapping survives a change of constitution. New heads: owners' capital and
+  current accounts, reserves, and interest and remuneration to partners.
+- Profit goes to owners' capital account on the face. The owners note splits
+  it by the `partners` form's profit-sharing ratio (must total 100%); the last
+  owner takes the rounding paisa. Owners' ledgers left off the form show as a
+  `NOTES_TIE` difference. A proprietor fills the same form with one row at
+  100%, instead of skipping it as first planned.
+- Rounding: the `general` form holds the unit (only field so far; P2d adds
+  signatories). Each line rounds to two decimals of the unit and the
+  difference goes to `rounding.plug_line` (other current liabilities). The
+  draft keeps exact and rounded figures. New check `ROUNDING_UNIT` enforces
+  the total-income bands (below ₹100 crore: up to millions; at or above:
+  lakhs, millions or crores). Notes stay in rupees until P2d.
+- Not built: crediting profit to current accounts instead of capital, and the
+  P&L-to-capital check (4) as a separate gate; the engine already carries
+  profit to the face line.

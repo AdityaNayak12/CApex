@@ -14,7 +14,7 @@ from app.audit.activity import append_activity, require_role
 from app.audit.immutability import require_mutable_engagement
 from app.audit.planning import Engagement
 from app.auth.security import get_current_user
-from app.db.models import AccountMapping, AuditException, LedgerAccount, User
+from app.db.models import AccountMapping, AuditException, Entity, LedgerAccount, User
 from app.db.session import get_db
 from app.financials import disclosures, engine, formatpack
 from app.financials.models import Adjustment, Disclosure, FinancialStatementDraft
@@ -75,9 +75,12 @@ def _utc(value: datetime | None) -> str | None:
     return value.replace(tzinfo=timezone.utc).isoformat() if value else None
 
 
-def _pack() -> formatpack.FormatPack:
-    # shortcut: every engagement uses Schedule III Division I; per-entity pack choice arrives with the NCE pack (P2).
-    return formatpack.load(formatpack.DEFAULT_PACK)
+def _pack(db: Session, engagement: Engagement) -> formatpack.FormatPack:
+    """The statement format for the engagement's entity, chosen by its constitution."""
+    try:
+        return formatpack.pack_for(db.scalar(select(Entity.constitution).where(Entity.id == engagement.entity_id)))
+    except formatpack.FormatPackError as exc:
+        raise HTTPException(status_code=409, detail={"code": "constitution_required", "message": str(exc)}) from exc
 
 
 def _year(engagement: Engagement) -> int:
@@ -129,7 +132,8 @@ def _prior_codes(db: Session, engagement: Engagement, year: int) -> dict[int, st
 
 
 def _upsert_mapping(db: Session, engagement: Engagement, year: int, account: LedgerAccount, code: str, source: str, user: User, reason: str | None) -> AccountMapping:
-    line = _pack().line(code)
+    pack = _pack(db, engagement)
+    line = pack.line(code)
     mapping = db.scalar(select(AccountMapping).where(
         AccountMapping.entity_id == engagement.entity_id,
         AccountMapping.ledger_account_id == account.id,
@@ -142,7 +146,7 @@ def _upsert_mapping(db: Session, engagement: Engagement, year: int, account: Led
     mapping.line_code = code
     mapping.line_item = line["label"]
     mapping.statement_section = line["statement"]
-    mapping.schedule = "Schedule III"
+    mapping.schedule = pack.title[:100]
     mapping.review_state = "APPROVED"
     mapping.mapping_source = source
     mapping.reviewed_by_user_id = user.id
@@ -162,7 +166,7 @@ def get_mapping(engagement_id: int, db: Session = Depends(get_db), current_user:
     """Every ledger in this year's trial balance with its mapping and the engine's suggestion."""
     engagement = _engagement(db, engagement_id, current_user)
     year = _year(engagement)
-    pack = _pack()
+    pack = _pack(db, engagement)
     accounts = _accounts(db, engagement)
     dataset = _dataset_for_engagement(db, engagement)
     closing: dict[int, Any] = {}
@@ -201,7 +205,7 @@ def put_mapping(engagement_id: int, payload: MappingInput, db: Session = Depends
     require_role(current_user, *WRITE_ROLES)
     require_mutable_engagement(engagement)
     year = _year(engagement)
-    pack = _pack()
+    pack = _pack(db, engagement)
     if payload.line_code not in pack.line_items:
         raise HTTPException(status_code=422, detail=f"'{payload.line_code}' is not a line item in {pack.pack} {pack.version}")
     account = _accounts(db, engagement).get(payload.ledger_account_id)
@@ -223,7 +227,7 @@ def accept_suggestions(engagement_id: int, payload: BulkAcceptInput, db: Session
     require_role(current_user, *WRITE_ROLES)
     require_mutable_engagement(engagement)
     year = _year(engagement)
-    pack = _pack()
+    pack = _pack(db, engagement)
     accounts = _accounts(db, engagement)
     in_tb = {snap["ledger_account_id"] for snap in _dataset_for_engagement(db, engagement)["snapshots"]}
     reviewed = _reviewed_codes(_mappings(db, engagement, year), pack)
@@ -254,7 +258,7 @@ def _clean_lines(db: Session, engagement: Engagement, lines: list[AdjustmentLine
             raise HTTPException(status_code=404, detail="Ledger account not found")
         cleaned.append({"ledger_account_id": line.ledger_account_id, "line_code": line.line_code or None, "debit": line.debit, "credit": line.credit})
     try:
-        engine.validate_adjustment_lines(cleaned, _pack())
+        engine.validate_adjustment_lines(cleaned, _pack(db, engagement))
     except (ValueError, ArithmeticError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return engine.jsonable([{**line, "debit": engine._d(line["debit"]), "credit": engine._d(line["credit"])} for line in cleaned])
@@ -361,8 +365,8 @@ def _disclosure_payload(form: dict[str, Any], row: Disclosure | None, prior: Dis
     return {**base, "status": "missing", "source": "none", "payload": None, "reason": None}
 
 
-def _form(code: str) -> dict[str, Any]:
-    form = _pack().forms.get(code)
+def _form(db: Session, engagement: Engagement, code: str) -> dict[str, Any]:
+    form = _pack(db, engagement).forms.get(code)
     if form is None:
         raise HTTPException(status_code=404, detail="Disclosure form not found")
     return form
@@ -389,7 +393,7 @@ def list_disclosures(engagement_id: int, db: Session = Depends(get_db), current_
     saved = _saved_disclosures(db, engagement.id)
     prior_engagement = _prior_engagement(db, engagement)
     prior = _saved_disclosures(db, prior_engagement.id) if prior_engagement else {}
-    return engine.jsonable([_disclosure_payload(form, saved.get(code), prior.get(code)) for code, form in _pack().forms.items()])
+    return engine.jsonable([_disclosure_payload(form, saved.get(code), prior.get(code)) for code, form in _pack(db, engagement).forms.items()])
 
 
 @router.put("/engagements/{engagement_id}/financials/disclosures/{form_code}")
@@ -398,7 +402,7 @@ def save_disclosure(engagement_id: int, form_code: str, body: DisclosureInput, d
     engagement = _engagement(db, engagement_id, current_user)
     require_role(current_user, *WRITE_ROLES)
     require_mutable_engagement(engagement)
-    form = _form(form_code)
+    form = _form(db, engagement, form_code)
     row = _disclosure_row(db, engagement, form_code)
     row.payload = _clean_payload(db, engagement, form, body.payload)
     row.status, row.reason, row.confirmed_by_user_id, row.confirmed_at = "draft", None, None, None
@@ -415,7 +419,7 @@ def confirm_disclosure(engagement_id: int, form_code: str, body: DisclosureConfi
     engagement = _engagement(db, engagement_id, current_user)
     require_role(current_user, *WRITE_ROLES)
     require_mutable_engagement(engagement)
-    form = _form(form_code)
+    form = _form(db, engagement, form_code)
     row = _disclosure_row(db, engagement, form_code)
     if body.status == "not_applicable":
         if len((body.reason or "").strip()) < 3:
@@ -440,7 +444,7 @@ def confirm_disclosure(engagement_id: int, form_code: str, body: DisclosureConfi
 
 def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[str, Any]:
     year = _year(engagement)
-    pack = _pack()
+    pack = _pack(db, engagement)
     dataset = _dataset_for_engagement(db, engagement)
     adjustments = db.scalars(select(Adjustment).where(Adjustment.engagement_id == engagement.id).order_by(Adjustment.id)).all()
     return engine.build(

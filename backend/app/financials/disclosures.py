@@ -132,9 +132,22 @@ def _related_party_errors(payload: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _partner_errors(payload: Mapping[str, Any]) -> list[str]:
+    owners = payload.get("owners") or ()
+    errors = []
+    total = sum((_d(row.get("share")) for row in owners), ZERO)
+    if owners and total != 100:
+        errors.append(f"Profit shares total {total}%, not 100%")
+    ledgers = [row.get(column) for row in owners for column in ("capital_ledger", "current_ledger") if row.get(column) is not None]
+    if len(ledgers) != len(set(ledgers)):
+        errors.append("Each capital or current account ledger belongs to one owner only")
+    return errors
+
+
 CROSS_CHECKS: dict[str, Callable[[Mapping[str, Any]], list[str]]] = {
     "share_capital": _share_capital_errors,
     "related_parties": _related_party_errors,
+    "partners": _partner_errors,
 }
 
 

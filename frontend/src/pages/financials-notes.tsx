@@ -192,6 +192,27 @@ export function NotesTab({ notes, disclosures, ledgers, hasPrior, canWrite, busy
             action={disclosure && <Pill state={STATUS_PILL[disclosure.status]}>{DISCLOSURE_LABELS[disclosure.status]}</Pill>}
           >
             {note.lines.length > 0 && <div className="overflow-x-auto"><NoteLines note={note} hasPrior={hasPrior} /></div>}
+            {note.allocation && (
+              <div className="overflow-x-auto border-t">
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b"><Th>Owner</Th><Th right>Share</Th><Th right>Capital (books)</Th><Th right>Current (books)</Th><Th right>Share of profit</Th><Th right>Closing</Th></tr>
+                  </thead>
+                  <tbody>
+                    {note.allocation.map((row) => (
+                      <tr key={row.name} className="border-b last:border-0">
+                        <Td>{row.name}</Td>
+                        <Td right mono>{Number(row.share_percent)}%</Td>
+                        <Td right mono>{amount(row.capital)}</Td>
+                        <Td right mono>{amount(row.current)}</Td>
+                        <Td right mono>{amount(row.profit_share)}</Td>
+                        <Td right mono>{amount(row.closing)}</Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
             {note.tie && (
               <p className={`border-t px-4 py-2 text-[12px] ${note.tie.status === "pass" ? "text-muted-foreground" : "text-critical"}`}>
                 Inputs total {amount(note.tie.value)} against {amount(note.tie.face)} on the face

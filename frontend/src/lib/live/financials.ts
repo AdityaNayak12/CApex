@@ -2,7 +2,21 @@
 
 export type FsLineItem = { code: string; label: string; section: string; statement: "balance_sheet" | "profit_loss"; side: "debit" | "credit" };
 
-export type FsFormatPack = { pack: string; version: string; title: string; sha256: string; signed_off: boolean; line_items: FsLineItem[] };
+export type FsFormatPack = { pack: string; version: string; title: string; sha256: string; signed_off: boolean; constitutions: string[]; rounding_units: string[]; line_items: FsLineItem[] };
+
+export const CONSTITUTION_LABELS: Record<string, string> = {
+  company: "Company",
+  partnership: "Partnership firm",
+  proprietorship: "Proprietorship",
+  llp: "LLP",
+  trust: "Trust",
+  aop: "AOP / BOI",
+};
+
+// The format pack an entity's constitution uses; null while unset or unsupported (LLP).
+export function packForConstitution(packs: FsFormatPack[], constitution: string | null | undefined): FsFormatPack | null {
+  return constitution ? packs.find((p) => p.constitutions.includes(constitution)) ?? null : null;
+}
 
 export type FsSuggestionSource = "carry_forward" | "keyword" | "reserved_group" | "none";
 
@@ -68,7 +82,18 @@ export type FsNote = {
   inputs: FsPayload | null;
   ledger_balances: Record<string, string>;
   split: { tag: string; in_label: string; out_label: string; in_total: string; out_total: string; in_prior: string | null; out_prior: string | null } | null;
+  allocation: Array<{ name: string; share_percent: string; capital: string; current: string; profit_share: string; closing: string }> | null;
   tie: { name: string; value: string; face: string; difference: string; status: "pass" | "fail" } | null;
+};
+
+export type FsRounding = {
+  unit: string;
+  divisor: string;
+  balance_sheet: FsNode[];
+  profit_and_loss: FsNode[];
+  profit: FsProfit;
+  prior_profit: FsProfit | null;
+  plug: { line: string; current: string; prior: string | null };
 };
 
 export type FsChecklistItem = { form: string; title: string; status: "filled" | "not_applicable" | "draft" | "missing"; reason: string | null };
@@ -85,6 +110,7 @@ export type FsStatements = {
   notes: FsNote[];
   note_refs: Record<string, number>;
   checklist: FsChecklistItem[];
+  rounding: FsRounding | null;
   ready: boolean;
   input_fingerprint: string;
   result_fingerprint: string;

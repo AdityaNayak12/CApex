@@ -56,8 +56,8 @@ def _snapshot(batch, entity_id, account_id, start, end, opening, closing):
     return TrialBalanceSnapshot(import_batch_id=batch.id, entity_id=entity_id, ledger_account_id=account_id, period_start=start, period_end=end, opening_balance=Decimal(opening), total_debits=max(movement, Decimal(0)), total_credits=max(-movement, Decimal(0)), closing_balance=Decimal(closing))
 
 
-def _setup(headers):
-    entity = client.post("/entities", headers=headers, json={"name": "Client Pvt Ltd", "materiality_threshold": "100"}).json()
+def _setup(headers, constitution="company"):
+    entity = client.post("/entities", headers=headers, json={"name": "Client Pvt Ltd", "materiality_threshold": "100", "constitution": constitution}).json()
     engagement_id = client.post("/engagements", headers=headers, json={"entity_id": entity["id"], "name": "FY25", "period_start": "2025-04-01", "period_end": "2026-03-31"}).json()["id"]
     with TestingSessionLocal() as db:
         engagement = db.get(Engagement, engagement_id)
@@ -161,7 +161,7 @@ def test_draft_statements_end_to_end():
 
     draft = client.get(f"{base}/statements", headers=headers).json()
     checks = {c["code"]: c["status"] for c in draft["checks"]}
-    assert checks == {"TB_BALANCED": "pass", "BS_BALANCED": "pass", "ALL_MAPPED": "pass", "OPENING_CONTINUITY": "pass", "NOTES_TIE": "pass", "CHECKLIST": "fail"}, draft["checks"]
+    assert checks == {"TB_BALANCED": "pass", "BS_BALANCED": "pass", "ALL_MAPPED": "pass", "OPENING_CONTINUITY": "pass", "NOTES_TIE": "pass", "CHECKLIST": "fail", "ROUNDING_UNIT": "pass"}, draft["checks"]
     assert draft["profit"]["profit_for_the_year"] == "5000.00"
     assert draft["prior_profit"]["profit_for_the_year"] == "8000.00"
     assert _top(draft["balance_sheet"], "BS.AS")["current"] == "155000.00"
@@ -249,7 +249,7 @@ def test_disclosures_carry_forward_to_next_year():
     headers = _register("manager")
     engagement_id, _ = _setup(headers)
     base = f"/engagements/{engagement_id}/financials"
-    policies = client.get(f"{base}/disclosures", headers=headers).json()[0]
+    policies = next(f for f in client.get(f"{base}/disclosures", headers=headers).json() if f["code"] == "accounting_policies")
     assert client.post(f"{base}/disclosures/accounting_policies/confirm", headers=headers, json={"status": "confirmed", "payload": policies["payload"]}).status_code == 200
     engagement = client.get(f"/engagements/{engagement_id}", headers=headers).json()
     nxt = client.post("/engagements", headers=headers, json={"entity_id": engagement["entity_id"], "name": "Next year", "period_start": "2026-04-01", "period_end": "2027-03-31"})
@@ -275,3 +275,82 @@ def test_pack_rejects_lines_outside_notes():
     data["notes"][2], data["notes"][3] = data["notes"][3], data["notes"][2]
     with pytest.raises(formatpack.FormatPackError, match="order"):
         formatpack._build(json.dumps(data).encode())
+
+
+def _map_all(base, headers):
+    client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["carry_forward", "reserved_group"]})
+    for row in client.get(f"{base}/mapping", headers=headers).json()["rows"]:
+        if not row["line_code"] and row["suggested_code"]:
+            assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": row["ledger_account_id"], "line_code": row["suggested_code"]}).status_code == 200
+
+
+def test_constitution_picks_the_format_pack():
+    headers = _register()
+    engagement_id, _ = _setup(headers, constitution=None)
+    base = f"/engagements/{engagement_id}/financials"
+    blocked = client.get(f"{base}/mapping", headers=headers)
+    assert blocked.status_code == 409 and blocked.json()["detail"]["code"] == "constitution_required"
+    entity_id = client.get(f"/engagements/{engagement_id}", headers=headers).json()["entity_id"]
+    assert client.patch(f"/entities/{entity_id}", headers=headers, json={"constitution": "llp"}).status_code == 200
+    assert client.get(f"{base}/mapping", headers=headers).status_code == 409
+    assert client.patch(f"/entities/{entity_id}", headers=headers, json={"constitution": "society"}).status_code == 422
+    assert client.patch(f"/entities/{entity_id}", headers=headers, json={"constitution": "partnership"}).json()["constitution"] == "partnership"
+    assert client.get(f"{base}/mapping", headers=headers).json()["pack"] == "icai_nce_2024"
+
+
+def test_partnership_profit_is_shared_by_ratio():
+    headers = _register("manager")
+    engagement_id, ids = _setup(headers, constitution="partnership")
+    base = f"/engagements/{engagement_id}/financials"
+    rows = {row["name"]: row for row in client.get(f"{base}/mapping", headers=headers).json()["rows"]}
+    assert rows["Share Capital"]["suggested_code"] == "BS.OF.CAP"
+    assert rows["Profit & Loss A/c"]["suggested_code"] == "BS.OF.CAP"
+    assert engine.suggest_line({"name": "Interest on Capital - Ravi", "group_path": _reserved("Indirect Expenses")}, formatpack.load("icai_nce_2024")) == ("PL.EX.PREM", "keyword")
+    _map_all(base, headers)
+
+    owners = [{"name": "Ravi", "capital_ledger": ids["Share Capital"], "share": "60"}, {"name": "Meena", "capital_ledger": ids["Profit & Loss A/c"], "share": "30"}]
+    bad = client.put(f"{base}/disclosures/partners", headers=headers, json={"payload": {"owners": owners}})
+    assert bad.status_code == 422 and "not 100%" in bad.json()["detail"]
+    owners[1]["share"] = "40"
+    assert client.put(f"{base}/disclosures/partners", headers=headers, json={"payload": {"owners": owners}}).status_code == 200
+
+    statements = client.get(f"{base}/statements", headers=headers).json()
+    assert statements["pack"]["pack"] == "icai_nce_2024"
+    assert _line(statements["balance_sheet"], "BS.OF.CAP")["current"] == "125000.00"
+    owners_note = _note(statements, "N.OF")
+    assert [(r["name"], r["profit_share"], r["closing"]) for r in owners_note["allocation"]] == [("Ravi", "3000.00", "103000.00"), ("Meena", "2000.00", "22000.00")]
+    assert owners_note["tie"]["status"] == "pass"
+    checks = {c["code"]: c["status"] for c in statements["checks"]}
+    assert checks["BS_BALANCED"] == checks["NOTES_TIE"] == checks["OPENING_CONTINUITY"] == "pass"
+
+    # An owner's ledger left off the form leaves part of the capital unexplained.
+    assert client.put(f"{base}/disclosures/partners", headers=headers, json={"payload": {"owners": [{**owners[0], "share": "100"}]}}).status_code == 200
+    tie = {c["code"]: c for c in client.get(f"{base}/statements", headers=headers).json()["checks"]}["NOTES_TIE"]
+    assert tie["status"] == "fail" and tie["detail"]["differences"][0]["difference"] == "-20000.00"
+
+
+def test_rounding_keeps_the_balance_sheet_footing():
+    headers = _register("manager")
+    engagement_id, _ = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    _map_all(base, headers)
+    assert client.get(f"{base}/statements", headers=headers).json()["rounding"] is None
+    client.put(f"{base}/disclosures/general", headers=headers, json={"payload": {"rounding_unit": "lakhs"}})
+    statements = client.get(f"{base}/statements", headers=headers).json()
+    rounded = statements["rounding"]
+    assert rounded["unit"] == "lakhs"
+    assert _top(rounded["balance_sheet"], "BS.AS")["current"] == _top(rounded["balance_sheet"], "BS.EL")["current"] == "1.55"
+    assert _top(rounded["balance_sheet"], "BS.AS")["prior"] == _top(rounded["balance_sheet"], "BS.EL")["prior"] == "1.30"
+    assert {c["code"]: c["status"] for c in statements["checks"]}["ROUNDING_UNIT"] == "pass"
+    client.put(f"{base}/disclosures/general", headers=headers, json={"payload": {"rounding_unit": "crores"}})
+    check = {c["code"]: c for c in client.get(f"{base}/statements", headers=headers).json()["checks"]}["ROUNDING_UNIT"]
+    assert check["status"] == "fail" and "crores" not in check["detail"]["allowed"]
+
+
+def test_rounding_difference_goes_to_the_plug_line():
+    pack = formatpack.load("schedule_iii_div1")
+    # Three assets of 0.004 lakh each round to zero; the 1,200 capital rounds to 0.01: plug takes -0.01.
+    current = {"totals": {"BS.CA.CCE": Decimal("400"), "BS.CA.TR": Decimal("400"), "BS.CA.OCA": Decimal("400"), "BS.SF.SC": Decimal("-1200")}, "lines": {}}
+    rounded = engine._rounded(current, None, pack, "lakhs")
+    assert _top(engine.jsonable(rounded["balance_sheet"]), "BS.AS")["current"] == _top(engine.jsonable(rounded["balance_sheet"]), "BS.EL")["current"] == "0.00"
+    assert rounded["plug"]["current"] == Decimal("-0.01")
