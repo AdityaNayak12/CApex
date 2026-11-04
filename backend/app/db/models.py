@@ -75,6 +75,8 @@ class Entity(Base):
     gstin: Mapped[Optional[str]] = mapped_column(String(15), nullable=True)
     sector: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     rule_pack: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    # company | partnership | proprietorship | llp | trust | aop; picks the financial statement format pack.
+    constitution: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     forensic_settings: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
     tally_company_guid: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     tally_company_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)

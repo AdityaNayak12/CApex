@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adjustmentLines, blankRow, formDraft, mappingCounts, openChecklist, statementRows } from "./src/lib/live/financials.ts";
+import { adjustmentLines, blankRow, formDraft, mappingCounts, openChecklist, packForConstitution, statementRows } from "./src/lib/live/financials.ts";
 
 test("mapping counts split bulk-acceptable suggestions from row-by-row ones", () => {
   const rows = [
@@ -54,4 +54,12 @@ test("form drafts fill every field so inputs stay controlled, keeping saved rows
 test("open checklist items are the missing and unconfirmed ones", () => {
   const items = ["filled", "not_applicable", "draft", "missing"].map((status, i) => ({ form: `f${i}`, title: `F${i}`, status, reason: null }));
   assert.deepEqual(openChecklist(items).map((i) => i.form), ["f2", "f3"]);
+});
+
+test("the entity's constitution picks its format pack, and LLPs have none yet", () => {
+  const packs = [{ pack: "schedule_iii_div1", constitutions: ["company"] }, { pack: "icai_nce_2024", constitutions: ["partnership", "proprietorship"] }];
+  assert.equal(packForConstitution(packs, "company").pack, "schedule_iii_div1");
+  assert.equal(packForConstitution(packs, "proprietorship").pack, "icai_nce_2024");
+  assert.equal(packForConstitution(packs, "llp"), null);
+  assert.equal(packForConstitution(packs, null), null);
 });

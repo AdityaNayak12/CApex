@@ -1,7 +1,7 @@
 import json
 import hashlib
 import re
-from typing import Any, Optional, List
+from typing import Any, List, Literal, Optional
 from decimal import Decimal
 from datetime import datetime, date, timezone
 from urllib.parse import urlsplit
@@ -64,12 +64,20 @@ def _ensure_entity_mutable(db: Session, entity_id: int, period_start: date | Non
 
 
 # Pydantic schemas
+Constitution = Literal["company", "partnership", "proprietorship", "llp", "trust", "aop"]
+
+
 class EntityCreate(BaseModel):
     name: str
     materiality_threshold: Decimal
     gstin: Optional[str] = None
     sector: Optional[str] = None
     rule_pack: Optional[str] = None
+    constitution: Optional[Constitution] = None
+
+
+class EntityUpdate(BaseModel):
+    constitution: Constitution
 
 
 class EntityResponse(BaseModel):
@@ -79,6 +87,7 @@ class EntityResponse(BaseModel):
     gstin: Optional[str] = None
     sector: Optional[str] = None
     rule_pack: Optional[str] = None
+    constitution: Optional[str] = None
     tally_company_guid: Optional[str] = None
     tally_company_name: Optional[str] = None
 
@@ -651,8 +660,31 @@ def create_entity(
         gstin=entity_in.gstin.strip().upper() if entity_in.gstin else None,
         sector=entity_in.sector,
         rule_pack=entity_in.rule_pack,
+        constitution=entity_in.constitution,
     )
     db.add(entity)
+    db.commit()
+    db.refresh(entity)
+    return entity
+
+
+@router.patch("/entities/{entity_id}", response_model=EntityResponse)
+def update_entity(
+    entity_id: int,
+    entity_in: EntityUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Set the entity's constitution, which picks its financial statement format."""
+    require_auditor(current_user)
+    entity = db.execute(
+        select(Entity).where(Entity.id == entity_id, Entity.organization_id == current_user.organization_id)
+    ).scalar_one_or_none()
+    if not entity:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Entity with ID {entity_id} not found.")
+    before = entity.constitution
+    entity.constitution = entity_in.constitution
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=entity.id, engagement_id=None, action="entity.constitution.updated", object_type="entity", object_id=entity.id, metadata={"before": before, "after": entity.constitution})
     db.commit()
     db.refresh(entity)
     return entity

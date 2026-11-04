@@ -19,13 +19,14 @@ import {
   releaseFsDraft,
   saveFsDisclosure,
   setFsMapping,
+  updateEntityConstitution,
   updateFsAdjustment,
 } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
-import { DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, mappingCounts, openChecklist, statementRows } from "../lib/live/financials";
+import { CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, mappingCounts, openChecklist, packForConstitution, statementRows } from "../lib/live/financials";
 import type { FsAdjustment, FsAdjustmentKind, FsDisclosure, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
 import { NotesTab } from "./financials-notes";
 import type { DisclosureActions } from "./financials-notes";
@@ -38,8 +39,9 @@ type Tab = "mapping" | "adjustments" | "statements" | "notes" | "release";
 type Entry = { target: string; debit: string; credit: string };
 const blankEntries = (): Entry[] => [{ target: "", debit: "", credit: "" }, { target: "", debit: "", credit: "" }];
 const amount = (value: number | string | null | undefined) => (value === null || value === undefined ? "—" : inr(Number(value)));
+const inUnits = (value: number | string | null | undefined) => (value === null || value === undefined ? "—" : Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 
-function StatementTable({ tree, hasPrior, refs, footer }: { tree: FsNode[]; hasPrior: boolean; refs: Record<string, number>; footer?: Array<[string, string, string | null]> }) {
+function StatementTable({ tree, hasPrior, refs, footer, fmt = amount }: { tree: FsNode[]; hasPrior: boolean; refs: Record<string, number>; footer?: Array<[string, string, string | null]>; fmt?: typeof amount }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full">
@@ -56,16 +58,16 @@ function StatementTable({ tree, hasPrior, refs, footer }: { tree: FsNode[]; hasP
             <tr key={`${row.kind}-${row.code}-${i}`} className={row.kind === "total" ? "border-b font-semibold" : "border-b last:border-0"}>
               <Td className={row.kind === "section" ? "font-semibold" : row.kind === "group" ? "pl-6 font-medium" : row.kind === "line" ? "pl-10" : ""}>{row.label}</Td>
               <Td right mono>{row.kind === "line" ? refs[row.code] ?? "" : ""}</Td>
-              <Td right mono>{row.kind === "line" || row.kind === "total" ? amount(row.current) : ""}</Td>
-              {hasPrior && <Td right mono>{row.kind === "line" || row.kind === "total" ? amount(row.prior) : ""}</Td>}
+              <Td right mono>{row.kind === "line" || row.kind === "total" ? fmt(row.current) : ""}</Td>
+              {hasPrior && <Td right mono>{row.kind === "line" || row.kind === "total" ? fmt(row.prior) : ""}</Td>}
             </tr>
           ))}
           {footer?.map(([label, current, prior]) => (
             <tr key={label} className="border-b font-semibold last:border-0">
               <Td>{label}</Td>
               <Td />
-              <Td right mono>{amount(current)}</Td>
-              {hasPrior && <Td right mono>{amount(prior)}</Td>}
+              <Td right mono>{fmt(current)}</Td>
+              {hasPrior && <Td right mono>{fmt(prior)}</Td>}
             </tr>
           ))}
         </tbody>
@@ -75,7 +77,7 @@ function StatementTable({ tree, hasPrior, refs, footer }: { tree: FsNode[]; hasP
 }
 
 export default function FinancialsPage() {
-  const { authFetch, user, activeEngagement, loading: sessionLoading } = useSession();
+  const { authFetch, user, activeEngagement, activeEntity, refresh: refreshSession, loading: sessionLoading } = useSession();
   const { toast } = useToast();
   const engagementId = activeEngagement?.id ?? null;
   const role = user?.role ?? null;
@@ -93,14 +95,20 @@ export default function FinancialsPage() {
   const [choice, setChoice] = useState<Record<number, { code: string; reason: string }>>({});
   const [form, setForm] = useState<{ kind: FsAdjustmentKind; narration: string; entries: Entry[] }>({ kind: "proposed", narration: "", entries: blankEntries() });
   const [busy, setBusy] = useState(false);
+  const [packs, setPacks] = useState<FsFormatPack[]>([]);
   const sequence = useRef(0);
+  const constitution = activeEntity?.constitution ?? null;
 
   const load = useCallback(async () => {
     const requestId = ++sequence.current;
     if (engagementId === null) return;
     try {
-      const [packs, mapping, adjustmentRows, statementSet, draftRows, disclosureRows] = await Promise.all([
-        listFsFormatPacks(BASE_URL, authFetch),
+      const packList = await listFsFormatPacks(BASE_URL, authFetch);
+      if (requestId !== sequence.current) return;
+      setPacks(packList);
+      // No format until the entity's constitution is set; the picker below asks for it.
+      if (!packForConstitution(packList, constitution)) return;
+      const [mapping, adjustmentRows, statementSet, draftRows, disclosureRows] = await Promise.all([
         getFsMapping(BASE_URL, authFetch, engagementId),
         listFsAdjustments(BASE_URL, authFetch, engagementId),
         getFsStatements(BASE_URL, authFetch, engagementId, includeProposed),
@@ -108,7 +116,7 @@ export default function FinancialsPage() {
         listFsDisclosures(BASE_URL, authFetch, engagementId),
       ]);
       if (requestId !== sequence.current) return;
-      setPack(packs.find((p) => p.pack === mapping.pack) ?? null);
+      setPack(packList.find((p) => p.pack === mapping.pack) ?? null);
       setRows(mapping.rows);
       setAdjustments(adjustmentRows);
       setStatements(statementSet);
@@ -117,7 +125,7 @@ export default function FinancialsPage() {
     } catch (err: unknown) {
       if (requestId === sequence.current) toast("Could not load financial statements", requestErrorMessage(err), "info");
     }
-  }, [authFetch, engagementId, includeProposed, toast]);
+  }, [authFetch, engagementId, includeProposed, constitution, toast]);
 
   useEffect(() => {
     void load();
@@ -191,22 +199,59 @@ export default function FinancialsPage() {
       <optgroup label="Ledgers">
         {rows.map((r) => <option key={r.ledger_account_id} value={`ledger:${r.ledger_account_id}`}>{r.name}</option>)}
       </optgroup>
-      <optgroup label="Schedule III heads (no ledger)">
+      <optgroup label="Statement heads (no ledger)">
         {(pack?.line_items ?? []).map((l) => <option key={l.code} value={`code:${l.code}`}>{l.label}</option>)}
       </optgroup>
     </>
   );
+
+  const supported = packForConstitution(packs, constitution);
+  const general = disclosures.find((d) => d.code === "general");
+  const roundingUnit = (general?.payload?.rounding_unit as string | undefined) ?? "rupees";
+  const rounded = statements?.rounding ?? null;
+  const setConstitution = (value: string) =>
+    activeEntity && void act("Constitution saved", async () => {
+      await updateEntityConstitution(BASE_URL, authFetch, activeEntity.id, value);
+      await refreshSession();
+    });
+  const constitutionPicker = (
+    <div className="flex items-center gap-2 text-[12px]">
+      <label htmlFor="fs-constitution" className="text-muted-foreground">Entity is a</label>
+      <select id="fs-constitution" value={constitution ?? ""} onChange={(ev) => setConstitution(ev.target.value)} disabled={!canWrite || busy || !activeEntity} className={inputCls}>
+        <option value="" disabled>Choose…</option>
+        {Object.entries(CONSTITUTION_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </select>
+    </div>
+  );
+
+  if (!supported) {
+    return (
+      <Shell>
+        <PageHeader eyebrow="Reporting" title="Financial statements" actions={constitutionPicker} />
+        <Card title="Choose the statement format">
+          <p className="text-[12px] text-muted-foreground">
+            {constitution === "llp"
+              ? "LLP statements are not supported yet. They arrive with the LLP format in a later release."
+              : "Set the entity's constitution. Companies use Schedule III Division I; firms, proprietorships, trusts and AOPs use the ICAI format for non-corporate entities."}
+          </p>
+        </Card>
+      </Shell>
+    );
+  }
 
   return (
     <Shell>
       <PageHeader
         eyebrow="Reporting"
         title="Financial statements"
-        desc="Drafts the balance sheet and statement of profit and loss from the trial balance, audit adjustments and a reviewed Schedule III mapping, with last year's figures alongside. A draft is released only when every check passes. The output is a draft for management to approve."
+        desc="Drafts the balance sheet, statement of profit and loss and notes from the trial balance, audit adjustments and a reviewed mapping, with last year's figures alongside. A draft is released only when every check passes. The output is a draft for management to approve."
         actions={
+          <div className="flex flex-wrap items-center gap-3">
+          {constitutionPicker}
           <button onClick={() => download()} disabled={busy || !statements} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50">
             <Download className="size-4" /> Export Excel
           </button>
+          </div>
         }
       />
 
@@ -241,7 +286,7 @@ export default function FinancialsPage() {
       {tab === "mapping" && (
         <Card
           className="mt-4"
-          title="Ledger to Schedule III head"
+          title="Ledger to statement head"
           pad={false}
           action={
             <button onClick={() => void act("Suggestions accepted", () => acceptFsSuggestions(BASE_URL, authFetch, engagementId, ["carry_forward", "reserved_group"]))} disabled={!canWrite || busy || counts.bulkReady === 0} className="flex items-center gap-1.5 text-[12px] font-semibold text-teal disabled:opacity-50">
@@ -401,22 +446,30 @@ export default function FinancialsPage() {
 
       {tab === "statements" && statements && (
         <>
-          <label className="mt-4 flex items-center gap-2 text-[12px]">
-            <input type="checkbox" checked={includeProposed} onChange={(ev) => setIncludeProposed(ev.target.checked)} />
-            Preview with proposed adjustments
-          </label>
+          <div className="mt-4 flex flex-wrap items-center gap-4 text-[12px]">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={includeProposed} onChange={(ev) => setIncludeProposed(ev.target.checked)} />
+              Preview with proposed adjustments
+            </label>
+            <label htmlFor="fs-rounding" className="text-muted-foreground">Round figures to</label>
+            <select id="fs-rounding" value={roundingUnit} onChange={(ev) => void act("Rounding saved", () => saveFsDisclosure(BASE_URL, authFetch, engagementId, "general", { ...(general?.payload ?? {}), rounding_unit: ev.target.value }))} disabled={!canWrite || busy} className={inputCls}>
+              {(pack?.rounding_units ?? []).map((u) => <option key={u} value={u}>{u === "rupees" ? "Rupees (no rounding)" : `₹ ${u}`}</option>)}
+            </select>
+            {rounded && <span className="text-muted-foreground">Figures in ₹ {rounded.unit}. Rounding difference of {inUnits(rounded.plug.current)} taken to {lineLabel[rounded.plug.line] ?? rounded.plug.line}.</span>}
+          </div>
           <div className="mt-3 grid gap-4 xl:grid-cols-2">
             <Card title="Balance sheet" pad={false} action={<Chip>{statements.pack.title}</Chip>}>
-              <StatementTable tree={statements.balance_sheet} hasPrior={hasPrior} refs={statements.note_refs} />
+              <StatementTable tree={rounded?.balance_sheet ?? statements.balance_sheet} hasPrior={hasPrior} refs={statements.note_refs} fmt={rounded ? inUnits : amount} />
             </Card>
             <Card title="Statement of profit and loss" pad={false}>
               <StatementTable
-                tree={statements.profit_and_loss}
+                tree={rounded?.profit_and_loss ?? statements.profit_and_loss}
                 hasPrior={hasPrior}
                 refs={statements.note_refs}
+                fmt={rounded ? inUnits : amount}
                 footer={[
-                  ["Profit before exceptional and extraordinary items and tax", statements.profit.profit_before_exceptional_and_tax, statements.prior_profit?.profit_before_exceptional_and_tax ?? null],
-                  ["Profit (loss) for the year", statements.profit.profit_for_the_year, statements.prior_profit?.profit_for_the_year ?? null],
+                  ["Profit before exceptional and extraordinary items and tax", (rounded ?? statements).profit.profit_before_exceptional_and_tax, (rounded ?? statements).prior_profit?.profit_before_exceptional_and_tax ?? null],
+                  ["Profit (loss) for the year", (rounded ?? statements).profit.profit_for_the_year, (rounded ?? statements).prior_profit?.profit_for_the_year ?? null],
                 ]}
               />
             </Card>

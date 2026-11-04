@@ -13,7 +13,7 @@ import json
 import re
 from collections import defaultdict
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Iterable, Mapping
 
 from app.financials.formatpack import FormatPack, _canon
@@ -180,9 +180,54 @@ def _year(balances: dict[str, Decimal], line_for: Mapping[str, str | None], pack
     profit = _profit(totals, pack)
     # Profit for the year is carried to equity, so the balance sheet balances.
     carried = pack.profit_carried_to
-    lines[carried].append({"key": "profit_for_the_year", "name": "Surplus: profit for the year", "amount": -profit["profit_for_the_year"]})
+    lines[carried].append({"key": "profit_for_the_year", "name": pack.profit_label, "amount": -profit["profit_for_the_year"]})
     totals[carried] = totals.get(carried, ZERO) - profit["profit_for_the_year"]
     return {"lines": lines, "totals": totals, "profit": profit, "reclassifications": reclasses}
+
+
+def _rounded(current: dict[str, Any], prior: dict[str, Any] | None, pack: FormatPack, unit: str) -> dict[str, Any]:
+    """The face of both statements in the chosen unit, to two decimals.
+
+    Each line rounds on its own; the difference that leaves between the two
+    sides of the balance sheet goes to the pack's plug line, so totals foot.
+    """
+    divisor = Decimal(pack.rounding["units"][unit])
+    plug = pack.rounding["plug_line"]
+
+    def year(data: dict[str, Any] | None) -> tuple[dict[str, Any] | None, Decimal]:
+        if data is None:
+            return None, ZERO
+        totals = {code: (amount / divisor).quantize(Decimal("0.01"), ROUND_HALF_UP) for code, amount in data["totals"].items()}
+        side = lambda top: sum((_present(c, a, pack) for c, a in totals.items() if pack.sections[pack.line(c)["section"]].get("parent", pack.line(c)["section"]) == top), ZERO)
+        difference = side("BS.AS") - side("BS.EL")
+        totals[plug] = totals.get(plug, ZERO) - difference  # debit-positive: a credit raises the liabilities side
+        return {"totals": totals, "lines": {}}, difference
+
+    cur, cur_diff = year(current)
+    pri, pri_diff = year(prior)
+    return {
+        "unit": unit,
+        "divisor": divisor,
+        "balance_sheet": _statement("balance_sheet", cur, pri, pack),
+        "profit_and_loss": _statement("profit_loss", cur, pri, pack),
+        "profit": _profit(cur["totals"], pack),
+        "prior_profit": _profit(pri["totals"], pack) if pri else None,
+        "plug": {"line": plug, "current": cur_diff, "prior": pri_diff if pri else None},
+    }
+
+
+def _rounding_unit(pack: FormatPack, disclosures: Mapping[str, Mapping[str, Any]]) -> str:
+    entry = disclosures.get("general") or {}
+    return ((entry.get("payload") or {}).get("rounding_unit") if entry.get("status") != "not_applicable" else None) or "rupees"
+
+
+def _rounding_check(pack: FormatPack, unit: str, total_income: Decimal) -> dict[str, Any]:
+    label = "Rounding unit is allowed for the entity's total income"
+    for band in pack.rounding["bands"]:
+        if "below_total_income" not in band or total_income < Decimal(band["below_total_income"]):
+            ok = unit in band["allowed"]
+            return _check("ROUNDING_UNIT", label, "pass" if ok else "fail", {"unit": unit, "total_income": total_income, "allowed": band["allowed"]})
+    raise AssertionError("pack validation guarantees an open-ended last band")
 
 
 def _check(code: str, label: str, status: str, detail: Any = None) -> dict[str, Any]:
@@ -288,6 +333,12 @@ def build(
     notes, note_checks = build_notes(statements, pack, disclosures)
     statements.update(notes)
     checks += note_checks
+    statements["rounding"] = None
+    if pack.rounding:
+        unit = _rounding_unit(pack, disclosures)
+        checks.append(_rounding_check(pack, unit, current["profit"]["total_income"]))
+        if Decimal(pack.rounding["units"][unit]) != 1:
+            statements["rounding"] = _rounded(current, prior, pack, unit)
     statements["checks"] = checks
     statements["ready"] = all(check["status"] != "fail" for check in checks)
     statements["input_fingerprint"] = digest({
@@ -299,7 +350,7 @@ def build(
         "include_proposed": include_proposed,
         "disclosures": sorted((code, entry.get("status"), entry.get("payload"), entry.get("reason")) for code, entry in disclosures.items()),
     })
-    statements["result_fingerprint"] = digest({k: statements[k] for k in ("balance_sheet", "profit_and_loss", "profit", "notes", "checks")})
+    statements["result_fingerprint"] = digest({k: statements[k] for k in ("balance_sheet", "profit_and_loss", "profit", "notes", "rounding", "checks")})
     return statements
 
 

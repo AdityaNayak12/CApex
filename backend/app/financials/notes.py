@@ -8,11 +8,13 @@ optional tie of a form total to the face (paid-up capital, net block).
 
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Mapping
 
 from app.financials.disclosures import TIES, ZERO
 from app.financials.formatpack import FormatPack
 
+CENT = Decimal("0.01")
 CHECKLIST_STATUS = {"confirmed": "filled", "not_applicable": "not_applicable", "draft": "draft"}
 
 
@@ -41,6 +43,23 @@ def _ledger_ids(form: Mapping[str, Any], payload: Mapping[str, Any]) -> set[int]
         values = [payload.get(field)] if column is None else [row.get(column) for row in payload.get(field) or ()]
         ids.update(int(value) for value in values if value is not None)
     return ids
+
+
+def _allocate(payload: Mapping[str, Any], lines: list[dict[str, Any]], profit: Decimal) -> list[dict[str, Any]]:
+    """Each owner's capital and current account from the books, plus their share of this year's profit.
+
+    The last owner takes the paisa left by rounding, so the shares add up to the profit exactly.
+    """
+    amounts = {ledger["key"]: ledger["amount"] for line in lines for ledger in line["ledgers"]}
+    owners = payload.get("owners") or []
+    rows, given = [], ZERO
+    for number, owner in enumerate(owners, start=1):
+        share = profit - given if number == len(owners) else (profit * Decimal(owner["share"]) / 100).quantize(CENT, ROUND_HALF_UP)
+        given += share
+        capital = amounts.get(f"ledger:{owner['capital_ledger']}", ZERO)
+        current = amounts.get(f"ledger:{owner['current_ledger']}", ZERO) if owner.get("current_ledger") is not None else ZERO
+        rows.append({"name": owner["name"], "share_percent": Decimal(owner["share"]), "capital": capital, "current": current, "profit_share": share, "closing": capital + current + share})
+    return rows
 
 
 def _check(code: str, label: str, status: str, detail: Any) -> dict[str, Any]:
@@ -86,6 +105,7 @@ def build_notes(statements: Mapping[str, Any], pack: FormatPack, disclosures: Ma
             "inputs": payload,
             "ledger_balances": {i: balances.get(i, ZERO) for i in sorted(_ledger_ids(forms[form_code], payload))} if payload else {},
             "split": None,
+            "allocation": None,
             "tie": None,
         }
         split = spec.get("split")
@@ -104,6 +124,10 @@ def build_notes(statements: Mapping[str, Any], pack: FormatPack, disclosures: Ma
                 "in_total": sums["in"][0], "out_total": sums["out"][0],
                 "in_prior": sums["in"][1] if has_prior else None, "out_prior": sums["out"][1] if has_prior else None,
             }
+        if spec.get("allocate") == "partners" and payload is not None:
+            note["allocation"] = _allocate(payload, lines, statements["profit"]["profit_for_the_year"])
+            allocated = sum((row["closing"] for row in note["allocation"]), ZERO)
+            note["tie"] = {"name": "partners_allocation", "value": allocated, "face": total, "difference": allocated - total, "status": "pass" if allocated == total else "fail"}
         if spec.get("tie") and payload is not None:
             value = TIES[spec["tie"]](payload)
             note["tie"] = {"name": spec["tie"], "value": value, "face": total, "difference": value - total, "status": "pass" if value == total else "fail"}

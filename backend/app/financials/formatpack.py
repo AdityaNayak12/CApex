@@ -18,6 +18,7 @@ from app.financials.disclosures import FIELD_TYPES, TIES
 
 PACK_DIR = Path(__file__).parent / "packs"
 SIDES = {"debit", "credit"}
+CONSTITUTIONS = ("company", "partnership", "proprietorship", "llp", "trust", "aop")
 
 
 class FormatPackError(ValueError):
@@ -68,6 +69,14 @@ class FormatPack:
     def notes(self) -> list[dict[str, Any]]:
         return self.data.get("notes", [])
 
+    @property
+    def rounding(self) -> dict[str, Any] | None:
+        return self.data.get("rounding")
+
+    @property
+    def profit_label(self) -> str:
+        return self.data.get("profit_label", "Surplus: profit for the year")
+
     def summary(self) -> dict[str, Any]:
         return {
             "pack": self.pack,
@@ -75,6 +84,8 @@ class FormatPack:
             "title": self.title,
             "sha256": self.sha256,
             "signed_off": bool(self.data.get("approved_by")),
+            "constitutions": self.data.get("constitutions", []),
+            "rounding_units": list((self.rounding or {}).get("units", {})),
             "line_items": [{"code": code, **{k: v for k, v in item.items() if k != "code"}} for code, item in self.line_items.items()],
         }
 
@@ -110,6 +121,9 @@ def _build(raw: bytes) -> FormatPack:
     if line_items[data["profit_carried_to"]]["statement"] != "balance_sheet":
         raise FormatPackError("profit must be carried to a balance sheet line")
     _check_notes(data, line_items)
+    _check_rounding(data, line_items)
+    if not set(data.get("constitutions", ())) <= set(CONSTITUTIONS):
+        raise FormatPackError("pack names an unknown constitution")
     return FormatPack(data["pack"], data["version"], data["title"], hashlib.sha256(raw).hexdigest(), data, sections, line_items)
 
 
@@ -140,6 +154,8 @@ def _check_notes(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) ->
             raise FormatPackError(f"note {note['code']} names unknown form {note['form']}")
         if note.get("tie") and (note["tie"] not in TIES or not note.get("form")):
             raise FormatPackError(f"note {note['code']} names unknown tie {note['tie']} or has no form")
+        if note.get("allocate") and (note["allocate"] != "partners" or note.get("form") != "partners"):
+            raise FormatPackError(f"note {note['code']} allocates without the partners form")
         split = note.get("split")
         if split:
             table = forms.get(note.get("form"), {}).get(split["table"])
@@ -154,6 +170,26 @@ def _check_notes(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) ->
         raise FormatPackError("notes must list line items in the order they appear on the face")
 
 
+def _check_rounding(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) -> None:
+    rounding = data.get("rounding")
+    if not rounding:
+        return
+    units = rounding["units"]
+    plug = line_items.get(rounding["plug_line"])
+    # The engine adds the rounding difference on the equity-and-liabilities side.
+    if plug is None or plug["statement"] != "balance_sheet" or plug["side"] != "credit":
+        raise FormatPackError("rounding plug_line must be a balance sheet line on the credit side")
+    if not rounding["bands"] or "below_total_income" in rounding["bands"][-1]:
+        raise FormatPackError("the last rounding band must be open-ended")
+    for band in rounding["bands"]:
+        if not band["allowed"] or not set(band["allowed"]) <= set(units):
+            raise FormatPackError("rounding band allows an unknown unit")
+    general = next((f for f in data.get("forms", ()) if f["code"] == "general"), None)
+    unit_field = next((f for f in (general or {}).get("fields", ()) if f["name"] == "rounding_unit"), None)
+    if unit_field is None or set(unit_field["options"]) != set(units):
+        raise FormatPackError("the general form's rounding_unit options must match the rounding units")
+
+
 @lru_cache(maxsize=None)
 def load(name: str) -> FormatPack:
     path = PACK_DIR / f"{name}.json"
@@ -166,4 +202,11 @@ def all_packs() -> list[FormatPack]:
     return [load(path.stem) for path in sorted(PACK_DIR.glob("*.json"))]
 
 
-DEFAULT_PACK = "schedule_iii_div1"
+def pack_for(constitution: str | None) -> FormatPack:
+    """The format pack for an entity's constitution."""
+    if constitution is None:
+        raise FormatPackError("Set the entity's constitution (company, partnership, ...) to choose a statement format")
+    for pack in all_packs():
+        if constitution in pack.data.get("constitutions", ()):
+            return pack
+    raise FormatPackError(f"No statement format for a {constitution} yet")
