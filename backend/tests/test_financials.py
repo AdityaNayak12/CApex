@@ -3,6 +3,8 @@ import uuid
 from datetime import date
 from decimal import Decimal
 
+ZERO = Decimal("0")
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -124,6 +126,11 @@ def _fill_disclosures(base, headers, ids):
     assert confirm("related_parties", status="not_applicable").status_code == 422
     for code in ("related_parties", "contingencies"):
         assert confirm(code, status="not_applicable", reason="None during the year").status_code == 200
+    # No journals in this trial-balance-only import, so each party needs its oldest unpaid bill date.
+    unaged = {c["code"]: c for c in client.get(f"{base}/statements", headers=headers).json()["checks"]}["AGEING_TIE"]
+    assert {u["name"] for u in unaged["detail"]["unaged"]} == {"Customer X", "Acme Supplies"}
+    parties = [{"ledger": ids["Customer X"], "disputed": True, "oldest_bill_date": "2025-12-15"}, {"ledger": ids["Acme Supplies"], "oldest_bill_date": "2024-01-10"}]
+    assert client.put(f"{base}/disclosures/ageing_overrides", headers=headers, json={"payload": {"parties": parties}}).status_code == 200
 
     statements = client.get(f"{base}/statements", headers=headers).json()
     payables = _note(statements, "N.TP")
@@ -132,6 +139,11 @@ def _fill_disclosures(base, headers, ids):
     assert statements["note_refs"]["BS.CL.TP"] == payables["number"]
     assert statements["note_refs"]["BS.CA.CCE"] < statements["note_refs"]["BS.CA.STLA"]
     assert "N.LTB" not in {note["code"] for note in statements["notes"]}
+    receivables = _note(statements, "N.TR")["ageing"]
+    disputed = next(row for row in receivables["rows"] if row["category"] == "Disputed trade receivables – considered good")
+    assert disputed["amounts"][0] == "40000.00" and receivables["total"] == "40000.00"
+    payables = _note(statements, "N.TP")["ageing"]
+    assert next(row for row in payables["rows"] if row["category"] == "MSME")["amounts"] == ["0.00", "0.00", "30000.00", "0.00"]
 
 
 def test_draft_statements_end_to_end():
@@ -161,7 +173,7 @@ def test_draft_statements_end_to_end():
 
     draft = client.get(f"{base}/statements", headers=headers).json()
     checks = {c["code"]: c["status"] for c in draft["checks"]}
-    assert checks == {"TB_BALANCED": "pass", "BS_BALANCED": "pass", "ALL_MAPPED": "pass", "OPENING_CONTINUITY": "pass", "NOTES_TIE": "pass", "CHECKLIST": "fail", "ROUNDING_UNIT": "pass"}, draft["checks"]
+    assert checks == {"TB_BALANCED": "pass", "BS_BALANCED": "pass", "ALL_MAPPED": "pass", "OPENING_CONTINUITY": "pass", "NOTES_TIE": "pass", "CHECKLIST": "fail", "AGEING_TIE": "fail", "ROUNDING_UNIT": "pass"}, draft["checks"]
     assert draft["profit"]["profit_for_the_year"] == "5000.00"
     assert draft["prior_profit"]["profit_for_the_year"] == "8000.00"
     assert _top(draft["balance_sheet"], "BS.AS")["current"] == "155000.00"
@@ -354,3 +366,68 @@ def test_rounding_difference_goes_to_the_plug_line():
     rounded = engine._rounded(current, None, pack, "lakhs")
     assert _top(engine.jsonable(rounded["balance_sheet"]), "BS.AS")["current"] == _top(engine.jsonable(rounded["balance_sheet"]), "BS.EL")["current"] == "0.00"
     assert rounded["plug"]["current"] == Decimal("-0.01")
+
+
+def test_fifo_ageing_uses_latest_invoices_then_the_opening_balance():
+    from datetime import date
+    from app.financials.ageing import age
+    buckets = PACK.data["ageing"]["receivables"]["buckets"]
+    invoices = {1: [(date(2026, 3, 1), Decimal("300")), (date(2025, 6, 1), Decimal("500")), (date(2025, 12, 1), Decimal("400"))]}
+    ledgers = [{"key": "ledger:1", "name": "A", "amount": Decimal("1000")}, {"key": "ledger:2", "name": "B", "amount": Decimal("-50")}, {"key": "ledger:3", "name": "C", "amount": Decimal("200")}]
+    result = age("receivables", buckets, ledgers, invoices, {}, as_of=date(2026, 3, 31), opening_date=date(2025, 3, 31), has_journals=True)
+    good = result["rows"][0]["amounts"]
+    # A: 300 (March) + 400 (December) under 6 months, 300 of June's 500 in 6-12 months. C has no invoices: all brought forward.
+    assert good == [Decimal("700"), Decimal("500"), ZERO, ZERO, ZERO]
+    assert result["credit_balances"] == Decimal("-50") and result["total"] == Decimal("1150")
+    assert result["brought_forward_note"] and not result["unaged"]
+    tb_only = age("receivables", buckets, ledgers, {}, {}, as_of=date(2026, 3, 31), opening_date=date(2025, 3, 31), has_journals=False)
+    assert [u["name"] for u in tb_only["unaged"]] == ["A", "C"]
+
+
+def test_current_maturity_moves_to_short_term_and_can_be_switched_off():
+    accounts = [{"id": 1, "name": "HDFC Term Loan"}, {"id": 2, "name": "Cash"}]
+    snapshots = [{"ledger_account_id": 1, "closing_balance": "-100000"}, {"ledger_account_id": 2, "closing_balance": "100000"}]
+    args = dict(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.NCL.LTB", 2: "BS.CA.CCE"}, adjustments=[], pack=PACK)
+    loans = lambda due: {"borrowings": {"status": "confirmed", "payload": {"loans": [{"ledger": 1, "secured": True, "current_maturity": due}]}, "reason": None}}
+    moved = engine.build(**args, disclosures=loans("30000"))
+    assert (_line(engine.jsonable(moved["balance_sheet"]), "BS.NCL.LTB")["current"], _line(engine.jsonable(moved["balance_sheet"]), "BS.CL.STB")["current"]) == ("70000.00", "30000.00")
+    assert {c["code"]: c["status"] for c in moved["checks"]}["CURRENT_MATURITY"] == "pass"
+    off = engine.build(**args, disclosures=loans("30000"), reclass_overrides=[{"rule": "CURRENT_MATURITY", "ledger_account_id": 1, "reason": "Repayment rescheduled"}])
+    assert _line(engine.jsonable(off["balance_sheet"]), "BS.NCL.LTB")["current"] == "100000.00"
+    assert off["reclassifications"][0]["switched_off"] is True
+    too_much = engine.build(**args, disclosures=loans("150000"))
+    assert {c["code"]: c["status"] for c in too_much["checks"]}["CURRENT_MATURITY"] == "fail"
+
+
+def test_comparatives_must_match_last_years_release_or_be_marked():
+    accounts = [{"id": 1, "name": "Cash"}, {"id": 2, "name": "Capital"}, {"id": 3, "name": "Deposit"}]
+    last_year = [{"ledger_account_id": 1, "closing_balance": "60"}, {"ledger_account_id": 3, "closing_balance": "40"}, {"ledger_account_id": 2, "closing_balance": "-100"}]
+    mappings = {1: "BS.CA.CCE", 2: "BS.SF.SC", 3: "BS.CA.OCA"}
+    release = engine.jsonable(engine.build(accounts=accounts, snapshots=last_year, prior_snapshots=None, mappings=mappings, adjustments=[], pack=PACK))
+    this_year = dict(accounts=accounts, snapshots=last_year, prior_snapshots=last_year, adjustments=[], pack=PACK, prior_release=release)
+    same = {c["code"]: c for c in engine.build(mappings=mappings, **this_year)["checks"]}["COMPARATIVES"]
+    assert same["status"] == "pass" and same["detail"]["differences"] == []
+    regrouped = {**mappings, 3: "BS.NCA.LTLA"}
+    moved = {c["code"]: c for c in engine.build(mappings=regrouped, **this_year)["checks"]}["COMPARATIVES"]
+    assert moved["status"] == "fail" and {d["code"] for d in moved["detail"]["differences"]} == {"BS.CA.OCA", "BS.NCA.LTLA"}
+    marks = [{"line_code": code, "kind": "regrouping", "reason": "Security deposit is long-term"} for code in ("BS.CA.OCA", "BS.NCA.LTLA")]
+    general = {"general": {"status": "draft", "payload": {"comparative_marks": marks}, "reason": None}}
+    marked = {c["code"]: c for c in engine.build(mappings=regrouped, disclosures=general, **this_year)["checks"]}["COMPARATIVES"]
+    assert marked["status"] == "pass"
+
+
+def test_reclassification_switch_off_needs_a_reason():
+    headers = _register("manager")
+    engagement_id, ids = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    _map_all(base, headers)
+    body = {"rule": "DEBIT_CREDITORS", "ledger_account_id": ids["Beta Traders"], "reason": "x"}
+    assert client.post(f"{base}/reclass-overrides", headers=headers, json=body).status_code == 422
+    assert client.post(f"{base}/reclass-overrides", headers=headers, json={**body, "rule": "NOPE", "reason": "Netted by agreement"}).status_code == 422
+    created = client.post(f"{base}/reclass-overrides", headers=headers, json={**body, "reason": "Netted by agreement"})
+    assert created.status_code == 201
+    statements = client.get(f"{base}/statements", headers=headers).json()
+    assert _line(statements["balance_sheet"], "BS.CL.TP")["current"] == "25000.00"
+    assert statements["reclassifications"][0]["switched_off"] is True
+    assert client.delete(f"{base}/reclass-overrides/{created.json()['id']}", headers=headers).status_code == 204
+    assert _line(client.get(f"{base}/statements", headers=headers).json()["balance_sheet"], "BS.CL.TP")["current"] == "30000.00"

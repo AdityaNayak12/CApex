@@ -11,6 +11,7 @@ from __future__ import annotations
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Mapping
 
+from app.financials.ageing import age
 from app.financials.disclosures import TIES, ZERO
 from app.financials.formatpack import FormatPack
 
@@ -62,15 +63,36 @@ def _allocate(payload: Mapping[str, Any], lines: list[dict[str, Any]], profit: D
     return rows
 
 
+def _ageing_flags(disclosures: Mapping[str, Mapping[str, Any]]) -> dict[int, dict[str, Any]]:
+    """Per-ledger MSME, disputed, doubtful and oldest-bill inputs for ageing."""
+    def rows(code: str, table: str) -> list[Mapping[str, Any]]:
+        entry = disclosures.get(code)
+        return (entry.get("payload") or {}).get(table) or [] if entry and entry["status"] != "not_applicable" else []
+    flags: dict[int, dict[str, Any]] = {}
+    for row in rows("msme_parties", "parties"):
+        flags.setdefault(int(row["ledger"]), {})["msme"] = True
+    for row in rows("ageing_overrides", "parties"):
+        flags.setdefault(int(row["ledger"]), {}).update({k: row.get(k) for k in ("disputed", "doubtful", "oldest_bill_date")})
+    return flags
+
+
 def _check(code: str, label: str, status: str, detail: Any) -> dict[str, Any]:
     return {"code": code, "label": label, "status": status, "detail": detail}
 
 
-def build_notes(statements: Mapping[str, Any], pack: FormatPack, disclosures: Mapping[str, Mapping[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Return ({notes, note_refs, checklist}, [NOTES_TIE, CHECKLIST checks]).
+def build_notes(
+    statements: Mapping[str, Any],
+    pack: FormatPack,
+    disclosures: Mapping[str, Mapping[str, Any]],
+    ageing_inputs: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Return ({notes, note_refs, checklist}, [NOTES_TIE, CHECKLIST, AGEING_TIE checks]).
 
     `disclosures` maps form code to {"status", "payload", "reason"} for saved inputs only.
+    `ageing_inputs` carries the year's invoices per ledger and the ageing dates;
+    without it, notes carry no ageing tables.
     """
+    flags = _ageing_flags(disclosures) if ageing_inputs else {}
     face = _face_lines(statements)
     has_prior = statements.get("prior_profit") is not None
     balances = {row["ledger_account_id"]: row["adjusted"] for row in statements["adjusted_trial_balance"] if row["ledger_account_id"] is not None}
@@ -104,8 +126,10 @@ def build_notes(statements: Mapping[str, Any], pack: FormatPack, disclosures: Ma
             "prior_total": sum((line["prior"] or ZERO for line in lines), ZERO) if has_prior else None,
             "inputs": payload,
             "ledger_balances": {i: balances.get(i, ZERO) for i in sorted(_ledger_ids(forms[form_code], payload))} if payload else {},
+            "extra_forms": spec.get("extra_forms", []),
             "split": None,
             "allocation": None,
+            "ageing": None,
             "tie": None,
         }
         split = spec.get("split")
@@ -128,6 +152,14 @@ def build_notes(statements: Mapping[str, Any], pack: FormatPack, disclosures: Ma
             note["allocation"] = _allocate(payload, lines, statements["profit"]["profit_for_the_year"])
             allocated = sum((row["closing"] for row in note["allocation"]), ZERO)
             note["tie"] = {"name": "partners_allocation", "value": allocated, "face": total, "difference": allocated - total, "status": "pass" if allocated == total else "fail"}
+        kind = spec.get("ageing")
+        if kind and ageing_inputs:
+            setup = pack.data["ageing"][kind]
+            ledgers = next((line["ledgers"] for line in lines if line["code"] == setup["line"]), [])
+            note["ageing"] = age(
+                kind, setup["buckets"], ledgers, ageing_inputs["invoices"][kind], flags,
+                as_of=ageing_inputs["as_of"], opening_date=ageing_inputs["opening_date"], has_journals=ageing_inputs["has_journals"],
+            )
         if spec.get("tie") and payload is not None:
             value = TIES[spec["tie"]](payload)
             note["tie"] = {"name": spec["tie"], "value": value, "face": total, "difference": value - total, "status": "pass" if value == total else "fail"}
@@ -146,4 +178,8 @@ def build_notes(statements: Mapping[str, Any], pack: FormatPack, disclosures: Ma
         _check("NOTES_TIE", "Note inputs agree with the face of the statements", "fail" if tie_failures else "pass", {"differences": tie_failures}),
         _check("CHECKLIST", "Every required disclosure is confirmed or marked not applicable", "fail" if open_items else "pass", {"open": open_items}),
     ]
+    aged = [n for n in notes if n["ageing"]]
+    if aged:
+        unaged = [{"note": n["number"], "title": n["title"], **u} for n in aged for u in n["ageing"]["unaged"]]
+        checks.append(_check("AGEING_TIE", "Ageing tables agree with trade receivables and payables", "fail" if unaged else "pass", {"unaged": unaged}))
     return {"notes": notes, "note_refs": refs, "checklist": checklist}, checks

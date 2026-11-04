@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Iterable, Mapping
 
@@ -106,20 +106,51 @@ def validate_adjustment_lines(lines: list[Mapping[str, Any]], pack: FormatPack) 
         raise ValueError("Adjustment debits and credits must be equal")
 
 
-def _classify(balances: Mapping[str, Decimal], line_for: Mapping[str, str | None], pack: FormatPack, names: Mapping[str, str]):
-    """Place each balance on its line, applying the pack's sign-based reclassifications."""
+def _classify(
+    balances: Mapping[str, Decimal],
+    line_for: Mapping[str, str | None],
+    pack: FormatPack,
+    names: Mapping[str, str],
+    switched_off: Mapping[tuple[str, str], str] | None = None,
+    maturities: Mapping[str, Decimal] | None = None,
+):
+    """Place each balance on its line, applying the pack's reclassifications.
+
+    Sign rules move a whole balance (a debit creditor becomes an advance). The
+    current-maturity rule moves the part of a loan payable within a year, as
+    entered in the borrowings form. A reviewer can switch either off for one
+    ledger; it is then listed with its reason and not applied.
+    """
+    switched_off, maturities = switched_off or {}, maturities or {}
     lines: dict[str, list[dict[str, Any]]] = defaultdict(list)
     reclasses: list[dict[str, Any]] = []
     rules = {rule["from"]: rule for rule in pack.reclassifications}
+    maturity = pack.current_maturity
     for key, amount in balances.items():
         code = line_for.get(key)
         if code is None or amount == 0:
             continue
+        name = names.get(key, key)
         rule = rules.get(code)
         if rule and ((rule["when"] == "debit" and amount > 0) or (rule["when"] == "credit" and amount < 0)):
-            reclasses.append({"rule": rule["code"], "label": rule["label"], "key": key, "name": names.get(key, key), "from": code, "to": rule["to"], "amount": abs(amount)})
-            code = rule["to"]
-        lines[code].append({"key": key, "name": names.get(key, key), "amount": amount})
+            entry = {"rule": rule["code"], "label": rule["label"], "key": key, "name": name, "from": code, "to": rule["to"], "amount": abs(amount)}
+            if (rule["code"], key) in switched_off:
+                entry.update(switched_off=True, reason=switched_off[(rule["code"], key)])
+            else:
+                code = rule["to"]
+            reclasses.append(entry)
+        due = maturities.get(key, ZERO)
+        if maturity and code == maturity["from"] and due > 0:
+            entry = {"rule": maturity["code"], "label": maturity["label"], "key": key, "name": name, "from": code, "to": maturity["to"], "amount": due}
+            if (maturity["code"], key) in switched_off:
+                entry.update(switched_off=True, reason=switched_off[(maturity["code"], key)])
+            elif due > -amount:
+                entry["error"] = "Current maturity is more than the loan balance"
+            else:
+                lines[maturity["to"]].append({"key": key, "name": f"{name} (current maturity)", "amount": -due})
+                amount += due
+            reclasses.append(entry)
+        lines[code].append({"key": key, "name": name, "amount": amount})
     return lines, reclasses
 
 
@@ -174,8 +205,8 @@ def _statement(statement: str, current: dict[str, Any], prior: dict[str, Any] | 
     return tree
 
 
-def _year(balances: dict[str, Decimal], line_for: Mapping[str, str | None], pack: FormatPack, names: Mapping[str, str]) -> dict[str, Any]:
-    lines, reclasses = _classify(balances, line_for, pack, names)
+def _year(balances: dict[str, Decimal], line_for: Mapping[str, str | None], pack: FormatPack, names: Mapping[str, str], **reclass_inputs: Any) -> dict[str, Any]:
+    lines, reclasses = _classify(balances, line_for, pack, names, **reclass_inputs)
     totals = _totals(lines)
     profit = _profit(totals, pack)
     # Profit for the year is carried to equity, so the balance sheet balances.
@@ -230,6 +261,60 @@ def _rounding_check(pack: FormatPack, unit: str, total_income: Decimal) -> dict[
     raise AssertionError("pack validation guarantees an open-ended last band")
 
 
+def _face_values(trees: Iterable[list[dict[str, Any]]], column: str) -> dict[str, tuple[str, Decimal]]:
+    values = {}
+    for tree in trees:
+        for node in tree:
+            for line in [*node["lines"], *(line for group in node["groups"] for line in group["lines"])]:
+                values[line["code"]] = (line["label"], _d(line[column]))
+    return values
+
+
+def _comparatives(balance_sheet, profit_and_loss, prior_release: Mapping[str, Any] | None, disclosures: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]] | None:
+    """Lines where this year's previous-year column differs from last year's released draft.
+
+    Each difference needs a regrouping or restatement mark, with a reason, in the
+    general form. None when there is no released draft to compare with.
+    """
+    if not prior_release:
+        return None
+    released = _face_values((prior_release["balance_sheet"], prior_release["profit_and_loss"]), "current")
+    shown = _face_values((balance_sheet, profit_and_loss), "prior")
+    entry = disclosures.get("general") or {}
+    marks = {row["line_code"]: row for row in (entry.get("payload") or {}).get("comparative_marks") or ()}
+    rows = []
+    for code in sorted(set(released) | set(shown)):
+        before, now = released.get(code, ("", ZERO))[1], shown.get(code, ("", ZERO))[1]
+        if before != now:
+            mark = marks.get(code)
+            rows.append({"code": code, "label": (shown.get(code) or released[code])[0], "released": before, "shown": now, "difference": now - before, "mark": {"kind": mark["kind"], "reason": mark["reason"]} if mark else None})
+    return rows
+
+
+def _ageing_inputs(journals: Iterable[Mapping[str, Any]], period: tuple[date, date]) -> dict[str, Any]:
+    """Invoice-side postings per ledger: debits for receivables, credits for payables."""
+    invoices: dict[str, dict[int, list[tuple[date, Decimal]]]] = {"receivables": defaultdict(list), "payables": defaultdict(list)}
+    seen = False
+    for line in journals:
+        seen = True
+        kind = "receivables" if str(line["side"]).lower() == "debit" else "payables"
+        invoices[kind][int(line["ledger_account_id"])].append((line["posting_date"], abs(_d(line["amount"]))))
+    return {"invoices": invoices, "as_of": period[1], "opening_date": period[0] - timedelta(days=1), "has_journals": seen}
+
+
+def _maturities(pack: FormatPack, disclosures: Mapping[str, Mapping[str, Any]]) -> dict[str, Decimal]:
+    """Amounts payable within a year per loan ledger, from the pack-named form column."""
+    rule = pack.current_maturity
+    entry = disclosures.get(rule["form"]) if rule else None
+    if not entry or entry["status"] == "not_applicable" or not entry.get("payload"):
+        return {}
+    due: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    for row in entry["payload"].get(rule["table"]) or ():
+        if row.get(rule["ledger_column"]) is not None:
+            due[f"ledger:{int(row[rule['ledger_column']])}"] += _d(row.get(rule["column"]))
+    return dict(due)
+
+
 def _check(code: str, label: str, status: str, detail: Any = None) -> dict[str, Any]:
     return {"code": code, "label": label, "status": status, "detail": detail}
 
@@ -244,13 +329,23 @@ def build(
     pack: FormatPack,
     include_proposed: bool = False,
     disclosures: Mapping[str, Mapping[str, Any]] | None = None,
+    reclass_overrides: Iterable[Mapping[str, Any]] = (),
+    journals: Iterable[Mapping[str, Any]] = (),
+    period: tuple[date, date] | None = None,
+    prior_release: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the balance sheet, P&L, notes, adjusted TB and release checks.
 
     `mappings` holds only reviewed line codes, keyed by ledger id. `disclosures`
     maps form code to its saved {"status", "payload", "reason"}.
+    `reclass_overrides` switch reclassifications off per ledger ({"rule",
+    "ledger_account_id", "reason"}). `journals` are the year's journal lines
+    ({"ledger_account_id", "posting_date", "side", "amount"}) for ageing as at
+    the end of `period`. `prior_release` is last year's released draft, which
+    the comparatives must agree with.
     """
     disclosures = disclosures or {}
+    journals = list(journals)
     accounts = {int(a["id"]): a for a in accounts}
     names = {f"ledger:{i}": a["name"] for i, a in accounts.items()}
     names.update({f"code:{code}": f"Adjustment: {item['label']}" for code, item in pack.line_items.items()})
@@ -275,7 +370,8 @@ def build(
 
     line_for: dict[str, str | None] = {f"ledger:{i}": code for i, code in mappings.items()}
     line_for.update({f"code:{code}": code for code in pack.line_items})
-    current = _year(adjusted, line_for, pack, names)
+    switched_off = {(o["rule"], f"ledger:{int(o['ledger_account_id'])}"): o["reason"] for o in reclass_overrides}
+    current = _year(adjusted, line_for, pack, names, switched_off=switched_off, maturities=_maturities(pack, disclosures))
 
     prior = None
     prior_closing: dict[str, Decimal] = {}
@@ -304,6 +400,13 @@ def build(
         _check("ALL_MAPPED", "Every ledger with a balance or movement has a reviewed mapping", "pass" if not unmapped else "fail", {"unmapped": len(unmapped)}),
         _continuity_check(opening, prior_closing if prior_snapshots else None, line_for, pack, prior),
     ]
+    comparatives = _comparatives(balance_sheet, profit_and_loss, prior_release, disclosures)
+    if comparatives is not None:
+        open_rows = [row for row in comparatives if not row["mark"]]
+        checks.append(_check("COMPARATIVES", "Previous-year figures agree with last year's released draft", "fail" if open_rows else "pass", {"differences": comparatives, "unexplained": len(open_rows)}))
+    bad_maturities = [r for r in current["reclassifications"] if r.get("error")]
+    if any(r["rule"] == (pack.current_maturity or {}).get("code") for r in current["reclassifications"]):
+        checks.append(_check("CURRENT_MATURITY", "Current maturities do not exceed the loan balance", "fail" if bad_maturities else "pass", {"errors": bad_maturities}))
     tb_rows = [
         {
             "key": key,
@@ -330,7 +433,7 @@ def build(
         "unadjusted_misstatements": passed,
         "unmapped": unmapped,
     }
-    notes, note_checks = build_notes(statements, pack, disclosures)
+    notes, note_checks = build_notes(statements, pack, disclosures, _ageing_inputs(journals, period) if period and pack.data.get("ageing") else None)
     statements.update(notes)
     checks += note_checks
     statements["rounding"] = None
@@ -349,6 +452,10 @@ def build(
         "adjustments": [{"id": a["id"], "kind": a["kind"], "lines": a["lines"]} for a in adjustments],
         "include_proposed": include_proposed,
         "disclosures": sorted((code, entry.get("status"), entry.get("payload"), entry.get("reason")) for code, entry in disclosures.items()),
+        "reclass_overrides": sorted((key, rule, reason) for (rule, key), reason in switched_off.items()),
+        "journals": sorted((int(l["ledger_account_id"]), str(l["posting_date"]), str(l["side"]), str(l["amount"])) for l in journals),
+        "period": period,
+        "prior_release": prior_release.get("result_fingerprint") if prior_release else None,
     })
     statements["result_fingerprint"] = digest({k: statements[k] for k in ("balance_sheet", "profit_and_loss", "profit", "notes", "rounding", "checks")})
     return statements

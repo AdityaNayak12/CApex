@@ -8,12 +8,15 @@ import {
   acceptFsSuggestions,
   confirmFsDisclosure,
   createFsAdjustment,
+  createFsReclassOverride,
   deleteFsAdjustment,
+  deleteFsReclassOverride,
   exportFsStatements,
   getFsMapping,
   getFsStatements,
   listFsAdjustments,
   listFsDisclosures,
+  listFsReclassOverrides,
   listFsDrafts,
   listFsFormatPacks,
   releaseFsDraft,
@@ -26,8 +29,8 @@ import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
-import { CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, mappingCounts, openChecklist, packForConstitution, statementRows } from "../lib/live/financials";
-import type { FsAdjustment, FsAdjustmentKind, FsDisclosure, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
+import { CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "../lib/live/financials";
+import type { FsAdjustment, FsAdjustmentKind, FsComparativeDifference, FsDisclosure, FsReclassOverride, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
 import { NotesTab } from "./financials-notes";
 import type { DisclosureActions } from "./financials-notes";
 import { AlertTriangle, CheckCheck, Download, Plus, Send } from "lucide-react";
@@ -91,6 +94,9 @@ export default function FinancialsPage() {
   const [statements, setStatements] = useState<FsStatements | null>(null);
   const [drafts, setDrafts] = useState<FsDraft[]>([]);
   const [disclosures, setDisclosures] = useState<FsDisclosure[]>([]);
+  const [overrides, setOverrides] = useState<FsReclassOverride[]>([]);
+  const [switchReason, setSwitchReason] = useState<Record<string, string>>({});
+  const [markDraft, setMarkDraft] = useState<Record<string, { kind: string; reason: string }>>({});
   const [includeProposed, setIncludeProposed] = useState(false);
   const [choice, setChoice] = useState<Record<number, { code: string; reason: string }>>({});
   const [form, setForm] = useState<{ kind: FsAdjustmentKind; narration: string; entries: Entry[] }>({ kind: "proposed", narration: "", entries: blankEntries() });
@@ -108,12 +114,13 @@ export default function FinancialsPage() {
       setPacks(packList);
       // No format until the entity's constitution is set; the picker below asks for it.
       if (!packForConstitution(packList, constitution)) return;
-      const [mapping, adjustmentRows, statementSet, draftRows, disclosureRows] = await Promise.all([
+      const [mapping, adjustmentRows, statementSet, draftRows, disclosureRows, overrideRows] = await Promise.all([
         getFsMapping(BASE_URL, authFetch, engagementId),
         listFsAdjustments(BASE_URL, authFetch, engagementId),
         getFsStatements(BASE_URL, authFetch, engagementId, includeProposed),
         listFsDrafts(BASE_URL, authFetch, engagementId),
         listFsDisclosures(BASE_URL, authFetch, engagementId),
+        listFsReclassOverrides(BASE_URL, authFetch, engagementId),
       ]);
       if (requestId !== sequence.current) return;
       setPack(packList.find((p) => p.pack === mapping.pack) ?? null);
@@ -122,6 +129,7 @@ export default function FinancialsPage() {
       setStatements(statementSet);
       setDrafts(draftRows);
       setDisclosures(disclosureRows);
+      setOverrides(overrideRows);
     } catch (err: unknown) {
       if (requestId === sequence.current) toast("Could not load financial statements", requestErrorMessage(err), "info");
     }
@@ -209,6 +217,12 @@ export default function FinancialsPage() {
   const general = disclosures.find((d) => d.code === "general");
   const roundingUnit = (general?.payload?.rounding_unit as string | undefined) ?? "rupees";
   const rounded = statements?.rounding ?? null;
+  const comparatives = (statements?.checks.find((c) => c.code === "COMPARATIVES")?.detail?.differences ?? []) as FsComparativeDifference[];
+  const saveMark = (code: string) => {
+    const pick = markDraft[code];
+    void act("Comparative marked", () => saveFsDisclosure(BASE_URL, authFetch, engagementId, "general", withComparativeMark(general?.payload ?? null, { line_code: code, kind: pick.kind, reason: pick.reason.trim() })))
+      .then((ok) => ok && setMarkDraft(({ [code]: _done, ...rest }) => rest));
+  };
   const setConstitution = (value: string) =>
     activeEntity && void act("Constitution saved", async () => {
       await updateEntityConstitution(BASE_URL, authFetch, activeEntity.id, value);
@@ -480,16 +494,38 @@ export default function FinancialsPage() {
               <div className="p-4 text-[12px] text-muted-foreground">None needed.</div>
             ) : (
               <table className="w-full">
-                <thead><tr className="border-b"><Th>Ledger</Th><Th>Rule</Th><Th>Moved to</Th><Th right>Amount</Th></tr></thead>
+                <thead><tr className="border-b"><Th>Ledger</Th><Th>Rule</Th><Th>Moved to</Th><Th right>Amount</Th><Th /></tr></thead>
                 <tbody>
-                  {statements.reclassifications.map((r) => (
-                    <tr key={`${r.rule}-${r.name}`} className="border-b last:border-0">
-                      <Td>{r.name}</Td>
-                      <Td className="text-[12px] text-muted-foreground">{r.label}</Td>
-                      <Td>{lineLabel[r.to] ?? r.to}</Td>
-                      <Td right mono>{amount(r.amount)}</Td>
-                    </tr>
-                  ))}
+                  {statements.reclassifications.map((r) => {
+                    const rowKey = `${r.rule}-${r.key}`;
+                    const ledgerId = ledgerIdFromKey(r.key);
+                    const override = overrides.find((o) => o.rule === r.rule && o.ledger_account_id === ledgerId);
+                    const reason = switchReason[rowKey] ?? "";
+                    return (
+                      <tr key={rowKey} className={`border-b align-top last:border-0 ${r.switched_off ? "text-muted-foreground" : ""}`}>
+                        <Td>{r.name}</Td>
+                        <Td className="text-[12px] text-muted-foreground">
+                          {r.label}
+                          {r.switched_off && <div>Switched off: {r.reason}</div>}
+                          {r.error && <div className="text-critical">{r.error}</div>}
+                        </Td>
+                        <Td>{r.switched_off || r.error ? "Not moved" : lineLabel[r.to] ?? r.to}</Td>
+                        <Td right mono>{amount(r.amount)}</Td>
+                        <Td>
+                          {canWrite && override && (
+                            <button onClick={() => void act("Reclassification switched on", () => deleteFsReclassOverride(BASE_URL, authFetch, engagementId, override.id))} disabled={busy} className="text-[12px] font-semibold text-teal">Switch on</button>
+                          )}
+                          {canWrite && !override && ledgerId !== null && (
+                            <div className="flex min-w-56 flex-col items-end gap-1">
+                              <label htmlFor={`switch-${rowKey}`} className="sr-only">Reason to switch off</label>
+                              <input id={`switch-${rowKey}`} value={reason} onChange={(ev) => setSwitchReason({ ...switchReason, [rowKey]: ev.target.value })} placeholder="Reason to switch off" className={`${inputCls} w-full`} />
+                              <button onClick={() => void act("Reclassification switched off", () => createFsReclassOverride(BASE_URL, authFetch, engagementId, { rule: r.rule, ledger_account_id: ledgerId, reason: reason.trim() }))} disabled={busy || reason.trim().length < 3} className="text-[12px] font-semibold text-muted-foreground disabled:opacity-50">Switch off</button>
+                            </div>
+                          )}
+                        </Td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             )}
@@ -527,6 +563,46 @@ export default function FinancialsPage() {
               <p className="mt-3 text-[12px] text-high">Unmapped: {statements.unmapped.map((u) => u.name).join(", ")}</p>
             )}
           </Card>
+          {comparatives.length > 0 && (
+            <Card className="mt-4" title="Previous-year figures changed from last year's released draft" pad={false}>
+              <table className="w-full">
+                <thead><tr className="border-b"><Th>Line</Th><Th right>Released</Th><Th right>Shown now</Th><Th>Explanation</Th></tr></thead>
+                <tbody>
+                  {comparatives.map((d) => {
+                    const pick = markDraft[d.code] ?? { kind: "regrouping", reason: "" };
+                    return (
+                      <tr key={d.code} className="border-b align-top last:border-0">
+                        <Td>{d.label}</Td>
+                        <Td right mono>{amount(d.released)}</Td>
+                        <Td right mono>{amount(d.shown)}</Td>
+                        <Td>
+                          {d.mark && !markDraft[d.code] ? (
+                            <div className="text-[12px]">
+                              <Pill state="pass">{d.mark.kind}</Pill> <span className="text-muted-foreground">{d.mark.reason}</span>
+                              {canWrite && <button onClick={() => setMarkDraft({ ...markDraft, [d.code]: { kind: d.mark!.kind, reason: d.mark!.reason } })} className="ml-2 text-teal">Edit</button>}
+                            </div>
+                          ) : canWrite ? (
+                            <div className="flex flex-wrap gap-2">
+                              <label htmlFor={`mark-kind-${d.code}`} className="sr-only">Change</label>
+                              <select id={`mark-kind-${d.code}`} value={pick.kind} onChange={(ev) => setMarkDraft({ ...markDraft, [d.code]: { ...pick, kind: ev.target.value } })} className={inputCls}>
+                                <option value="regrouping">Regrouping</option>
+                                <option value="restatement">Restatement</option>
+                              </select>
+                              <label htmlFor={`mark-reason-${d.code}`} className="sr-only">Reason</label>
+                              <input id={`mark-reason-${d.code}`} value={pick.reason} onChange={(ev) => setMarkDraft({ ...markDraft, [d.code]: { ...pick, reason: ev.target.value } })} placeholder="Reason" className={`${inputCls} min-w-56`} />
+                              <button onClick={() => saveMark(d.code)} disabled={busy || pick.reason.trim().length < 3} className="text-[12px] font-semibold text-teal disabled:opacity-50">Save</button>
+                            </div>
+                          ) : (
+                            <span className="text-[12px] text-high">Not explained</span>
+                          )}
+                        </Td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </Card>
+          )}
           <Card className="mt-4" title="Disclosure checklist" pad={false}>
             <table className="w-full">
               <thead><tr className="border-b"><Th>Disclosure</Th><Th>Status</Th></tr></thead>
