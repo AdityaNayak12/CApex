@@ -106,9 +106,10 @@ export function datasetPillState(period: PeriodLike | null, ing: IngestionLike |
     if (status?.error) return "unavailable";
     return "not_started";
   }
-  if (!ingestionMatchesPeriod(ing, period)) return "READY";
+  // Never claim READY without backend evidence.
+  if (!ingestionMatchesPeriod(ing, period)) return "not_started";
   const readiness = ing?.readiness ?? "";
-  if (!READINESS_STATES.includes(readiness)) return "READY";
+  if (!READINESS_STATES.includes(readiness)) return "not_started";
   if (readiness === "READY" && (ing?.warnings?.length ?? 0) > 0) return "READY_WITH_WARNINGS";
   return readiness;
 }

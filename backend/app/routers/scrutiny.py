@@ -1673,6 +1673,93 @@ async def upload_xlsx_baseline(
         )
 
 
+def _scrutiny_readiness(db: Session, entity_id: int, period_start: date) -> tuple[dict, str | None, dict]:
+    """Single source of truth for the scrutiny-run gate and the dataset-readiness GET."""
+    financial_year = period_start.year if period_start.month >= 4 else period_start.year - 1
+    dataset = resolve_active_dataset(db, entity_id, financial_year=financial_year)
+    active_ids = set(dataset["active_batch_ids"])
+    canonical_ids = set(db.scalars(
+        select(JournalEntry.import_batch_id).where(JournalEntry.import_batch_id.in_(active_ids or {-1}))
+    ).all())
+    legacy_snapshot_ids = set(db.scalars(
+        select(ImportBatch.id).where(
+            ImportBatch.id.in_(active_ids or {-1}),
+            ImportBatch.source == "xlsx_trial_balance",
+        )
+    ).all())
+    if (active_ids - canonical_ids) or legacy_snapshot_ids:
+        dataset["readiness"] = "INVALID"
+        dataset["errors"].append(
+            "Active scrutiny datasets require canonical journal entries; legacy trial-balance snapshots are not supported."
+        )
+    message: str | None = None
+    baseline = dataset["baseline_coverage"]
+    if dataset["readiness"] not in {"READY", "READY_WITH_WARNINGS"}:
+        if not baseline.get("complete"):
+            message = "Dataset is not ready for scrutiny: a complete account-level opening baseline is required."
+        elif dataset["gaps"]:
+            message = "Dataset is not ready for scrutiny: complete financial-year period coverage is required."
+        else:
+            message = "Dataset is not ready for scrutiny: resolve the reported ingestion validation issues first."
+    detail = _json_safe({
+        "message": message,
+        "readiness": dataset["readiness"],
+        "baseline_requirement": {
+            "required": True,
+            "present": baseline.get("present", False),
+            "complete": baseline.get("complete", False),
+            "reason": "Provide a signed, account-level prior-year closing trial balance.",
+        },
+        "baseline_coverage": baseline,
+        "gaps": dataset["gaps"],
+        "errors": dataset["errors"],
+        "warnings": dataset["warnings"],
+        "active_batch_ids": dataset["active_batch_ids"],
+        "source_batch_ids": dataset["source_batch_ids"],
+        "source_lineage": {
+            "source_family": dataset["source_family"],
+            "active_batch_ids": dataset["active_batch_ids"],
+            "baseline_batch_ids": dataset["baseline_batch_ids"],
+            "selected_batch_ids": dataset["selected_batch_ids"],
+            "coverage": dataset["coverage"],
+            "replaced_batch_ids": dataset["replaced_batch_ids"],
+            "excluded_batch_ids": dataset["excluded_batch_ids"],
+        },
+        "dataset_fingerprint": dataset["dataset_fingerprint"],
+    })
+    return dataset, message, detail
+
+
+@router.get("/entities/{entity_id}/dataset-readiness")
+def get_dataset_readiness(
+    entity_id: int,
+    period_start: date = Query(...),
+    period_end: date = Query(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Dataset readiness for a period, computed by the same gate scrutiny-run enforces."""
+    require_auditor(current_user)
+    entity = db.execute(
+        select(Entity.id).where(
+            Entity.id == entity_id,
+            Entity.organization_id == current_user.organization_id
+        )
+    ).scalar_one_or_none()
+    if not entity:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Entity with ID {entity_id} not found."
+        )
+    dataset, _message, detail = _scrutiny_readiness(db, entity_id, period_start)
+    return _json_safe({
+        **detail,
+        "entity_id": entity_id,
+        "source_family": dataset["source_family"],
+        "validation_report": {"coverage_start": period_start, "coverage_end": period_end},
+    })
+
+
 @router.post("/entities/{entity_id}/scrutiny-run", response_model=ScrutinyRunSummary)
 def trigger_scrutiny_run(
     entity_id: int,
@@ -1733,60 +1820,9 @@ def trigger_scrutiny_run(
         if target_engagement is not None:
             require_mutable_engagement(target_engagement)
 
-    financial_year = period_start.year if period_start.month >= 4 else period_start.year - 1
-    dataset = resolve_active_dataset(db, entity_id, financial_year=financial_year)
-    active_ids = set(dataset["active_batch_ids"])
-    canonical_ids = set(db.scalars(
-        select(JournalEntry.import_batch_id).where(JournalEntry.import_batch_id.in_(active_ids or {-1}))
-    ).all())
-    legacy_snapshot_ids = set(db.scalars(
-        select(ImportBatch.id).where(
-            ImportBatch.id.in_(active_ids or {-1}),
-            ImportBatch.source == "xlsx_trial_balance",
-        )
-    ).all())
-    if (active_ids - canonical_ids) or legacy_snapshot_ids:
-        dataset["readiness"] = "INVALID"
-        dataset["errors"].append(
-            "Active scrutiny datasets require canonical journal entries; legacy trial-balance snapshots are not supported."
-        )
-    if dataset["readiness"] not in {"READY", "READY_WITH_WARNINGS"}:
-        baseline = dataset["baseline_coverage"]
-        if not baseline.get("complete"):
-            message = "Dataset is not ready for scrutiny: a complete account-level opening baseline is required."
-        elif dataset["gaps"]:
-            message = "Dataset is not ready for scrutiny: complete financial-year period coverage is required."
-        else:
-            message = "Dataset is not ready for scrutiny: resolve the reported ingestion validation issues first."
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=_json_safe({
-                "message": message,
-                "readiness": dataset["readiness"],
-                "baseline_requirement": {
-                    "required": True,
-                    "present": baseline.get("present", False),
-                    "complete": baseline.get("complete", False),
-                    "reason": "Provide a signed, account-level prior-year closing trial balance.",
-                },
-                "baseline_coverage": baseline,
-                "gaps": dataset["gaps"],
-                "errors": dataset["errors"],
-                "warnings": dataset["warnings"],
-                "active_batch_ids": dataset["active_batch_ids"],
-                "source_batch_ids": dataset["source_batch_ids"],
-                "source_lineage": {
-                    "source_family": dataset["source_family"],
-                    "active_batch_ids": dataset["active_batch_ids"],
-                    "baseline_batch_ids": dataset["baseline_batch_ids"],
-                    "selected_batch_ids": dataset["selected_batch_ids"],
-                    "coverage": dataset["coverage"],
-                    "replaced_batch_ids": dataset["replaced_batch_ids"],
-                    "excluded_batch_ids": dataset["excluded_batch_ids"],
-                },
-                "dataset_fingerprint": dataset["dataset_fingerprint"],
-            }),
-        )
+    dataset, message, detail = _scrutiny_readiness(db, entity_id, period_start)
+    if message is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
 
     accounts = db.execute(
         select(LedgerAccount).where(LedgerAccount.entity_id == entity_id)
