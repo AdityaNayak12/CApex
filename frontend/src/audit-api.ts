@@ -542,6 +542,10 @@ export function listPeriods(baseUrl: string, authFetch: AuthFetch, entityId: num
   return authFetch(endpoint(baseUrl, `/entities/${entityId}/periods`));
 }
 
+export function getDatasetReadiness(baseUrl: string, authFetch: AuthFetch, entityId: number, periodStart: string, periodEnd: string): Promise<Response> {
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/dataset-readiness?period_start=${periodStart}&period_end=${periodEnd}`));
+}
+
 export function uploadTallyXml(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string) {
   const form = new FormData();
   form.append("file", file);

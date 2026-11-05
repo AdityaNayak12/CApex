@@ -1195,6 +1195,14 @@ def test_scrutiny_rejects_legacy_snapshot_only_active_batch():
     assert detail["readiness"] == "INVALID"
     assert "legacy trial-balance snapshots" in " ".join(detail["errors"])
     assert detail["active_batch_ids"] == [batch_id]
+    snapshot_only = client.get(
+        f"/entities/{entity['id']}/dataset-readiness",
+        params={"period_start": "2025-04-01", "period_end": "2026-03-31"},
+        headers=headers,
+    )
+    assert snapshot_only.status_code == 200
+    assert snapshot_only.json()["readiness"] == "INVALID"
+    assert snapshot_only.json()["message"] == detail["message"]
 
 
 @pytest.mark.parametrize("mutation", ["missing", "altered"])
@@ -2175,3 +2183,42 @@ def test_scrutiny_reports_readiness_block_and_persists_ready_dataset_lineage():
         assert scrutiny_run.dataset_fingerprint == ready_body["dataset_fingerprint"]
         assert scrutiny_run.source_batch_ids == ready_body["source_batch_ids"]
         assert scrutiny_run.import_batch_id == ready_body["import_batch_id"]
+
+
+def test_dataset_readiness_endpoint_matches_scrutiny_gate():
+    headers = get_auth_headers()
+    params = {"period_start": "2025-04-01", "period_end": "2026-03-31"}
+    partial = client.post(
+        "/entities", json={"name": "Readiness Partial Entity", "materiality_threshold": "0.00"}, headers=headers
+    ).json()
+    upload = client.post(
+        f"/entities/{partial['id']}/upload-xlsx/confirm",
+        data={"column_mapping": "{}", "target_period_start": "2025-04-01", "target_period_end": "2026-03-31"},
+        files={"file": ("partial.xlsx", io.BytesIO(_gl_bytes()), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        headers=headers,
+    )
+    assert upload.status_code == 200
+    blocked = client.post(f"/entities/{partial['id']}/scrutiny-run", params=params, headers=headers)
+    assert blocked.status_code == 409
+    got = client.get(f"/entities/{partial['id']}/dataset-readiness", params=params, headers=headers)
+    assert got.status_code == 200
+    body = got.json()
+    assert body["readiness"] == "PARTIAL"
+    assert body["message"] == blocked.json()["detail"]["message"]
+    assert body["validation_report"] == {"coverage_start": "2025-04-01", "coverage_end": "2026-03-31"}
+    assert body["entity_id"] == partial["id"]
+
+    ready = client.post(
+        "/entities", json={"name": "Readiness Ready Entity", "materiality_threshold": "0.00"}, headers=headers
+    ).json()
+    assert client.post(
+        f"/entities/{ready['id']}/upload",
+        files={"file": ("ready.xml", _strict_fixture_bytes("sample_tally_export.xml"), "text/xml")},
+        headers=headers,
+    ).status_code == 200
+    got = client.get(f"/entities/{ready['id']}/dataset-readiness", params=params, headers=headers)
+    assert got.status_code == 200
+    assert got.json()["readiness"] in {"READY", "READY_WITH_WARNINGS"}
+    assert got.json()["message"] is None
+
+    assert client.get("/entities/999999/dataset-readiness", params=params, headers=headers).status_code == 404

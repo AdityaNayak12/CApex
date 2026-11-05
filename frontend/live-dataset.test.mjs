@@ -76,8 +76,8 @@ test("datasetPillState: no period is not_started", () => {
   assert.equal(datasetPillState(null, { readiness: "READY" }), "not_started");
 });
 
-test("datasetPillState: period without ingestion is READY", () => {
-  assert.equal(datasetPillState(fy26, null), "READY");
+test("datasetPillState: period without ingestion is not_started, never READY", () => {
+  assert.equal(datasetPillState(fy26, null), "not_started");
 });
 
 test("datasetPillState follows ingestion readiness and warnings", () => {
@@ -86,12 +86,12 @@ test("datasetPillState follows ingestion readiness and warnings", () => {
   assert.equal(datasetPillState(fy26, { readiness: "READY_WITH_WARNINGS" }), "READY_WITH_WARNINGS");
   assert.equal(datasetPillState(fy26, { readiness: "PARTIAL" }), "PARTIAL");
   assert.equal(datasetPillState(fy26, { readiness: "INVALID" }), "INVALID");
-  assert.equal(datasetPillState(fy26, { readiness: "WHATEVER" }), "READY");
+  assert.equal(datasetPillState(fy26, { readiness: "WHATEVER" }), "not_started");
 });
 
 test("datasetPillState ignores ingestion for a different period", () => {
   const ing = { readiness: "INVALID", validation_report: { coverage_start: "2024-04-01", coverage_end: "2025-03-31" } };
-  assert.equal(datasetPillState(fy26, ing), "READY");
+  assert.equal(datasetPillState(fy26, ing), "not_started");
 });
 
 test("buildImportRows lists periods recent first with em dash fallbacks", () => {
@@ -203,5 +203,5 @@ test("datasetPillState reports loading / unavailable instead of not_started", ()
   assert.equal(datasetPillState(null, null, { loading: true }), "loading");
   assert.equal(datasetPillState(null, null, { error: "boom" }), "unavailable");
   assert.equal(datasetPillState(null, null, { loading: false, error: null }), "not_started");
-  assert.equal(datasetPillState(fy26, null, { loading: true }), "READY");
+  assert.equal(datasetPillState(fy26, null, { loading: true }), "not_started");
 });

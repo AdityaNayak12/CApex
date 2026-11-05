@@ -1,9 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { listEngagements, listEntities, listPeriods, type AuthFetch } from "../audit-api";
+import { getDatasetReadiness, listEngagements, listEntities, listPeriods, type AuthFetch } from "../audit-api";
 import type { AuthUser, Engagement, Entity, IngestionResult, Period } from "../types";
 import { BASE_URL, requestErrorMessage, responseError } from "../utils";
 import { parseStoredEngagementId, resolveActiveEngagementId } from "../lib/live/session";
-import { parseStoredPeriodId, periodKey, resolveActivePeriodId, sortPeriodsRecent } from "../lib/live/dataset";
+import { ingestionMatchesPeriod, parseStoredPeriodId, periodKey, resolveActivePeriodId, sortPeriodsRecent } from "../lib/live/dataset";
 
 const TOKEN_KEY = "ledger_scrutiny_token";
 const USER_KEY = "ledger_scrutiny_user";
@@ -72,7 +72,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [storedPeriodId, setStoredPeriodId] = useState<number | null>(() => parseStoredPeriodId(readStorage(PERIOD_KEY)));
   const [periodsLoading, setPeriodsLoading] = useState(false);
   const [periodsError, setPeriodsError] = useState<string | null>(null);
-  const [lastIngestion, setLastIngestion] = useState<IngestionResult | null>(null);
+  const [uploadedIngestion, setLastIngestion] = useState<IngestionResult | null>(null);
+  const [fetchedReadiness, setFetchedReadiness] = useState<IngestionResult | null>(null);
+  const [uploadTick, setUploadTick] = useState(0);
   // Authenticated sessions start in the loading state so route guards wait for the first fetch.
   const [loading, setLoading] = useState<boolean>(() => Boolean(readStorage(TOKEN_KEY)));
   const [error, setError] = useState<string | null>(null);
@@ -188,6 +190,45 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const activePeriodId = resolveActivePeriodId(periods, storedPeriodId);
   const activePeriod = useMemo(() => periods.find((p) => periodKey(p) === activePeriodId) ?? null, [periods, activePeriodId]);
 
+  const periodStart = activePeriod?.period_start ?? null;
+  const periodEnd = activePeriod?.period_end ?? null;
+  // Backend truth for the active period; stale data from another entity/period never shows.
+  useEffect(() => {
+    setFetchedReadiness(null);
+  }, [activeEntityId, periodStart, periodEnd]);
+
+  // Re-sync on entity/period change and after each non-null upload (uploadTick).
+  useEffect(() => {
+    if (!token || activeEntityId === null || !periodStart || !periodEnd) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await getDatasetReadiness(BASE_URL, authFetch, activeEntityId, periodStart, periodEnd);
+        if (!res.ok) throw await responseError(res, "Failed to fetch dataset readiness");
+        const next = (await res.json()) as IngestionResult;
+        if (!cancelled) setFetchedReadiness(next);
+      } catch {
+        // Falls back to the in-session upload, else not_started; never READY.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [token, activeEntityId, periodStart, periodEnd, authFetch, uploadTick]);
+
+  const setIngestionResult = useCallback((r: IngestionResult | null) => {
+    setLastIngestion(r);
+    if (r) setUploadTick((t) => t + 1);
+  }, []);
+
+  // The gate-backed fetch wins: upload responses lack the canonical-journal override.
+  const lastIngestion =
+    fetchedReadiness && activePeriod && ingestionMatchesPeriod(fetchedReadiness, activePeriod)
+      ? fetchedReadiness
+      : activePeriod && ingestionMatchesPeriod(uploadedIngestion, activePeriod)
+        ? uploadedIngestion
+        : null;
+
   // Ids are periodKey(p) from lib/live/dataset.ts (periods have no backend id).
   const setActivePeriodId = useCallback((id: number | null) => {
     setStoredPeriodId(id);
@@ -215,7 +256,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     periodsError,
     periodsLoading,
     lastIngestion,
-    setLastIngestion,
+    setLastIngestion: setIngestionResult,
     loading,
     error,
   };
