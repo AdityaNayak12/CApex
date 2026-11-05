@@ -176,7 +176,9 @@ def _inputs(form: Mapping[str, Any] | None, payload: Mapping[str, Any], names: M
         value = payload.get(field["name"])
         if field["type"] != "table":
             if value not in (None, ""):
-                out.append(_p(f"<b>{_esc(field['label'])}:</b> {_esc(text(field, value))}", markup=True))
+                label = field["label"] if field["label"].endswith("?") else f"{field['label']}:"
+                answer = text(field, value)
+                out.append(_p(f"<b>{_esc(label)}</b> {_esc(answer[:1].upper() + answer[1:] if field['type'] == 'enum' else answer)}", markup=True))
             continue
         if not value:
             continue
