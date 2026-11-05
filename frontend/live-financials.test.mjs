@@ -27,6 +27,15 @@ test("statement rows flatten sections, groups, lines and totals in order", () =>
   assert.equal(statementRows([...tree, empty]).length, 4);
 });
 
+import { priorCashFlowAmount } from "./src/lib/live/financials.ts";
+
+test("previous-year cash flow rows are matched by section and label", () => {
+  const flow = { prior: { sections: [{ code: "operating", label: "", total: "10", rows: [{ label: "Profit before tax", amount: "12" }] }] } };
+  assert.equal(priorCashFlowAmount(flow, "operating", "Profit before tax"), "12");
+  assert.equal(priorCashFlowAmount(flow, "investing", "Profit before tax"), null);
+  assert.equal(priorCashFlowAmount({ prior: null }, "operating", "Profit before tax"), null);
+});
+
 test("adjustment lines keep ledger and line-code targets and drop blank rows", () => {
   const lines = adjustmentLines([
     { target: "code:PL.EX.OEX", debit: "2000", credit: "" },

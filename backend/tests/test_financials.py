@@ -175,6 +175,7 @@ def test_draft_statements_end_to_end():
 
     draft = client.get(f"{base}/statements", headers=headers).json()
     checks = {c["code"]: c["status"] for c in draft["checks"]}
+    assert checks.pop("CASH_FLOW_TIE") == "pass"
     assert checks == {"TB_BALANCED": "pass", "BS_BALANCED": "pass", "ALL_MAPPED": "pass", "OPENING_CONTINUITY": "pass", "NOTES_TIE": "pass", "CHECKLIST": "fail", "AGEING_TIE": "fail", "ROUNDING_UNIT": "pass"}, draft["checks"]
     assert draft["profit"]["profit_for_the_year"] == "5000.00"
     assert draft["prior_profit"]["profit_for_the_year"] == "8000.00"
@@ -214,7 +215,7 @@ def test_draft_statements_end_to_end():
     xlsx = client.get(f"{base}/drafts/{first.json()['id']}", headers=headers, params={"format": "xlsx"})
     assert xlsx.status_code == 200 and xlsx.content[:2] == b"PK"
     book = load_workbook(io.BytesIO(xlsx.content))
-    assert book.sheetnames[:3] == ["Balance Sheet", "Profit and Loss", "Note 1"]
+    assert book.sheetnames[:4] == ["Balance Sheet", "Profit and Loss", "Cash Flow", "Note 1"]
     face = {row[0].strip(): row for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0]}
     payables_note = face["Trade payables"][1]
     assert face["Trade payables"][2].startswith(f"='Note {payables_note}'!B")
@@ -223,6 +224,7 @@ def test_draft_statements_end_to_end():
     assert pdf.status_code == 200 and pdf.content[:5] == b"%PDF-"
     pypdf = pytest.importorskip("pypdf")
     text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.content)).pages)
+    assert "Cash Flow Statement for the year ended 31 March 2026" in text
     assert "subject to approval and adoption by management" in text
     assert "Balance Sheet as at 31 March 2026" in text and "Note 4: Trade payables" in text
     assert "1,55,000.00" in text and "Draft v1" in text
@@ -429,6 +431,35 @@ def test_comparatives_must_match_last_years_release_or_be_marked():
     general = {"general": {"status": "draft", "payload": {"comparative_marks": marks}, "reason": None}}
     marked = {c["code"]: c for c in engine.build(mappings=regrouped, disclosures=general, **this_year)["checks"]}["COMPARATIVES"]
     assert marked["status"] == "pass"
+
+
+def test_cash_flow_follows_the_indirect_method_and_ties_to_cash():
+    names = ["Cash", "Plant", "Debtors", "Creditors", "Term loan", "Capital", "P&L A/c", "Sales", "Purchases", "Depreciation", "Interest", "Tax", "Bank interest"]
+    accounts = [{"id": i, "name": n} for i, n in enumerate(names, start=1)]
+    codes = ["BS.CA.CCE", "BS.NCA.PPE", "BS.CA.TR", "BS.CL.TP", "BS.NCL.LTB", "BS.SF.SC", "BS.SF.RS", "PL.IN.REV", "PL.EX.PUR", "PL.EX.DEP", "PL.EX.FIN", "PL.BT.TAX", "PL.IN.OI"]
+    mappings = {i: code for i, code in enumerate(codes, start=1)}
+    snap = lambda values: [{"ledger_account_id": i, "closing_balance": str(v)} for i, v in enumerate(values, start=1) if v is not None]
+    last_year = snap([100, 500, 200, -150, -300, -300, -50])
+    this_year = snap([130, 600, 250, -180, -250, -300, -50, -1000, 700, 50, 30, 40, -20])
+    inputs = {"cash_flow_inputs": {"status": "draft", "payload": {"interest_dividend_income": "20"}, "reason": None},
+              "ppe_movement": {"status": "draft", "payload": {"assets": [{"asset_class": "Plant", "kind": "tangible", "gross_opening": "500", "additions": "150", "dep_for_year": "50"}]}, "reason": None}}
+    result = engine.build(accounts=accounts, snapshots=this_year, prior_snapshots=last_year, mappings=mappings, adjustments=[], pack=PACK, disclosures=inputs)
+    flow = result["cash_flow"]
+    sections = {s["code"]: s for s in flow["sections"]}
+    rows = lambda code: {r["label"]: r["amount"] for r in sections[code]["rows"]}
+    # Profit 200 before tax 240; debtors up 50, creditors up 30; tax 40 paid.
+    assert rows("operating")["Profit before tax"] == Decimal("240") and sections["operating"]["total"] == Decimal("240")
+    assert rows("investing") == {"Purchase of property, plant and equipment and intangible assets": Decimal("-150"), "Interest and dividends received": Decimal("20")}
+    assert sections["financing"]["total"] == Decimal("-80")  # loan repaid 50, interest paid 30
+    assert (flow["net_change"], flow["opening_cash"], flow["closing_cash"], flow["difference"]) == (Decimal("30"), Decimal("100"), Decimal("130"), ZERO)
+    assert flow["required"] is True and {c["code"]: c["status"] for c in result["checks"]}["CASH_FLOW_TIE"] == "pass"
+    # Without last year's trial balance the opening balances are the base; firms do not need one by default.
+    first_year = [{"ledger_account_id": i, "opening_balance": str(v), "closing_balance": c["closing_balance"]} for (i, v), c in zip(enumerate([100, 500, 200, -150, -300, -300, -50, 0, 0, 0, 0, 0, 0], start=1), this_year)]
+    opening_based = engine.build(accounts=accounts, snapshots=first_year, prior_snapshots=None, mappings=mappings, adjustments=[], pack=PACK, disclosures=inputs)["cash_flow"]
+    assert (opening_based["basis"], opening_based["net_change"], opening_based["difference"]) == ("opening_balances", Decimal("30"), ZERO)
+    nce = formatpack.load("icai_nce_2024")
+    firm = engine.build(accounts=[{"id": 1, "name": "Cash"}, {"id": 2, "name": "Capital"}], snapshots=snap([10, -10]), prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.OF.CAP"}, adjustments=[], pack=nce)
+    assert firm["cash_flow"]["required"] is False and "CASH_FLOW_TIE" not in {c["code"] for c in firm["checks"]}
 
 
 def test_reclassification_switch_off_needs_a_reason():

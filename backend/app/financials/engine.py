@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Iterable, Mapping
 
+from app.financials import cash_flow
 from app.financials.formatpack import FormatPack, _canon
 from app.financials.notes import build_notes
 
@@ -291,6 +292,22 @@ def _comparatives(balance_sheet, profit_and_loss, prior_release: Mapping[str, An
     return rows
 
 
+def _cash_flow(pack, current, prior, opening, line_for, names, disclosures, prior_release) -> dict[str, Any]:
+    """This year's cash flow against last year's balance sheet, or this year's opening balances when there is none."""
+    entry = disclosures.get("cash_flow_inputs") or {}
+    inputs = entry.get("payload") if entry.get("status") != "not_applicable" else None
+    base = prior["totals"] if prior else _year(dict(opening), line_for, pack, names)["totals"]
+    ppe = disclosures.get("ppe_movement") or {}
+    assets = (ppe.get("payload") or {}).get("assets") if ppe.get("status") != "not_applicable" else None
+    additions = sum((_d(row.get("additions")) for row in assets), ZERO) if assets else None
+    result = cash_flow.build(pack, current["totals"], base, basis="prior_year" if prior else "opening_balances", inputs=inputs, ppe_additions=additions)
+    released = (prior_release or {}).get("cash_flow")
+    # Last year's figures come from last year's released draft; a trial balance cannot give the year before.
+    result["prior"] = {"sections": released["sections"], "net_change": released["net_change"], "opening_cash": released["opening_cash"], "closing_cash": released["closing_cash"]} if released else None
+    result["required"] = cash_flow.required(pack, inputs)
+    return result
+
+
 def _ageing_inputs(journals: Iterable[Mapping[str, Any]], period: tuple[date, date]) -> dict[str, Any]:
     """Invoice-side postings per ledger: debits for receivables, credits for payables."""
     invoices: dict[str, dict[int, list[tuple[date, Decimal]]]] = {"receivables": defaultdict(list), "payables": defaultdict(list)}
@@ -440,6 +457,12 @@ def build(
     general = disclosures.get("general") or {}
     # Signatories, place and date for the PDF; pinned with the draft.
     statements["presentation"] = (general.get("payload") or {}) if general.get("status") != "not_applicable" else {}
+    statements["cash_flow"] = None
+    if pack.cash_flow:
+        statements["cash_flow"] = _cash_flow(pack, current, prior, opening, line_for, names, disclosures, prior_release)
+        if statements["cash_flow"]["required"]:
+            difference = statements["cash_flow"]["difference"]
+            checks.append(_check("CASH_FLOW_TIE", "Cash flow statement agrees with the change in cash and cash equivalents", "pass" if difference == 0 else "fail", {"difference": difference}))
     statements["rounding"] = None
     if pack.rounding:
         unit = _rounding_unit(pack, disclosures)
@@ -461,7 +484,7 @@ def build(
         "period": period,
         "prior_release": prior_release.get("result_fingerprint") if prior_release else None,
     })
-    statements["result_fingerprint"] = digest({k: statements[k] for k in ("balance_sheet", "profit_and_loss", "profit", "notes", "rounding", "presentation", "checks")})
+    statements["result_fingerprint"] = digest({k: statements[k] for k in ("balance_sheet", "profit_and_loss", "profit", "notes", "cash_flow", "rounding", "presentation", "checks")})
     return statements
 
 
