@@ -173,6 +173,26 @@ def to_xlsx(statements: Mapping[str, Any]) -> bytes:
             pl[f"{c}{row}"].font = BOLD
             pl[f"{c}{row}"].number_format = MONEY
 
+    flow = statements.get("cash_flow")
+    if flow and flow.get("required"):
+        sheet = book.create_sheet("Cash Flow", index=2)
+        sheet.append(["Particulars", "Current year (₹)"])
+        _bold_last(sheet)
+        for section in flow["sections"]:
+            sheet.append([section["label"]])
+            _bold_last(sheet)
+            first = sheet.max_row + 1
+            for row in section["rows"]:
+                sheet.append([f"  {row['label']}", _n(row["amount"])])
+            sheet.append([f"Net cash from {section['code']} activities", f"=SUM(B{first}:B{sheet.max_row})"])
+            _bold_last(sheet)
+        for text, key in (("Net increase / (decrease) in cash and cash equivalents", "net_change"), ("Cash and cash equivalents at the beginning of the year", "opening_cash"), ("Cash and cash equivalents at the end of the year", "closing_cash")):
+            sheet.append([text, _n(flow[key])])
+            _bold_last(sheet)
+        sheet.column_dimensions["A"].width = 70
+        sheet.column_dimensions["B"].width = 18
+        _money_columns(sheet, 2, 2)
+
     tb = book.create_sheet("Adjusted TB")
     ids = statements["applied_adjustment_ids"]
     tb.append(["Ledger", "Line code", "Unadjusted closing (Dr +)", *(f"Adj #{i}" for i in ids), "Adjusted closing (Dr +)"])

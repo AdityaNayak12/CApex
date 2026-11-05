@@ -105,6 +105,24 @@ export type FsReclassOverride = { id: number; rule: string; ledger_account_id: n
 
 export type FsComparativeDifference = { code: string; label: string; released: string; shown: string; difference: string; mark: { kind: string; reason: string } | null };
 
+export type FsCashFlowSection = { code: "operating" | "investing" | "financing"; label: string; rows: Array<{ label: string; amount: string }>; total: string };
+
+export type FsCashFlow = {
+  basis: "prior_year" | "opening_balances";
+  required: boolean;
+  sections: FsCashFlowSection[];
+  net_change: string;
+  opening_cash: string;
+  closing_cash: string;
+  difference: string;
+  prior: { sections: FsCashFlowSection[]; net_change: string; opening_cash: string; closing_cash: string } | null;
+};
+
+// Last year's amount for a cash flow row, matched by section and label.
+export function priorCashFlowAmount(flow: FsCashFlow, section: string, label: string): string | null {
+  return flow.prior?.sections.find((s) => s.code === section)?.rows.find((r) => r.label === label)?.amount ?? null;
+}
+
 export type FsRounding = {
   unit: string;
   divisor: string;
@@ -129,6 +147,7 @@ export type FsStatements = {
   notes: FsNote[];
   note_refs: Record<string, number>;
   checklist: FsChecklistItem[];
+  cash_flow: FsCashFlow | null;
   rounding: FsRounding | null;
   ready: boolean;
   input_fingerprint: string;

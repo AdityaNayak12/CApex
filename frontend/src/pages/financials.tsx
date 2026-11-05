@@ -29,7 +29,7 @@ import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
-import { CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "../lib/live/financials";
+import { CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, priorCashFlowAmount, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "../lib/live/financials";
 import type { FsAdjustment, FsAdjustmentKind, FsComparativeDifference, FsDisclosure, FsReclassOverride, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
 import { DisclosureEditor, NotesTab } from "./financials-notes";
 import type { DisclosureActions } from "./financials-notes";
@@ -217,6 +217,7 @@ export default function FinancialsPage() {
   const general = disclosures.find((d) => d.code === "general");
   // The general form's own screen holds signatures; rounding and comparative marks have their own controls.
   const signatureForm = general && { ...general, fields: general.fields.filter((f) => f.name !== "rounding_unit" && f.name !== "comparative_marks") };
+  const cashFlowForm = disclosures.find((d) => d.code === "cash_flow_inputs");
   const signatureActions: DisclosureActions = {
     save: (code, payload) => act("Signatures saved", () => saveFsDisclosure(BASE_URL, authFetch, engagementId, code, { ...(general?.payload ?? {}), ...payload })),
     confirm: disclosureActions.confirm,
@@ -498,6 +499,50 @@ export default function FinancialsPage() {
             </Card>
           </div>
           {hasPrior && <p className="mt-2 text-[11px] text-muted-foreground">Previous-year figures are last year's books under this year's mapping.</p>}
+          {statements.cash_flow && (
+            <Card className="mt-4" title="Cash flow statement (indirect method)" pad={false} action={<Pill state={statements.cash_flow.required ? "approved" : "draft"}>{statements.cash_flow.required ? "Included" : "Not presented"}</Pill>}>
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead><tr className="border-b"><Th>Particulars</Th><Th right>Current year</Th>{statements.cash_flow.prior && <Th right>Previous year</Th>}</tr></thead>
+                  <tbody>
+                    {statements.cash_flow.sections.map((section) => [
+                      <tr key={section.code} className="border-b"><Td className="font-semibold">{section.label}</Td><Td />{statements.cash_flow!.prior && <Td />}</tr>,
+                      ...section.rows.map((row) => (
+                        <tr key={`${section.code}-${row.label}`} className="border-b">
+                          <Td className="pl-8">{row.label}</Td>
+                          <Td right mono>{amount(row.amount)}</Td>
+                          {statements.cash_flow!.prior && <Td right mono>{amount(priorCashFlowAmount(statements.cash_flow!, section.code, row.label))}</Td>}
+                        </tr>
+                      )),
+                      <tr key={`${section.code}-total`} className="border-b font-semibold">
+                        <Td>Net cash from {section.code} activities</Td>
+                        <Td right mono>{amount(section.total)}</Td>
+                        {statements.cash_flow!.prior && <Td right mono>{amount(statements.cash_flow!.prior.sections.find((s) => s.code === section.code)?.total)}</Td>}
+                      </tr>,
+                    ])}
+                    {([["Net increase / (decrease) in cash and cash equivalents", "net_change"], ["Cash and cash equivalents at the beginning of the year", "opening_cash"], ["Cash and cash equivalents at the end of the year", "closing_cash"]] as const).map(([label, key]) => (
+                      <tr key={key} className="border-b font-semibold last:border-0">
+                        <Td>{label}</Td>
+                        <Td right mono>{amount(statements.cash_flow![key])}</Td>
+                        {statements.cash_flow!.prior && <Td right mono>{amount(statements.cash_flow!.prior[key])}</Td>}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="border-t px-4 py-2 text-[11px] text-muted-foreground">
+                {statements.cash_flow.basis === "opening_balances" ? "No previous-year trial balance: changes are measured from this year's opening balances. " : ""}
+                {statements.cash_flow.prior ? "" : "Previous-year figures appear once last year's draft with a cash flow is released. "}
+                Income tax paid is taken as the tax expense.
+                {Number(statements.cash_flow.difference) !== 0 && <span className="text-critical"> Does not agree with cash by {amount(statements.cash_flow.difference)}.</span>}
+              </p>
+              {cashFlowForm && (
+                <div className="border-t px-4 py-3">
+                  <DisclosureEditor disclosure={cashFlowForm} ledgers={rows} balances={{}} canWrite={canWrite} busy={busy} actions={disclosureActions} saveOnly />
+                </div>
+              )}
+            </Card>
+          )}
           {signatureForm && (
             <Card className="mt-4" title="Signatures for the PDF">
               <DisclosureEditor disclosure={signatureForm} ledgers={rows} balances={{}} canWrite={canWrite} busy={busy} actions={signatureActions} saveOnly />
