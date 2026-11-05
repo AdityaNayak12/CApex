@@ -252,6 +252,32 @@ def test_suggestions_match_whole_words_and_groups(name, group, expected):
     assert engine.suggest_line({"name": name, "group_path": _reserved(group)}, PACK) == expected
 
 
+def test_drafts_compare_and_feed_the_workpapers():
+    headers = _register("manager")
+    engagement_id, ids = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    assert client.post(f"/engagements/{engagement_id}/workpapers", headers=headers, json={"workpaper_type": "financial_statements_notes"}).json()["status"] == "missing_inputs"  # nothing released yet
+    _map_all(base, headers)
+    _fill_disclosures(base, headers, ids)
+    first = client.post(f"{base}/drafts", headers=headers).json()
+    client.post(f"{base}/adjustments", headers=headers, json={"kind": "agreed", "narration": "Audit fee provision", "lines": [{"line_code": "PL.EX.OEX", "debit": "2000"}, {"line_code": "BS.CL.STP", "credit": "2000"}]})
+    second = client.post(f"{base}/drafts", headers=headers).json()
+    assert second["version"] == 2
+
+    diff = client.get(f"{base}/drafts/compare", headers=headers, params={"from": first["id"], "to": second["id"]}).json()
+    assert {(line["code"], line["difference"]) for line in diff["lines"]} == {("PL.EX.OEX", "2000.00"), ("BS.CL.STP", "2000.00"), ("BS.SF.RS", "-2000.00")}
+    assert (diff["profit"]["before"], diff["profit"]["after"], diff["same_figures"]) == ("5000.00", "3000.00", False)
+    assert {"code": "N.STP", "title": "Short-term provisions", "changes": ["added"], "before": None, "after": "2000.00"} in diff["notes"]
+    assert client.get(f"{base}/drafts/compare", headers=headers, params={"from": first["id"], "to": 999999}).status_code == 404
+
+    workpapers = {kind: client.post(f"/engagements/{engagement_id}/workpapers", headers=headers, json={"workpaper_type": kind}).json() for kind in ("schedule_iii_profit_loss", "financial_statements_notes")}
+    profit_loss = workpapers["schedule_iii_profit_loss"]
+    assert profit_loss["source_references"]["source_references"]["fs_draft_version"] == 2
+    expenses = next(node for node in profit_loss["payload"]["rows"] if node["code"] == "PL.EX")
+    assert next(line for line in expenses["lines"] if line["code"] == "PL.EX.OEX")["current"] == "17000.00"
+    assert any(note["code"] == "N.STP" for note in workpapers["financial_statements_notes"]["payload"]["rows"])
+
+
 def test_engine_is_deterministic_and_flags_continuity_gaps():
     accounts = [{"id": 1, "name": "Cash"}, {"id": 2, "name": "Capital"}]
     snapshots = [

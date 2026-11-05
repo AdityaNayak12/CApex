@@ -132,6 +132,21 @@ def _source_data(db: Session, engagement: Engagement, workpaper_type: str) -> di
     if workpaper_type in recon_types or recon_kind in {"gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee", "pf", "pt", "esi"}:
         rows = db.scalars(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind == recon_kind)).all()
         return {**source, "reconciliations": {recon_kind: [{"id": row.id, "kind": row.kind, "status": row.status, "source_total": row.source_total, "matched_total": row.matched_total, "exception_total": row.exception_total} for row in rows]}} if rows else None
+    if workpaper_type in {"schedule_iii_balance_sheet", "schedule_iii_profit_loss", "financial_statements_notes"}:
+        from app.financials.models import FinancialStatementDraft
+
+        # The latest released draft is what the client signs; analytics are only the fallback before a release.
+        draft = db.scalar(select(FinancialStatementDraft).where(FinancialStatementDraft.engagement_id == engagement.id).order_by(FinancialStatementDraft.version.desc()))
+        if draft is not None:
+            statements = draft.statements
+            return {
+                **source,
+                "analytics": {"balance_sheet": statements["balance_sheet"], "profit_and_loss": statements["profit_and_loss"]},
+                "financial_statements": {"notes": statements.get("notes", [])},
+                "source_references": {"fs_draft_id": draft.id, "fs_draft_version": draft.version, "pack": f"{draft.pack_id} {draft.pack_version}", "result_fingerprint": draft.result_fingerprint},
+            }
+        if workpaper_type == "financial_statements_notes":
+            return None
     try:
         dataset = _dataset_for_engagement(db, engagement)
         if not dataset.get("snapshots") and not dataset.get("journal_entries"):

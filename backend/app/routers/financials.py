@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -16,7 +16,7 @@ from app.audit.planning import Engagement
 from app.auth.security import get_current_user
 from app.db.models import AccountMapping, AuditException, Entity, LedgerAccount, User
 from app.db.session import get_db
-from app.financials import disclosures, engine, formatpack
+from app.financials import compare, disclosures, engine, formatpack
 from app.financials.models import Adjustment, Disclosure, FinancialStatementDraft, ReclassOverride
 from app.financials.pdf import to_pdf
 from app.financials.render import to_xlsx
@@ -575,6 +575,17 @@ def list_drafts(engagement_id: int, db: Session = Depends(get_db), current_user:
     engagement = _engagement(db, engagement_id, current_user)
     rows = db.scalars(select(FinancialStatementDraft).where(FinancialStatementDraft.engagement_id == engagement.id).order_by(FinancialStatementDraft.version)).all()
     return [_draft_summary(row) for row in rows]
+
+
+@router.get("/engagements/{engagement_id}/financials/drafts/compare")
+def compare_drafts(engagement_id: int, from_id: int = Query(alias="from"), to_id: int = Query(alias="to"), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Line, note and check differences between two released drafts of this engagement."""
+    engagement = _engagement(db, engagement_id, current_user)
+    rows = {row.id: row for row in db.scalars(select(FinancialStatementDraft).where(FinancialStatementDraft.engagement_id == engagement.id, FinancialStatementDraft.id.in_([from_id, to_id]))).all()}
+    if from_id not in rows or to_id not in rows:
+        raise HTTPException(status_code=404, detail="Draft not found")
+    before, after = rows[from_id], rows[to_id]
+    return engine.jsonable({"from": _draft_summary(before), "to": _draft_summary(after), **compare.compare(before.statements, after.statements)})
 
 
 @router.get("/engagements/{engagement_id}/financials/drafts/{draft_id}")

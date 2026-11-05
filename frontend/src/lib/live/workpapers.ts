@@ -12,6 +12,7 @@ export const WORKPAPER_TYPES: ReadonlyArray<{ key: string; title: string }> = [
   { key: "sampling_plan", title: "Sampling plan" },
   { key: "schedule_iii_balance_sheet", title: "Schedule III balance sheet" },
   { key: "schedule_iii_profit_loss", title: "Schedule III profit and loss" },
+  { key: "financial_statements_notes", title: "Notes to the financial statements" },
   { key: "lead_schedule", title: "Lead schedule" },
   { key: "account_rollforward", title: "Account roll-forward" },
   { key: "prior_period_comparison", title: "Prior-period comparison" },

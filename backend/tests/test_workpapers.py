@@ -62,9 +62,9 @@ def engagement(session):
     return row, user
 
 
-def test_registry_has_exactly_33_typed_generators():
-    assert len(WORKPAPER_REGISTRY) == 33
-    assert len(set(WORKPAPER_REGISTRY)) == 33
+def test_registry_has_exactly_34_typed_generators():
+    assert len(WORKPAPER_REGISTRY) == 34
+    assert len(set(WORKPAPER_REGISTRY)) == 34
     assert all(spec.required_sources for spec in WORKPAPER_REGISTRY.values())
 
 

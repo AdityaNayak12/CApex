@@ -13,6 +13,13 @@ test("mapping counts split bulk-acceptable suggestions from row-by-row ones", ()
   assert.deepEqual(mappingCounts(rows), { unmapped: 4, bulkReady: 2, rowByRow: 2 });
 });
 
+import { defaultComparison } from "./src/lib/live/financials.ts";
+
+test("draft comparison defaults to the previous release against the latest", () => {
+  assert.equal(defaultComparison([{ id: 4, version: 1 }]), null);
+  assert.deepEqual(defaultComparison([{ id: 9, version: 3 }, { id: 4, version: 1 }, { id: 7, version: 2 }]), { from: 7, to: 9 });
+});
+
 test("statement rows flatten sections, groups, lines and totals in order", () => {
   const tree = [{
     code: "BS.AS", label: "ASSETS", lines: [], current: "155000.00", prior: null,

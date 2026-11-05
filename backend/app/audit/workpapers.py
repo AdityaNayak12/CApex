@@ -59,6 +59,7 @@ _SPECS = (
     ("sampling_plan", "Sampling plan", ("planning.sampling",)),
     ("schedule_iii_balance_sheet", "Schedule III balance sheet", ("analytics.balance_sheet",)),
     ("schedule_iii_profit_loss", "Schedule III profit and loss", ("analytics.profit_and_loss",)),
+    ("financial_statements_notes", "Notes to the financial statements", ("financial_statements.notes",)),
     ("lead_schedule", "Lead schedule", ("analytics.lead_schedules",)),
     ("account_rollforward", "Account roll-forward", ("analytics.rollforward",)),
     ("prior_period_comparison", "Prior-period comparison", ("analytics.prior_period_comparison",)),
