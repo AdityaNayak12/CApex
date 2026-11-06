@@ -6,6 +6,7 @@ import {
   analyticsStats,
   deltaPct,
   mappingExceptionRows,
+  ratioCards,
   monthlyTrendRows,
   movementVsPriorYear,
   profitLossRows,
@@ -124,4 +125,36 @@ test("asAtLabel formats engagement period end", () => {
   assert.equal(asAtLabel("2026-03-31", 1), "31 Mar 2025");
   assert.equal(asAtLabel(null), null);
   assert.equal(asAtLabel("bad"), null);
+});
+
+const ratio = (code, current, extra = {}) => ({
+  code, label: code, unit: "times", current, prior: null, change_percent: null, needs_reason: false, reason: null, note: null, prior_note: null, ...extra,
+});
+
+test("ratioCards derives days from turnover and handles missing or zero turnover", () => {
+  const cards = ratioCards([
+    ratio("INVENTORY_TURNOVER", "8.00", { prior: "4.00" }),
+    ratio("RECEIVABLES_TURNOVER", "0.00"),
+    ratio("PAYABLES_TURNOVER", null, { note: "needs purchases" }),
+  ]);
+  const byLabel = Object.fromEntries(cards.map((c) => [c.label, c]));
+  assert.equal(byLabel["Inventory days"].current, "45.6");
+  assert.equal(byLabel["Inventory days"].prior, "91.3");
+  assert.equal(byLabel["Debtor days"].current, "n/a");
+  assert.equal(byLabel["Creditor days"].current, "n/a");
+  assert.equal(cards.length, 6);
+});
+
+test("ratioCards tones: needs_reason is attention, note is monitor, else ok", () => {
+  const [a, b, c] = ratioCards([
+    ratio("ROE", "12.00", { unit: "percent", needs_reason: true, change_percent: "40.00" }),
+    ratio("DSCR", null, { note: "needs finance cost" }),
+    ratio("CURRENT", "2.00"),
+  ]);
+  assert.equal(a.tone, "attention");
+  assert.equal(a.current, "12.00%");
+  assert.equal(a.change, "40.00%");
+  assert.equal(b.tone, "monitor");
+  assert.equal(b.current, "Input needed");
+  assert.equal(c.tone, "ok");
 });
