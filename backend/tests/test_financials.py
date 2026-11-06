@@ -109,10 +109,11 @@ def _fill_disclosures(base, headers, ids):
     forms = {form["code"]: form for form in client.get(f"{base}/disclosures", headers=headers).json()}
     assert forms["accounting_policies"]["source"] == "pack_default" and forms["share_capital"]["source"] == "none"
     checklist = {item["form"] for item in client.get(f"{base}/statements", headers=headers).json()["checklist"]}
-    assert checklist == {"accounting_policies", "share_capital", "msme_parties", "ppe_movement", "related_parties", "contingencies"}
+    assert checklist == {"accounting_policies", "share_capital", "msme_parties", "ppe_movement", "related_parties", "contingencies", "regulatory_information"}
 
     confirm = lambda code, **body: client.post(f"{base}/disclosures/{code}/confirm", headers=headers, json=body)
     assert confirm("accounting_policies", status="confirmed", payload=forms["accounting_policies"]["payload"]).status_code == 200
+    assert confirm("regulatory_information", status="confirmed", payload=REGULATORY_ALL_CLEAR).status_code == 200
     capital = {"authorised": [{"class_name": "Equity", "number": "20000", "face_value": "10"}], "issued": [{"class_name": "Equity", "number": "9000", "face_value": "10", "paid_up_per_share": "10"}]}
     over = {**capital, "holders_over_5": [{"name": "A Promoter", "class_name": "Equity", "number": "9500", "percent": "100"}]}
     assert "more than the 9000 issued" in client.put(f"{base}/disclosures/share_capital", headers=headers, json={"payload": over}).json()["detail"]
@@ -383,6 +384,39 @@ def test_rounding_difference_goes_to_the_plug_line():
     rounded = engine._rounded(current, None, pack, "lakhs")
     assert _top(engine.jsonable(rounded["balance_sheet"]), "BS.AS")["current"] == _top(engine.jsonable(rounded["balance_sheet"]), "BS.EL")["current"] == "0.00"
     assert rounded["plug"]["current"] == Decimal("-0.01")
+
+
+REGULATORY_ALL_CLEAR = {
+    "title_deeds_in_company_name": "yes", "ppe_revalued": "no", "revaluation_by_registered_valuer": "not applicable",
+    "benami_proceedings": "no", "borrowings_on_current_assets": "not applicable", "wilful_defaulter": "no",
+    "charges_pending": "no", "layers_complied": "not applicable", "scheme_of_arrangement": "not applicable",
+    "funds_routed_through_intermediaries": "no", "undisclosed_income": "no", "csr_applicable": "no", "crypto_held": "no",
+}
+
+
+def test_regulatory_answers_may_be_drafted_partly_but_confirm_needs_them_all():
+    headers = _register("manager")
+    engagement_id, _ = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    assert client.put(f"{base}/disclosures/regulatory_information", headers=headers, json={"payload": {"crypto_held": "no"}}).status_code == 200
+    unanswered = client.post(f"{base}/disclosures/regulatory_information/confirm", headers=headers, json={"status": "confirmed"})
+    assert unanswered.status_code == 422 and "Answer 'Are any proceedings pending against the company for holding benami property?'" in unanswered.json()["detail"]
+    gaps = {**REGULATORY_ALL_CLEAR, "title_deeds_in_company_name": "no", "csr_applicable": "yes", "csr_required": "500000", "csr_spent": "300000",
+            "quarterly_returns": [{"quarter": "Q2", "bank": "SBI", "amount_per_books": "100", "amount_per_return": "90"}]}
+    detail = client.post(f"{base}/disclosures/regulatory_information/confirm", headers=headers, json={"status": "confirmed", "payload": gaps}).json()["detail"]
+    assert "title deeds are not in the company's name" in detail and "CSR shortfall" in detail and "quarterly return for Q2" in detail
+    # Types are still checked on a draft.
+    assert client.put(f"{base}/disclosures/regulatory_information", headers=headers, json={"payload": {"crypto_held": "maybe"}}).status_code == 422
+
+
+def test_cwip_ageing_must_add_up_to_the_face():
+    accounts = [{"id": 1, "name": "Factory building WIP"}, {"id": 2, "name": "Capital"}]
+    snapshots = [{"ledger_account_id": 1, "closing_balance": "900"}, {"ledger_account_id": 2, "closing_balance": "-900"}]
+    ageing = lambda amount: {"cwip_ageing": {"status": "draft", "payload": {"projects": [{"kind": "Capital work-in-progress", "project": "Plant 2", "status": "In progress", "less_than_1": "600", "years_1_2": amount}]}, "reason": None}}
+    build = lambda inputs: {c["code"]: c for c in engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.NCA.CWIP", 2: "BS.SF.SC"}, adjustments=[], pack=PACK, disclosures=inputs)["checks"]}["NOTES_TIE"]
+    assert build(ageing("300"))["status"] == "pass"
+    short = build(ageing("200"))
+    assert short["status"] == "fail" and short["detail"]["differences"][0]["difference"] == Decimal("-100")
 
 
 def test_fifo_ageing_uses_latest_invoices_then_the_opening_balance():

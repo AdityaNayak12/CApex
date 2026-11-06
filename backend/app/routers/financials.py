@@ -380,9 +380,9 @@ def _form(db: Session, engagement: Engagement, code: str) -> dict[str, Any]:
     return form
 
 
-def _clean_payload(db: Session, engagement: Engagement, form: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+def _clean_payload(db: Session, engagement: Engagement, form: dict[str, Any], payload: dict[str, Any], drafting: bool = False) -> dict[str, Any]:
     try:
-        return disclosures.validate(form, payload, _accounts(db, engagement))
+        return disclosures.validate(form, payload, _accounts(db, engagement), drafting=drafting)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -412,7 +412,7 @@ def save_disclosure(engagement_id: int, form_code: str, body: DisclosureInput, d
     require_mutable_engagement(engagement)
     form = _form(db, engagement, form_code)
     row = _disclosure_row(db, engagement, form_code)
-    row.payload = _clean_payload(db, engagement, form, body.payload)
+    row.payload = _clean_payload(db, engagement, form, body.payload, drafting=True)
     row.status, row.reason, row.confirmed_by_user_id, row.confirmed_at = "draft", None, None, None
     row.updated_by_user_id = current_user.id
     db.flush()

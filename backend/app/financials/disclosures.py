@@ -21,18 +21,18 @@ def _d(value: Any) -> Decimal:
     return Decimal(str(value)) if value not in (None, "") else ZERO
 
 
-def _scalar(field: Mapping[str, Any], value: Any, ledger_ids: set[int], where: str) -> Any:
+def _scalar(field: Mapping[str, Any], value: Any, ledger_ids: set[int], where: str, enforce: bool = True) -> Any:
     label = f"{where}{field.get('label', field['name'])}"
     if value is None or value == "":
-        if field.get("required"):
-            raise ValueError(f"{label} is required")
+        if field.get("required") and enforce:
+            raise ValueError(f"Answer '{label}'" if label.endswith("?") else f"{label} is required")
         return None
     kind = field["type"]
     if kind in ("text", "longtext"):
         text = str(value).strip()
         if len(text) > MAX_TEXT:
             raise ValueError(f"{label} is longer than {MAX_TEXT} characters")
-        if not text and field.get("required"):
+        if not text and field.get("required") and enforce:
             raise ValueError(f"{label} is required")
         return text or None
     if kind in ("money", "number", "percent"):
@@ -67,8 +67,12 @@ def _scalar(field: Mapping[str, Any], value: Any, ledger_ids: set[int], where: s
     raise ValueError(f"{label} has unknown type {kind}")
 
 
-def validate(form: Mapping[str, Any], payload: Mapping[str, Any], ledger_ids: Iterable[int]) -> dict[str, Any]:
-    """Return the payload cleaned to the form's fields, or raise ValueError listing every problem."""
+def validate(form: Mapping[str, Any], payload: Mapping[str, Any], ledger_ids: Iterable[int], *, drafting: bool = False) -> dict[str, Any]:
+    """Return the payload cleaned to the form's fields, or raise ValueError listing every problem.
+
+    A draft may leave required answers blank and skip the completeness checks;
+    types and the consistency checks always apply. Confirming enforces everything.
+    """
     if not isinstance(payload, Mapping):
         raise ValueError("Disclosure payload must be an object")
     ledger_ids = set(ledger_ids)
@@ -78,7 +82,7 @@ def validate(form: Mapping[str, Any], payload: Mapping[str, Any], ledger_ids: It
         value = payload.get(field["name"])
         if field["type"] != "table":
             try:
-                cleaned[field["name"]] = _scalar(field, value, ledger_ids, "")
+                cleaned[field["name"]] = _scalar(field, value, ledger_ids, "", not drafting)
             except ValueError as exc:
                 errors.append(str(exc))
             continue
@@ -86,7 +90,7 @@ def validate(form: Mapping[str, Any], payload: Mapping[str, Any], ledger_ids: It
         if not isinstance(rows, list) or len(rows) > MAX_ROWS:
             errors.append(f"{field['label']} must be a list of at most {MAX_ROWS} rows")
             continue
-        if field.get("required") and not rows:
+        if field.get("required") and not rows and not drafting:
             errors.append(f"{field['label']} needs at least one row")
         table = []
         for number, row in enumerate(rows, start=1):
@@ -96,13 +100,15 @@ def validate(form: Mapping[str, Any], payload: Mapping[str, Any], ledger_ids: It
             clean_row = {}
             for column in field["columns"]:
                 try:
-                    clean_row[column["name"]] = _scalar(column, row.get(column["name"]), ledger_ids, f"{field['label']} row {number}: ")
+                    clean_row[column["name"]] = _scalar(column, row.get(column["name"]), ledger_ids, f"{field['label']} row {number}: ", not drafting)
                 except ValueError as exc:
                     errors.append(str(exc))
             table.append(clean_row)
         cleaned[field["name"]] = table
     if not errors and form["code"] in CROSS_CHECKS:
         errors += CROSS_CHECKS[form["code"]](cleaned)
+    if not errors and not drafting and form["code"] in COMPLETENESS:
+        errors += COMPLETENESS[form["code"]](cleaned)
     if errors:
         raise ValueError("; ".join(errors))
     return cleaned
@@ -151,6 +157,37 @@ CROSS_CHECKS: dict[str, Callable[[Mapping[str, Any]], list[str]]] = {
 }
 
 
+def _regulatory_gaps(payload: Mapping[str, Any]) -> list[str]:
+    """A "no" or a difference that Schedule III asks to be explained must come with its details."""
+    gaps = []
+    if payload.get("title_deeds_in_company_name") == "no" and not payload.get("title_deeds"):
+        gaps.append("List the properties whose title deeds are not in the company's name")
+    for row in payload.get("quarterly_returns") or ():
+        if _d(row.get("amount_per_books")) != _d(row.get("amount_per_return")) and not row.get("reason"):
+            gaps.append(f"Explain the difference in the quarterly return for {row.get('quarter') or 'a quarter'}")
+    if payload.get("csr_applicable") == "yes" and _d(payload.get("csr_spent")) < _d(payload.get("csr_required")) and not payload.get("csr_shortfall_reason"):
+        gaps.append("Give the reason for the CSR shortfall")
+    for question, details in REGULATORY_DETAILS.items():
+        if payload.get(question) == "yes" and not payload.get(details):
+            gaps.append(f"Give details for '{question.replace('_', ' ')}'")
+    return gaps
+
+
+# A "yes" to these needs its details field filled.
+REGULATORY_DETAILS = {
+    "benami_proceedings": "benami_details",
+    "wilful_defaulter": "wilful_defaulter_details",
+    "charges_pending": "charges_details",
+    "funds_routed_through_intermediaries": "fund_utilisation_details",
+    "undisclosed_income": "undisclosed_income_details",
+    "crypto_held": "crypto_details",
+}
+
+COMPLETENESS: dict[str, Callable[[Mapping[str, Any]], list[str]]] = {
+    "regulatory_information": _regulatory_gaps,
+}
+
+
 # ---------------------------------------------------------------- totals a note ties to its face line
 
 def _paid_up(payload: Mapping[str, Any]) -> Decimal:
@@ -167,7 +204,12 @@ def _net_block(kind: str) -> Callable[[Mapping[str, Any]], Decimal]:
     return total
 
 
+def _cwip_ageing(payload: Mapping[str, Any]) -> Decimal:
+    return sum((_d(row.get(c)) for row in payload.get("projects") or () for c in ("less_than_1", "years_1_2", "years_2_3", "more_than_3")), ZERO)
+
+
 TIES: dict[str, Callable[[Mapping[str, Any]], Decimal]] = {
+    "cwip_ageing_total": _cwip_ageing,
     "share_capital_paid_up": _paid_up,
     "ppe_tangible_net_block": _net_block("tangible"),
     "ppe_intangible_net_block": _net_block("intangible"),
