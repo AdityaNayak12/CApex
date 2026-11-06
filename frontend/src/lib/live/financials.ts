@@ -156,6 +156,23 @@ export type FsStatements = {
 
 export type FsDraft = { id: number; version: number; pack: string; input_fingerprint: string; result_fingerprint: string; released_by_user_id: number | null; created_at: string | null };
 
+export type FsDraftComparison = {
+  from: FsDraft;
+  to: FsDraft;
+  lines: Array<{ code: string; statement: string; label: string; before: string; after: string; difference: string }>;
+  notes: Array<{ code: string; title: string; changes: Array<"added" | "removed" | "total" | "inputs">; before: string | null; after: string | null }>;
+  checks: Array<{ code: string; label: string; before: string | null; after: string }>;
+  profit: { before: string; after: string };
+  same_figures: boolean;
+};
+
+// Compare the previous release with the latest by default; null until there are two.
+export function defaultComparison(drafts: Pick<FsDraft, "id" | "version">[]): { from: number; to: number } | null {
+  if (drafts.length < 2) return null;
+  const sorted = [...drafts].sort((a, b) => a.version - b.version);
+  return { from: sorted[sorted.length - 2].id, to: sorted[sorted.length - 1].id };
+}
+
 export const SOURCE_LABELS: Record<FsSuggestionSource, string> = {
   carry_forward: "Last year",
   reserved_group: "Tally group",

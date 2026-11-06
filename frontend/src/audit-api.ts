@@ -36,7 +36,7 @@ import type {
   ConnectorTokenCreated,
 } from "./types";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
-import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
+import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
 
 export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response>;
 
@@ -661,6 +661,10 @@ export async function deleteFsReclassOverride(baseUrl: string, authFetch: AuthFe
 
 export function listFsDrafts(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
   return requestJson<FsDraft[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/drafts`));
+}
+
+export function compareFsDrafts(baseUrl: string, authFetch: AuthFetch, engagementId: number, fromId: number, toId: number) {
+  return requestJson<FsDraftComparison>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/drafts/compare?from=${fromId}&to=${toId}`));
 }
 
 export function releaseFsDraft(baseUrl: string, authFetch: AuthFetch, engagementId: number) {

@@ -31,6 +31,7 @@ import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
 import { CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, priorCashFlowAmount, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "../lib/live/financials";
 import type { FsAdjustment, FsAdjustmentKind, FsComparativeDifference, FsDisclosure, FsReclassOverride, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
+import { DraftComparison } from "./financials-compare";
 import { DisclosureEditor, NotesTab } from "./financials-notes";
 import type { DisclosureActions } from "./financials-notes";
 import { AlertTriangle, CheckCheck, Download, Plus, Send } from "lucide-react";
@@ -701,6 +702,7 @@ export default function FinancialsPage() {
               </table>
             )}
           </Card>
+          <DraftComparison drafts={drafts} engagementId={engagementId} authFetch={authFetch} />
         </>
       )}
     </Shell>
