@@ -1,5 +1,7 @@
 // Pure helpers behind the Analytics page. No React / browser imports so node --test can load this file.
 import type { AnalyticsReport, AnalyticsRow } from "../../types.ts";
+import { ratioText } from "./financials.ts";
+import type { FsRatio } from "./financials.ts";
 
 type Obj = Record<string, unknown>;
 
@@ -207,4 +209,48 @@ export function asAtLabel(iso: string | null | undefined, yearsBack = 0): string
   if (!m) return null;
   const month = MONTHS[Number(m[2]) - 1];
   return month ? `${Number(m[3])} ${month} ${Number(m[1]) - yearsBack}` : null;
+}
+
+export interface RatioCard {
+  key: string;
+  label: string;
+  current: string;
+  prior: string;
+  change: string | null;
+  tone: "ok" | "monitor" | "attention";
+  needsReason: boolean;
+  detail: string | null;
+}
+
+// Days = 365 / turnover; null when the turnover is missing or zero.
+const days = (turnover: string | null): string | null => {
+  const t = num(turnover);
+  return t === null || t === 0 ? null : (365 / t).toFixed(1);
+};
+
+const DAY_CARDS = [
+  ["INVENTORY_TURNOVER", "Inventory days"],
+  ["RECEIVABLES_TURNOVER", "Debtor days"],
+  ["PAYABLES_TURNOVER", "Creditor days"],
+] as const;
+
+export function ratioCards(rows: FsRatio[]): RatioCard[] {
+  const cards: RatioCard[] = rows.map((r) => ({
+    key: r.code,
+    label: r.label,
+    current: ratioText(r.current, r.unit, r.note),
+    prior: ratioText(r.prior, r.unit, r.prior_note),
+    change: r.change_percent === null ? null : `${Number(r.change_percent).toFixed(2)}%`,
+    tone: r.needs_reason ? "attention" : r.note ? "monitor" : "ok",
+    needsReason: r.needs_reason,
+    detail: r.reason ?? r.note,
+  }));
+  for (const [code, label] of DAY_CARDS) {
+    const row = rows.find((r) => r.code === code);
+    if (!row) continue;
+    const cur = days(row.current);
+    const pri = days(row.prior);
+    cards.push({ key: `${code}_DAYS`, label, current: cur ?? "n/a", prior: pri ?? "n/a", change: null, tone: "ok", needsReason: false, detail: null });
+  }
+  return cards;
 }

@@ -84,6 +84,7 @@ export type FsNote = {
   split: { tag: string; in_label: string; out_label: string; in_total: string; out_total: string; in_prior: string | null; out_prior: string | null } | null;
   extra_forms: string[];
   ageing: FsAgeing | null;
+  ratios: FsRatio[] | null;
   allocation: Array<{ name: string; share_percent: string; capital: string; current: string; profit_share: string; closing: string }> | null;
   tie: { name: string; value: string; face: string; difference: string; status: "pass" | "fail" } | null;
 };
@@ -98,6 +99,14 @@ export type FsAgeing = {
   unaged: Array<{ name: string; amount: string }>;
   brought_forward_note: string | null;
 };
+
+export type FsRatio = { code: string; label: string; unit: "times" | "percent"; current: string | null; prior: string | null; change_percent: string | null; needs_reason: boolean; reason: string | null; note: string | null; prior_note: string | null };
+
+// "4.00" times or "10.00%"; a missing value says why in plain words.
+export function ratioText(value: string | null, unit: FsRatio["unit"], note: string | null): string {
+  if (value !== null) return `${Number(value).toFixed(2)}${unit === "percent" ? "%" : ""}`;
+  return note?.startsWith("needs ") ? "Input needed" : "n/a";
+}
 
 export type FsReclass = { rule: string; label: string; key: string; name: string; from: string; to: string; amount: string; switched_off?: boolean; reason?: string; error?: string };
 

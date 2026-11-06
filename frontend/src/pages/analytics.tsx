@@ -5,7 +5,7 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Stat, Th, Td } from "../components/ui/bits";
-import { createAccountMapping, getAnalytics, listAccountMappings, updateAccountMapping } from "../audit-api";
+import { createAccountMapping, getAnalytics, getFsStatements, listAccountMappings, updateAccountMapping } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import {
@@ -17,17 +17,19 @@ import {
   monthlyTrendRows,
   movementVsPriorYear,
   profitLossRows,
+  ratioCards,
   rollforwardRows,
   scheduleIII,
   varianceItems,
 } from "../lib/live/analytics";
 import type { ScheduleRow } from "../lib/live/analytics";
+import type { FsRatio } from "../lib/live/financials";
 import type { AccountMapping, AnalyticsReport } from "../types";
 import { crore, inr } from "../lib/format";
 import { cn } from "@/lib/utils";
 import { ArrowRight, Download, Info } from "lucide-react";
 
-const tabs = ["Schedule III", "Ageing", "Trends"] as const;
+const tabs = ["Schedule III", "Ageing", "Trends", "Ratios"] as const;
 type Statement = "balance_sheet" | "profit_loss";
 
 const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
@@ -47,6 +49,8 @@ export default function AnalyticsPage() {
   const [tab, setTab] = useState<(typeof tabs)[number]>("Schedule III");
   const [report, setReport] = useState<AnalyticsReport | null>(null);
   const [mappings, setMappings] = useState<AccountMapping[]>([]);
+  const [ratios, setRatios] = useState<FsRatio[] | null>(null);
+  const [ratiosFailed, setRatiosFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState<number | null>(null);
   const [creating, setCreating] = useState<number | null>(null);
@@ -60,11 +64,13 @@ export default function AnalyticsPage() {
     if (engagementId === null) {
       setReport(null);
       setMappings([]);
+      setRatios(null);
+      setRatiosFailed(false);
       setLoading(false);
       return;
     }
     setLoading(true);
-    const [analytics, maps] = await Promise.allSettled([getAnalytics(BASE_URL, authFetch, engagementId), listAccountMappings(BASE_URL, authFetch, engagementId)]);
+    const [analytics, maps, statements] = await Promise.allSettled([getAnalytics(BASE_URL, authFetch, engagementId), listAccountMappings(BASE_URL, authFetch, engagementId), getFsStatements(BASE_URL, authFetch, engagementId)]);
     if (requestId !== requestSequence.current) return;
     if (analytics.status === "fulfilled") setReport(analytics.value);
     else {
@@ -75,6 +81,14 @@ export default function AnalyticsPage() {
     else {
       setMappings([]);
       toast("Could not load account mappings", requestErrorMessage(maps.reason), "info");
+    }
+    if (statements.status === "fulfilled") {
+      setRatios(statements.value.notes.find((n) => n.ratios)?.ratios ?? null);
+      setRatiosFailed(false);
+    } else {
+      setRatios(null);
+      setRatiosFailed(true);
+      toast("Could not load ratios", requestErrorMessage(statements.reason), "info");
     }
     setLoading(false);
   }, [authFetch, engagementId, toast]);
@@ -100,6 +114,8 @@ export default function AnalyticsPage() {
       exceptions: mappingExceptionRows(report),
     };
   }, [report]);
+
+  const ratioView = useMemo(() => (ratios ? ratioCards(ratios) : []), [ratios]);
 
   const accountNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -232,8 +248,8 @@ export default function AnalyticsPage() {
         ))}
       </div>
 
-      {pending && <div className="mt-4 text-sm text-muted-foreground">Loading accounting analytics…</div>}
-      {!pending && !view && (
+      {pending && tab !== "Ratios" && <div className="mt-4 text-sm text-muted-foreground">Loading accounting analytics…</div>}
+      {!pending && !view && tab !== "Ratios" && (
         <div className="mt-4">
           <Empty text="Analytics could not be loaded for this engagement." />
         </div>
@@ -510,6 +526,34 @@ export default function AnalyticsPage() {
         </div>
       )}
 
+      {tab === "Ratios" && (
+        <div className="mt-4">
+          {loading && ratios === null && !ratiosFailed ? (
+            <div className="text-sm text-muted-foreground">Loading ratios…</div>
+          ) : ratioView.length === 0 ? (
+            <>
+              <Empty text={ratiosFailed ? "Financial statements could not be loaded, so ratios are unavailable." : "No ratios for this pack. Ratios apply to companies under Schedule III Division I."} />
+              <Link to="/app/financials" className="mt-3 inline-block text-[12px] text-teal hover:underline">
+                Go to Financial statements →
+              </Link>
+            </>
+          ) : (
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+              {ratioView.map((c) => (
+                <div key={c.key} className="rounded-lg border bg-card p-4">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{c.label}</div>
+                  <div className="mono mt-1 text-2xl font-semibold">{c.current}</div>
+                  <div className="mono text-[12px] text-muted-foreground">PY {c.prior}{c.change ? ` · ${c.change}` : ""}</div>
+                  <div className="mt-2 flex items-center gap-2 text-[12px]">
+                    <Pill state={c.tone === "attention" ? "fail" : c.tone === "monitor" ? "warn" : "pass"}>{c.needsReason ? "Needs a reason" : c.tone === "monitor" ? "Monitor" : "OK"}</Pill>
+                    {c.detail && <span className="text-muted-foreground">{c.detail}</span>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </Shell>
   );
 }

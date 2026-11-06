@@ -169,6 +169,42 @@ def slim_ledger_request(company, date_from, date_to):
     return body.replace(BACKEND_VOUCHER_FETCH, SLIM_VOUCHER_FETCH)
 
 
+def bills_request(company, date_from, date_to):
+    """Bills collection (outstanding bills per party). date_to is the as-at date."""
+    return collection_request(
+        "LedgerScrutinyBills", "Bills", company, tally_long_date(date_from), tally_long_date(date_to),
+        fetch="Name, Parent, BillDate, ClosingBalance, BillCreditPeriod, IsAdvance")
+
+
+def ledger_bills_request(company, date_from, date_to):
+    """Fallback evidence: ledger-master and voucher bill allocations in one pull."""
+    return """<ENVELOPE>
+  <HEADER><VERSION>1</VERSION><TALLYREQUEST>EXPORT</TALLYREQUEST><TYPE>COLLECTION</TYPE><ID>LedgerScrutinyLedgerBills</ID></HEADER>
+  <BODY><DESC>
+    <STATICVARIABLES>
+      <SVCURRENTCOMPANY>{company}</SVCURRENTCOMPANY>
+      <SVFROMDATE TYPE="Date">{date_from}</SVFROMDATE>
+      <SVTODATE TYPE="Date">{date_to}</SVTODATE>
+      <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+    </STATICVARIABLES>
+    <TDL><TDLMESSAGE>
+      <COLLECTION NAME="LedgerScrutinyLedgerBills" ISINITIALIZE="Yes">
+        <COLLECTION>LedgerScrutinyBillLedgers, LedgerScrutinyBillVouchers</COLLECTION>
+      </COLLECTION>
+      <COLLECTION NAME="LedgerScrutinyBillLedgers" ISINITIALIZE="Yes">
+        <TYPE>Ledger</TYPE>
+        <FETCH>Name, Parent, OpeningBalance, ClosingBalance, IsBillWiseOn, BillAllocations.*</FETCH>
+      </COLLECTION>
+      <COLLECTION NAME="LedgerScrutinyBillVouchers" ISINITIALIZE="Yes">
+        <TYPE>Voucher</TYPE>
+        <FETCH>Date, VoucherNumber, VoucherTypeName, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.IsDeemedPositive, AllLedgerEntries.BillAllocations.*</FETCH>
+      </COLLECTION>
+    </TDLMESSAGE></TDL>
+  </DESC></BODY>
+</ENVELOPE>""".format(company=escape(company), date_from=tally_long_date(date_from),
+                      date_to=tally_long_date(date_to))
+
+
 def assert_read_only(body):
     upper = body.upper()
     if "<TALLYREQUEST>EXPORT</TALLYREQUEST>" not in upper:
@@ -351,6 +387,14 @@ def build_plan(company, date_from, date_to):
     plan.append((
         "slim_ledger_request", "Backend request with slim voucher FETCH, full period",
         slim_ledger_request(company, date_from, date_to), "utf-8",
+    ))
+    plan.append((
+        "bills_collection", "Bills collection (outstanding bills), as at period end",
+        bills_request(company, date_from, date_to), "utf-8",
+    ))
+    plan.append((
+        "ledger_bills_request", "Ledger master and voucher bill allocations (bill-wise fallback)",
+        ledger_bills_request(company, date_from, date_to), "utf-8",
     ))
     months = month_ranges(date_from, date_to)
     # 1st, 3rd, then 2nd month: 0.2 returned nothing for 30/28-day months.

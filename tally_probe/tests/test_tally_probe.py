@@ -149,7 +149,7 @@ def test_all_bodies_are_export_only_and_well_formed(fake_tally, tmp_path):
 
 def test_slim_request_names_voucher_subfields_only(fake_tally, tmp_path):
     run_probe(fake_tally, tmp_path)
-    slim = [b for b in FakeTally.bodies if "BillAllocations" in b]
+    slim = [b for b in FakeTally.bodies if "<ID>LedgerScrutinyCollection</ID>" in b and "BillAllocations" in b]
     assert len(slim) == 1
     body = slim[0]
     assert "<ID>LedgerScrutinyCollection</ID>" in body
@@ -309,3 +309,39 @@ def test_month_ranges_and_default_period():
     import datetime as dt
     assert tally_probe.default_period(dt.date(2026, 10, 26)) == ("20250401", "20260331")
     assert tally_probe.default_period(dt.date(2026, 2, 1)) == ("20240401", "20250331")
+
+
+TRICKY_COMPANY = "A & B <Ltd>"
+
+
+def test_bills_request_shape_and_escaping():
+    body = tally_probe.bills_request(TRICKY_COMPANY, "20250401", "20260331")
+    tally_probe.assert_read_only(body)
+    root = ET.fromstring(body)
+    assert root.find(".//SVCURRENTCOMPANY").text == TRICKY_COMPANY
+    assert root.find(".//SVTODATE").text == "31-Mar-2026"
+    assert root.find(".//COLLECTION/TYPE").text == "Bills"
+    assert root.find(".//COLLECTION/FETCH").text == (
+        "Name, Parent, BillDate, ClosingBalance, BillCreditPeriod, IsAdvance")
+
+
+def test_ledger_bills_request_shape_and_escaping():
+    body = tally_probe.ledger_bills_request(TRICKY_COMPANY, "20250401", "20260331")
+    tally_probe.assert_read_only(body)
+    root = ET.fromstring(body)
+    assert root.find(".//SVCURRENTCOMPANY").text == TRICKY_COMPANY
+    fetches = {c.find("TYPE").text: c.find("FETCH").text
+               for c in root.iter("COLLECTION") if c.find("TYPE") is not None}
+    assert fetches["Ledger"] == "Name, Parent, OpeningBalance, ClosingBalance, IsBillWiseOn, BillAllocations.*"
+    assert fetches["Voucher"] == (
+        "Date, VoucherNumber, VoucherTypeName, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, "
+        "AllLedgerEntries.IsDeemedPositive, AllLedgerEntries.BillAllocations.*")
+
+
+def test_run_registers_bill_requests_and_survives_their_failure(fake_tally, tmp_path):
+    names = [p[0] for p in tally_probe.build_plan("X", "20250401", "20260331")]
+    assert names.count("bills_collection") == 1 and names.count("ledger_bills_request") == 1
+    manifest = read_manifest(run_probe(fake_tally, tmp_path))
+    by_name = {e["name"]: e for e in manifest["requests"]}
+    assert "response_file" in by_name["bills_collection"]
+    assert "response_file" in by_name["ledger_bills_request"]

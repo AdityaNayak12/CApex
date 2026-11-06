@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adjustmentLines, blankRow, formDraft, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "./src/lib/live/financials.ts";
+import { adjustmentLines, blankRow, formDraft, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, ratioText, statementRows, withComparativeMark } from "./src/lib/live/financials.ts";
 
 test("mapping counts split bulk-acceptable suggestions from row-by-row ones", () => {
   const rows = [
@@ -87,4 +87,11 @@ test("comparative marks replace an earlier mark for the same line and keep other
   assert.deepEqual(next.comparative_marks, [{ line_code: "BS.CA.OCA", kind: "restatement", reason: "Prior-period error" }]);
   assert.equal(ledgerIdFromKey("ledger:12"), 12);
   assert.equal(ledgerIdFromKey("code:BS.CL.STP"), null);
+});
+
+test("ratio text shows times or percent, or why the ratio is missing", () => {
+  assert.equal(ratioText("4", "times", null), "4.00");
+  assert.equal(ratioText("10.5", "percent", null), "10.50%");
+  assert.equal(ratioText(null, "times", "needs principal_repaid"), "Input needed");
+  assert.equal(ratioText(null, "times", "not applicable: base is zero"), "n/a");
 });
