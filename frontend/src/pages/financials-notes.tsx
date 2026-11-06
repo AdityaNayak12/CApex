@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { Card, Pill, Th, Td } from "../components/ui/bits";
 import { inr } from "../lib/format";
-import { DISCLOSURE_LABELS, blankRow, formDraft } from "../lib/live/financials";
-import type { FsAgeing, FsDisclosure, FsDisclosureStatus, FsField, FsMappingRow, FsNote, FsPayload } from "../lib/live/financials";
+import { DISCLOSURE_LABELS, blankRow, formDraft, ratioText } from "../lib/live/financials";
+import type { FsAgeing, FsRatio, FsDisclosure, FsDisclosureStatus, FsField, FsMappingRow, FsNote, FsPayload } from "../lib/live/financials";
 import { Plus, Trash2 } from "lucide-react";
 
 const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50 disabled:opacity-60";
@@ -182,6 +182,29 @@ function NoteLines({ note, hasPrior }: { note: FsNote; hasPrior: boolean }) {
   );
 }
 
+function RatiosTable({ ratios }: { ratios: FsRatio[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full">
+        <thead>
+          <tr className="border-b"><Th>Ratio</Th><Th right>Current year</Th><Th right>Previous year</Th><Th right>Change</Th><Th>Reason for a change over 25%</Th></tr>
+        </thead>
+        <tbody>
+          {ratios.map((r) => (
+            <tr key={r.code} className="border-b align-top last:border-0">
+              <Td className="min-w-44">{r.label}</Td>
+              <Td right mono className={r.current === null ? "text-muted-foreground" : ""}><span title={r.note ?? undefined}>{ratioText(r.current, r.unit, r.note)}</span></Td>
+              <Td right mono className={r.prior === null ? "text-muted-foreground" : ""}><span title={r.prior_note ?? undefined}>{ratioText(r.prior, r.unit, r.prior_note)}</span></Td>
+              <Td right mono>{r.change_percent === null ? "—" : `${Number(r.change_percent).toFixed(2)}%`}</Td>
+              <Td className={`min-w-64 ${r.needs_reason && !r.reason ? "text-critical" : "text-muted-foreground"}`}>{r.reason ?? (r.needs_reason ? "Reason required: add it in the inputs below" : "")}</Td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function AgeingTable({ ageing }: { ageing: FsAgeing }) {
   return (
     <div className="overflow-x-auto border-t">
@@ -260,6 +283,7 @@ export function NotesTab({ notes, disclosures, ledgers, hasPrior, canWrite, busy
               </p>
             )}
             {note.ageing && <AgeingTable ageing={note.ageing} />}
+            {note.ratios && <RatiosTable ratios={note.ratios} />}
             {[disclosure, ...note.extra_forms.map((code) => byCode[code])].map((d, i) => d && (
               <details key={d.code} className="border-t px-4 py-3" open={i === 0 && (d.status === "missing" || d.status === "draft")}>
                 <summary className="cursor-pointer text-[12px] font-semibold">

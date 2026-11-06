@@ -109,7 +109,7 @@ def _fill_disclosures(base, headers, ids):
     forms = {form["code"]: form for form in client.get(f"{base}/disclosures", headers=headers).json()}
     assert forms["accounting_policies"]["source"] == "pack_default" and forms["share_capital"]["source"] == "none"
     checklist = {item["form"] for item in client.get(f"{base}/statements", headers=headers).json()["checklist"]}
-    assert checklist == {"accounting_policies", "share_capital", "msme_parties", "ppe_movement", "related_parties", "contingencies"}
+    assert checklist == {"accounting_policies", "share_capital", "msme_parties", "ppe_movement", "related_parties", "contingencies", "ratio_inputs"}
 
     confirm = lambda code, **body: client.post(f"{base}/disclosures/{code}/confirm", headers=headers, json=body)
     assert confirm("accounting_policies", status="confirmed", payload=forms["accounting_policies"]["payload"]).status_code == 200
@@ -133,6 +133,10 @@ def _fill_disclosures(base, headers, ids):
     assert {u["name"] for u in unaged["detail"]["unaged"]} == {"Customer X", "Acme Supplies"}
     parties = [{"ledger": ids["Customer X"], "disputed": True, "oldest_bill_date": "2025-12-15"}, {"ledger": ids["Acme Supplies"], "oldest_bill_date": "2024-01-10"}]
     assert client.put(f"{base}/disclosures/ageing_overrides", headers=headers, json={"payload": {"parties": parties}}).status_code == 200
+    ratios = _note(client.get(f"{base}/statements", headers=headers).json(), "N.RATIOS")["ratios"]
+    moved = [row["label"] for row in ratios if row["needs_reason"]]
+    assert "Net profit ratio" in moved  # 5.33% last year to 2.50% this year
+    assert confirm("ratio_inputs", status="confirmed", payload={"explanations": [{"ratio": label, "reason": "Margins fell on higher salaries"} for label in moved]}).status_code == 200
 
     statements = client.get(f"{base}/statements", headers=headers).json()
     payables = _note(statements, "N.TP")
@@ -175,7 +179,7 @@ def test_draft_statements_end_to_end():
 
     draft = client.get(f"{base}/statements", headers=headers).json()
     checks = {c["code"]: c["status"] for c in draft["checks"]}
-    assert checks == {"TB_BALANCED": "pass", "BS_BALANCED": "pass", "ALL_MAPPED": "pass", "OPENING_CONTINUITY": "pass", "NOTES_TIE": "pass", "CHECKLIST": "fail", "AGEING_TIE": "fail", "ROUNDING_UNIT": "pass"}, draft["checks"]
+    assert checks == {"TB_BALANCED": "pass", "BS_BALANCED": "pass", "ALL_MAPPED": "pass", "OPENING_CONTINUITY": "pass", "NOTES_TIE": "pass", "CHECKLIST": "fail", "AGEING_TIE": "fail", "RATIO_EXPLANATIONS": "fail", "ROUNDING_UNIT": "pass"}, draft["checks"]
     assert draft["profit"]["profit_for_the_year"] == "5000.00"
     assert draft["prior_profit"]["profit_for_the_year"] == "8000.00"
     assert _top(draft["balance_sheet"], "BS.AS")["current"] == "155000.00"
@@ -226,6 +230,7 @@ def test_draft_statements_end_to_end():
     assert "subject to approval and adoption by management" in text
     assert "Balance Sheet as at 31 March 2026" in text and "Note 4: Trade payables" in text
     assert "1,55,000.00" in text and "Draft v1" in text
+    assert "Net profit ratio" in text and "Margins fell on higher salaries" in text
     assert client.get(f"{base}/statements", headers=headers, params={"format": "xlsx"}).content[:2] == b"PK"
 
     other = _register()
@@ -465,3 +470,25 @@ def test_pdf_rounds_notes_to_the_face_and_fills_signatures():
     statements = engine.jsonable(engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.CA.CCE", 3: "BS.SF.SC", 4: "BS.CA.CCE"}, adjustments=[], pack=PACK, disclosures=general))
     text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(statements, {"entity": "Rao Industries Pvt Ltd", "constitution": "company", "period_end": "2026-03-31"}, PACK.forms))).pages)
     assert "Rounding difference\n0.01" in text
+
+
+def test_ratios_use_average_balances_and_flag_large_changes():
+    from app.financials.ratios import compute
+    ratios = PACK.data["ratios"]
+    accounts = [{"id": i, "name": n} for i, n in enumerate(["Debtors", "Bank", "Creditors", "Capital", "Sales", "Purchases", "Interest"], start=1)]
+    mappings = {1: "BS.CA.TR", 2: "BS.CA.CCE", 3: "BS.CL.TP", 4: "BS.SF.SC", 5: "PL.IN.REV", 6: "PL.EX.PUR", 7: "PL.EX.FIN"}
+    prior = [{"ledger_account_id": i, "closing_balance": b} for i, b in ((1, "100"), (2, "100"), (3, "-50"), (4, "-120"), (5, "-500"), (6, "450"), (7, "20"))]
+    current = [{"ledger_account_id": i, "closing_balance": b} for i, b in ((1, "300"), (2, "100"), (3, "-100"), (4, "-120"), (5, "-800"), (6, "700"), (7, "20"))]
+    statements = engine.build(accounts=accounts, snapshots=current, prior_snapshots=prior, mappings=mappings, adjustments=[], pack=PACK)
+    rows = {row["code"]: row for row in compute(ratios, statements, {"principal_repaid": "40", "credit_sales_percent": "50"})}
+    # Current ratio 400 / 100; last year 200 / 50.
+    assert (rows["CURRENT"]["current"], rows["CURRENT"]["prior"], rows["CURRENT"]["needs_reason"]) == (Decimal("4.00"), Decimal("4.00"), False)
+    # Credit sales 400 over average receivables (300 + 100) / 2; last year 250 over closing 100.
+    assert rows["RECEIVABLES_TURNOVER"]["current"] == Decimal("2.00") and rows["RECEIVABLES_TURNOVER"]["prior_note"]
+    assert rows["RECEIVABLES_TURNOVER"]["change_percent"] == Decimal("-20.00") and not rows["RECEIVABLES_TURNOVER"]["needs_reason"]
+    # DSCR: (profit 80 + interest 20) / (interest 20 + principal 40); last year has no principal input.
+    assert rows["DSCR"]["current"] == Decimal("1.67")
+    assert (rows["DSCR"]["prior"], rows["DSCR"]["prior_note"]) == (None, "needs principal_repaid_prior")
+    # Net profit ratio 80/800 = 10% against 30/500 = 6%: a 66.67% change needs a reason.
+    assert rows["NET_PROFIT"]["change_percent"] == Decimal("66.67") and rows["NET_PROFIT"]["needs_reason"]
+    assert rows["ROI"]["current"] is None and rows["ROI"]["note"] == "not applicable: base is zero"
