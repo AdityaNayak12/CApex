@@ -19,10 +19,10 @@ const wp = (id, status, extra = {}) => ({
 
 test("flow and registry mirror the backend", () => {
   assert.deepEqual(WORKPAPER_FLOW, ["draft", "prepared", "manager_review", "partner_review", "approved", "issued", "locked"]);
-  assert.equal(WORKPAPER_TYPES.length, 33);
+  assert.equal(WORKPAPER_TYPES.length, 34);
   assert.deepEqual(WORKPAPER_TYPES.map((t) => t.key), [
     "engagement_planning", "risk_assessment", "materiality_assessment", "sampling_plan", "schedule_iii_balance_sheet", "schedule_iii_profit_loss",
-    "lead_schedule", "account_rollforward", "prior_period_comparison", "monthly_trends", "quarterly_trends", "receivables_ageing", "payables_ageing",
+    "financial_statements_notes", "lead_schedule", "account_rollforward", "prior_period_comparison", "monthly_trends", "quarterly_trends", "receivables_ageing", "payables_ageing",
     "fixed_assets", "bank_reconciliation", "related_party", "loans_advances", "contingent_liabilities", "findings_summary", "exception_register",
     "journal_entry_testing", "gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee", "tds_clause34", "pf_reconciliation",
     "pt_reconciliation", "esi_reconciliation", "evidence_index", "audit_trail", "workpaper_summary",

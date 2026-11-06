@@ -70,6 +70,10 @@ class FormatPack:
         return self.data.get("notes", [])
 
     @property
+    def cash_flow(self) -> dict[str, Any] | None:
+        return self.data.get("cash_flow")
+
+    @property
     def current_maturity(self) -> dict[str, Any] | None:
         return self.data.get("current_maturity")
 
@@ -129,6 +133,7 @@ def _build(raw: bytes) -> FormatPack:
         raise FormatPackError("profit must be carried to a balance sheet line")
     _check_notes(data, line_items)
     _check_rounding(data, line_items)
+    _check_cash_flow(data, line_items)
     if not set(data.get("constitutions", ())) <= set(CONSTITUTIONS):
         raise FormatPackError("pack names an unknown constitution")
     return FormatPack(data["pack"], data["version"], data["title"], hashlib.sha256(raw).hexdigest(), data, sections, line_items)
@@ -230,6 +235,19 @@ def _check_rounding(data: dict[str, Any], line_items: dict[str, dict[str, Any]])
     unit_field = next((f for f in (general or {}).get("fields", ()) if f["name"] == "rounding_unit"), None)
     if unit_field is None or set(unit_field["options"]) != set(units):
         raise FormatPackError("the general form's rounding_unit options must match the rounding units")
+
+
+def _check_cash_flow(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) -> None:
+    """Every balance sheet line has exactly one cash flow role, or the statement cannot tie."""
+    roles = data.get("cash_flow")
+    if not roles:
+        return
+    placed = [code for role in ("cash", "working_capital", "deferred_tax", "fixed_assets", "investments", "borrowings", "equity") for code in roles[role]]
+    balance_sheet = {code for code, item in line_items.items() if item["statement"] == "balance_sheet"}
+    if sorted(placed) != sorted(balance_sheet) or len(placed) != len(set(placed)):
+        raise FormatPackError(f"cash_flow roles must cover each balance sheet line once: {sorted(set(placed) ^ balance_sheet)}")
+    if not {f["code"] for f in data.get("forms", ())} >= {"cash_flow_inputs", "ppe_movement"}:
+        raise FormatPackError("cash_flow needs the cash_flow_inputs and ppe_movement forms")
 
 
 @lru_cache(maxsize=None)

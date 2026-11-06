@@ -114,6 +114,24 @@ export type FsReclassOverride = { id: number; rule: string; ledger_account_id: n
 
 export type FsComparativeDifference = { code: string; label: string; released: string; shown: string; difference: string; mark: { kind: string; reason: string } | null };
 
+export type FsCashFlowSection = { code: "operating" | "investing" | "financing"; label: string; rows: Array<{ label: string; amount: string }>; total: string };
+
+export type FsCashFlow = {
+  basis: "prior_year" | "opening_balances";
+  required: boolean;
+  sections: FsCashFlowSection[];
+  net_change: string;
+  opening_cash: string;
+  closing_cash: string;
+  difference: string;
+  prior: { sections: FsCashFlowSection[]; net_change: string; opening_cash: string; closing_cash: string } | null;
+};
+
+// Last year's amount for a cash flow row, matched by section and label.
+export function priorCashFlowAmount(flow: FsCashFlow, section: string, label: string): string | null {
+  return flow.prior?.sections.find((s) => s.code === section)?.rows.find((r) => r.label === label)?.amount ?? null;
+}
+
 export type FsRounding = {
   unit: string;
   divisor: string;
@@ -138,6 +156,7 @@ export type FsStatements = {
   notes: FsNote[];
   note_refs: Record<string, number>;
   checklist: FsChecklistItem[];
+  cash_flow: FsCashFlow | null;
   rounding: FsRounding | null;
   ready: boolean;
   input_fingerprint: string;
@@ -145,6 +164,23 @@ export type FsStatements = {
 };
 
 export type FsDraft = { id: number; version: number; pack: string; input_fingerprint: string; result_fingerprint: string; released_by_user_id: number | null; created_at: string | null };
+
+export type FsDraftComparison = {
+  from: FsDraft;
+  to: FsDraft;
+  lines: Array<{ code: string; statement: string; label: string; before: string; after: string; difference: string }>;
+  notes: Array<{ code: string; title: string; changes: Array<"added" | "removed" | "total" | "inputs">; before: string | null; after: string | null }>;
+  checks: Array<{ code: string; label: string; before: string | null; after: string }>;
+  profit: { before: string; after: string };
+  same_figures: boolean;
+};
+
+// Compare the previous release with the latest by default; null until there are two.
+export function defaultComparison(drafts: Pick<FsDraft, "id" | "version">[]): { from: number; to: number } | null {
+  if (drafts.length < 2) return null;
+  const sorted = [...drafts].sort((a, b) => a.version - b.version);
+  return { from: sorted[sorted.length - 2].id, to: sorted[sorted.length - 1].id };
+}
 
 export const SOURCE_LABELS: Record<FsSuggestionSource, string> = {
   carry_forward: "Last year",

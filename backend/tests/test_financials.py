@@ -109,10 +109,11 @@ def _fill_disclosures(base, headers, ids):
     forms = {form["code"]: form for form in client.get(f"{base}/disclosures", headers=headers).json()}
     assert forms["accounting_policies"]["source"] == "pack_default" and forms["share_capital"]["source"] == "none"
     checklist = {item["form"] for item in client.get(f"{base}/statements", headers=headers).json()["checklist"]}
-    assert checklist == {"accounting_policies", "share_capital", "msme_parties", "ppe_movement", "related_parties", "contingencies", "ratio_inputs"}
+    assert checklist == {"accounting_policies", "share_capital", "msme_parties", "ppe_movement", "related_parties", "contingencies", "regulatory_information", "ratio_inputs"}
 
     confirm = lambda code, **body: client.post(f"{base}/disclosures/{code}/confirm", headers=headers, json=body)
     assert confirm("accounting_policies", status="confirmed", payload=forms["accounting_policies"]["payload"]).status_code == 200
+    assert confirm("regulatory_information", status="confirmed", payload=REGULATORY_ALL_CLEAR).status_code == 200
     capital = {"authorised": [{"class_name": "Equity", "number": "20000", "face_value": "10"}], "issued": [{"class_name": "Equity", "number": "9000", "face_value": "10", "paid_up_per_share": "10"}]}
     over = {**capital, "holders_over_5": [{"name": "A Promoter", "class_name": "Equity", "number": "9500", "percent": "100"}]}
     assert "more than the 9000 issued" in client.put(f"{base}/disclosures/share_capital", headers=headers, json={"payload": over}).json()["detail"]
@@ -179,6 +180,7 @@ def test_draft_statements_end_to_end():
 
     draft = client.get(f"{base}/statements", headers=headers).json()
     checks = {c["code"]: c["status"] for c in draft["checks"]}
+    assert checks.pop("CASH_FLOW_TIE") == "pass"
     assert checks == {"TB_BALANCED": "pass", "BS_BALANCED": "pass", "ALL_MAPPED": "pass", "OPENING_CONTINUITY": "pass", "NOTES_TIE": "pass", "CHECKLIST": "fail", "AGEING_TIE": "fail", "RATIO_EXPLANATIONS": "fail", "ROUNDING_UNIT": "pass"}, draft["checks"]
     assert draft["profit"]["profit_for_the_year"] == "5000.00"
     assert draft["prior_profit"]["profit_for_the_year"] == "8000.00"
@@ -218,7 +220,7 @@ def test_draft_statements_end_to_end():
     xlsx = client.get(f"{base}/drafts/{first.json()['id']}", headers=headers, params={"format": "xlsx"})
     assert xlsx.status_code == 200 and xlsx.content[:2] == b"PK"
     book = load_workbook(io.BytesIO(xlsx.content))
-    assert book.sheetnames[:3] == ["Balance Sheet", "Profit and Loss", "Note 1"]
+    assert book.sheetnames[:4] == ["Balance Sheet", "Profit and Loss", "Cash Flow", "Note 1"]
     face = {row[0].strip(): row for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0]}
     payables_note = face["Trade payables"][1]
     assert face["Trade payables"][2].startswith(f"='Note {payables_note}'!B")
@@ -227,6 +229,7 @@ def test_draft_statements_end_to_end():
     assert pdf.status_code == 200 and pdf.content[:5] == b"%PDF-"
     pypdf = pytest.importorskip("pypdf")
     text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.content)).pages)
+    assert "Cash Flow Statement for the year ended 31 March 2026" in text
     assert "subject to approval and adoption by management" in text
     assert "Balance Sheet as at 31 March 2026" in text and "Note 4: Trade payables" in text
     assert "1,55,000.00" in text and "Draft v1" in text
@@ -253,6 +256,32 @@ def test_release_is_blocked_while_checks_fail():
 ])
 def test_suggestions_match_whole_words_and_groups(name, group, expected):
     assert engine.suggest_line({"name": name, "group_path": _reserved(group)}, PACK) == expected
+
+
+def test_drafts_compare_and_feed_the_workpapers():
+    headers = _register("manager")
+    engagement_id, ids = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    assert client.post(f"/engagements/{engagement_id}/workpapers", headers=headers, json={"workpaper_type": "financial_statements_notes"}).json()["status"] == "missing_inputs"  # nothing released yet
+    _map_all(base, headers)
+    _fill_disclosures(base, headers, ids)
+    first = client.post(f"{base}/drafts", headers=headers).json()
+    client.post(f"{base}/adjustments", headers=headers, json={"kind": "agreed", "narration": "Audit fee provision", "lines": [{"line_code": "PL.EX.OEX", "debit": "2000"}, {"line_code": "BS.CL.STP", "credit": "2000"}]})
+    second = client.post(f"{base}/drafts", headers=headers).json()
+    assert second["version"] == 2
+
+    diff = client.get(f"{base}/drafts/compare", headers=headers, params={"from": first["id"], "to": second["id"]}).json()
+    assert {(line["code"], line["difference"]) for line in diff["lines"]} == {("PL.EX.OEX", "2000.00"), ("BS.CL.STP", "2000.00"), ("BS.SF.RS", "-2000.00")}
+    assert (diff["profit"]["before"], diff["profit"]["after"], diff["same_figures"]) == ("5000.00", "3000.00", False)
+    assert {"code": "N.STP", "title": "Short-term provisions", "changes": ["added"], "before": None, "after": "2000.00"} in diff["notes"]
+    assert client.get(f"{base}/drafts/compare", headers=headers, params={"from": first["id"], "to": 999999}).status_code == 404
+
+    workpapers = {kind: client.post(f"/engagements/{engagement_id}/workpapers", headers=headers, json={"workpaper_type": kind}).json() for kind in ("schedule_iii_profit_loss", "financial_statements_notes")}
+    profit_loss = workpapers["schedule_iii_profit_loss"]
+    assert profit_loss["source_references"]["source_references"]["fs_draft_version"] == 2
+    expenses = next(node for node in profit_loss["payload"]["rows"] if node["code"] == "PL.EX")
+    assert next(line for line in expenses["lines"] if line["code"] == "PL.EX.OEX")["current"] == "17000.00"
+    assert any(note["code"] == "N.STP" for note in workpapers["financial_statements_notes"]["payload"]["rows"])
 
 
 def test_engine_is_deterministic_and_flags_continuity_gaps():
@@ -324,10 +353,28 @@ def test_constitution_picks_the_format_pack():
     assert blocked.status_code == 409 and blocked.json()["detail"]["code"] == "constitution_required"
     entity_id = client.get(f"/engagements/{engagement_id}", headers=headers).json()["entity_id"]
     assert client.patch(f"/entities/{entity_id}", headers=headers, json={"constitution": "llp"}).status_code == 200
-    assert client.get(f"{base}/mapping", headers=headers).status_code == 409
+    assert client.get(f"{base}/mapping", headers=headers).json()["pack"] == "icai_llp"
     assert client.patch(f"/entities/{entity_id}", headers=headers, json={"constitution": "society"}).status_code == 422
     assert client.patch(f"/entities/{entity_id}", headers=headers, json={"constitution": "partnership"}).json()["constitution"] == "partnership"
     assert client.get(f"{base}/mapping", headers=headers).json()["pack"] == "icai_nce_2024"
+
+
+def test_llp_format_presents_partners_funds_and_shares_profit():
+    from app.financials import pdf
+    pypdf = pytest.importorskip("pypdf")
+    llp = formatpack.load("icai_llp")
+    accounts = [{"id": 1, "name": "Bank"}, {"id": 2, "name": "Asha contribution"}, {"id": 3, "name": "Ravi contribution"}, {"id": 4, "name": "Fees"}, {"id": 5, "name": "Rent"}]
+    snapshots = [{"ledger_account_id": i, "closing_balance": b} for i, b in ((1, "150"), (2, "-60"), (3, "-40"), (4, "-80"), (5, "30"))]
+    partners = {"partners": {"status": "confirmed", "payload": {"owners": [{"name": "Asha", "capital_ledger": 2, "share": "50"}, {"name": "Ravi", "capital_ledger": 3, "share": "50"}]}, "reason": None},
+                "general": {"status": "draft", "payload": {"signatories": [{"name": "Asha", "designation": "Designated partner", "id_number": "DPIN 01234567"}]}, "reason": None}}
+    statements = engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.OF.CAP", 3: "BS.OF.CAP", 4: "PL.IN.REV", 5: "PL.EX.OEX"}, adjustments=[], pack=llp, disclosures=partners)
+    contribution = _line(engine.jsonable(statements["balance_sheet"]), "BS.OF.CAP")
+    assert (contribution["label"], contribution["current"]) == ("Partners' contribution", "150.00")  # 100 contributed + 50 profit
+    owners = next(n for n in statements["notes"] if n["code"] == "N.OF")
+    assert [(r["name"], r["profit_share"]) for r in owners["allocation"]] == [("Asha", Decimal("25")), ("Ravi", Decimal("25"))] and owners["tie"]["status"] == "pass"
+    assert statements["cash_flow"]["required"] is False
+    text = "\n".join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(engine.jsonable(statements), {"entity": "Rao Advisors LLP", "constitution": "llp", "period_end": "2026-03-31"}, llp.forms))).pages)
+    assert "Partners' funds" in text and "For and on behalf of the designated partners" in text and "DPIN 01234567" in text
 
 
 def test_partnership_profit_is_shared_by_ratio():
@@ -388,6 +435,39 @@ def test_rounding_difference_goes_to_the_plug_line():
     assert rounded["plug"]["current"] == Decimal("-0.01")
 
 
+REGULATORY_ALL_CLEAR = {
+    "title_deeds_in_company_name": "yes", "ppe_revalued": "no", "revaluation_by_registered_valuer": "not applicable",
+    "benami_proceedings": "no", "borrowings_on_current_assets": "not applicable", "wilful_defaulter": "no",
+    "charges_pending": "no", "layers_complied": "not applicable", "scheme_of_arrangement": "not applicable",
+    "funds_routed_through_intermediaries": "no", "undisclosed_income": "no", "csr_applicable": "no", "crypto_held": "no",
+}
+
+
+def test_regulatory_answers_may_be_drafted_partly_but_confirm_needs_them_all():
+    headers = _register("manager")
+    engagement_id, _ = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    assert client.put(f"{base}/disclosures/regulatory_information", headers=headers, json={"payload": {"crypto_held": "no"}}).status_code == 200
+    unanswered = client.post(f"{base}/disclosures/regulatory_information/confirm", headers=headers, json={"status": "confirmed"})
+    assert unanswered.status_code == 422 and "Answer 'Are any proceedings pending against the company for holding benami property?'" in unanswered.json()["detail"]
+    gaps = {**REGULATORY_ALL_CLEAR, "title_deeds_in_company_name": "no", "csr_applicable": "yes", "csr_required": "500000", "csr_spent": "300000",
+            "quarterly_returns": [{"quarter": "Q2", "bank": "SBI", "amount_per_books": "100", "amount_per_return": "90"}]}
+    detail = client.post(f"{base}/disclosures/regulatory_information/confirm", headers=headers, json={"status": "confirmed", "payload": gaps}).json()["detail"]
+    assert "title deeds are not in the company's name" in detail and "CSR shortfall" in detail and "quarterly return for Q2" in detail
+    # Types are still checked on a draft.
+    assert client.put(f"{base}/disclosures/regulatory_information", headers=headers, json={"payload": {"crypto_held": "maybe"}}).status_code == 422
+
+
+def test_cwip_ageing_must_add_up_to_the_face():
+    accounts = [{"id": 1, "name": "Factory building WIP"}, {"id": 2, "name": "Capital"}]
+    snapshots = [{"ledger_account_id": 1, "closing_balance": "900"}, {"ledger_account_id": 2, "closing_balance": "-900"}]
+    ageing = lambda amount: {"cwip_ageing": {"status": "draft", "payload": {"projects": [{"kind": "Capital work-in-progress", "project": "Plant 2", "status": "In progress", "less_than_1": "600", "years_1_2": amount}]}, "reason": None}}
+    build = lambda inputs: {c["code"]: c for c in engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.NCA.CWIP", 2: "BS.SF.SC"}, adjustments=[], pack=PACK, disclosures=inputs)["checks"]}["NOTES_TIE"]
+    assert build(ageing("300"))["status"] == "pass"
+    short = build(ageing("200"))
+    assert short["status"] == "fail" and short["detail"]["differences"][0]["difference"] == Decimal("-100")
+
+
 def test_fifo_ageing_uses_latest_invoices_then_the_opening_balance():
     from datetime import date
     from app.financials.ageing import age
@@ -434,6 +514,35 @@ def test_comparatives_must_match_last_years_release_or_be_marked():
     general = {"general": {"status": "draft", "payload": {"comparative_marks": marks}, "reason": None}}
     marked = {c["code"]: c for c in engine.build(mappings=regrouped, disclosures=general, **this_year)["checks"]}["COMPARATIVES"]
     assert marked["status"] == "pass"
+
+
+def test_cash_flow_follows_the_indirect_method_and_ties_to_cash():
+    names = ["Cash", "Plant", "Debtors", "Creditors", "Term loan", "Capital", "P&L A/c", "Sales", "Purchases", "Depreciation", "Interest", "Tax", "Bank interest"]
+    accounts = [{"id": i, "name": n} for i, n in enumerate(names, start=1)]
+    codes = ["BS.CA.CCE", "BS.NCA.PPE", "BS.CA.TR", "BS.CL.TP", "BS.NCL.LTB", "BS.SF.SC", "BS.SF.RS", "PL.IN.REV", "PL.EX.PUR", "PL.EX.DEP", "PL.EX.FIN", "PL.BT.TAX", "PL.IN.OI"]
+    mappings = {i: code for i, code in enumerate(codes, start=1)}
+    snap = lambda values: [{"ledger_account_id": i, "closing_balance": str(v)} for i, v in enumerate(values, start=1) if v is not None]
+    last_year = snap([100, 500, 200, -150, -300, -300, -50])
+    this_year = snap([130, 600, 250, -180, -250, -300, -50, -1000, 700, 50, 30, 40, -20])
+    inputs = {"cash_flow_inputs": {"status": "draft", "payload": {"interest_dividend_income": "20"}, "reason": None},
+              "ppe_movement": {"status": "draft", "payload": {"assets": [{"asset_class": "Plant", "kind": "tangible", "gross_opening": "500", "additions": "150", "dep_for_year": "50"}]}, "reason": None}}
+    result = engine.build(accounts=accounts, snapshots=this_year, prior_snapshots=last_year, mappings=mappings, adjustments=[], pack=PACK, disclosures=inputs)
+    flow = result["cash_flow"]
+    sections = {s["code"]: s for s in flow["sections"]}
+    rows = lambda code: {r["label"]: r["amount"] for r in sections[code]["rows"]}
+    # Profit 200 before tax 240; debtors up 50, creditors up 30; tax 40 paid.
+    assert rows("operating")["Profit before tax"] == Decimal("240") and sections["operating"]["total"] == Decimal("240")
+    assert rows("investing") == {"Purchase of property, plant and equipment and intangible assets": Decimal("-150"), "Interest and dividends received": Decimal("20")}
+    assert sections["financing"]["total"] == Decimal("-80")  # loan repaid 50, interest paid 30
+    assert (flow["net_change"], flow["opening_cash"], flow["closing_cash"], flow["difference"]) == (Decimal("30"), Decimal("100"), Decimal("130"), ZERO)
+    assert flow["required"] is True and {c["code"]: c["status"] for c in result["checks"]}["CASH_FLOW_TIE"] == "pass"
+    # Without last year's trial balance the opening balances are the base; firms do not need one by default.
+    first_year = [{"ledger_account_id": i, "opening_balance": str(v), "closing_balance": c["closing_balance"]} for (i, v), c in zip(enumerate([100, 500, 200, -150, -300, -300, -50, 0, 0, 0, 0, 0, 0], start=1), this_year)]
+    opening_based = engine.build(accounts=accounts, snapshots=first_year, prior_snapshots=None, mappings=mappings, adjustments=[], pack=PACK, disclosures=inputs)["cash_flow"]
+    assert (opening_based["basis"], opening_based["net_change"], opening_based["difference"]) == ("opening_balances", Decimal("30"), ZERO)
+    nce = formatpack.load("icai_nce_2024")
+    firm = engine.build(accounts=[{"id": 1, "name": "Cash"}, {"id": 2, "name": "Capital"}], snapshots=snap([10, -10]), prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.OF.CAP"}, adjustments=[], pack=nce)
+    assert firm["cash_flow"]["required"] is False and "CASH_FLOW_TIE" not in {c["code"] for c in firm["checks"]}
 
 
 def test_reclassification_switch_off_needs_a_reason():

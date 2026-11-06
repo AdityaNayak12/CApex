@@ -36,7 +36,7 @@ GRID = TableStyle([
     ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
     ("TOPPADDING", (0, 0), (-1, -1), 2),
 ])
-SIGNERS = {"company": "For and on behalf of the Board of Directors", "partnership": "For and on behalf of the partners"}
+SIGNERS = {"company": "For and on behalf of the Board of Directors", "partnership": "For and on behalf of the partners", "llp": "For and on behalf of the designated partners"}
 
 
 def _d(value: Any) -> Decimal:
@@ -176,7 +176,9 @@ def _inputs(form: Mapping[str, Any] | None, payload: Mapping[str, Any], names: M
         value = payload.get(field["name"])
         if field["type"] != "table":
             if value not in (None, ""):
-                out.append(_p(f"<b>{_esc(field['label'])}:</b> {_esc(text(field, value))}", markup=True))
+                label = field["label"] if field["label"].endswith("?") else f"{field['label']}:"
+                answer = text(field, value)
+                out.append(_p(f"<b>{_esc(label)}</b> {_esc(answer[:1].upper() + answer[1:] if field['type'] == 'enum' else answer)}", markup=True))
             continue
         if not value:
             continue
@@ -237,6 +239,27 @@ def _note(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units:
     return [KeepTogether(parts[:3]), *parts[3:]]
 
 
+def _cash_flow_table(flow: Mapping[str, Any], units: _Units) -> Table:
+    """Indirect-method cash flow; the previous year comes from last year's released draft when there is one."""
+    prior = flow.get("prior")
+    prior_rows = {s["code"]: {r["label"]: r["amount"] for r in s["rows"]} for s in (prior or {}).get("sections", ())}
+    prior_totals = {s["code"]: s["total"] for s in (prior or {}).get("sections", ())}
+    head = ["Particulars", "Current year", *(["Previous year"] if prior else [])]
+    rows: list[list[Any]] = [head]
+    bold = []
+    for section in flow["sections"]:
+        rows.append([section["label"], "", *([""] if prior else [])])
+        bold.append(len(rows) - 1)
+        for row in section["rows"]:
+            rows.append([_p(f"&nbsp;&nbsp;&nbsp;&nbsp;{_esc(row['label'])}", markup=True), units.show(row["amount"]), *([units.show(prior_rows.get(section["code"], {}).get(row["label"]))] if prior else [])])
+        rows.append([f"Net cash from {section['code']} activities", units.show(section["total"]), *([units.show(prior_totals.get(section["code"]))] if prior else [])])
+        bold.append(len(rows) - 1)
+    for text, key in (("Net increase / (decrease) in cash and cash equivalents", "net_change"), ("Cash and cash equivalents at the beginning of the year", "opening_cash"), ("Cash and cash equivalents at the end of the year", "closing_cash")):
+        rows.append([text, units.show(flow[key]), *([units.show(prior.get(key))] if prior else [])])
+        bold.append(len(rows) - 1)
+    return _table(rows, [110 * mm, 30 * mm, 30 * mm][: len(head)], tuple(bold))
+
+
 def _face_lines(trees: list[list[Mapping[str, Any]]]) -> dict[str, Mapping[str, Any]]:
     return {line["code"]: line for tree in trees for node in tree for line in [*node["lines"], *(l for g in node["groups"] for l in g["lines"])]}
 
@@ -281,6 +304,10 @@ def to_pdf(statements: Mapping[str, Any], meta: Mapping[str, Any], forms: Mappin
             bold.append(len(rows) - 1)
         story += [_p(title, HEAD), _p(units.caption, SMALL), Spacer(1, 4), _table(rows, [100 * mm, 14 * mm, 28 * mm, 28 * mm][: len(rows[0])], tuple(bold))]
         story += [Spacer(1, 4), _p("The accompanying notes form an integral part of the financial statements.", SMALL), Spacer(1, 14), _signatures(statements, meta), PageBreak()]
+
+    flow = statements.get("cash_flow")
+    if flow and flow.get("required"):
+        story += [_p(f"Cash Flow Statement for the year ended {year_end}", HEAD), _p(units.caption, SMALL), Spacer(1, 4), _cash_flow_table(flow, units), Spacer(1, 14), _signatures(statements, meta), PageBreak()]
 
     face = _face_lines([bs, pl]) if rounding else {}
     story += [_p("Notes to the financial statements", HEAD), _p(units.caption, SMALL)]
