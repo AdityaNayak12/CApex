@@ -322,10 +322,28 @@ def test_constitution_picks_the_format_pack():
     assert blocked.status_code == 409 and blocked.json()["detail"]["code"] == "constitution_required"
     entity_id = client.get(f"/engagements/{engagement_id}", headers=headers).json()["entity_id"]
     assert client.patch(f"/entities/{entity_id}", headers=headers, json={"constitution": "llp"}).status_code == 200
-    assert client.get(f"{base}/mapping", headers=headers).status_code == 409
+    assert client.get(f"{base}/mapping", headers=headers).json()["pack"] == "icai_llp"
     assert client.patch(f"/entities/{entity_id}", headers=headers, json={"constitution": "society"}).status_code == 422
     assert client.patch(f"/entities/{entity_id}", headers=headers, json={"constitution": "partnership"}).json()["constitution"] == "partnership"
     assert client.get(f"{base}/mapping", headers=headers).json()["pack"] == "icai_nce_2024"
+
+
+def test_llp_format_presents_partners_funds_and_shares_profit():
+    from app.financials import pdf
+    pypdf = pytest.importorskip("pypdf")
+    llp = formatpack.load("icai_llp")
+    accounts = [{"id": 1, "name": "Bank"}, {"id": 2, "name": "Asha contribution"}, {"id": 3, "name": "Ravi contribution"}, {"id": 4, "name": "Fees"}, {"id": 5, "name": "Rent"}]
+    snapshots = [{"ledger_account_id": i, "closing_balance": b} for i, b in ((1, "150"), (2, "-60"), (3, "-40"), (4, "-80"), (5, "30"))]
+    partners = {"partners": {"status": "confirmed", "payload": {"owners": [{"name": "Asha", "capital_ledger": 2, "share": "50"}, {"name": "Ravi", "capital_ledger": 3, "share": "50"}]}, "reason": None},
+                "general": {"status": "draft", "payload": {"signatories": [{"name": "Asha", "designation": "Designated partner", "id_number": "DPIN 01234567"}]}, "reason": None}}
+    statements = engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.OF.CAP", 3: "BS.OF.CAP", 4: "PL.IN.REV", 5: "PL.EX.OEX"}, adjustments=[], pack=llp, disclosures=partners)
+    contribution = _line(engine.jsonable(statements["balance_sheet"]), "BS.OF.CAP")
+    assert (contribution["label"], contribution["current"]) == ("Partners' contribution", "150.00")  # 100 contributed + 50 profit
+    owners = next(n for n in statements["notes"] if n["code"] == "N.OF")
+    assert [(r["name"], r["profit_share"]) for r in owners["allocation"]] == [("Asha", Decimal("25")), ("Ravi", Decimal("25"))] and owners["tie"]["status"] == "pass"
+    assert statements["cash_flow"]["required"] is False
+    text = "\n".join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(engine.jsonable(statements), {"entity": "Rao Advisors LLP", "constitution": "llp", "period_end": "2026-03-31"}, llp.forms))).pages)
+    assert "Partners' funds" in text and "For and on behalf of the designated partners" in text and "DPIN 01234567" in text
 
 
 def test_partnership_profit_is_shared_by_ratio():

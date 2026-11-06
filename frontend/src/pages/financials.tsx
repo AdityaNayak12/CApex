@@ -251,9 +251,7 @@ export default function FinancialsPage() {
         <PageHeader eyebrow="Reporting" title="Financial statements" actions={constitutionPicker} />
         <Card title="Choose the statement format">
           <p className="text-[12px] text-muted-foreground">
-            {constitution === "llp"
-              ? "LLP statements are not supported yet. They arrive with the LLP format in a later release."
-              : "Set the entity's constitution. Companies use Schedule III Division I; firms, proprietorships, trusts and AOPs use the ICAI format for non-corporate entities."}
+            Set the entity's constitution. Companies use Schedule III Division I; firms, proprietorships, trusts and AOPs use the ICAI format for non-corporate entities; LLPs use the LLP format.
           </p>
         </Card>
       </Shell>

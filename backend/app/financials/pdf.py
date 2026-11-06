@@ -36,7 +36,7 @@ GRID = TableStyle([
     ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
     ("TOPPADDING", (0, 0), (-1, -1), 2),
 ])
-SIGNERS = {"company": "For and on behalf of the Board of Directors", "partnership": "For and on behalf of the partners"}
+SIGNERS = {"company": "For and on behalf of the Board of Directors", "partnership": "For and on behalf of the partners", "llp": "For and on behalf of the designated partners"}
 
 
 def _d(value: Any) -> Decimal:
