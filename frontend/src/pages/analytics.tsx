@@ -248,8 +248,8 @@ export default function AnalyticsPage() {
         ))}
       </div>
 
-      {pending && <div className="mt-4 text-sm text-muted-foreground">Loading accounting analytics…</div>}
-      {!pending && !view && (
+      {pending && tab !== "Ratios" && <div className="mt-4 text-sm text-muted-foreground">Loading accounting analytics…</div>}
+      {!pending && !view && tab !== "Ratios" && (
         <div className="mt-4">
           <Empty text="Analytics could not be loaded for this engagement." />
         </div>
@@ -526,9 +526,11 @@ export default function AnalyticsPage() {
         </div>
       )}
 
-      {view && tab === "Ratios" && (
+      {tab === "Ratios" && (
         <div className="mt-4">
-          {ratioView.length === 0 ? (
+          {loading && ratios === null && !ratiosFailed ? (
+            <div className="text-sm text-muted-foreground">Loading ratios…</div>
+          ) : ratioView.length === 0 ? (
             <>
               <Empty text={ratiosFailed ? "Financial statements could not be loaded, so ratios are unavailable." : "No ratios for this pack. Ratios apply to companies under Schedule III Division I."} />
               <Link to="/app/financials" className="mt-3 inline-block text-[12px] text-teal hover:underline">
