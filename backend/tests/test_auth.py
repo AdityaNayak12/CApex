@@ -3,6 +3,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.routers import auth as auth_router
+from app.routers.auth import INVALID_CREDENTIALS
 
 client = TestClient(app)
 
@@ -71,7 +73,7 @@ def test_auth_login_credentials():
         "password": "WrongPassword"
     })
     assert login_wrong_pass.status_code == 401
-    assert login_wrong_pass.json()["detail"] == "Invalid credentials"
+    assert login_wrong_pass.json()["detail"] == INVALID_CREDENTIALS
 
     # Nonexistent email (must return generic invalid credentials, no leakage)
     login_nonexistent = client.post("/auth/login", json={
@@ -79,7 +81,7 @@ def test_auth_login_credentials():
         "password": "CorrectPassword"
     })
     assert login_nonexistent.status_code == 401
-    assert login_nonexistent.json()["detail"] == "Invalid credentials"
+    assert login_nonexistent.json()["detail"] == INVALID_CREDENTIALS
 
 
 def test_protected_routes_unauthenticated():
@@ -193,13 +195,13 @@ def test_auth_login_google_account_password_attempt_rejected():
         assert reg_res.json()["organization_name"] == "Google User Firm"
         assert reg_res.json()["role"] == "preparer"
 
-    # 2. Attempt login via password endpoint -> should reject with explicit Google Sign-In message
+    # 2. Password login for a Google-only account gets the same generic answer as any other failure
     login_res = client.post("/auth/login", json={
         "email": "google_user@gmail.com",
         "password": "AnyPassword123"
     })
     assert login_res.status_code == 401
-    assert "This account uses Google Sign-In" in login_res.json()["detail"]
+    assert login_res.json()["detail"] == INVALID_CREDENTIALS
 
 
 def test_auth_google_account_linking_and_new_org_flow():
@@ -310,3 +312,25 @@ def test_auth_google_uses_stable_sub_and_rejects_conflicting_sub():
         conflicting = client.post("/auth/google", json={"id_token": "conflicting-token"})
 
     assert conflicting.status_code == 401
+
+
+def test_login_failures_are_indistinguishable(monkeypatch):
+    client.post("/auth/register", json={"organization_name": "Enum Firm", "email": "enum@firm.com", "password": "CorrectPassword"})
+    from app.db.models import User
+    from app.db.session import get_db
+    db = next(app.dependency_overrides[get_db]())
+    db.add(User(organization_id=db.query(User).first().organization_id, email="googleonly@firm.com", hashed_password=None, google_sub="g-1", email_verified=True))
+    db.commit()
+
+    checked = []
+    real_verify = auth_router.verify_password
+    monkeypatch.setattr(auth_router, "verify_password", lambda pw, h: checked.append(h) or real_verify(pw, h))
+
+    bodies = [
+        client.post("/auth/login", json={"email": email, "password": "WrongPassword"})
+        for email in ("enum@firm.com", "nobody@firm.com", "googleonly@firm.com")
+    ]
+    assert [b.status_code for b in bodies] == [401, 401, 401]
+    assert len({b.text for b in bodies}) == 1
+    # Every failure runs bcrypt once, so response time does not reveal whether the email exists.
+    assert len(checked) == 3
