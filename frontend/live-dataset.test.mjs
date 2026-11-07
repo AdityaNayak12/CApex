@@ -105,6 +105,13 @@ test("buildImportRows lists periods recent first with em dash fallbacks", () => 
   assert.equal(rows[0].messages.length, 1);
 });
 
+test("buildImportRows labels connector syncs apart from Tally XML uploads", () => {
+  const [row] = buildImportRows([{ ...fy25, source: "tally_connector" }], null);
+  assert.equal(row.source, "Tally Connector");
+  assert.equal(row.family, "TALLY");
+  assert.equal(buildImportRows([fy25], null)[0].source, "Tally XML");
+});
+
 test("buildImportRows enriches the matching period from the ingestion result", () => {
   const ing = {
     import_batch_id: 7,

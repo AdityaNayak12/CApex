@@ -10,10 +10,10 @@ interface ConnectorSettingsProps {
   role: PlanningRole | null;
 }
 
-const setupSteps = [
+export const setupSteps = [
   "Download TallyConnector.exe from your administrator.",
   "In TallyPrime press F1 (Help) > Settings > Connectivity, set \"TallyPrime acts as\" to Server or Both, port 9000, restart Tally and open the company.",
-  "Run TallyConnector.exe, paste the server URL and this token, click Pair.",
+  "Run TallyConnector.exe, paste the server URL and a connector token, click Pair.",
   "Pick the Tally company and the client it belongs to, choose the financial year, click Sync.",
 ];
 

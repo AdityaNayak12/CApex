@@ -75,6 +75,7 @@ export function sourceFamily(source: string | null | undefined): string {
 function sourceLabel(source: string | null | undefined): string {
   if (!source) return "—";
   const s = source.toLowerCase();
+  if (s === "tally_connector") return "Tally Connector";
   if (s === "tally_http") return "Tally HTTP connector";
   if (s.startsWith("tally")) return "Tally XML";
   if (s.includes("baseline")) return "Opening balance baseline";

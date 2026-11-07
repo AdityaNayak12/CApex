@@ -6,13 +6,16 @@ import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Td, Th, SegTabs } from "../components/ui/bits";
 import { uploadErpExport, uploadTallyXml, uploadXlsxBaseline, uploadXlsxGl } from "../audit-api";
 import { buildImportRows, defaultPeriodRange, isValidPeriodRange, periodKey, summarizeIngestion } from "../lib/live/dataset";
-import { canWriteAudit } from "../permissions";
+import { canManageConnector, canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage, responseError } from "../utils";
 import type { IngestionResult } from "../types";
 import { cn } from "@/lib/utils";
-import { AlertTriangle, ArrowRight, CheckCircle2, FileSpreadsheet, FileText, Landmark, UploadCloud, X } from "lucide-react";
+import EntityTallyBinding from "../components/EntityTallyBinding";
+import { setupSteps } from "../components/ConnectorSettings";
+import { AlertTriangle, ArrowRight, CheckCircle2, FileSpreadsheet, FileText, Landmark, Laptop, RefreshCw, UploadCloud, X } from "lucide-react";
 
 const sources = [
+  { key: "tally-connector", label: "Tally Connector", icon: Laptop, desc: "Sync from TallyPrime with the desktop app", family: "TALLY" },
   { key: "tally-xml", label: "Tally XML", icon: FileText, desc: "Day book / voucher export from Tally Prime", family: "TALLY" },
   { key: "gl-xlsx", label: "Fixed-format GL XLSX", icon: FileSpreadsheet, desc: "CAPEX GL template · 11 columns", family: "GL_XLSX" },
   { key: "baseline", label: "Opening balance baseline", icon: FileSpreadsheet, desc: "Account-level balances as at period start", family: "BASELINE" },
@@ -35,9 +38,9 @@ const fieldCls = "mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm 
 type UploadMeta = { key: number; file: string; by: string; at: string };
 
 export default function ImportPage() {
-  const { authFetch, user, activeEntity, periods, activePeriod, periodsError, periodsLoading, refreshPeriods, setActivePeriodId, lastIngestion, setLastIngestion } = useSession();
+  const { authFetch, user, activeEntity, refresh, periods, activePeriod, periodsError, periodsLoading, refreshPeriods, setActivePeriodId, lastIngestion, setLastIngestion } = useSession();
   const { toast } = useToast();
-  const [src, setSrc] = useState("tally-xml");
+  const [src, setSrc] = useState("tally-connector");
   const [phase, setPhase] = useState<Phase>("idle");
   const [pct, setPct] = useState(0);
   const [sel, setSel] = useState<number | null>(null);
@@ -204,7 +207,40 @@ export default function ImportPage() {
                 .
               </div>
             )}
-            {phase === "idle" && src !== "recon" && (
+            {src === "tally-connector" && (
+              // The browser never talks to Tally and the server never pulls from it:
+              // the desktop connector pushes with a revocable token, this page only shows the result.
+              <div className="space-y-3 text-[13px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-muted-foreground">This client:</span>
+                  {activeEntity ? <EntityTallyBinding entity={activeEntity} /> : <span className="text-muted-foreground">No client selected</span>}
+                </div>
+                <ol className="list-decimal space-y-1 rounded-md border p-3 pl-8 text-[12px]">
+                  {setupSteps.map((step) => <li key={step}>{step}</li>)}
+                </ol>
+                <div>
+                  <div className="caps">Server URL for the connector</div>
+                  <div className="mono mt-1 rounded-md border bg-background px-3 py-2 text-[12px] break-all">{BASE_URL}</div>
+                </div>
+                <p className="text-[12px] text-muted-foreground">
+                  {canManageConnector(user?.role ?? null) ? (
+                    <>Create or revoke connector tokens in <Link to="/app/settings" className="font-semibold text-teal hover:underline">Settings</Link>.</>
+                  ) : (
+                    "Ask an admin, partner or manager for a connector token."
+                  )}{" "}
+                  Each sync appears below as an import batch.
+                </p>
+                <button
+                  // refresh() also reloads the entity, so a binding made by the first sync shows up.
+                  onClick={() => void Promise.all([refresh(), refreshPeriods()])}
+                  disabled={entityId === null || periodsLoading}
+                  className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50"
+                >
+                  <RefreshCw className="size-4" /> Check for new syncs
+                </button>
+              </div>
+            )}
+            {phase === "idle" && src !== "recon" && src !== "tally-connector" && (
               <div className="space-y-3">
                 {src === "erp" && <SegTabs cur={erpAdapter} set={setErpAdapter} tabs={[{ key: "zoho", label: "Zoho" }, { key: "sap", label: "SAP" }]} />}
                 <div className="grid gap-3 md:grid-cols-2">
@@ -255,7 +291,7 @@ export default function ImportPage() {
                   </>
               </div>
             )}
-            {phase !== "idle" && src !== "recon" && (
+            {phase !== "idle" && src !== "recon" && src !== "tally-connector" && (
               <div className="rounded-lg border p-4">
                 <div className="flex items-center gap-3">
                   <FileText className="size-5 text-teal" />
