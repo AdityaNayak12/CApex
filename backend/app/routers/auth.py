@@ -1,7 +1,7 @@
 import secrets
-from typing import Optional
+from typing import Annotated, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, EmailStr
+from pydantic import AfterValidator, BaseModel, EmailStr, field_validator
 from sqlalchemy.orm import Session
 
 from google.oauth2 import id_token as google_id_token
@@ -19,14 +19,30 @@ INVALID_CREDENTIALS = "Invalid credentials. If you signed up with Google, use Co
 _DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(16))
 
 
+PASSWORD_MIN_LENGTH = 12
+PASSWORD_MAX_BYTES = 72  # bcrypt only reads the first 72 bytes
+
+NormalizedEmail = Annotated[EmailStr, AfterValidator(lambda value: value.strip().lower())]
+
+
 class RegisterRequest(BaseModel):
     organization_name: str
-    email: EmailStr
+    email: NormalizedEmail
     password: str
+
+    @field_validator("password")
+    @classmethod
+    def password_policy(cls, value: str) -> str:
+        if len(value) < PASSWORD_MIN_LENGTH:
+            raise ValueError(f"Password must be at least {PASSWORD_MIN_LENGTH} characters.")
+        if len(value.encode("utf-8")) > PASSWORD_MAX_BYTES:
+            raise ValueError(f"Password must be at most {PASSWORD_MAX_BYTES} bytes.")
+        return value
 
 
 class LoginRequest(BaseModel):
-    email: EmailStr
+    # No length rule here: accounts created before the policy must still sign in.
+    email: NormalizedEmail
     password: str
 
 
@@ -85,7 +101,7 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
 @router.post("/login", response_model=TokenResponse)
 def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
     limiter.hit(f"login:ip:{client_ip(request)}", limit=20, window_seconds=60)
-    failures_key = f"login:failures:{req.email.lower()}"
+    failures_key = f"login:failures:{req.email}"
     limiter.hit(
         failures_key,
         limit=LOGIN_MAX_FAILURES,
@@ -132,7 +148,7 @@ def auth_google(req: GoogleAuthRequest, request: Request, db: Session = Depends(
             detail="Invalid Google token"
         )
 
-    email = id_info.get("email")
+    email = (id_info.get("email") or "").strip().lower()
     if not email or not id_info.get("email_verified"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

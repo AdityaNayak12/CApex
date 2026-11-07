@@ -632,7 +632,7 @@ def _create_upload_entity(name: str) -> tuple[dict[str, str], int]:
     registration = client.post("/auth/register", json={
         "organization_name": f"{name} Org",
         "email": f"{name.lower().replace(' ', '-')}.{os.urandom(4).hex()}@integration.com",
-        "password": "Password123",
+        "password": "Password1234",
     })
     assert registration.status_code == 201, registration.text
     headers = {"Authorization": f"Bearer {registration.json()['access_token']}"}

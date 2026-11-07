@@ -194,7 +194,7 @@ def test_source_route_retains_failed_batch_without_touching_canonical_rows():
         json={
             "organization_name": "Adapter Route Firm",
             "email": f"adapter.{os.urandom(4).hex()}@integration.com",
-            "password": "Password123",
+            "password": "Password1234",
         },
     )
     assert auth.status_code == 201, auth.text
@@ -228,7 +228,7 @@ def test_source_route_retains_failed_batch_without_touching_canonical_rows():
 def test_active_overlap_conflict_preserves_existing_report_and_returns_conflict_reason():
     auth = client.post(
         "/auth/register",
-        json={"organization_name": "Overlap Firm", "email": f"overlap.{os.urandom(4).hex()}@integration.com", "password": "Password123"},
+        json={"organization_name": "Overlap Firm", "email": f"overlap.{os.urandom(4).hex()}@integration.com", "password": "Password1234"},
     )
     headers = {"Authorization": f"Bearer {auth.json()['access_token']}"}
     entity_id = client.post("/entities", headers=headers, json={"name": "Overlap Entity", "materiality_threshold": "0.00"}).json()["id"]
@@ -294,7 +294,7 @@ def test_active_failure_detail_does_not_rewrite_persisted_report():
 def test_active_hash_replay_scope_mismatch_preserves_report_and_readiness():
     auth = client.post(
         "/auth/register",
-        json={"organization_name": "Replay Scope Firm", "email": f"scope.{os.urandom(4).hex()}@integration.com", "password": "Password123"},
+        json={"organization_name": "Replay Scope Firm", "email": f"scope.{os.urandom(4).hex()}@integration.com", "password": "Password1234"},
     )
     headers = {"Authorization": f"Bearer {auth.json()['access_token']}"}
     entity_id = client.post("/entities", headers=headers, json={"name": "Replay Scope Entity", "materiality_threshold": "0.00"}).json()["id"]

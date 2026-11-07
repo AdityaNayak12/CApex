@@ -280,7 +280,7 @@ def get_auth_headers():
     res = client.post("/auth/register", json={
         "organization_name": "Integration Test Firm",
         "email": f"test.{os.urandom(4).hex()}@integration.com",
-        "password": "Password123"
+        "password": "Password1234"
     })
     token = res.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
@@ -429,7 +429,7 @@ def test_duplicate_tally_upload_is_idempotent_for_child_records():
     registration = client.post("/auth/register", json={
         "organization_name": "Duplicate Import Firm",
         "email": f"duplicate.{os.urandom(4).hex()}@integration.com",
-        "password": "Password123",
+        "password": "Password1234",
     })
     assert registration.status_code == 201
     headers = {"Authorization": f"Bearer {registration.json()['access_token']}"}
@@ -644,7 +644,7 @@ def test_duplicate_tally_upload_of_failed_batch_is_rejected_without_new_rows():
     registration = client.post("/auth/register", json={
         "organization_name": "Failed Duplicate Firm",
         "email": f"failed-duplicate.{os.urandom(4).hex()}@integration.com",
-        "password": "Password123",
+        "password": "Password1234",
     })
     assert registration.status_code == 201
     headers = {"Authorization": f"Bearer {registration.json()['access_token']}"}
