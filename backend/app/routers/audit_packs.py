@@ -15,6 +15,7 @@ from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.db.models import User
 from app.db.session import get_db
+from app.errors import public_detail
 
 
 router = APIRouter(tags=["audit-packs"])
@@ -86,7 +87,7 @@ def _serialize(row: AuditPack) -> dict[str, Any]:
 
 
 def _service_error(exc: ValueError) -> HTTPException:
-    detail = str(exc)
+    detail = public_detail(exc)
     code = status.HTTP_404_NOT_FOUND if "not found" in detail.lower() or "outside" in detail.lower() else status.HTTP_409_CONFLICT
     return HTTPException(status_code=code, detail=detail)
 

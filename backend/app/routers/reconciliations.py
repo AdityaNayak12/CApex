@@ -35,6 +35,7 @@ from app.db.session import get_db
 from app.ingestion.bank_statement import parse_bank_statement
 from app.ingestion.challan import parse_challan
 from app.ingestion.limits import MAX_UPLOAD_BYTES, read_upload_limited
+from app.errors import public_detail
 
 
 router = APIRouter(tags=["reconciliations"])
@@ -362,7 +363,7 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
             result = result_for_kind(payload.kind, source_rows, book_rows, **options)
         except ValueError as exc:
             db.rollback()
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
         _persist_result(db, reconciliation, result, source_ids, book_rows)
         if not source_rows and not book_rows:
             reconciliation.status = "not_started"
@@ -424,11 +425,11 @@ async def import_reconciliation(
     try:
         normalized_kind = normalize_kind(kind)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
     try:
         source_bytes = await read_upload_limited(selected_source, MAX_UPLOAD_BYTES)
     except ValueError as exc:
-        raise HTTPException(status_code=413, detail=str(exc)) from exc
+        raise HTTPException(status_code=413, detail=public_detail(exc)) from exc
     try:
         adapter_key = adapter.strip().lower()
         if adapter_key == "bank_statement":
@@ -442,7 +443,7 @@ async def import_reconciliation(
         else:
             raise ValueError("Unsupported reconciliation source adapter")
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
     book_data = None
     book_rows: list[dict[str, Any]] = []
     selected_book = book_file or book or books
@@ -450,11 +451,11 @@ async def import_reconciliation(
         try:
             book_bytes = await read_upload_limited(selected_book, MAX_UPLOAD_BYTES)
         except ValueError as exc:
-            raise HTTPException(status_code=413, detail=str(exc)) from exc
+            raise HTTPException(status_code=413, detail=public_detail(exc)) from exc
         try:
             book_rows, book_media, book_status, book_metadata, book_evidence = parse_reconciliation_file(selected_book.filename or "book", book_bytes)
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
         book_data = (selected_book.filename or "book", book_media, {**book_metadata, "validation_status": book_status}, book_evidence)
     payload = ReconciliationInput(kind=normalized_kind, amount_tolerance=amount_tolerance, date_tolerance_days=date_tolerance_days, idempotency_key=idempotency_key, evidence_reference={"source_sha256": hashlib.sha256(source_evidence).hexdigest() if source_evidence else None})
     row = _create(db, _engagement(db, engagement_id, current_user), current_user, payload, source_rows=source_rows, book_rows=book_rows, source_file=(selected_source.filename or "source", source_media, {**source_metadata, "validation_status": source_status}, source_evidence), book_file=book_data, response=response)
