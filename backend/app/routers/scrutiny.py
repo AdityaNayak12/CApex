@@ -4,7 +4,6 @@ import re
 from typing import Any, List, Literal, Optional
 from decimal import Decimal
 from datetime import datetime, date, timezone
-from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Query, Form, status
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, inspect, or_, select, delete
@@ -33,8 +32,7 @@ from app.ingestion.limits import (
 from app.ingestion.schema import GL_REQUIRED_HEADERS, SourceFamily
 from app.ingestion.sap import parse_sap
 from app.ingestion.zoho import AdapterValidationError, parse_zoho, persist_journal_result
-from app.ingestion.tally_parser import parse_tally_xml
-from app.ingestion.tally_http import TallyConnectorError, fetch_trial_balance
+from app.ingestion.tally_parser import TallyConnectorError, parse_tally_xml
 from app.ingestion.tally_normalizer import normalize_tally_data
 from app.ingestion.xlsx_normalizer import (
     materialize_trial_balance_snapshots,
@@ -140,13 +138,6 @@ class IngestionResponse(BaseModel):
     errors: List[Any] = []
 
 
-class TallyConnectorImportRequest(BaseModel):
-    endpoint: str = "http://localhost:9000"
-    company_name: str
-    period_start: date
-    period_end: date
-
-
 class ScrutinyRunSummary(BaseModel):
     status: str
     exceptions_count: int
@@ -163,20 +154,6 @@ def _json_safe(value: Any) -> Any:
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_json_safe(item) for item in value]
     return value
-
-
-def _safe_tally_endpoint_metadata(endpoint: str) -> dict[str, Any]:
-    try:
-        parsed = urlsplit(str(endpoint).strip())
-        metadata: dict[str, Any] = {
-            "scheme": parsed.scheme.lower(),
-            "host": parsed.hostname,
-        }
-        if parsed.port is not None:
-            metadata["port"] = parsed.port
-        return metadata
-    except (TypeError, ValueError):
-        return {"configured": True}
 
 
 def _safe_tally_error(error: Exception) -> str:
@@ -767,100 +744,6 @@ def list_periods(
 
 
 # --- Scrutiny and Ingestion endpoints ---
-
-@router.post("/entities/{entity_id}/import-from-tally", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
-def import_from_tally_connector(
-    entity_id: int,
-    request: TallyConnectorImportRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Read a complete TallyPrime journal export through the canonical pipeline."""
-    require_auditor(current_user)
-    entity = db.execute(select(Entity).where(
-        Entity.id == entity_id,
-        Entity.organization_id == current_user.organization_id,
-    )).scalar_one_or_none()
-    if not entity:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Entity with ID {entity_id} not found.")
-
-    try:
-        parsed_data, response_xml = fetch_trial_balance(
-            endpoint=request.endpoint,
-            company_name=request.company_name,
-            period_start=request.period_start,
-            period_end=request.period_end,
-        )
-        batch = _ingest_tally_batch(
-            db,
-            entity=entity,
-            current_user=current_user,
-            parsed_data=parsed_data,
-            contents=response_xml,
-            period_start=request.period_start,
-            period_end=request.period_end,
-            source="tally_http",
-            original_filename=f"tally-http-{request.period_end.isoformat()}.xml",
-            source_metadata={
-                "connector": "tally_http",
-                "endpoint": _safe_tally_endpoint_metadata(request.endpoint),
-            },
-        )
-        return _ingestion_response(db, entity, batch, message="TallyPrime import successful")
-    except _BatchIngestionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=_ingestion_failure_detail(
-                db,
-                entity,
-                source_family=SourceFamily.TALLY.value,
-                message=exc.safe_message,
-                period_start=request.period_start,
-                failed_batch_id=exc.batch_id,
-                failed_batch_status=exc.batch_status,
-                failed_batch_report=exc.batch_report,
-                errors=[exc.safe_message],
-            ),
-        )
-    except TallyConnectorError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=_ingestion_failure_detail(
-                db,
-                entity,
-                source_family=SourceFamily.TALLY.value,
-                message=_safe_tally_error(exc),
-                period_start=request.period_start,
-                errors=[_safe_tally_error(exc)],
-            ),
-        )
-    except ValueError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=_ingestion_failure_detail(
-                db,
-                entity,
-                source_family=SourceFamily.TALLY.value,
-                message=_safe_tally_error(exc),
-                period_start=request.period_start,
-                errors=[_safe_tally_error(exc)],
-            ),
-        )
-    except Exception as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=_ingestion_failure_detail(
-                db,
-                entity,
-                source_family=SourceFamily.TALLY.value,
-                message="Failed to import from TallyPrime.",
-                period_start=request.period_start,
-                errors=[_safe_tally_error(exc)],
-            ),
-        )
 
 @router.post("/entities/{entity_id}/upload", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
 async def upload_tally_export(
