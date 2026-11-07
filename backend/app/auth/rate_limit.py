@@ -13,6 +13,11 @@ from app.db.models import User
 HEAVY_LIMIT = 60
 HEAVY_WINDOW_SECONDS = 60
 
+# Failed password sign-ins per email before that email is locked out.
+# Unknown emails are counted too, so a lockout does not reveal which accounts exist.
+LOGIN_MAX_FAILURES = 5
+LOGIN_LOCKOUT_SECONDS = 15 * 60
+
 _SWEEP_THRESHOLD = 10_000
 
 
@@ -28,23 +33,45 @@ class RateLimiter:
         self._lock = threading.Lock()
         self._last_sweep = 0.0
 
-    def hit(self, key: str, limit: int, window_seconds: float) -> None:
-        """Record one request for ``key``; raise 429 once ``limit`` is reached inside the window."""
+    def hit(
+        self,
+        key: str,
+        limit: int,
+        window_seconds: float,
+        *,
+        record: bool = True,
+        detail: str = "Too many requests. Please try again later.",
+    ) -> None:
+        """Raise 429 once ``limit`` hits sit inside the window; otherwise count this one unless ``record`` is False."""
         now = time.monotonic()
         with self._lock:
-            if len(self._hits) >= _SWEEP_THRESHOLD and now - self._last_sweep > 1:
-                self._sweep(now)
-            _, hits = self._hits.setdefault(key, (window_seconds, deque()))
-            while hits and hits[0] <= now - window_seconds:
-                hits.popleft()
+            hits = self._live_hits(key, window_seconds, now)
             if len(hits) >= limit:
                 retry_after = max(1, math.ceil(hits[0] + window_seconds - now))
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Too many requests. Please try again later.",
+                    detail=detail,
                     headers={"Retry-After": str(retry_after)},
                 )
-            hits.append(now)
+            if record:
+                hits.append(now)
+
+    def record(self, key: str, window_seconds: float) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._live_hits(key, window_seconds, now).append(now)
+
+    def clear(self, key: str) -> None:
+        with self._lock:
+            self._hits.pop(key, None)
+
+    def _live_hits(self, key: str, window_seconds: float, now: float) -> deque[float]:
+        if len(self._hits) >= _SWEEP_THRESHOLD and now - self._last_sweep > 1:
+            self._sweep(now)
+        _, hits = self._hits.setdefault(key, (window_seconds, deque()))
+        while hits and hits[0] <= now - window_seconds:
+            hits.popleft()
+        return hits
 
     def _sweep(self, now: float) -> None:
         self._last_sweep = now

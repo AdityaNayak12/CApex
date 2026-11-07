@@ -8,7 +8,7 @@ from google.auth.transport import requests as google_requests
 
 from app.db.session import get_db
 from app.db.models import Organization, User
-from app.auth.rate_limit import client_ip, limiter
+from app.auth.rate_limit import LOGIN_LOCKOUT_SECONDS, LOGIN_MAX_FAILURES, client_ip, limiter
 from app.auth.security import hash_password, verify_password, create_access_token, get_google_client_id
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -80,7 +80,14 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
 @router.post("/login", response_model=TokenResponse)
 def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
     limiter.hit(f"login:ip:{client_ip(request)}", limit=20, window_seconds=60)
-    limiter.hit(f"login:email:{req.email.lower()}", limit=10, window_seconds=900)
+    failures_key = f"login:failures:{req.email.lower()}"
+    limiter.hit(
+        failures_key,
+        limit=LOGIN_MAX_FAILURES,
+        window_seconds=LOGIN_LOCKOUT_SECONDS,
+        record=False,
+        detail="Too many failed sign-in attempts. Please try again later.",
+    )
     generic_invalid_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid credentials"
@@ -88,6 +95,7 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
 
     user = db.query(User).filter(User.email == req.email).first()
     if not user:
+        limiter.record(failures_key, LOGIN_LOCKOUT_SECONDS)
         raise generic_invalid_exception
 
     if user.hashed_password is None:
@@ -97,8 +105,10 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
         )
 
     if not verify_password(req.password, user.hashed_password):
+        limiter.record(failures_key, LOGIN_LOCKOUT_SECONDS)
         raise generic_invalid_exception
 
+    limiter.clear(failures_key)
     token = create_access_token(user_id=user.id, organization_id=user.organization_id)
     return TokenResponse(
         access_token=token,
