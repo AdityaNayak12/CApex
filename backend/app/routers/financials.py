@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.audit.activity import append_activity, require_role
 from app.audit.immutability import require_mutable_engagement
 from app.audit.planning import Engagement
+from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.db.models import AccountMapping, AuditException, Entity, LedgerAccount, User
 from app.db.session import get_db
@@ -537,7 +538,7 @@ def _respond(db: Session, engagement: Engagement, statements: dict[str, Any], fo
     return engine.jsonable(statements)
 
 
-@router.get("/engagements/{engagement_id}/financials/statements")
+@router.get("/engagements/{engagement_id}/financials/statements", dependencies=[Depends(limit_heavy)])
 def get_statements(engagement_id: int, include_proposed: bool = False, format: Format = "json", db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     return _respond(db, engagement, _build(db, engagement, include_proposed), format, f"financial-statements-draft-{engagement.id}")

@@ -11,6 +11,7 @@ from app.audit.evidence import EvidenceVersion
 from app.audit.activity import require_auditor
 from app.audit.packs import AuditPack, AuditPackService, export_audit_pack
 from app.audit.planning import Engagement
+from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.db.models import User
 from app.db.session import get_db
@@ -97,7 +98,7 @@ def list_audit_packs(engagement_id: int, current_user: User = Depends(get_curren
     return [_serialize(row) for row in rows]
 
 
-@router.post("/engagements/{engagement_id}/audit-packs", status_code=status.HTTP_201_CREATED)
+@router.post("/engagements/{engagement_id}/audit-packs", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
 def build_audit_pack(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _engagement(db, engagement_id, current_user)
     try:
@@ -162,7 +163,7 @@ def lock_audit_pack(engagement_id: int, pack_id: int, current_user: User = Depen
         raise _service_error(exc) from exc
 
 
-@router.get("/engagements/{engagement_id}/audit-packs/{pack_id}/export/{kind}")
+@router.get("/engagements/{engagement_id}/audit-packs/{pack_id}/export/{kind}", dependencies=[Depends(limit_heavy)])
 def export_pack(engagement_id: int, pack_id: int, kind: Literal["pdf", "xlsx", "zip"], current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     engagement = _engagement(db, engagement_id, current_user)
     pack = _pack(db, engagement, pack_id)

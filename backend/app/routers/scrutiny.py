@@ -44,6 +44,7 @@ from app.ingestion.xlsx_normalizer import (
 )
 from app.rules.engine import rule_set_version, run_scrutiny
 from app.audit.findings import finding_fingerprint
+from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 
 # Router without prefix to match the exact URL layout
@@ -767,7 +768,7 @@ def list_periods(
 
 # --- Scrutiny and Ingestion endpoints ---
 
-@router.post("/entities/{entity_id}/import-from-tally", response_model=IngestionResponse)
+@router.post("/entities/{entity_id}/import-from-tally", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
 def import_from_tally_connector(
     entity_id: int,
     request: TallyConnectorImportRequest,
@@ -861,7 +862,7 @@ def import_from_tally_connector(
             ),
         )
 
-@router.post("/entities/{entity_id}/upload", response_model=IngestionResponse)
+@router.post("/entities/{entity_id}/upload", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
 async def upload_tally_export(
     entity_id: int,
     clear_only_period: bool = Query(False),
@@ -1006,7 +1007,7 @@ async def upload_tally_export(
         )
 
 
-@router.post("/entities/{entity_id}/upload-source", response_model=IngestionResponse)
+@router.post("/entities/{entity_id}/upload-source", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
 async def upload_source_adapter(
     entity_id: int,
     adapter: str = Form(..., description="zoho or sap file export; live provider APIs are unsupported"),
@@ -1211,7 +1212,7 @@ async def upload_source_adapter(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Source adapter ingestion failed.") from None
 
 
-@router.post("/entities/{entity_id}/upload-xlsx/confirm", response_model=IngestionResponse)
+@router.post("/entities/{entity_id}/upload-xlsx/confirm", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
 async def upload_xlsx_confirm(
     entity_id: int,
     column_mapping: str = Form(..., description="JSON string mapping field names to exact spreadsheet column headers"),
@@ -1464,7 +1465,7 @@ async def upload_xlsx_confirm(
         )
 
 
-@router.post("/entities/{entity_id}/upload-xlsx/baseline", response_model=IngestionResponse)
+@router.post("/entities/{entity_id}/upload-xlsx/baseline", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
 async def upload_xlsx_baseline(
     entity_id: int,
     target_period_start: date = Form(...),
@@ -1760,7 +1761,7 @@ def get_dataset_readiness(
     })
 
 
-@router.post("/entities/{entity_id}/scrutiny-run", response_model=ScrutinyRunSummary)
+@router.post("/entities/{entity_id}/scrutiny-run", response_model=ScrutinyRunSummary, dependencies=[Depends(limit_heavy)])
 def trigger_scrutiny_run(
     entity_id: int,
     period_start: date = Query(...),
