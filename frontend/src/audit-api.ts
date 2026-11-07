@@ -34,6 +34,9 @@ import type {
   ReviewPoint,
   ConnectorToken,
   ConnectorTokenCreated,
+  TeamInvite,
+  TeamUser,
+  IssuedLink,
 } from "./types";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
 import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
@@ -501,6 +504,42 @@ export async function downloadEvidenceVersion(baseUrl: string, authFetch: AuthFe
 }
 
 export type { AuditTask, Engagement, EngagementMember, PlanningResponse, PlanningStatus };
+
+export function listTeamUsers(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<TeamUser[]>(authFetch, endpoint(baseUrl, "/org/users"));
+}
+
+export function updateTeamUser(baseUrl: string, authFetch: AuthFetch, userId: number, patch: { role?: PlanningRole; is_active?: boolean }) {
+  return requestJson<TeamUser>(authFetch, endpoint(baseUrl, `/org/users/${userId}`), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+}
+
+export function issuePasswordReset(baseUrl: string, authFetch: AuthFetch, userId: number) {
+  return requestJson<IssuedLink>(authFetch, endpoint(baseUrl, `/org/users/${userId}/password-reset`), { method: "POST" });
+}
+
+export function listTeamInvites(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<TeamInvite[]>(authFetch, endpoint(baseUrl, "/org/invites"));
+}
+
+export function createTeamInvite(baseUrl: string, authFetch: AuthFetch, email: string, role: PlanningRole) {
+  return requestJson<IssuedLink>(authFetch, endpoint(baseUrl, "/org/invites"), json({ email: email.trim(), role }));
+}
+
+export async function revokeTeamInvite(baseUrl: string, authFetch: AuthFetch, inviteId: number): Promise<void> {
+  const response = await authFetch(endpoint(baseUrl, `/org/invites/${inviteId}`), { method: "DELETE" });
+  if (response.ok) return;
+  const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+  throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+}
+
+// Public: the invitee has no session yet. Callers surface errors with utils.responseError.
+export function inspectInvite(baseUrl: string, token: string) {
+  return fetch(endpoint(baseUrl, "/auth/invite/inspect"), json({ token }));
+}
+
+export function acceptInvite(baseUrl: string, token: string, password: string) {
+  return fetch(endpoint(baseUrl, "/auth/invite/accept"), json({ token, password }));
+}
 
 export function listConnectorTokens(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<ConnectorToken[]>(authFetch, endpoint(baseUrl, "/connector/tokens"));

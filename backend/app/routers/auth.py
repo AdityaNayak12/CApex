@@ -1,7 +1,7 @@
 import secrets
 from typing import Annotated, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import AfterValidator, BaseModel, EmailStr, field_validator
+from pydantic import AfterValidator, BaseModel, EmailStr
 from sqlalchemy.orm import Session
 
 from google.oauth2 import id_token as google_id_token
@@ -9,12 +9,14 @@ from google.auth.transport import requests as google_requests
 
 from app.db.session import get_db
 from app.db.models import Organization, User
+from app.auth import invites
 from app.auth.rate_limit import LOGIN_LOCKOUT_SECONDS, LOGIN_MAX_FAILURES, client_ip, limiter
 from app.auth.security import hash_password, verify_password, create_access_token, get_google_client_id
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 INVALID_CREDENTIALS = "Invalid credentials. If you signed up with Google, use Continue with Google."
+DEACTIVATED = "This account has been deactivated. Contact your firm's administrator."
 # Checked when there is no stored hash, so every failed login pays the same bcrypt cost.
 _DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(16))
 
@@ -22,22 +24,23 @@ _DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(16))
 PASSWORD_MIN_LENGTH = 12
 PASSWORD_MAX_BYTES = 72  # bcrypt only reads the first 72 bytes
 
+
+def _password_policy(value: str) -> str:
+    if len(value) < PASSWORD_MIN_LENGTH:
+        raise ValueError(f"Password must be at least {PASSWORD_MIN_LENGTH} characters.")
+    if len(value.encode("utf-8")) > PASSWORD_MAX_BYTES:
+        raise ValueError(f"Password must be at most {PASSWORD_MAX_BYTES} bytes.")
+    return value
+
+
 NormalizedEmail = Annotated[EmailStr, AfterValidator(lambda value: value.strip().lower())]
+NewPassword = Annotated[str, AfterValidator(_password_policy)]
 
 
 class RegisterRequest(BaseModel):
     organization_name: str
     email: NormalizedEmail
-    password: str
-
-    @field_validator("password")
-    @classmethod
-    def password_policy(cls, value: str) -> str:
-        if len(value) < PASSWORD_MIN_LENGTH:
-            raise ValueError(f"Password must be at least {PASSWORD_MIN_LENGTH} characters.")
-        if len(value.encode("utf-8")) > PASSWORD_MAX_BYTES:
-            raise ValueError(f"Password must be at most {PASSWORD_MAX_BYTES} bytes.")
-        return value
+    password: NewPassword
 
 
 class LoginRequest(BaseModel):
@@ -51,6 +54,22 @@ class GoogleAuthRequest(BaseModel):
     organization_name: Optional[str] = None
 
 
+class InviteTokenRequest(BaseModel):
+    token: str
+
+
+class InviteAcceptRequest(BaseModel):
+    token: str
+    password: NewPassword
+
+
+class InviteInfo(BaseModel):
+    kind: str
+    email: str
+    role: Optional[str]
+    organization_name: str
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
@@ -59,6 +78,30 @@ class TokenResponse(BaseModel):
     email: str
     organization_name: str
     role: str
+
+
+def _token_response(db: Session, user: User) -> TokenResponse:
+    org = db.get(Organization, user.organization_id)
+    return TokenResponse(
+        access_token=create_access_token(user_id=user.id, organization_id=user.organization_id),
+        user_id=user.id,
+        organization_id=user.organization_id,
+        email=user.email,
+        organization_name=org.name if org else "",
+        role=user.role,
+    )
+
+
+def _new_org_admin(db: Session, *, organization_name: str, email: str, **user_fields) -> User:
+    """Self sign-up creates a firm, and its creator administers it."""
+    org = Organization(name=organization_name)
+    db.add(org)
+    db.flush()
+    user = User(organization_id=org.id, email=email, role="admin", **user_fields)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -70,32 +113,8 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="User with this email already exists"
         )
-
-    org = Organization(name=req.organization_name)
-    db.add(org)
-    db.flush()
-
-    hashed = hash_password(req.password)
-    user = User(
-        organization_id=org.id,
-        email=req.email,
-        hashed_password=hashed
-    )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    db.refresh(org)
-
-    token = create_access_token(user_id=user.id, organization_id=org.id)
-    return TokenResponse(
-        access_token=token,
-        token_type="bearer",
-        user_id=user.id,
-        organization_id=org.id,
-        email=user.email,
-        organization_name=org.name,
-        role=user.role,
-    )
+    user = _new_org_admin(db, organization_name=req.organization_name, email=req.email, hashed_password=hash_password(req.password))
+    return _token_response(db, user)
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -110,25 +129,16 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
         detail="Too many failed sign-in attempts. Please try again later.",
     )
     user = db.query(User).filter(User.email == req.email).first()
-    # Unknown, Google-only and wrong-password logins must look identical (same message, same
-    # bcrypt cost, same lockout count) so the response never reveals whether an email has an account.
+    # Unknown, Google-only, deactivated and wrong-password logins must look identical (same message,
+    # same bcrypt cost, same lockout count) so the response never reveals whether an email has an account.
     stored_hash = user.hashed_password if user and user.hashed_password else _DUMMY_PASSWORD_HASH
     password_ok = verify_password(req.password, stored_hash)
-    if not user or not user.hashed_password or not password_ok:
+    if not user or not user.hashed_password or not user.is_active or not password_ok:
         limiter.record(failures_key, LOGIN_LOCKOUT_SECONDS)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=INVALID_CREDENTIALS)
 
     limiter.clear(failures_key)
-    token = create_access_token(user_id=user.id, organization_id=user.organization_id)
-    return TokenResponse(
-        access_token=token,
-        token_type="bearer",
-        user_id=user.id,
-        organization_id=user.organization_id,
-        email=user.email,
-        organization_name=user.organization.name,
-        role=user.role,
-    )
+    return _token_response(db, user)
 
 
 @router.post("/google", response_model=TokenResponse)
@@ -183,47 +193,56 @@ def auth_google(req: GoogleAuthRequest, request: Request, db: Session = Depends(
             db.refresh(user)
 
     if user:
-        org = db.query(Organization).filter(Organization.id == user.organization_id).first()
-        token = create_access_token(user_id=user.id, organization_id=user.organization_id)
-        return TokenResponse(
-            access_token=token,
-            token_type="bearer",
-            user_id=user.id,
-            organization_id=user.organization_id,
-            email=user.email,
-            organization_name=org.name if org else "",
-            role=user.role,
-        )
+        if not user.is_active:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=DEACTIVATED)
+        return _token_response(db, user)
+
+    # Google has verified this address, which is enough to accept an invite sent to it.
+    invite = invites.pending_invite_for(db, email)
+    if invite is not None:
+        user = User(organization_id=invite.organization_id, email=email, role=invite.role or "preparer",
+                    google_sub=google_sub, email_verified=True)
+        db.add(user)
+        invites.mark_used(invite)
+        db.commit()
+        db.refresh(user)
+        return _token_response(db, user)
 
     if not req.organization_name or not req.organization_name.strip():
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="New account: organization_name is required"
         )
+    user = _new_org_admin(db, organization_name=req.organization_name.strip(), email=email,
+                          google_sub=google_sub, email_verified=True)
+    return _token_response(db, user)
 
-    org = Organization(name=req.organization_name.strip())
-    db.add(org)
-    db.flush()
 
-    user = User(
-        organization_id=org.id,
-        email=email,
-        hashed_password=None,
-        google_sub=google_sub,
-        email_verified=True,
-    )
-    db.add(user)
+@router.post("/invite/inspect", response_model=InviteInfo)
+def inspect_invite(req: InviteTokenRequest, request: Request, db: Session = Depends(get_db)):
+    """What a one-time link is for, so the page can show the firm and address before accepting."""
+    limiter.hit(f"invite:ip:{client_ip(request)}", limit=30, window_seconds=600)
+    row = invites.redeemable(db, req.token)
+    org = db.get(Organization, row.organization_id)
+    return InviteInfo(kind=row.kind, email=row.email, role=row.role, organization_name=org.name if org else "")
+
+
+@router.post("/invite/accept", response_model=TokenResponse)
+def accept_invite(req: InviteAcceptRequest, request: Request, db: Session = Depends(get_db)):
+    """Redeem an invite (creates the account) or a password reset (sets a new password)."""
+    limiter.hit(f"invite:ip:{client_ip(request)}", limit=30, window_seconds=600)
+    row = invites.redeemable(db, req.token)
+    if row.kind == "password_reset":
+        user = db.get(User, row.user_id)
+        user.hashed_password = hash_password(req.password)
+    else:
+        if db.query(User).filter(User.email == row.email).first() is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account with this email already exists. Sign in instead.")
+        user = User(organization_id=row.organization_id, email=row.email, role=row.role or "preparer",
+                    hashed_password=hash_password(req.password))
+        db.add(user)
+    invites.mark_used(row)
     db.commit()
     db.refresh(user)
-    db.refresh(org)
-
-    token = create_access_token(user_id=user.id, organization_id=org.id)
-    return TokenResponse(
-        access_token=token,
-        token_type="bearer",
-        user_id=user.id,
-        organization_id=org.id,
-        email=user.email,
-        organization_name=org.name,
-        role=user.role,
-    )
+    limiter.clear(f"login:failures:{user.email}")
+    return _token_response(db, user)

@@ -40,7 +40,7 @@ LEDGERS = {
 }
 
 
-def _register(role=None):
+def _register(role="preparer"):
     email = f"{uuid.uuid4().hex}@example.com"
     response = client.post("/auth/register", json={"organization_name": f"Firm {uuid.uuid4().hex}", "email": email, "password": "Password123!"})
     assert response.status_code == 201, response.text

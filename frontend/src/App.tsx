@@ -22,13 +22,14 @@ import WorkpapersPage from "./pages/workpapers";
 import ReviewPage from "./pages/review";
 import AuditPackPage from "./pages/audit-pack";
 import SettingsPage from "./pages/settings";
+import InvitePage from "./pages/invite";
 
-// Guest-only: "/" and "/login". Public: also "/flow". Everything else needs a session.
+// Guest-only: "/" and "/login". Public: also "/flow" and "/invite". Everything else needs a session.
 function Routes() {
   const [loc] = useLocation();
   const { isAuthenticated, loading, error, engagements, refresh } = useSession();
   const isGuestOnly = loc === "/" || loc === "/login";
-  const isPublic = isGuestOnly || loc === "/flow";
+  const isPublic = isGuestOnly || loc === "/flow" || loc === "/invite";
 
   if (!isAuthenticated && !isPublic) return <Redirect to="/" />;
   if (isAuthenticated && isGuestOnly) {
@@ -52,6 +53,7 @@ function Routes() {
       <Route path="/login" component={LoginPage} />
       <Route path="/setup" component={SetupPage} />
       <Route path="/flow" component={FlowPage} />
+      <Route path="/invite" component={InvitePage} />
       <Route path="/app" component={OverviewPage} />
       <Route path="/app/planning" component={PlanningPage} />
       <Route path="/app/import" component={ImportPage} />

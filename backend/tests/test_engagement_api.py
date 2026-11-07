@@ -24,11 +24,10 @@ def _register(role: str = "preparer") -> dict[str, str]:
     )
     assert response.status_code == 201, response.text
     headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
-    if role != "preparer":
-        with TestingSessionLocal() as db:
-            user = db.scalar(select(User).where(User.email == response.json()["email"]))
-            user.role = role
-            db.commit()
+    with TestingSessionLocal() as db:
+        user = db.scalar(select(User).where(User.email == response.json()["email"]))
+        user.role = role
+        db.commit()
     return headers
 
 
