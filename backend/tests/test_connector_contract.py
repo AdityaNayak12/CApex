@@ -1,18 +1,16 @@
-"""AC-4: the connector upload path and the server pull parse the same bytes identically."""
+"""AC-4: the connector HTTP upload persists exactly what the upload parser produces for the same bytes."""
 
 import gzip
 import hashlib
 from datetime import date
 from pathlib import Path
 
-import httpx
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.db.base import Base
 from app.db.models import LedgerAccount, TrialBalanceSnapshot
 from app.ingestion.connector_upload import UploadMetadata, parse_and_validate_upload, read_gzip_bounded
-from app.ingestion.tally_http import fetch_trial_balance
 from app.ingestion.tally_normalizer import normalize_tally_data
 from conftest import TestingSessionLocal
 from test_connector_upload import _entity_row, _setup, _upload
@@ -21,30 +19,6 @@ FIXTURE = Path(__file__).parent / "fixtures" / "tally_prime_collection_synthetic
 COMPANY = "Synthetic Traders LLP"
 PERIOD_START = date(2025, 4, 1)
 PERIOD_END = date(2026, 3, 31)
-
-
-class _Stream:
-    def __init__(self, response):
-        self.response = response
-
-    def __enter__(self):
-        return self.response
-
-    def __exit__(self, *_args):
-        self.response.close()
-
-
-def _server_pull(monkeypatch, xml: bytes):
-    def fake_stream(*args, **kwargs):
-        return _Stream(httpx.Response(200, content=xml, request=httpx.Request("POST", args[1])))
-
-    monkeypatch.setattr("app.ingestion.tally_http.httpx.stream", fake_stream)
-    return fetch_trial_balance(
-        endpoint="http://8.8.8.8:9000",
-        company_name=COMPANY,
-        period_start=PERIOD_START,
-        period_end=PERIOD_END,
-    )
 
 
 def _metadata(xml: bytes) -> UploadMetadata:
@@ -97,26 +71,9 @@ def _read_entity(session, entity_id):
     return accounts, snapshots
 
 
-def test_upload_path_equals_server_pull_for_same_bytes(monkeypatch):
-    xml = FIXTURE.read_bytes()
-    pulled, pulled_raw = _server_pull(monkeypatch, xml)
-    uploaded, uploaded_raw = _upload_path(xml)
-
-    assert pulled_raw == uploaded_raw == xml
-    assert hashlib.sha256(pulled_raw).hexdigest() == hashlib.sha256(uploaded_raw).hexdigest()
-    assert pulled == uploaded
-
-    pulled_accounts, pulled_snapshots = _normalize_fresh(pulled)
-    uploaded_accounts, uploaded_snapshots = _normalize_fresh(uploaded)
-    assert pulled_accounts and pulled_snapshots
-    assert pulled_accounts == uploaded_accounts
-    assert pulled_snapshots == uploaded_snapshots
-
-
-def test_http_upload_persists_same_data_as_server_pull(monkeypatch):
-    xml = FIXTURE.read_bytes()
-    pulled, _ = _server_pull(monkeypatch, xml)
-    expected_accounts, expected_snapshots = _normalize_fresh(pulled)
+def test_http_upload_persists_same_data_as_upload_parser():
+    parsed, _ = _upload_path(FIXTURE.read_bytes())
+    expected_accounts, expected_snapshots = _normalize_fresh(parsed)
     assert expected_accounts and expected_snapshots
 
     ctx = _setup()

@@ -194,7 +194,7 @@ Import batches are immutable audit records. If an upload passes parsing but the 
 
 To investigate, take the batch number from the message and look it up (admin SQL access, read only): `SELECT id, entity_id, status, source, content_sha256, validation_report FROM import_batches WHERE id = <batch>;`. The `validation_report` shows why it failed. Fix that cause first (for example the entity period or data problem).
 
-Recovery: there is no supported way to retire, delete or re-run a FAILED Tally connector batch in V1. No API endpoint or screen exists for it: the manual Tally pull (`import-from-tally`) refuses a non-active duplicate in the same way, and the failed-batch retry that exists for the file upload endpoints does not apply to connector uploads. Options, in order of preference:
+Recovery: there is no supported way to retire, delete or re-run a FAILED Tally connector batch in V1. No API endpoint or screen exists for it: the failed-batch retry that exists for the file upload endpoints does not apply to connector uploads. Options, in order of preference:
 
 1. Sync a different period (for example the same financial year split in two, or one day shorter). A different export normally has a different hash and is imported as a new batch (not guaranteed if the new period holds exactly the same data).
 2. If the data changed in Tally since the failed attempt (a corrected voucher), the new export also has a different hash and imports normally.

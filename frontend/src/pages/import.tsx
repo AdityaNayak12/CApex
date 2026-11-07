@@ -4,17 +4,16 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Td, Th, SegTabs } from "../components/ui/bits";
-import { importFromTally, uploadErpExport, uploadTallyXml, uploadXlsxBaseline, uploadXlsxGl } from "../audit-api";
+import { uploadErpExport, uploadTallyXml, uploadXlsxBaseline, uploadXlsxGl } from "../audit-api";
 import { buildImportRows, defaultPeriodRange, isValidPeriodRange, periodKey, summarizeIngestion } from "../lib/live/dataset";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage, responseError } from "../utils";
 import type { IngestionResult } from "../types";
 import { cn } from "@/lib/utils";
-import { AlertTriangle, ArrowRight, CheckCircle2, FileSpreadsheet, FileText, Landmark, Link2, UploadCloud, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, FileSpreadsheet, FileText, Landmark, UploadCloud, X } from "lucide-react";
 
 const sources = [
   { key: "tally-xml", label: "Tally XML", icon: FileText, desc: "Day book / voucher export from Tally Prime", family: "TALLY" },
-  { key: "tally-http", label: "Tally HTTP connector", icon: Link2, desc: "Pull from Tally on local network (port 9000)", family: "TALLY" },
   { key: "gl-xlsx", label: "Fixed-format GL XLSX", icon: FileSpreadsheet, desc: "CAPEX GL template · 11 columns", family: "GL_XLSX" },
   { key: "baseline", label: "Opening balance baseline", icon: FileSpreadsheet, desc: "Account-level balances as at period start", family: "BASELINE" },
   { key: "erp", label: "Zoho / SAP export", icon: FileSpreadsheet, desc: "Validated CSV / XLSX export. No live API.", family: "ERP_EXPORT" },
@@ -32,7 +31,6 @@ const fileRules: Record<string, { accept: string; caption: string; ext: RegExp }
 };
 
 const fieldCls = "mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal/50";
-const primaryBtn = "flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50";
 
 type UploadMeta = { key: number; file: string; by: string; at: string };
 
@@ -45,8 +43,6 @@ export default function ImportPage() {
   const [sel, setSel] = useState<number | null>(null);
   const [erpAdapter, setErpAdapter] = useState<"zoho" | "sap">("zoho");
   const [signedPdf, setSignedPdf] = useState<File | null>(null);
-  const [tallyEndpoint, setTallyEndpoint] = useState("http://localhost:9000");
-  const [tallyCompany, setTallyCompany] = useState("");
   const [fileInfo, setFileInfo] = useState<{ name: string; meta: string } | null>(null);
   const [uploadMeta, setUploadMeta] = useState<UploadMeta | null>(null);
   const initialRange = activePeriod ? { start: activePeriod.period_start, end: activePeriod.period_end } : defaultPeriodRange(new Date());
@@ -152,24 +148,6 @@ export default function ImportPage() {
     void run(file.name, meta, call, "Upload failed");
   };
 
-  const onTally = () => {
-    if (entityId === null) return;
-    if (!tallyCompany.trim() || !tallyEndpoint.trim()) {
-      toast("Check the connector", "Endpoint and Tally company name are required.", "info");
-      return;
-    }
-    if (!rangeOk) {
-      toast("Check the period", "Period start must be on or before period end.", "info");
-      return;
-    }
-    void run(
-      `Tally · ${tallyCompany.trim()}`,
-      "TallyPrime HTTP connector",
-      () => importFromTally(BASE_URL, authFetch, entityId, { endpoint: tallyEndpoint.trim(), company_name: tallyCompany.trim(), period_start: periodStart, period_end: periodEnd }),
-      "Failed to import from TallyPrime",
-    );
-  };
-
   const selectSource = (key: string) => {
     setSrc(key);
     if (phase !== "uploading") {
@@ -239,23 +217,6 @@ export default function ImportPage() {
                     <input type="date" value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} className={fieldCls} />
                   </div>
                 </div>
-                {src === "tally-http" ? (
-                  <>
-                    <div className="grid gap-3 md:grid-cols-2">
-                      <div>
-                        <div className="caps">Tally endpoint</div>
-                        <input value={tallyEndpoint} onChange={(e) => setTallyEndpoint(e.target.value)} className={cn(fieldCls, "mono")} />
-                      </div>
-                      <div>
-                        <div className="caps">Company name in Tally</div>
-                        <input value={tallyCompany} onChange={(e) => setTallyCompany(e.target.value)} className={fieldCls} />
-                      </div>
-                    </div>
-                    <button onClick={onTally} disabled={!canUpload} className={primaryBtn}>
-                      <Link2 className="size-4" /> Import from Tally
-                    </button>
-                  </>
-                ) : (
                   <>
                     {src === "baseline" && (
                       <div className="flex items-center gap-3 rounded-md border p-3 text-[12px]">
@@ -292,7 +253,6 @@ export default function ImportPage() {
                     </button>
                     <input ref={inputRef} type="file" accept={rule?.accept} className="hidden" onChange={onPick} />
                   </>
-                )}
               </div>
             )}
             {phase !== "idle" && src !== "recon" && (

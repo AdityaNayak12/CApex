@@ -16,6 +16,7 @@ from app.routers.findings import router as findings_router
 from app.routers.analytics import router as analytics_router
 from app.routers.reconciliations import router as reconciliations_router
 from app.auth.security import get_secret_key, get_google_client_id
+from app.errors import public_detail
 from app.db.base import Base
 from app.db.session import engine
 from app.audit.activity import AuditActivity  # noqa: F401
@@ -74,7 +75,7 @@ app = FastAPI(
 @app.exception_handler(ValueError)
 async def _value_error_handler(request: Request, exc: ValueError):
     """Map ORM immutability failures to the same public 409 contract."""
-    detail = str(exc)
+    detail = public_detail(exc)
     if "locked engagement" in detail.lower() or "immutable" in detail.lower() or "protected" in detail.lower():
         return JSONResponse(status_code=409, content={"detail": detail})
     return JSONResponse(status_code=422, content={"detail": detail})

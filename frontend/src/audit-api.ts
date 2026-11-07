@@ -582,10 +582,6 @@ export function uploadErpExport(baseUrl: string, authFetch: AuthFetch, entityId:
   return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-source`), { method: "POST", body: form });
 }
 
-export function importFromTally(baseUrl: string, authFetch: AuthFetch, entityId: number, payload: { endpoint: string; company_name: string; period_start: string; period_end: string }) {
-  return authFetch(endpoint(baseUrl, `/entities/${entityId}/import-from-tally`), json(payload));
-}
-
 export function listFsFormatPacks(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<FsFormatPack[]>(authFetch, endpoint(baseUrl, "/financials/format-packs"));
 }

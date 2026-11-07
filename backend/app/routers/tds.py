@@ -31,6 +31,7 @@ from app.tds.engine import NOT_APPLICABLE, _yes, compute
 from app.tds.form26as import parse_form26as
 from app.tds.statement import parse_statement
 from app.tds.models import TdsException, TdsNatureMapping, TdsRun, TdsSource
+from app.errors import public_detail
 
 router = APIRouter(tags=["tds"])
 
@@ -75,7 +76,7 @@ def _pack(engagement: Engagement) -> rulepack.RulePack:
     try:
         pack = rulepack.pack_for_date(engagement.period_start)
     except rulepack.RulePackError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
     if engagement.period_end is not None and engagement.period_end > pack.effective_to:
         # shortcut: one pack per run; split the engagement by financial year if a period ever spans two laws.
         raise HTTPException(status_code=422, detail=f"Engagement period runs past {pack.effective_to.isoformat()}, the end of rule pack {pack.pack} {pack.version}; TDS runs must stay within one financial year")
@@ -200,7 +201,7 @@ async def _store_source(db: Session, engagement: Engagement, user: User, respons
     try:
         content = await read_upload_limited(file, MAX_UPLOAD_BYTES)
     except ValueError as exc:
-        raise HTTPException(status_code=413, detail=str(exc)) from exc
+        raise HTTPException(status_code=413, detail=public_detail(exc)) from exc
     sha = hashlib.sha256(content).hexdigest()
     existing = db.scalar(select(TdsSource).where(TdsSource.engagement_id == engagement.id, TdsSource.kind == kind, TdsSource.content_sha256 == sha))
     if existing is not None:
@@ -209,7 +210,7 @@ async def _store_source(db: Session, engagement: Engagement, user: User, respons
     try:
         rows, meta = parse(content)
     except AdapterValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
     source = TdsSource(organization_id=user.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, kind=kind, original_filename=file.filename or kind, content_sha256=sha, row_count=len(rows), rows=_jsonable(rows), meta=_jsonable(meta), raw_evidence=content, uploaded_by_user_id=user.id)
     db.add(source)
     db.flush()
@@ -256,11 +257,11 @@ async def upload_challans(engagement_id: int, response: Response, file: UploadFi
     try:
         content = await read_upload_limited(file, MAX_UPLOAD_BYTES)
     except ValueError as exc:
-        raise HTTPException(status_code=413, detail=str(exc)) from exc
+        raise HTTPException(status_code=413, detail=public_detail(exc)) from exc
     try:
         rows = parse_challans(content, file.filename)
     except AdapterValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
     sha = hashlib.sha256(content).hexdigest()
     existing = db.scalar(select(TdsSource).where(TdsSource.engagement_id == engagement.id, TdsSource.kind == "challan", TdsSource.content_sha256 == sha))
     if existing is not None:

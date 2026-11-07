@@ -1,5 +1,9 @@
 # Phase 2 operational closure runbook
 
+> **Superseded for Tally (2026-11-07):** the server-pull route `import-from-tally` and the
+> `TALLY_ALLOWED_HOSTS` / `TALLY_ALLOW_LOCAL_ENDPOINTS` settings were removed. Tally data
+> arrives only through the Tally Connector; see `docs/tally-connector/RUNBOOK.md`.
+
 ## Closure status
 
 This runbook records the locked resource limits and the approved decision rule

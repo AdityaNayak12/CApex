@@ -1,8 +1,6 @@
 import io
 import zipfile
-from datetime import date
 
-import httpx
 import pytest
 from starlette.datastructures import Headers
 from starlette.datastructures import UploadFile
@@ -62,70 +60,3 @@ def test_validate_xlsx_zip_rejects_compression_ratio_before_parser(monkeypatch):
 
     with pytest.raises(ValueError, match="compression ratio"):
         validate_xlsx_zip(_zip_bytes(content))
-
-
-def test_tally_stream_response_overflow_is_rejected(monkeypatch):
-    from app.ingestion.tally_http import fetch_trial_balance
-    from app.ingestion.tally_parser import TallyConnectorError
-
-    monkeypatch.setattr("app.ingestion.tally_http.MAX_TALLY_RESPONSE_BYTES", 5)
-
-    class StreamResponse:
-        status_code = 200
-        headers = {"content-length": "5"}
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def raise_for_status(self):
-            return None
-
-        def iter_bytes(self):
-            yield b"123"
-            yield b"45"
-            yield b"6"
-
-    monkeypatch.setattr("app.ingestion.tally_http.httpx.stream", lambda *args, **kwargs: StreamResponse())
-
-    with pytest.raises(TallyConnectorError, match="maximum allowed size"):
-        fetch_trial_balance(
-            endpoint="http://8.8.8.8:9000",
-            company_name="Example Company",
-            period_start=date(2025, 4, 1),
-            period_end=date(2026, 3, 31),
-        )
-
-
-def test_tally_declared_response_size_is_rejected_before_reading(monkeypatch):
-    from app.ingestion.tally_http import fetch_trial_balance
-    from app.ingestion.tally_parser import TallyConnectorError
-
-    monkeypatch.setattr("app.ingestion.tally_http.MAX_TALLY_RESPONSE_BYTES", 5)
-
-    class StreamResponse:
-        headers = {"content-length": "6"}
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def raise_for_status(self):
-            return None
-
-        def iter_bytes(self):
-            raise AssertionError("declared oversized response must not be read")
-
-    monkeypatch.setattr("app.ingestion.tally_http.httpx.stream", lambda *args, **kwargs: StreamResponse())
-
-    with pytest.raises(TallyConnectorError, match="maximum allowed size"):
-        fetch_trial_balance(
-            endpoint="http://8.8.8.8:9000",
-            company_name="Example Company",
-            period_start=date(2025, 4, 1),
-            period_end=date(2026, 3, 31),
-        )

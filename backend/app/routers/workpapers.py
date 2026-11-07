@@ -30,6 +30,7 @@ from app.auth.security import get_current_user
 from app.db.models import AuditActivity, AuditException, User
 from app.db.session import get_db
 from app.routers.analytics import _dataset_for_engagement
+from app.errors import public_detail
 
 
 router = APIRouter(tags=["workpapers"])
@@ -275,7 +276,7 @@ def update_workpaper(engagement_id: int, workpaper_id: int, payload: WorkpaperPa
     try:
         updated = WorkpaperService(db).update(workpaper_id, payload.model_dump(exclude_unset=True), actor_id=current_user.id)
     except ValueError as exc:
-        detail = str(exc)
+        detail = public_detail(exc)
         error_status = status.HTTP_403_FORBIDDEN if "role" in detail.lower() or "outside the organization" in detail.lower() else status.HTTP_409_CONFLICT
         raise HTTPException(status_code=error_status, detail=detail) from exc
     db.commit()
@@ -292,7 +293,7 @@ def add_evidence_link(engagement_id: int, workpaper_id: int, payload: EvidenceLi
     try:
         link = WorkpaperService(db).add_evidence_link(workpaper_id, version_id=payload.version_id, evidence_file_id=payload.evidence_file_id, evidence_version_id=payload.evidence_version_id, link_role=payload.link_role, actor_id=current_user.id)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=public_detail(exc)) from exc
     db.commit()
     return {"id": link.id, "workpaper_id": row.id, "version_id": link.version_id, "evidence_file_id": link.evidence_file_id, "evidence_version_id": link.evidence_version_id, "link_role": link.link_role}
 
@@ -306,7 +307,7 @@ def add_finding_link(engagement_id: int, workpaper_id: int, payload: FindingLink
     try:
         link = WorkpaperService(db).add_finding_link(workpaper_id, version_id=payload.version_id, exception_id=payload.exception_id, link_role=payload.link_role, actor_id=current_user.id)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=public_detail(exc)) from exc
     db.commit()
     return {"id": link.id, "workpaper_id": row.id, "version_id": link.version_id, "exception_id": link.exception_id, "link_role": link.link_role}
 
@@ -320,7 +321,7 @@ def add_review_note(engagement_id: int, workpaper_id: int, payload: ReviewNoteIn
     try:
         note = WorkpaperService(db).add_review_note(workpaper_id, version_id=payload.version_id, body=payload.body, actor_id=current_user.id)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=public_detail(exc)) from exc
     db.commit()
     return {"id": note.id, "workpaper_id": row.id, "version_id": note.version_id, "author_user_id": note.author_user_id, "body": note.body, "created_at": note.created_at}
 
