@@ -23,6 +23,7 @@ from app.financials.pdf import to_pdf
 from app.financials.render import to_xlsx
 from app.routers.analytics import _dataset_for_engagement, _financial_year
 from app.routers.reconciliations import WRITE_ROLES, _engagement
+from app.errors import public_detail
 
 router = APIRouter(tags=["financials"])
 
@@ -89,7 +90,7 @@ def _pack(db: Session, engagement: Engagement) -> formatpack.FormatPack:
     try:
         return formatpack.pack_for(db.scalar(select(Entity.constitution).where(Entity.id == engagement.entity_id)))
     except formatpack.FormatPackError as exc:
-        raise HTTPException(status_code=409, detail={"code": "constitution_required", "message": str(exc)}) from exc
+        raise HTTPException(status_code=409, detail={"code": "constitution_required", "message": public_detail(exc)}) from exc
 
 
 def _year(engagement: Engagement) -> int:
@@ -269,7 +270,7 @@ def _clean_lines(db: Session, engagement: Engagement, lines: list[AdjustmentLine
     try:
         engine.validate_adjustment_lines(cleaned, _pack(db, engagement))
     except (ValueError, ArithmeticError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
     return engine.jsonable([{**line, "debit": engine._d(line["debit"]), "credit": engine._d(line["credit"])} for line in cleaned])
 
 
@@ -385,7 +386,7 @@ def _clean_payload(db: Session, engagement: Engagement, form: dict[str, Any], pa
     try:
         return disclosures.validate(form, payload, _accounts(db, engagement), drafting=drafting)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
 
 
 def _disclosure_row(db: Session, engagement: Engagement, code: str) -> Disclosure:

@@ -33,6 +33,7 @@ from app.auth.security import get_current_user
 from app.audit.planning import AuditTask, Engagement
 from app.db.models import AuditException, JournalEntry, User
 from app.db.session import get_db
+from app.errors import public_detail
 
 
 router = APIRouter(tags=["evidence"])
@@ -430,9 +431,9 @@ async def upload_file(
         row = await _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, folder_id=folder_id, tags=tags, description=description)
         db.commit()
     except UploadTooLargeError as error:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(error))
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=public_detail(error))
     except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(error))
+        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=public_detail(error))
     db.refresh(row)
     return _file_response(db, row)
 
@@ -461,9 +462,9 @@ async def upload_version(
         await _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, existing_file=row, tags=tags, description=description)
         db.commit()
     except UploadTooLargeError as error:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(error))
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=public_detail(error))
     except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(error))
+        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=public_detail(error))
     db.refresh(row)
     return _file_response(db, row)
 
@@ -563,7 +564,7 @@ def change_request_status(engagement_id: int, request_id: int, payload: RequestT
             newer_version_attached=_newer_version_attached(db, row),
         )
     except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error))
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=public_detail(error))
     if payload.status == "rejected":
         if not payload.note or not payload.note.strip():
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Rejection note is required")
@@ -609,9 +610,9 @@ async def upload_request_evidence(
             transition_request(request_row, "uploaded")
         db.commit()
     except UploadTooLargeError as error:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(error))
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=public_detail(error))
     except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(error))
+        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=public_detail(error))
     db.refresh(row)
     return _file_response(db, row)
 

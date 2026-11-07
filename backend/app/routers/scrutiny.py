@@ -44,6 +44,7 @@ from app.rules.engine import rule_set_version, run_scrutiny
 from app.audit.findings import finding_fingerprint
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
+from app.errors import public_detail
 
 # Router without prefix to match the exact URL layout
 router = APIRouter(
@@ -786,7 +787,7 @@ async def upload_tally_export(
         contents = await read_upload_limited(file, MAX_UPLOAD_BYTES)
         parsed_data = parse_tally_xml(contents)
     except UploadTooLargeError as e:
-        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(e)) from None
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(e)) from None
     except Exception as e:
         failed_batch = None
         if (
@@ -1039,7 +1040,7 @@ async def upload_source_adapter(
         return _ingestion_response(db, entity, batch, message=f"{adapter_key.title()} export ingestion successful")
     except UploadTooLargeError as error:
         db.rollback()
-        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(error)) from None
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(error)) from None
     except _BatchIngestionError as error:
         db.rollback()
         detail = _ingestion_failure_detail(
@@ -1297,7 +1298,7 @@ async def upload_xlsx_confirm(
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail=str(error),
+            detail=public_detail(error),
         ) from None
     except _BatchIngestionError as error:
         db.rollback()
@@ -1503,7 +1504,7 @@ async def upload_xlsx_baseline(
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail=str(error),
+            detail=public_detail(error),
         ) from None
     except _BatchIngestionError as error:
         db.rollback()
