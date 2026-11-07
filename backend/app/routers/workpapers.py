@@ -25,6 +25,7 @@ from app.audit.workpapers import (
     WorkpaperVersion,
     generate_workpaper,
 )
+from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.db.models import AuditActivity, AuditException, User
 from app.db.session import get_db
@@ -324,7 +325,7 @@ def add_review_note(engagement_id: int, workpaper_id: int, payload: ReviewNoteIn
     return {"id": note.id, "workpaper_id": row.id, "version_id": note.version_id, "author_user_id": note.author_user_id, "body": note.body, "created_at": note.created_at}
 
 
-@router.get("/engagements/{engagement_id}/workpapers/{workpaper_id}/export/{kind}")
+@router.get("/engagements/{engagement_id}/workpapers/{workpaper_id}/export/{kind}", dependencies=[Depends(limit_heavy)])
 def export_workpaper(engagement_id: int, workpaper_id: int, kind: Literal["pdf", "xlsx", "zip"], current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     row = _workpaper(db, _engagement(db, engagement_id, current_user), workpaper_id)
     export_data = _export_data(db, row)

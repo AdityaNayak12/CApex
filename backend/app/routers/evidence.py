@@ -28,6 +28,7 @@ from app.audit.evidence import (
     validate_evidence_bytes,
     transition_request,
 )
+from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.audit.planning import AuditTask, Engagement
 from app.db.models import AuditException, JournalEntry, User
@@ -412,7 +413,7 @@ async def _upload_file(
     return row
 
 
-@router.post("/engagements/{engagement_id}/evidence/files", response_model=EvidenceFileResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/engagements/{engagement_id}/evidence/files", response_model=EvidenceFileResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
 async def upload_file(
     engagement_id: int,
     file: UploadFile = File(...),
@@ -442,7 +443,7 @@ def get_file(engagement_id: int, file_id: int, db: Session = Depends(get_db), cu
     return _file_response(db, _file(db, engagement, file_id))
 
 
-@router.post("/engagements/{engagement_id}/evidence/files/{file_id}/versions", response_model=EvidenceFileResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/engagements/{engagement_id}/evidence/files/{file_id}/versions", response_model=EvidenceFileResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
 async def upload_version(
     engagement_id: int,
     file_id: int,
@@ -576,7 +577,7 @@ def change_request_status(engagement_id: int, request_id: int, payload: RequestT
     return row
 
 
-@router.post("/engagements/{engagement_id}/evidence/requests/{request_id}/upload", response_model=EvidenceFileResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/engagements/{engagement_id}/evidence/requests/{request_id}/upload", response_model=EvidenceFileResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
 async def upload_request_evidence(
     engagement_id: int,
     request_id: int,

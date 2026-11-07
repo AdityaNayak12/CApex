@@ -28,6 +28,7 @@ from app.audit.reconciliations import (
     parse_reconciliation_file,
     result_for_kind,
 )
+from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.db.models import Entity, JournalEntry, JournalLine, User
 from app.db.session import get_db
@@ -398,7 +399,7 @@ def create_reconciliation(engagement_id: int, payload: ReconciliationInput, resp
     return _response(_create(db, _engagement(db, engagement_id, current_user), current_user, payload, response=response))
 
 
-@router.post("/engagements/{engagement_id}/reconciliations/import", response_model=ReconciliationResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/engagements/{engagement_id}/reconciliations/import", response_model=ReconciliationResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
 async def import_reconciliation(
     engagement_id: int,
     response: Response,
@@ -469,8 +470,8 @@ def get_reconciliation(engagement_id: int, reconciliation_id: int, db: Session =
     return _response(row)
 
 
-@router.post("/engagements/{engagement_id}/reconciliations/{reconciliation_id}/match", response_model=ReconciliationResponse)
-@router.post("/engagements/{engagement_id}/reconciliations/{reconciliation_id}/run", response_model=ReconciliationResponse)
+@router.post("/engagements/{engagement_id}/reconciliations/{reconciliation_id}/match", response_model=ReconciliationResponse, dependencies=[Depends(limit_heavy)])
+@router.post("/engagements/{engagement_id}/reconciliations/{reconciliation_id}/run", response_model=ReconciliationResponse, dependencies=[Depends(limit_heavy)])
 def run_reconciliation(engagement_id: int, reconciliation_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)

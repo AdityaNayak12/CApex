@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.audit.activity import append_activity, require_role
 from app.audit.immutability import require_mutable_engagement
 from app.audit.planning import Engagement
+from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.db.models import AuditException, LedgerAccount, User
 from app.db.session import get_db
@@ -217,7 +218,7 @@ async def _store_source(db: Session, engagement: Engagement, user: User, respons
     return _source_payload(source)
 
 
-@router.post("/engagements/{engagement_id}/tds/statements", status_code=status.HTTP_201_CREATED)
+@router.post("/engagements/{engagement_id}/tds/statements", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
 async def upload_statement(engagement_id: int, response: Response, file: UploadFile = File(...), filed_on: date = Form(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """26Q statement text (.txt/.fvu) plus the date it was filed, which the file does not carry."""
     engagement = _engagement(db, engagement_id, current_user)
@@ -230,7 +231,7 @@ async def upload_statement(engagement_id: int, response: Response, file: UploadF
     return await _store_source(db, engagement, current_user, response, kind="statement", file=file, parse=parse, action="tds.statement.uploaded")
 
 
-@router.post("/engagements/{engagement_id}/tds/form26as", status_code=status.HTTP_201_CREATED)
+@router.post("/engagements/{engagement_id}/tds/form26as", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
 async def upload_form26as(engagement_id: int, response: Response, file: UploadFile = File(...), as_of: date = Form(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """26AS (TRACES text or CSV/XLSX) plus the date it was downloaded; the latest upload is used."""
     engagement = _engagement(db, engagement_id, current_user)
@@ -247,7 +248,7 @@ def list_statements(engagement_id: int, db: Session = Depends(get_db), current_u
     return [_source_payload(row) for row in _sources(db, _engagement(db, engagement_id, current_user), "statement")]
 
 
-@router.post("/engagements/{engagement_id}/tds/challans", status_code=status.HTTP_201_CREATED)
+@router.post("/engagements/{engagement_id}/tds/challans", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
 async def upload_challans(engagement_id: int, response: Response, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     require_role(current_user, *WRITE_ROLES)
@@ -313,7 +314,7 @@ def _run_payload(row: TdsRun, *, with_details: bool = True) -> dict[str, Any]:
     return payload
 
 
-@router.post("/engagements/{engagement_id}/tds/runs", status_code=status.HTTP_201_CREATED)
+@router.post("/engagements/{engagement_id}/tds/runs", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
 def create_run(engagement_id: int, payload: RunInput, response: Response, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     require_role(current_user, *WRITE_ROLES)
@@ -403,7 +404,7 @@ def clause34_schedule(row: TdsRun) -> dict[str, Any]:
     return clause34.build(_run_payload(row), law=law)
 
 
-@router.get("/engagements/{engagement_id}/tds/runs/{run_id}/clause34")
+@router.get("/engagements/{engagement_id}/tds/runs/{run_id}/clause34", dependencies=[Depends(limit_heavy)])
 def get_clause34(engagement_id: int, run_id: int, format: Literal["json", "xlsx"] = "json", db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     schedule = clause34_schedule(_run_or_404(db, _engagement(db, engagement_id, current_user), run_id))
     if format == "xlsx":

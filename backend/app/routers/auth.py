@@ -1,5 +1,5 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr
 from sqlalchemy.orm import Session
 
@@ -8,6 +8,7 @@ from google.auth.transport import requests as google_requests
 
 from app.db.session import get_db
 from app.db.models import Organization, User
+from app.auth.rate_limit import client_ip, limiter
 from app.auth.security import hash_password, verify_password, create_access_token, get_google_client_id
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -40,7 +41,8 @@ class TokenResponse(BaseModel):
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-def register(req: RegisterRequest, db: Session = Depends(get_db)):
+def register(req: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    limiter.hit(f"register:ip:{client_ip(request)}", limit=5, window_seconds=3600)
     existing_user = db.query(User).filter(User.email == req.email).first()
     if existing_user:
         raise HTTPException(
@@ -76,7 +78,9 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(req: LoginRequest, db: Session = Depends(get_db)):
+def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    limiter.hit(f"login:ip:{client_ip(request)}", limit=20, window_seconds=60)
+    limiter.hit(f"login:email:{req.email.lower()}", limit=10, window_seconds=900)
     generic_invalid_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid credentials"
@@ -108,7 +112,8 @@ def login(req: LoginRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/google", response_model=TokenResponse)
-def auth_google(req: GoogleAuthRequest, db: Session = Depends(get_db)):
+def auth_google(req: GoogleAuthRequest, request: Request, db: Session = Depends(get_db)):
+    limiter.hit(f"google:ip:{client_ip(request)}", limit=20, window_seconds=60)
     google_client_id = get_google_client_id()
 
     try:
