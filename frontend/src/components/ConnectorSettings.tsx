@@ -3,12 +3,18 @@ import { createConnectorToken, formatServerTimestamp, listConnectorTokens, revok
 import type { ConnectorToken, ConnectorTokenCreated, PlanningRole } from "../types";
 import { canManageConnector } from "../permissions";
 import { requestErrorMessage } from "../utils";
+import { Card, Empty, Td, Th } from "./ui/bits";
+import { cn } from "@/lib/utils";
 
 interface ConnectorSettingsProps {
   baseUrl: string;
   authFetch: AuthFetch;
   role: PlanningRole | null;
 }
+
+const fieldCls = "mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal/50";
+const primaryBtn = "rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50";
+const quietBtn = "rounded-md border px-2.5 py-1 text-[12px] hover:bg-elevated disabled:opacity-50";
 
 export const setupSteps = [
   "Download TallyConnector.exe from your administrator.",
@@ -47,7 +53,7 @@ export default function ConnectorSettings({ baseUrl, authFetch, role }: Connecto
   }, [allowed, load]);
 
   if (!allowed) {
-    return <div role="status" className="rounded-lg border border-slate-700 bg-slate-900/60 p-4 text-sm text-slate-400">Connector tokens can only be managed by an admin, partner or manager.</div>;
+    return <div role="status" className="rounded-md border p-4 text-[13px] text-muted-foreground">Connector tokens can only be managed by an admin, partner or manager.</div>;
   }
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -92,19 +98,16 @@ export default function ConnectorSettings({ baseUrl, authFetch, role }: Connecto
     }
   };
 
-  return <section aria-labelledby="connector-title" className="connector-settings flex flex-col gap-4">
-    <div>
-      <p className="m-0 text-xs font-bold uppercase tracking-widest text-indigo-300">Tally integration</p>
-      <h2 id="connector-title" className="mt-1 mb-0 text-2xl font-bold text-slate-100">Tally connector</h2>
-      <p className="mt-1 mb-0 text-sm text-slate-400">Tokens let the TallyConnector desktop app upload data from TallyPrime to this workspace. Each token acts on behalf of the user who created it.</p>
-    </div>
+  return <Card title="Tally connector">
+    <p className="text-[12px] text-muted-foreground">Tokens let the TallyConnector desktop app upload data from TallyPrime to this workspace. Each token acts on behalf of the user who created it.</p>
 
-    <ol aria-label="Connector setup steps" className="m-0 flex list-decimal flex-col gap-1 rounded-lg border border-slate-700 bg-slate-900/60 py-4 pl-9 pr-4 text-sm text-slate-300">
+    <ol aria-label="Connector setup steps" className="mt-3 list-decimal space-y-1 rounded-md border p-3 pl-8 text-[13px]">
       {setupSteps.map((step) => <li key={step}>{step}</li>)}
     </ol>
 
-    <form onSubmit={submit} className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-700 bg-slate-900/60 p-4">
-      <label className="flex min-w-[16rem] flex-1 flex-col gap-1 text-sm text-slate-300">Token name
+    <form onSubmit={submit} className="mt-3 grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
+      <label className="text-[12px]">
+        <span className="caps">Token name</span>
         <input
           type="text"
           value={name}
@@ -112,65 +115,67 @@ export default function ConnectorSettings({ baseUrl, authFetch, role }: Connecto
           maxLength={100}
           placeholder="e.g. Accounts office PC"
           onChange={(event) => setName(event.target.value)}
-          className="min-h-11 rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+          className={fieldCls}
         />
       </label>
-      <button type="submit" disabled={creating || !name.trim() || newToken !== null} className="min-h-11 rounded-md bg-indigo-600 px-4 py-2 text-sm font-bold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60">
+      <button type="submit" disabled={creating || !name.trim() || newToken !== null} className={primaryBtn}>
         {creating ? "Creating…" : "Create token"}
       </button>
     </form>
-    {newToken && <p role="status" className="m-0 -mt-2 text-xs text-slate-400">Copy the token below and click "I have copied it" before creating another one.</p>}
+    {newToken && <p role="status" className="mt-1 text-[11px] text-muted-foreground">Copy the token below and click "I have copied it" before creating another one.</p>}
 
-    {newToken && <div role="alert" className="flex flex-col gap-3 rounded-lg border border-amber-700 bg-amber-950/40 p-4 text-sm text-amber-100">
-      <p className="m-0 font-bold">Copy this token now. It is shown only once and cannot be retrieved later.</p>
-      <p className="m-0 text-amber-200/80">Token for "{newToken.name}"</p>
-      <code data-testid="connector-new-token" className="block break-all rounded-md border border-amber-800 bg-slate-950 p-3 font-mono text-xs text-amber-100">{newToken.token}</code>
-      <div className="flex flex-wrap items-center gap-3">
-        <button type="button" onClick={() => void copyToken()} className="min-h-11 rounded-md border border-amber-600 px-4 py-2 text-sm font-bold text-amber-100 hover:bg-amber-900/40">
+    {newToken && <div role="alert" className="mt-3 space-y-2 rounded-md border border-amber-600/60 bg-amber-500/10 p-3 text-[13px]">
+      <div className="font-semibold">Copy this token now. It is shown only once and cannot be retrieved later.</div>
+      <div className="text-[12px] text-muted-foreground">Token for "{newToken.name}"</div>
+      <code data-testid="connector-new-token" className="mono block break-all rounded border bg-background p-2 text-[12px]">{newToken.token}</code>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" onClick={() => void copyToken()} className={quietBtn}>
           {copyState === "copied" ? "Copied" : "Copy token"}
         </button>
-        <button type="button" onClick={() => { setNewToken(null); setCopyState("idle"); }} className="min-h-11 rounded-md bg-indigo-600 px-4 py-2 text-sm font-bold text-white hover:bg-indigo-500">
+        <button type="button" onClick={() => { setNewToken(null); setCopyState("idle"); }} className={quietBtn}>
           I have copied it
         </button>
-        {copyState === "failed" && <span role="status" className="text-xs text-rose-300">Copy failed. Select the token and copy it manually.</span>}
+        {copyState === "failed" && <span role="status" className="text-[11px] text-rose-400">Copy failed. Select the token and copy it manually.</span>}
       </div>
     </div>}
 
-    {error && <div role="alert" className="rounded-lg border border-rose-800 bg-rose-950/50 p-3 text-sm text-rose-200">{error}<button type="button" className="ml-3 underline" onClick={() => void load()}>Retry</button></div>}
+    {error && <div role="alert" className="mt-3 rounded-md border border-rose-700/60 bg-rose-500/10 p-3 text-[13px]">{error}<button type="button" className="ml-3 underline" onClick={() => void load()}>Retry</button></div>}
 
-    {loading && tokens.length === 0 ? <div role="status" className="rounded-lg border border-slate-700 bg-slate-900/50 p-6 text-sm text-slate-400">Loading connector tokens…</div> : tokens.length === 0 ? <div className="rounded-lg border border-dashed border-slate-700 p-6 text-sm text-slate-400">No connector tokens yet. Create one to pair a TallyConnector.</div> : <div className="overflow-x-auto rounded-lg border border-slate-700">
-      <table className="w-full min-w-[40rem] border-collapse text-left text-sm">
-        <caption className="sr-only">Connector tokens</caption>
-        <thead className="bg-slate-900 text-xs uppercase tracking-wider text-slate-400">
-          <tr>
-            <th scope="col" className="px-3 py-2">Name</th>
-            <th scope="col" className="px-3 py-2">Prefix</th>
-            <th scope="col" className="px-3 py-2">Created</th>
-            <th scope="col" className="px-3 py-2">Last used</th>
-            <th scope="col" className="px-3 py-2">Status</th>
-            <th scope="col" className="px-3 py-2"><span className="sr-only">Actions</span></th>
-          </tr>
-        </thead>
-        <tbody>
-          {tokens.map((token) => {
-            const revoked = token.revoked_at !== null;
-            return <tr key={token.id} className="border-t border-slate-800 text-slate-200">
-              <td className="px-3 py-2 font-semibold">{token.name}</td>
-              <td className="px-3 py-2 font-mono text-xs">tcn_{token.token_prefix}…</td>
-              <td className="px-3 py-2">{formatServerTimestamp(token.created_at)}</td>
-              <td className="px-3 py-2">{formatServerTimestamp(token.last_used_at)}</td>
-              <td className="px-3 py-2">
-                <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${revoked ? "border-slate-700 bg-slate-900 text-slate-400" : "border-emerald-800/60 bg-emerald-950 text-emerald-300"}`}>{revoked ? "Revoked" : "Active"}</span>
-              </td>
-              <td className="px-3 py-2 text-right">
-                {!revoked && <button type="button" disabled={revokingId === token.id} onClick={() => void revoke(token)} className="min-h-11 rounded-md border border-rose-800 px-3 py-1.5 text-xs font-bold text-rose-300 hover:bg-rose-950/50 disabled:cursor-wait disabled:opacity-60">
-                  {revokingId === token.id ? "Revoking…" : "Revoke"}
-                </button>}
-              </td>
-            </tr>;
-          })}
-        </tbody>
-      </table>
-    </div>}
-  </section>;
+    <div className="mt-4">
+      {loading && tokens.length === 0 ? <div role="status" className="text-[13px] text-muted-foreground">Loading connector tokens…</div> : tokens.length === 0 ? <Empty text="No connector tokens yet. Create one to pair a TallyConnector." /> : <div className="overflow-x-auto rounded-md border">
+        <table className="w-full min-w-[40rem] border-collapse">
+          <caption className="sr-only">Connector tokens</caption>
+          <thead>
+            <tr>
+              <Th>Name</Th>
+              <Th>Prefix</Th>
+              <Th>Created</Th>
+              <Th>Last used</Th>
+              <Th>Status</Th>
+              <Th right><span className="sr-only">Actions</span></Th>
+            </tr>
+          </thead>
+          <tbody>
+            {tokens.map((token) => {
+              const revoked = token.revoked_at !== null;
+              return <tr key={token.id} className="border-t">
+                <Td className="font-medium">{token.name}</Td>
+                <Td mono className="text-[12px]">tcn_{token.token_prefix}…</Td>
+                <Td>{formatServerTimestamp(token.created_at)}</Td>
+                <Td>{formatServerTimestamp(token.last_used_at)}</Td>
+                <Td>
+                  <span className={cn("rounded-full border px-2 py-0.5 text-[11px] font-semibold", revoked ? "text-muted-foreground" : "border-emerald-600/50 text-emerald-400")}>{revoked ? "Revoked" : "Active"}</span>
+                </Td>
+                <Td right>
+                  {!revoked && <button type="button" disabled={revokingId === token.id} onClick={() => void revoke(token)} className={quietBtn}>
+                    {revokingId === token.id ? "Revoking…" : "Revoke"}
+                  </button>}
+                </Td>
+              </tr>;
+            })}
+          </tbody>
+        </table>
+      </div>}
+    </div>
+  </Card>;
 }
