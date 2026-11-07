@@ -266,6 +266,10 @@ export default function AuthScreen({
     e.preventDefault();
     setAuthError(null);
 
+    if (password.length < 12) {
+      setAuthError("Password must be at least 12 characters");
+      return;
+    }
     if (password !== confirmPassword) {
       setAuthError("Passwords do not match");
       return;
@@ -419,10 +423,17 @@ export default function AuthScreen({
           type="password"
           required
           autoComplete={mode === "login" ? "current-password" : "new-password"}
+          minLength={mode === "register" ? 12 : undefined}
+          aria-describedby={mode === "register" ? "password-hint" : undefined}
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           className={inputClass}
         />
+        {mode === "register" && (
+          <p id="password-hint" className="mt-1 text-[11px] text-muted-foreground">
+            At least 12 characters.
+          </p>
+        )}
         {mode === "register" && (
           <>
             <label htmlFor="confirm-password" className="caps mt-4 block">

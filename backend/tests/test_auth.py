@@ -38,7 +38,7 @@ def test_auth_register_duplicate_email_rejected():
     reg_payload = {
         "organization_name": "Firm One",
         "email": "dup@firm.com",
-        "password": "password"
+        "password": "long-enough-password"
     }
     res1 = client.post("/auth/register", json=reg_payload)
     assert res1.status_code == 201
@@ -102,7 +102,7 @@ def test_cross_organization_entity_access_returns_404():
     reg_a = client.post("/auth/register", json={
         "organization_name": "Org A CA Firm",
         "email": "auditor_a@orga.com",
-        "password": "PasswordA"
+        "password": "PasswordA-1234"
     })
     token_a = reg_a.json()["access_token"]
     headers_a = {"Authorization": f"Bearer {token_a}"}
@@ -125,7 +125,7 @@ def test_cross_organization_entity_access_returns_404():
     reg_b = client.post("/auth/register", json={
         "organization_name": "Org B CA Firm",
         "email": "auditor_b@orgb.com",
-        "password": "PasswordB"
+        "password": "PasswordB-1234"
     })
     token_b = reg_b.json()["access_token"]
     headers_b = {"Authorization": f"Bearer {token_b}"}
@@ -334,3 +334,60 @@ def test_login_failures_are_indistinguishable(monkeypatch):
     assert len({b.text for b in bodies}) == 1
     # Every failure runs bcrypt once, so response time does not reveal whether the email exists.
     assert len(checked) == 3
+
+
+def test_email_is_case_insensitive_across_register_and_login():
+    res = client.post("/auth/register", json={"organization_name": "Case Firm", "email": "  Mixed.Case@Firm.COM ", "password": "CorrectPassword"})
+    assert res.status_code == 201, res.text
+    assert res.json()["email"] == "mixed.case@firm.com"
+
+    login = client.post("/auth/login", json={"email": "MIXED.case@firm.com", "password": "CorrectPassword"})
+    assert login.status_code == 200, login.text
+
+    dup = client.post("/auth/register", json={"organization_name": "Case Firm 2", "email": "mixed.CASE@firm.com", "password": "CorrectPassword"})
+    assert dup.status_code == 400
+
+
+@pytest.mark.parametrize("password, message", [
+    ("short-11-ch", "at least 12 characters"),
+    ("é" * 37, "at most 72 bytes"),  # 37 characters, 74 bytes
+])
+def test_register_enforces_password_policy(password, message):
+    res = client.post("/auth/register", json={"organization_name": "Policy Firm", "email": "policy@firm.com", "password": password})
+    assert res.status_code == 422
+    assert message in res.text
+
+
+def test_login_with_over_long_password_is_plain_invalid_credentials():
+    client.post("/auth/register", json={"organization_name": "Long Firm", "email": "long@firm.com", "password": "CorrectPassword"})
+    res = client.post("/auth/login", json={"email": "long@firm.com", "password": "x" * 100})
+    assert res.status_code == 401
+    assert res.json()["detail"] == INVALID_CREDENTIALS
+
+
+def test_lowercase_email_migration(tmp_path):
+    from sqlalchemy import create_engine, text
+    from test_connector_tokens import _alembic
+
+    def seeded_db(name, emails):
+        db_path = tmp_path / name
+        assert _alembic(db_path, "upgrade", "20261106_fs_reclass_overrides").returncode == 0
+        engine = create_engine(f"sqlite:///{db_path}")
+        with engine.begin() as conn:
+            conn.execute(text("INSERT INTO organizations (id, name) VALUES (1, 'Org')"))
+            for i, email in enumerate(emails, start=1):
+                conn.execute(text("INSERT INTO users (id, organization_id, email) VALUES (:id, 1, :email)"), {"id": i, "email": email})
+        return db_path, engine
+
+    db_path, engine = seeded_db("ok.db", ["Alice@Firm.com", "bob@firm.com"])
+    up = _alembic(db_path, "upgrade", "head")
+    assert up.returncode == 0, up.stderr
+    with engine.connect() as conn:
+        assert [r[0] for r in conn.execute(text("SELECT email FROM users ORDER BY id"))] == ["alice@firm.com", "bob@firm.com"]
+
+    db_path, engine = seeded_db("clash.db", ["Carol@firm.com", "carol@firm.com"])
+    up = _alembic(db_path, "upgrade", "head")
+    assert up.returncode != 0
+    assert "differ only by case" in up.stderr
+    with engine.connect() as conn:
+        assert [r[0] for r in conn.execute(text("SELECT email FROM users ORDER BY id"))] == ["Carol@firm.com", "carol@firm.com"]

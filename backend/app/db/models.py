@@ -58,6 +58,11 @@ class User(Base):
             raise ValueError(f"Invalid user role: {value}")
         return value
 
+    @validates("email")
+    def normalize_email(self, key: str, value: str) -> str:
+        # One account per address regardless of case; lookups lowercase too.
+        return value.strip().lower()
+
 
 class Entity(Base):
     """
