@@ -9,17 +9,37 @@ from app.main import app
 client = TestClient(app)
 
 
-def test_login_locks_one_email_after_ten_attempts_without_blocking_others():
+def _login(email, password):
+    return client.post("/auth/login", json={"email": email, "password": password})
+
+
+def test_login_locks_email_after_five_failures_even_for_correct_password():
     client.post("/auth/register", json={"organization_name": "Rate Firm", "email": "rate@firm.com", "password": "CorrectPassword"})
-    for _ in range(10):
-        assert client.post("/auth/login", json={"email": "rate@firm.com", "password": "wrong"}).status_code == 401
+    for _ in range(5):
+        assert _login("rate@firm.com", "wrong").status_code == 401
 
-    blocked = client.post("/auth/login", json={"email": "RATE@firm.com", "password": "CorrectPassword"})
+    blocked = _login("RATE@firm.com", "CorrectPassword")
     assert blocked.status_code == 429
-    assert int(blocked.headers["Retry-After"]) > 0
+    assert 0 < int(blocked.headers["Retry-After"]) <= 15 * 60
 
-    other = client.post("/auth/login", json={"email": "someone@else.com", "password": "wrong"})
-    assert other.status_code == 401
+    assert _login("someone@else.com", "wrong").status_code == 401
+
+
+def test_successful_login_resets_failure_count():
+    client.post("/auth/register", json={"organization_name": "Reset Firm", "email": "reset@firm.com", "password": "CorrectPassword"})
+    for _ in range(4):
+        assert _login("reset@firm.com", "wrong").status_code == 401
+    assert _login("reset@firm.com", "CorrectPassword").status_code == 200
+    for _ in range(4):
+        assert _login("reset@firm.com", "wrong").status_code == 401
+    assert _login("reset@firm.com", "CorrectPassword").status_code == 200
+
+
+def test_unknown_email_locks_like_a_real_one():
+    # Same 401s then 429 as a real account, so the lockout does not reveal which emails exist.
+    for _ in range(5):
+        assert _login("ghost@firm.com", "wrong").status_code == 401
+    assert _login("ghost@firm.com", "wrong").status_code == 429
 
 
 def test_login_limits_one_ip_across_emails():
