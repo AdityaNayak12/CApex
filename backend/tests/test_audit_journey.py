@@ -24,9 +24,6 @@ def _register(role: str = "preparer") -> tuple[dict[str, str], dict]:
     assert response.status_code == 201, response.text
     body = response.json()
     headers = {"Authorization": f"Bearer {body['access_token']}"}
-    if role == "preparer":
-        return headers, body
-
     with TestingSessionLocal() as db:
         user = db.get(User, body["user_id"])
         user.role = role

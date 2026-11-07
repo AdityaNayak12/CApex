@@ -5,6 +5,8 @@ import { Card, PageHeader } from "../components/ui/bits";
 import { cn } from "@/lib/utils";
 import { Moon, Sun } from "lucide-react";
 import ConnectorSettings from "../components/ConnectorSettings";
+import TeamSettings from "../components/TeamSettings";
+import { canManageTeam } from "../lib/live/team";
 import { canManageConnector } from "../permissions";
 import { BASE_URL } from "../utils";
 
@@ -43,6 +45,11 @@ export default function SettingsPage() {
           </dl>
         </Card>
       </div>
+      {canManageTeam(role) && (
+        <div className="mt-4">
+          <TeamSettings baseUrl={BASE_URL} authFetch={authFetch} currentEmail={user?.email ?? null} />
+        </div>
+      )}
       {canManageConnector(role) && (
         <div className="mt-4">
           <ConnectorSettings baseUrl={BASE_URL} authFetch={authFetch} role={role} />

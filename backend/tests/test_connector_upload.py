@@ -502,6 +502,17 @@ def test_token_owner_invalid_403():
     assert _batches(ctx["entity_id"]) == []
 
 
+def test_deactivated_token_owner_403():
+    ctx = _setup()
+    with TestingSessionLocal() as db:
+        db.get(User, ctx["user_id"]).is_active = False
+        db.commit()
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"])
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "token_owner_invalid"
+    assert _batches(ctx["entity_id"]) == []
+
+
 def test_token_never_logged(caplog):
     ctx = _setup()
     with caplog.at_level(logging.DEBUG):

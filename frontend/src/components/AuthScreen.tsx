@@ -15,7 +15,7 @@ let googleGisInitialized = false;
 let googleCredentialResponse: ((response: any) => void) | null = null;
 
 // CAPEX login chrome; the card is passed in as children.
-function AuthLayout({ children }: { children: React.ReactNode }) {
+export function AuthLayout({ children }: { children: React.ReactNode }) {
   const { theme, toggle } = useTheme();
   return (
     <div className="grid min-h-screen lg:grid-cols-[1.1fr_1fr]">

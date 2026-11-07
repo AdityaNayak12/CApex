@@ -572,3 +572,36 @@ export interface ConnectorTokenCreated {
   token_prefix: string;
   created_at: string;
 }
+
+export interface TeamUser {
+  id: number;
+  email: string;
+  role: PlanningRole;
+  is_active: boolean;
+  has_password: boolean;
+  created_at: string;
+}
+
+export interface TeamInvite {
+  id: number;
+  email: string;
+  role: PlanningRole | null;
+  created_at: string;
+  expires_at: string;
+}
+
+/** An invite or password-reset link; `token` is the only copy of the plaintext. */
+export interface IssuedLink {
+  id: number;
+  email: string;
+  role: PlanningRole | null;
+  token: string;
+  expires_at: string;
+}
+
+export interface InviteInfo {
+  kind: "invite" | "password_reset";
+  email: string;
+  role: PlanningRole | null;
+  organization_name: string;
+}

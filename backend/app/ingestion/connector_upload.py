@@ -260,7 +260,7 @@ def resolve_uploader(db: Session, token: ConnectorToken) -> User:
         "The user who created this connector token can no longer upload. Create a new token.",
     )
     user = db.get(User, token.created_by_user_id) if token.created_by_user_id is not None else None
-    if user is None or user.organization_id != token.organization_id:
+    if user is None or not user.is_active or user.organization_id != token.organization_id:
         raise denied
     try:
         require_auditor(user)

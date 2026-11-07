@@ -23,7 +23,7 @@ def test_auth_register_creates_org_and_user():
     assert data["token_type"] == "bearer"
     assert data["organization_name"] == "Alpha CA Firm"
     assert data["email"] == "alpha_auditor@alphacafirm.com"
-    assert data["role"] == "preparer"
+    assert data["role"] == "admin"
 
     token = data["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
@@ -65,7 +65,7 @@ def test_auth_login_credentials():
     data = login_success.json()
     assert "access_token" in data
     assert data["email"] == "beta@betafirm.com"
-    assert data["role"] == "preparer"
+    assert data["role"] == "admin"
 
     # Wrong password
     login_wrong_pass = client.post("/auth/login", json={
@@ -193,7 +193,7 @@ def test_auth_login_google_account_password_attempt_rejected():
         })
         assert reg_res.status_code == 200
         assert reg_res.json()["organization_name"] == "Google User Firm"
-        assert reg_res.json()["role"] == "preparer"
+        assert reg_res.json()["role"] == "admin"
 
     # 2. Password login for a Google-only account gets the same generic answer as any other failure
     login_res = client.post("/auth/login", json={
@@ -228,7 +228,7 @@ def test_auth_google_account_linking_and_new_org_flow():
         token = res_with_org.json()["access_token"]
         assert res_with_org.json()["email"] == "new_google_auditor@gmail.com"
         assert res_with_org.json()["organization_name"] == "New Google Firm Ltd"
-        assert res_with_org.json()["role"] == "preparer"
+        assert res_with_org.json()["role"] == "admin"
 
         # Verify token works on protected endpoints
         ent_res = client.get("/entities", headers={"Authorization": f"Bearer {token}"})
@@ -239,7 +239,7 @@ def test_auth_google_account_linking_and_new_org_flow():
         assert res_relogin.status_code == 200
         assert res_relogin.json()["email"] == "new_google_auditor@gmail.com"
         assert res_relogin.json()["organization_name"] == "New Google Firm Ltd"
-        assert res_relogin.json()["role"] == "preparer"
+        assert res_relogin.json()["role"] == "admin"
 
 
 def test_auth_google_rejects_unverified_email():
