@@ -1,3 +1,4 @@
+import secrets
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr
@@ -12,6 +13,10 @@ from app.auth.rate_limit import LOGIN_LOCKOUT_SECONDS, LOGIN_MAX_FAILURES, clien
 from app.auth.security import hash_password, verify_password, create_access_token, get_google_client_id
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+INVALID_CREDENTIALS = "Invalid credentials. If you signed up with Google, use Continue with Google."
+# Checked when there is no stored hash, so every failed login pays the same bcrypt cost.
+_DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(16))
 
 
 class RegisterRequest(BaseModel):
@@ -88,25 +93,14 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
         record=False,
         detail="Too many failed sign-in attempts. Please try again later.",
     )
-    generic_invalid_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid credentials"
-    )
-
     user = db.query(User).filter(User.email == req.email).first()
-    if not user:
+    # Unknown, Google-only and wrong-password logins must look identical (same message, same
+    # bcrypt cost, same lockout count) so the response never reveals whether an email has an account.
+    stored_hash = user.hashed_password if user and user.hashed_password else _DUMMY_PASSWORD_HASH
+    password_ok = verify_password(req.password, stored_hash)
+    if not user or not user.hashed_password or not password_ok:
         limiter.record(failures_key, LOGIN_LOCKOUT_SECONDS)
-        raise generic_invalid_exception
-
-    if user.hashed_password is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="This account uses Google Sign-In, please use Continue with Google"
-        )
-
-    if not verify_password(req.password, user.hashed_password):
-        limiter.record(failures_key, LOGIN_LOCKOUT_SECONDS)
-        raise generic_invalid_exception
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=INVALID_CREDENTIALS)
 
     limiter.clear(failures_key)
     token = create_access_token(user_id=user.id, organization_id=user.organization_id)
