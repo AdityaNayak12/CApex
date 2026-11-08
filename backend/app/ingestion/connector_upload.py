@@ -33,6 +33,7 @@ from app.ingestion.limits import (
 from app.ingestion.tally_http import validate_parsed_tally
 from app.ingestion.tally_parser import parse_tally_xml
 from app.ingestion.schema import SourceFamily
+from app.observability import error_origin
 from app.routers.scrutiny import (
     _BatchIngestionError,
     _existing_import_batch,
@@ -355,6 +356,7 @@ async def process_upload(
     try:
         parsed = parse_and_validate_upload(xml, meta)
     except Exception as exc:  # noqa: BLE001 - every parser failure is a client data problem
+        logger.warning("Connector upload rejected: %s", error_origin(exc))
         raise error(
             422, "invalid_tally_data", _safe_tally_error(exc)
         ) from None

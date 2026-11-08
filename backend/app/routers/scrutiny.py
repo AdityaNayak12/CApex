@@ -1,4 +1,5 @@
 import json
+import logging
 import hashlib
 import re
 from typing import Any, List, Literal, Optional
@@ -45,8 +46,10 @@ from app.audit.findings import finding_fingerprint
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.errors import public_detail
+from app.observability import error_origin
 
 # Router without prefix to match the exact URL layout
+logger = logging.getLogger(__name__)
 router = APIRouter(
     tags=["scrutiny"]
 )
@@ -489,6 +492,7 @@ def _ingest_tally_batch(
             db.commit()
         raise _BatchIngestionError(batch, safe_error) from error
     except Exception as error:
+        logger.warning("Import failed and was recorded on its batch: %s", error_origin(error))
         failure_report = dict(batch.validation_report or {})
         savepoint.rollback()
         safe_error = _safe_tally_error(error)
@@ -789,6 +793,7 @@ async def upload_tally_export(
     except UploadTooLargeError as e:
         raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(e)) from None
     except Exception as e:
+        logger.warning("Tally XML upload rejected: %s", error_origin(e))
         failed_batch = None
         if (
             contents is not None
@@ -877,6 +882,7 @@ async def upload_tally_export(
             ),
         )
     except Exception as e:
+        logger.exception("Ingestion failed with an unexpected error")
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1026,6 +1032,7 @@ async def upload_source_adapter(
             db.commit()
             raise ingestion_error from error
         except Exception as error:
+            logger.warning("Import failed and was recorded on its batch: %s", error_origin(error))
             savepoint.rollback()
             if duplicate:
                 raise _BatchIngestionError(batch, "Exact duplicate source import could not be replayed safely.") from error
@@ -1092,6 +1099,7 @@ async def upload_source_adapter(
         db.rollback()
         raise
     except Exception:
+        logger.exception("Ingestion failed with an unexpected error")
         db.rollback()
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Source adapter ingestion failed.") from None
 
@@ -1273,6 +1281,7 @@ async def upload_xlsx_confirm(
                 db.commit()
                 raise ingestion_error from val_err
             except Exception as error:
+                logger.warning("Import failed and was recorded on its batch: %s", error_origin(error))
                 failure_report = dict(batch.validation_report or {})
                 savepoint.rollback()
                 safe_error = safe_xlsx_error(error)
@@ -1334,6 +1343,7 @@ async def upload_xlsx_confirm(
             ),
         )
     except Exception as error:
+        logger.exception("Ingestion failed with an unexpected error")
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1478,6 +1488,7 @@ async def upload_xlsx_baseline(
                 db.commit()
                 raise ingestion_error from error
             except Exception as error:
+                logger.warning("Import failed and was recorded on its batch: %s", error_origin(error))
                 failure_report = dict(batch.validation_report or {})
                 safe_error = _failure_error(error, SourceFamily.GL_UPLOAD.value)
                 savepoint.rollback()
@@ -1542,6 +1553,7 @@ async def upload_xlsx_baseline(
             ),
         )
     except Exception as error:
+        logger.exception("Ingestion failed with an unexpected error")
         db.rollback()
         safe_error = _failure_error(error, SourceFamily.GL_UPLOAD.value)
         raise HTTPException(
