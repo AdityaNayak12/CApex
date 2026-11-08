@@ -11,7 +11,7 @@ from app.db.session import get_db
 from app.db.models import Organization, User
 from app.auth import invites
 from app.auth.rate_limit import LOGIN_LOCKOUT_SECONDS, LOGIN_MAX_FAILURES, client_ip, limiter
-from app.auth.security import hash_password, verify_password, create_access_token, get_google_client_id
+from app.auth.security import hash_password, verify_password, create_access_token, get_current_user, get_google_client_id, revoke_sessions
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -83,7 +83,7 @@ class TokenResponse(BaseModel):
 def _token_response(db: Session, user: User) -> TokenResponse:
     org = db.get(Organization, user.organization_id)
     return TokenResponse(
-        access_token=create_access_token(user_id=user.id, organization_id=user.organization_id),
+        access_token=create_access_token(user_id=user.id, organization_id=user.organization_id, token_version=user.token_version),
         user_id=user.id,
         organization_id=user.organization_id,
         email=user.email,
@@ -188,6 +188,7 @@ def auth_google(req: GoogleAuthRequest, request: Request, db: Session = Depends(
             if not user.email_verified:
                 # Password registration has no email-verification flow yet.
                 user.hashed_password = None
+                revoke_sessions(user)  # whoever registered this address with a password is signed out
             user.email_verified = True
             db.commit()
             db.refresh(user)
@@ -235,6 +236,7 @@ def accept_invite(req: InviteAcceptRequest, request: Request, db: Session = Depe
     if row.kind == "password_reset":
         user = db.get(User, row.user_id)
         user.hashed_password = hash_password(req.password)
+        revoke_sessions(user)
     else:
         if db.query(User).filter(User.email == row.email).first() is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account with this email already exists. Sign in instead.")
@@ -246,3 +248,10 @@ def accept_invite(req: InviteAcceptRequest, request: Request, db: Session = Depe
     db.refresh(user)
     limiter.clear(f"login:failures:{user.email}")
     return _token_response(db, user)
+
+
+@router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
+def logout_all(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Sign this user out on every device, including the one making the request."""
+    revoke_sessions(user)
+    db.commit()

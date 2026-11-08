@@ -104,6 +104,10 @@ def test_admin_changes_roles_and_deactivation_cuts_access():
     promoted = client.patch(f"/org/users/{joined['user_id']}", headers=admin, json={"role": "partner"})
     assert promoted.status_code == 200 and promoted.json()["role"] == "partner"
 
+    assert client.get("/entities", headers=member).status_code == 401  # a role change signs the user out
+    login = client.post("/auth/login", json={"email": "member@firm.com", "password": PASSWORD})
+    assert login.json()["role"] == "partner"
+    member = {"Authorization": f"Bearer {login.json()['access_token']}"}
     assert client.get("/entities", headers=member).status_code == 200
     assert client.patch(f"/org/users/{joined['user_id']}", headers=admin, json={"is_active": False}).json()["is_active"] is False
     assert client.get("/entities", headers=member).status_code == 401

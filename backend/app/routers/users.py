@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_role
 from app.auth import invites
-from app.auth.security import get_current_user
+from app.auth.security import get_current_user, revoke_sessions
 from app.db.models import User, UserInvite
 from app.db.session import get_db
 
@@ -93,9 +93,11 @@ def update_user(user_id: int, payload: UserPatch, admin: User = Depends(_admin),
     if "role" in changes and changes["role"] != user.role:
         _log(db, admin, "user.role_changed", "user", user.id, {"from": user.role, "to": changes["role"]})
         user.role = changes["role"]
+        revoke_sessions(user)  # the next sign-in picks up the new role everywhere
     if "is_active" in changes and changes["is_active"] != user.is_active:
         _log(db, admin, "user.activated" if changes["is_active"] else "user.deactivated", "user", user.id, {})
         user.is_active = changes["is_active"]
+        revoke_sessions(user)  # reactivation must not revive tokens issued before deactivation
     db.commit()
     db.refresh(user)
     return _team_user(user)

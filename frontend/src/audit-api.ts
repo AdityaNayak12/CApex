@@ -532,6 +532,12 @@ export async function revokeTeamInvite(baseUrl: string, authFetch: AuthFetch, in
   throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
 }
 
+/** Revokes every token this user holds, the caller's included. */
+export async function logoutEverywhere(baseUrl: string, authFetch: AuthFetch): Promise<void> {
+  const response = await authFetch(endpoint(baseUrl, "/auth/logout-all"), { method: "POST" });
+  if (!response.ok) throw new Error(`Request failed (HTTP ${response.status})`);
+}
+
 // Public: the invitee has no session yet. Callers surface errors with utils.responseError.
 export function inspectInvite(baseUrl: string, token: string) {
   return fetch(endpoint(baseUrl, "/auth/invite/inspect"), json({ token }));

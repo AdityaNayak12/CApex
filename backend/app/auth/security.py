@@ -11,7 +11,7 @@ from app.db.session import get_db
 from app.db.models import User
 
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_HOURS = 24
+ACCESS_TOKEN_EXPIRE_HOURS = 8
 
 security_bearer = HTTPBearer()
 
@@ -48,7 +48,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
 
 
-def create_access_token(user_id: int, organization_id: int) -> str:
+def create_access_token(user_id: int, organization_id: int, token_version: int = 0) -> str:
     secret_key = get_secret_key()
     now = datetime.now(timezone.utc)
     expire = now + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
@@ -56,6 +56,7 @@ def create_access_token(user_id: int, organization_id: int) -> str:
         "sub": str(user_id),
         "user_id": user_id,
         "organization_id": organization_id,
+        "tv": token_version,
         "iat": int(now.timestamp()),
         "exp": int(expire.timestamp()),
     }
@@ -83,7 +84,13 @@ def get_current_user(
         raise credentials_exception
         
     user = db.query(User).filter(User.id == user_id).first()
-    if user is None or not user.is_active:
+    # A token minted before the last revocation (or before versions existed) carries a stale or missing "tv".
+    if user is None or not user.is_active or payload.get("tv") != user.token_version:
         raise credentials_exception
         
     return user
+
+
+def revoke_sessions(user: User) -> None:
+    """Invalidate every access token already issued to this user; the caller commits."""
+    user.token_version = (user.token_version or 0) + 1
