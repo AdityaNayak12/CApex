@@ -12,7 +12,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.audit.activity import append_activity, require_auditor, require_role
+from app.audit.activity import append_activity, require_role
 from app.audit.immutability import require_mutable_engagement
 from app.audit.lineage import scoped_to_engagement
 from app.audit.evidence import EvidenceFile, EvidenceLink
@@ -45,14 +45,6 @@ FINDING_TRANSITIONS = {
     "accepted_risk": {"accepted_risk", "open", "investigating"},
     "false_positive": {"false_positive", "open", "investigating"},
 }
-
-
-def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
-    require_auditor(user)
-    row = db.scalar(select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == user.organization_id))
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
-    return row
 
 
 def engagement_finding_scope(db: Session, engagement: Engagement):

@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.audit.activity import append_activity, require_role
+from app.audit.activity import append_activity, require_role, get_engagement
 from app.audit.immutability import require_mutable_engagement
 from app.audit.lineage import journal_entry_scoped, scoped_to_engagement
 from app.audit.evidence import (
@@ -206,10 +206,8 @@ class EvidenceRoomResponse(BaseModel):
 
 
 def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
-    row = db.scalar(select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == user.organization_id))
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
-    return row
+    # No auditor check: client users upload evidence.
+    return get_engagement(db, engagement_id, user, auditors_only=False)
 
 
 def _folder(db: Session, engagement: Engagement, folder_id: int | None) -> EvidenceFolder | None:

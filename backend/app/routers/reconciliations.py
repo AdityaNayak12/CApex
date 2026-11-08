@@ -12,7 +12,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.audit.activity import append_activity, require_auditor, require_role
+from app.audit.activity import append_activity, require_role, get_engagement
 from app.audit.immutability import require_mutable_engagement
 from app.audit.lineage import journal_line_scoped
 from app.audit.planning import Engagement
@@ -156,10 +156,8 @@ class ReconciliationResponse(BaseModel):
 
 
 def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
-    require_auditor(user)
-    row = db.scalar(select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == user.organization_id))
-    if row is None:
-        raise HTTPException(status_code=404, detail="Engagement not found")
+    """Shared lookup plus a check that its client entity is in the same firm (TDS and financials use this too)."""
+    row = get_engagement(db, engagement_id, user)
     entity = db.scalar(select(Entity).where(Entity.id == row.entity_id, Entity.organization_id == user.organization_id))
     if entity is None:
         raise HTTPException(status_code=404, detail="Entity not found")

@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.audit.activity import append_activity, require_auditor, require_role
+from app.audit.activity import append_activity, require_role, get_engagement as _engagement  # this module has a get_engagement route
 from app.audit.planning import (
     AuditTask,
     Engagement,
@@ -294,19 +294,6 @@ class PlanningResponse(BaseModel):
     materiality: Optional[MaterialityResponse]
     sampling: Optional[SamplingResponse]
     tasks: list[TaskResponse]
-
-
-def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
-    require_auditor(user)
-    row = db.scalar(
-        select(Engagement).where(
-            Engagement.id == engagement_id,
-            Engagement.organization_id == user.organization_id,
-        )
-    )
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
-    return row
 
 
 def _mutable(engagement: Engagement) -> None:

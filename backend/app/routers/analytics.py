@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, joinedload
 
-from app.audit.activity import append_activity, require_auditor, require_role
+from app.audit.activity import append_activity, require_role, get_engagement
 from app.audit.immutability import require_mutable_engagement
 from app.audit.analytics import build_schedule_iii
 from app.audit.planning import Engagement
@@ -73,19 +73,6 @@ class AccountMappingResponse(BaseModel):
     source_reference: dict[str, Any]
 
     model_config = ConfigDict(from_attributes=True)
-
-
-def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
-    require_auditor(user)
-    row = db.scalar(
-        select(Engagement).where(
-            Engagement.id == engagement_id,
-            Engagement.organization_id == user.organization_id,
-        )
-    )
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
-    return row
 
 
 def _entity(db: Session, engagement: Engagement, user: User) -> Entity:
@@ -293,7 +280,7 @@ def get_analytics(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    engagement = _engagement(db, engagement_id, current_user)
+    engagement = get_engagement(db, engagement_id, current_user)
     _entity(db, engagement, current_user)
     return _report(db, engagement)
 
@@ -305,7 +292,7 @@ def get_schedule_iii(engagement_id: int, current_user: User = Depends(get_curren
 
 @router.get("/engagements/{engagement_id}/analytics/rollforward")
 def get_rollforward(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return {"rows": _report(db, _engagement(db, engagement_id, current_user))["rollforward"]}
+    return {"rows": _report(db, get_engagement(db, engagement_id, current_user))["rollforward"]}
 
 
 @router.get("/engagements/{engagement_id}/analytics/lead-schedule")
@@ -315,7 +302,7 @@ def get_lead_schedule(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    report = _report(db, _engagement(db, engagement_id, current_user))
+    report = _report(db, get_engagement(db, engagement_id, current_user))
     report_key = "profit_and_loss" if statement == "profit_loss" else "balance_sheet"
     return {"statement": statement, "rows": report[report_key]}
 
@@ -327,26 +314,26 @@ def get_ageing(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    report = _report(db, _engagement(db, engagement_id, current_user))
+    report = _report(db, get_engagement(db, engagement_id, current_user))
     return report[f"{kind}_ageing"]
 
 
 @router.get("/engagements/{engagement_id}/analytics/mapping-exceptions")
 def get_mapping_exceptions(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    report = _report(db, _engagement(db, engagement_id, current_user))
+    report = _report(db, get_engagement(db, engagement_id, current_user))
     return report["mapping_exceptions"]
 
 
 @router.get("/engagements/{engagement_id}/analytics/variance-findings")
 def get_variance_findings(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    report = _report(db, _engagement(db, engagement_id, current_user))
+    report = _report(db, get_engagement(db, engagement_id, current_user))
     return report["variance_findings"]
 
 
 @router.get("/engagements/{engagement_id}/analytics/mappings", response_model=list[AccountMappingResponse])
 @router.get("/engagements/{engagement_id}/analytics/account-mappings", response_model=list[AccountMappingResponse])
 def list_mappings(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    engagement = _engagement(db, engagement_id, current_user)
+    engagement = get_engagement(db, engagement_id, current_user)
     year = _financial_year(engagement)
     return db.scalars(
         select(AccountMapping).where(
@@ -365,7 +352,7 @@ def save_mapping(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    engagement = _engagement(db, engagement_id, current_user)
+    engagement = get_engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer")
     account = db.scalar(select(LedgerAccount).where(LedgerAccount.id == payload.ledger_account_id, LedgerAccount.entity_id == engagement.entity_id))
@@ -400,7 +387,7 @@ def patch_mapping(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    engagement = _engagement(db, engagement_id, current_user)
+    engagement = get_engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer")
     mapping = db.scalar(select(AccountMapping).where(AccountMapping.id == mapping_id, AccountMapping.entity_id == engagement.entity_id, AccountMapping.engagement_id == engagement.id))

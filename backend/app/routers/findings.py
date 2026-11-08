@@ -8,7 +8,8 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from app.audit.findings import FINDING_STATES, LEGACY_FINDING_STATES, _engagement, engagement_finding_scope, finding_payload, linked_evidence, update_finding
+from app.audit.activity import get_engagement
+from app.audit.findings import FINDING_STATES, LEGACY_FINDING_STATES, engagement_finding_scope, finding_payload, linked_evidence, update_finding
 from app.auth.security import get_current_user
 from app.db.models import AuditException, FinancialPeriod, ScrutinyRun, User
 from app.db.session import get_db
@@ -68,7 +69,7 @@ class FindingResponse(BaseModel):
 
 
 def _rows(db: Session, engagement_id: int, current_user: User, *, finding_id: int | None = None):
-    engagement = _engagement(db, engagement_id, current_user)
+    engagement = get_engagement(db, engagement_id, current_user)
     query = select(AuditException).options(joinedload(AuditException.ledger_account)).where(AuditException.entity_id == engagement.entity_id, engagement_finding_scope(db, engagement))
     if engagement.period_start is not None:
         query = query.where(AuditException.period_start == engagement.period_start)
@@ -117,7 +118,7 @@ def list_findings(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    engagement = _engagement(db, engagement_id, current_user)
+    engagement = get_engagement(db, engagement_id, current_user)
     query = select(AuditException).options(joinedload(AuditException.ledger_account)).where(AuditException.entity_id == engagement.entity_id, engagement_finding_scope(db, engagement))
     if engagement.period_start is not None:
         query = query.where(AuditException.period_start == engagement.period_start)
