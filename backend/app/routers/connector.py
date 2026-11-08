@@ -198,10 +198,10 @@ def bind_company(
 
 
 @router.post("/uploads", response_model=UploadResponse)
-async def upload_export(
+def upload_export(
     file: Optional[UploadFile] = File(None),
     metadata: str = Form(""),
     token: ConnectorToken = Depends(get_connector_token),
     db: Session = Depends(get_db),
 ):
-    return await connector_upload.process_upload(db, token=token, file=file, metadata_raw=metadata)
+    return connector_upload.process_upload(db, token=token, file=file, metadata_raw=metadata)

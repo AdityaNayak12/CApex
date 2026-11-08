@@ -281,7 +281,7 @@ def _replay_response(batch: ImportBatch, entity: Entity, parsed: dict) -> dict:
     }
 
 
-async def process_upload(
+def process_upload(
     db: Session,
     *,
     token: ConnectorToken,
@@ -328,7 +328,7 @@ async def process_upload(
 
     # 4. read + decompress
     try:
-        raw = await read_upload_limited(file, MAX_UPLOAD_BYTES)
+        raw = read_upload_limited(file, MAX_UPLOAD_BYTES)
     except UploadTooLargeError:
         raise error(
             413, "payload_too_large", "Upload exceeds the maximum allowed size."

@@ -401,7 +401,7 @@ def create_reconciliation(engagement_id: int, payload: ReconciliationInput, resp
 
 
 @router.post("/engagements/{engagement_id}/reconciliations/import", response_model=ReconciliationResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
-async def import_reconciliation(
+def import_reconciliation(
     engagement_id: int,
     response: Response,
     kind: str = Form(...),
@@ -427,7 +427,7 @@ async def import_reconciliation(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
     try:
-        source_bytes = await read_upload_limited(selected_source, MAX_UPLOAD_BYTES)
+        source_bytes = read_upload_limited(selected_source, MAX_UPLOAD_BYTES)
     except ValueError as exc:
         raise HTTPException(status_code=413, detail=public_detail(exc)) from exc
     try:
@@ -449,7 +449,7 @@ async def import_reconciliation(
     selected_book = book_file or book or books
     if selected_book is not None:
         try:
-            book_bytes = await read_upload_limited(selected_book, MAX_UPLOAD_BYTES)
+            book_bytes = read_upload_limited(selected_book, MAX_UPLOAD_BYTES)
         except ValueError as exc:
             raise HTTPException(status_code=413, detail=public_detail(exc)) from exc
         try:

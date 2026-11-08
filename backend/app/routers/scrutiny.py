@@ -751,7 +751,7 @@ def list_periods(
 # --- Scrutiny and Ingestion endpoints ---
 
 @router.post("/entities/{entity_id}/upload", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
-async def upload_tally_export(
+def upload_tally_export(
     entity_id: int,
     clear_only_period: bool = Query(False),
     target_period_start: Optional[date] = Query(None),
@@ -788,7 +788,7 @@ async def upload_tally_export(
     period_end = target_period_end
     contents: bytes | None = None
     try:
-        contents = await read_upload_limited(file, MAX_UPLOAD_BYTES)
+        contents = read_upload_limited(file, MAX_UPLOAD_BYTES)
         parsed_data = parse_tally_xml(contents)
     except UploadTooLargeError as e:
         raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(e)) from None
@@ -898,7 +898,7 @@ async def upload_tally_export(
 
 
 @router.post("/entities/{entity_id}/upload-source", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
-async def upload_source_adapter(
+def upload_source_adapter(
     entity_id: int,
     adapter: str = Form(..., description="zoho or sap file export; live provider APIs are unsupported"),
     target_period_start: date = Form(...),
@@ -935,7 +935,7 @@ async def upload_source_adapter(
 
     batch: ImportBatch | None = None
     try:
-        contents = await read_upload_limited(file, MAX_UPLOAD_BYTES)
+        contents = read_upload_limited(file, MAX_UPLOAD_BYTES)
         existing = _existing_import_batch(db, entity.id, contents)
         if existing is not None and existing.status == "FAILED":
             if (existing.source_family != source_family_by_adapter[adapter_key] or existing.financial_period.period_start != target_period_start or existing.financial_period.period_end != target_period_end):
@@ -1105,7 +1105,7 @@ async def upload_source_adapter(
 
 
 @router.post("/entities/{entity_id}/upload-xlsx/confirm", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
-async def upload_xlsx_confirm(
+def upload_xlsx_confirm(
     entity_id: int,
     column_mapping: str = Form(..., description="JSON string mapping field names to exact spreadsheet column headers"),
     sign_convention: str = Form("negative_is_credit", description="Fixed canonical GL sign convention: positive amounts are debits and negative amounts are credits"),
@@ -1194,7 +1194,7 @@ async def upload_xlsx_confirm(
 
     batch: ImportBatch | None = None
     try:
-        contents = await read_upload_limited(file, MAX_UPLOAD_BYTES)
+        contents = read_upload_limited(file, MAX_UPLOAD_BYTES)
         existing = _existing_import_batch(db, entity.id, contents)
         if existing is not None and existing.status == "FAILED":
             batch = retry_failed_import_batch(
@@ -1360,7 +1360,7 @@ async def upload_xlsx_confirm(
 
 
 @router.post("/entities/{entity_id}/upload-xlsx/baseline", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
-async def upload_xlsx_baseline(
+def upload_xlsx_baseline(
     entity_id: int,
     target_period_start: date = Form(...),
     target_period_end: date = Form(...),
@@ -1399,9 +1399,9 @@ async def upload_xlsx_baseline(
 
     batch: ImportBatch | None = None
     try:
-        contents = await read_upload_limited(file, MAX_UPLOAD_BYTES)
+        contents = read_upload_limited(file, MAX_UPLOAD_BYTES)
         signed_pdf_bytes = (
-            await read_upload_limited(signed_pdf, MAX_SIGNED_PDF_BYTES)
+            read_upload_limited(signed_pdf, MAX_SIGNED_PDF_BYTES)
             if signed_pdf is not None
             else None
         )

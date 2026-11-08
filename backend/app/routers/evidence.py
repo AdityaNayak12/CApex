@@ -369,7 +369,7 @@ def create_folder(engagement_id: int, payload: FolderInput, db: Session = Depend
     return row
 
 
-async def _upload_file(
+def _upload_file(
     *,
     db: Session,
     engagement: Engagement,
@@ -383,7 +383,7 @@ async def _upload_file(
     folder = _folder(db, engagement, folder_id)
     version = None
     try:
-        version = await store_evidence_version(upload, organization_id=engagement.organization_id, engagement_id=engagement.id, uploader_id=current_user.id, validate_magic=True)
+        version = store_evidence_version(upload, organization_id=engagement.organization_id, engagement_id=engagement.id, uploader_id=current_user.id, validate_magic=True)
         _check_quota(db, engagement, version.byte_size, existing_file=existing_file)
     except Exception:
         cleanup_evidence_version(version)
@@ -415,7 +415,7 @@ async def _upload_file(
 
 
 @router.post("/engagements/{engagement_id}/evidence/files", response_model=EvidenceFileResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
-async def upload_file(
+def upload_file(
     engagement_id: int,
     file: UploadFile = File(...),
     folder_id: int | None = Form(None),
@@ -428,7 +428,7 @@ async def upload_file(
     require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer", "client")
     try:
-        row = await _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, folder_id=folder_id, tags=tags, description=description)
+        row = _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, folder_id=folder_id, tags=tags, description=description)
         db.commit()
     except UploadTooLargeError as error:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=public_detail(error))
@@ -445,7 +445,7 @@ def get_file(engagement_id: int, file_id: int, db: Session = Depends(get_db), cu
 
 
 @router.post("/engagements/{engagement_id}/evidence/files/{file_id}/versions", response_model=EvidenceFileResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
-async def upload_version(
+def upload_version(
     engagement_id: int,
     file_id: int,
     file: UploadFile = File(...),
@@ -459,7 +459,7 @@ async def upload_version(
     require_role(current_user, "admin", "partner", "manager", "preparer", "client")
     row = _file(db, engagement, file_id)
     try:
-        await _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, existing_file=row, tags=tags, description=description)
+        _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, existing_file=row, tags=tags, description=description)
         db.commit()
     except UploadTooLargeError as error:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=public_detail(error))
@@ -581,7 +581,7 @@ def change_request_status(engagement_id: int, request_id: int, payload: RequestT
 
 
 @router.post("/engagements/{engagement_id}/evidence/requests/{request_id}/upload", response_model=EvidenceFileResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
-async def upload_request_evidence(
+def upload_request_evidence(
     engagement_id: int,
     request_id: int,
     file: UploadFile = File(...),
@@ -597,7 +597,7 @@ async def upload_request_evidence(
     if request_row.status not in {"requested", "resubmitted", "uploaded"}:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Request is not accepting uploads")
     try:
-        row = await _upload_file(
+        row = _upload_file(
             db=db,
             engagement=engagement,
             current_user=current_user,

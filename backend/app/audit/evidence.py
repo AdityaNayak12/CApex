@@ -292,7 +292,7 @@ def transition_request(
     return request
 
 
-async def store_evidence_version(
+def store_evidence_version(
     upload: UploadFile,
     *,
     organization_id: int,
@@ -305,7 +305,7 @@ async def store_evidence_version(
     filename = _safe_filename(upload.filename)
     media_type = _media_type(upload, filename)
     try:
-        data = await read_upload_limited(upload, evidence_size_limit())
+        data = read_upload_limited(upload, evidence_size_limit())
     except UploadTooLargeError:
         raise
     if validate_magic:

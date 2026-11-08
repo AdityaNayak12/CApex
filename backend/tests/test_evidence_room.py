@@ -1,5 +1,4 @@
 import email.message
-import asyncio
 import io
 import uuid
 from pathlib import Path
@@ -86,7 +85,7 @@ def test_rejected_request_must_be_resubmitted_before_review():
 def test_store_evidence_version_uses_uuid_key_and_hashes_content(tmp_path, monkeypatch):
     monkeypatch.setenv("EVIDENCE_STORAGE_ROOT", str(tmp_path))
     upload = UploadFile(filename="../bank statement.pdf", file=io.BytesIO(b"%PDF-1.7 evidence"), headers={"content-type": "application/pdf"})
-    version = asyncio.run(store_evidence_version(upload, organization_id=7, engagement_id=11, uploader_id=3))
+    version = store_evidence_version(upload, organization_id=7, engagement_id=11, uploader_id=3)
     assert version.storage_key != "../bank statement.pdf"
     assert Path(version.storage_path).read_bytes() == b"%PDF-1.7 evidence"
     assert "/" not in version.storage_key

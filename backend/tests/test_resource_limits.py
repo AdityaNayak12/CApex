@@ -33,8 +33,7 @@ def _zip_bytes(content: bytes) -> bytes:
     return output.getvalue()
 
 
-@pytest.mark.anyio
-async def test_read_upload_limited_rejects_after_limit_without_materializing_more():
+def test_read_upload_limited_rejects_after_limit_without_materializing_more():
     limit = 4
     upload = UploadFile(
         io.BytesIO(b"12345"),
@@ -43,7 +42,7 @@ async def test_read_upload_limited_rejects_after_limit_without_materializing_mor
     )
 
     with pytest.raises(UploadTooLargeError, match="maximum allowed size"):
-        await read_upload_limited(upload, limit)
+        read_upload_limited(upload, limit)
 
 
 def test_validate_xlsx_zip_rejects_member_expansion_before_parser(monkeypatch):
