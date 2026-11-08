@@ -1,3 +1,4 @@
+# Local development stack. Production images: see docs/deployment.md.
 services:
   db:
     image: postgres:16-alpine
@@ -5,7 +6,7 @@ services:
     restart: always
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ledger_scrutiny
     ports:
       - "127.0.0.1:${DB_PORT:-5433}:5432"
@@ -24,7 +25,7 @@ services:
     container_name: ledger_scrutiny_backend
     restart: always
     environment:
-      DATABASE_URL: postgresql+psycopg2://postgres:postgres@db:5432/ledger_scrutiny
+      DATABASE_URL: postgresql+psycopg2://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/ledger_scrutiny
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
@@ -33,15 +34,12 @@ services:
       GST_LOOKUP_MODE: ${GST_LOOKUP_MODE:-demo}
       EVIDENCE_STORAGE_ROOT: /data/evidence
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    # Local development: reload on code changes. The image's own command is the production one.
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"]
     depends_on:
       db:
         condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/ready')"]
-      interval: 5s
-      timeout: 3s
-      retries: 30
     volumes:
       - ./backend:/backend
       - evidence_data:/data/evidence
@@ -50,10 +48,11 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      target: dev  # Vite dev server; the default target is the production nginx image
     container_name: ledger_scrutiny_frontend
     restart: always
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
     environment:
       VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
       VITE_GOOGLE_CLIENT_ID: ${VITE_GOOGLE_CLIENT_ID:-}
