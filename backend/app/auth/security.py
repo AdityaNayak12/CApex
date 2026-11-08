@@ -37,7 +37,8 @@ def get_google_client_id() -> str:
 
 
 def hash_password(plain_password: str) -> str:
-    salt = bcrypt.gensalt()
+    # Cost 12 in production. Only the test suite lowers it (BCRYPT_ROUNDS=4); stored hashes carry their own cost.
+    salt = bcrypt.gensalt(rounds=int(os.getenv("BCRYPT_ROUNDS", "12")))
     hashed = bcrypt.hashpw(plain_password.encode("utf-8"), salt)
     return hashed.decode("utf-8")
 
