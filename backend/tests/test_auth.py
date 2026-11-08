@@ -390,3 +390,10 @@ def test_lowercase_email_migration(tmp_path):
     assert "differ only by case" in up.stderr
     with engine.connect() as conn:
         assert [r[0] for r in conn.execute(text("SELECT email FROM users ORDER BY id"))] == ["Carol@firm.com", "carol@firm.com"]
+
+
+def test_password_hashing_uses_cost_12_unless_overridden(monkeypatch):
+    from app.auth.security import hash_password, verify_password
+    monkeypatch.delenv("BCRYPT_ROUNDS", raising=False)
+    hashed = hash_password("a-long-enough-password")
+    assert hashed.startswith("$2b$12$") and verify_password("a-long-enough-password", hashed)
