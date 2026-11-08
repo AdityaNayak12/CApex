@@ -104,7 +104,7 @@ def test_complete_audit_journey_is_scoped_and_partner_issued(tmp_path, monkeypat
 
     questionnaire = _assert_ok(
         client.post(
-            f"/engagements/{engagement_id}/controls",
+            f"/engagements/{engagement_id}/controls/questionnaires",
             headers=manager_headers,
             json={"title": "Financial close controls"},
         ),
