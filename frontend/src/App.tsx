@@ -1,4 +1,5 @@
 import { Redirect, Route, Switch, useLocation } from "wouter";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Provider } from "./components/provider";
 import { useSession } from "./components/session";
 import { resolveLandingRoute } from "./lib/live/session";
@@ -79,10 +80,14 @@ function Routes() {
 }
 
 function App() {
+  const [loc] = useLocation();
+  // Outside Provider, so a crash in session or theme setup is caught too.
   return (
-    <Provider>
-      <Routes />
-    </Provider>
+    <ErrorBoundary resetKey={loc}>
+      <Provider>
+        <Routes />
+      </Provider>
+    </ErrorBoundary>
   );
 }
 
