@@ -12,7 +12,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Entity, ImportBatch, JournalEntry, JournalLine, LedgerAccount
+from app.db.models import ImportBatch, JournalEntry, JournalLine, LedgerAccount
+from app.ingestion.batches import require_entity
 from app.ingestion.reconciliation import build_reconciliation_report
 from app.ingestion.schema import BatchKind, BatchStatus, SourceFamily
 from app.ingestion.source_common import (
@@ -39,13 +40,6 @@ def parse_zoho(
         target_period_start=target_period_start,
         target_period_end=target_period_end,
     )
-
-
-def _entity(session: Session, entity_id: int) -> Entity:
-    entity = session.scalar(select(Entity).where(Entity.id == entity_id))
-    if entity is None:
-        raise ValueError(f"Entity with ID {entity_id} not found.")
-    return entity
 
 
 def _replay_matches(session: Session, batch: ImportBatch, result: JournalAdapterResult, entity_id: int) -> bool:
@@ -121,7 +115,7 @@ def _persist_journal_result_impl(
             return dict(batch.validation_report or {})
         raise AdapterValidationError("Exact duplicate source import contains missing or altered canonical children.")
 
-    entity = _entity(session, entity_id)
+    entity = require_entity(session, entity_id)
     accounts = session.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == entity.id)).all()
     by_code = {str(account.external_code): account for account in accounts if account.external_code}
     by_name = {account.name: account for account in accounts}

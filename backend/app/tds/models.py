@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -10,12 +10,9 @@ from sqlalchemy import JSON, DateTime, ForeignKey, Integer, LargeBinary, Numeric
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
+from app.clock import utcnow
 
 EXCEPTION_STATES = ("open", "reviewed", "resolved", "accepted")
-
-
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class TdsSource(Base):
@@ -35,7 +32,7 @@ class TdsSource(Base):
     meta: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     raw_evidence: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
     uploaded_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
 
 class TdsNatureMapping(Base):
@@ -51,7 +48,7 @@ class TdsNatureMapping(Base):
     nature_code: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)  # None = not applicable
     rationale: Mapped[str] = mapped_column(String(2000), nullable=False)
     confirmed_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    confirmed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
 
 class TdsRun(Base):
@@ -71,7 +68,7 @@ class TdsRun(Base):
     summary: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     liabilities: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     created_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     exceptions: Mapped[list["TdsException"]] = relationship("TdsException", back_populates="run", cascade="all, delete-orphan", order_by="TdsException.id")
 

@@ -2,7 +2,7 @@ import logging
 import hashlib
 import hmac
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import Depends, Header, HTTPException, status
@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import ConnectorToken, User
 from app.db.session import get_db
+from app.clock import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +43,7 @@ def _token_invalid() -> HTTPException:
 
 
 def _naive_utc_now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return utcnow()
 
 
 def get_connector_token(

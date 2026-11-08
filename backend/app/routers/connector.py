@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
@@ -10,6 +10,7 @@ from app.auth.security import get_current_user
 from app.db.models import ConnectorToken, Entity, Organization, User
 from app.db.session import get_db
 from app.ingestion import connector_upload
+from app.clock import utcnow
 
 MIN_CONNECTOR_VERSION = "0.1.0"
 
@@ -103,7 +104,7 @@ def revoke_token(
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connector token not found.")
     if row.revoked_at is None:
-        row.revoked_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        row.revoked_at = utcnow()
         db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

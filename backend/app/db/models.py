@@ -1,10 +1,11 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Optional
 from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, JSON, LargeBinary, Numeric, String, Text, UniqueConstraint, event, false, func, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.db.base import Base
+from app.clock import utcnow
 
 if TYPE_CHECKING:
     from app.audit.planning import Engagement  # defined there; resolved by name at runtime
@@ -21,7 +22,7 @@ class Organization(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, nullable=False, server_default=func.now(), default=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+        DateTime, nullable=False, server_default=func.now(), default=utcnow
     )
 
     # Relationships
@@ -52,7 +53,7 @@ class User(Base):
     # Stamped into every access token; bumping it signs the user out everywhere.
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, nullable=False, server_default=func.now(), default=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+        DateTime, nullable=False, server_default=func.now(), default=utcnow
     )
 
     # Relationships
@@ -89,7 +90,7 @@ class UserInvite(Base):
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
     created_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, nullable=False, server_default=func.now(), default=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+        DateTime, nullable=False, server_default=func.now(), default=utcnow
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
@@ -165,7 +166,7 @@ class ConnectorToken(Base):
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
     scopes: Mapped[str] = mapped_column(String(100), nullable=False, default="ingest", server_default="ingest")
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, nullable=False, server_default=func.now(), default=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+        DateTime, nullable=False, server_default=func.now(), default=utcnow
     )
     last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
@@ -317,8 +318,8 @@ class AccountMapping(Base):
     source_reference: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, nullable=False, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
-        onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None), server_default=func.now()
+        DateTime, nullable=False, default=utcnow,
+        onupdate=utcnow, server_default=func.now()
     )
 
     entity: Mapped["Entity"] = relationship("Entity", back_populates="account_mappings")
@@ -534,7 +535,7 @@ class AuditException(Base):
     apply_materiality: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     resolution_metadata: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, nullable=False, server_default=func.now(), default=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+        DateTime, nullable=False, server_default=func.now(), default=utcnow
     )
 
     # Relationships

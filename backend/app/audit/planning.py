@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from typing import Any, Optional
 
@@ -13,6 +13,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, validat
 from app.audit.activity import append_activity, require_role
 from app.db.base import Base
 from app.db.models import Entity, FinancialPeriod, User, VALID_ROLES
+from app.clock import utcnow
 
 
 PLANNING_STATES = ("draft", "prepared", "under_review", "approved", "locked")
@@ -30,10 +31,6 @@ TRANSITION_ROLES = {
     "draft": ("admin", "partner", "manager"),
     "locked": ("admin", "partner"),
 }
-
-
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class Engagement(Base):
@@ -67,8 +64,8 @@ class Engagement(Base):
     reviewed_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     approved_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     locked_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now())
 
     entity: Mapped[Entity] = relationship("Entity")
     financial_period: Mapped[Optional[FinancialPeriod]] = relationship("FinancialPeriod")
@@ -108,7 +105,7 @@ class EngagementMember(Base):
     role: Mapped[str] = mapped_column(String(30), nullable=False, default="preparer", server_default="preparer")
     member_role: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
-    added_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    added_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     engagement: Mapped[Engagement] = relationship("Engagement", back_populates="members")
     user: Mapped[User] = relationship("User")
@@ -152,7 +149,7 @@ class RiskAssessment(Base):
     inputs_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
     calculation_result: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
     assessed_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     engagement: Mapped[Engagement] = relationship("Engagement", back_populates="risks")
 
@@ -174,7 +171,7 @@ class MaterialityAssessment(Base):
     calculation_result: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
     calculation_version: Mapped[str] = mapped_column(String(30), nullable=False, default="1", server_default="1")
     prepared_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     engagement: Mapped[Engagement] = relationship("Engagement", back_populates="materiality_assessments")
 
@@ -197,7 +194,7 @@ class SamplingPlan(Base):
     calculation_result: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
     calculation_version: Mapped[str] = mapped_column(String(30), nullable=False, default="1", server_default="1")
     prepared_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     engagement: Mapped[Engagement] = relationship("Engagement", back_populates="sampling_plans")
 
@@ -216,8 +213,8 @@ class AuditTask(Base):
     due_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now())
 
     engagement: Mapped[Engagement] = relationship("Engagement", back_populates="tasks")
 
@@ -318,7 +315,7 @@ def transition_planning(
     if target_status == "locked":
         engagement._allow_lock_transition = True
     engagement.status = target_status
-    engagement.updated_at = _utcnow()
+    engagement.updated_at = utcnow()
     engagement.rejection_note = str(note).strip() if target_status == "draft" else None
     if target_status == "prepared":
         engagement.prepared_by_user_id = actor.id

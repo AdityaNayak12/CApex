@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -15,6 +15,7 @@ from app.audit.lineage import scoped_to_engagement
 from app.audit.workpapers import Workpaper, WorkpaperEvidenceLink, WorkpaperFindingLink, WorkpaperReviewNote, WorkpaperVersion
 from app.db.base import Base
 from app.db.models import AuditException, User
+from app.clock import utcnow
 
 
 CONTROL_TEST_RESULTS = ("not_started", "passed", "failed", "inconclusive")
@@ -34,10 +35,6 @@ REVIEW_POINT_ROLES = {
 }
 
 
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
 class ControlQuestionnaire(Base):
     __tablename__ = "control_questionnaires"
 
@@ -47,8 +44,8 @@ class ControlQuestionnaire(Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="draft", server_default="draft", index=True)
     owner_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now())
 
     controls: Mapped[list["Control"]] = relationship("Control", back_populates="questionnaire", cascade="all, delete-orphan")
 
@@ -69,8 +66,8 @@ class Control(Base):
     frequency: Mapped[str | None] = mapped_column(String(50), nullable=True)
     owner_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="not_tested", server_default="not_tested", index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now())
 
     questionnaire: Mapped[ControlQuestionnaire] = relationship("ControlQuestionnaire", back_populates="controls")
     tests: Mapped[list["ControlTest"]] = relationship("ControlTest", back_populates="control", cascade="all, delete-orphan")
@@ -92,7 +89,7 @@ class ControlTest(Base):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     tested_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     tested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     control: Mapped[Control] = relationship("Control", back_populates="tests")
 
@@ -114,8 +111,8 @@ class ControlDeficiency(Base):
     due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     resolved_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now())
 
     control: Mapped[Control] = relationship("Control", back_populates="deficiencies")
 
@@ -142,8 +139,8 @@ class ReviewPoint(Base):
     reviewer_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     reviewer_decision: Mapped[str | None] = mapped_column(String(50), nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now())
 
 
 REVIEW_SOURCE_MODELS = {
@@ -318,7 +315,7 @@ class ControlService:
         require_role(actor, "admin", "partner", "manager", "preparer")
         if result not in CONTROL_TEST_RESULTS:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Unknown control test result")
-        control_test = ControlTest(organization_id=engagement.organization_id, engagement_id=engagement.id, control_id=control.id, procedure=procedure.strip(), result=result, sample_size=sample_size, evidence_reference=evidence_reference or {}, notes=notes, tested_by_user_id=actor.id, tested_at=_utcnow() if result != "not_started" else None)
+        control_test = ControlTest(organization_id=engagement.organization_id, engagement_id=engagement.id, control_id=control.id, procedure=procedure.strip(), result=result, sample_size=sample_size, evidence_reference=evidence_reference or {}, notes=notes, tested_by_user_id=actor.id, tested_at=utcnow() if result != "not_started" else None)
         control.status = "effective" if result == "passed" else "deficient" if result == "failed" else control.status
         self.db.add(control_test)
         self.db.flush()
@@ -364,7 +361,7 @@ class ControlService:
             deficiency.status = status_value
             if status_value in {"remediated", "accepted", "closed"}:
                 deficiency.resolved_by_user_id = actor.id
-                deficiency.resolved_at = _utcnow()
+                deficiency.resolved_at = utcnow()
         if remediation_plan is not None:
             deficiency.remediation_plan = remediation_plan
         if owner_user_id is not None:
@@ -409,10 +406,10 @@ class ControlService:
         point.resolution = str(resolution).strip() if resolution is not None else point.resolution
         if target_status in {"resolved", "waived"}:
             point.resolved_by_user_id = actor.id
-            point.resolved_at = _utcnow()
+            point.resolved_at = utcnow()
         point.reviewer_user_id = actor.id
         point.reviewer_decision = target_status
-        point.reviewed_at = _utcnow()
+        point.reviewed_at = utcnow()
         append_activity(self.db, actor_id=actor.id, organization_id=engagement.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="review_point.status_changed", object_type="review_point", object_id=point.id, metadata={"from_status": previous, "to_status": target_status})
         self.db.flush()
         return point
