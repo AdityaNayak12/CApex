@@ -1,6 +1,7 @@
 from typing import Any
 
 from fastapi import HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import AuditActivity, Entity, User, VALID_ROLES
@@ -56,3 +57,15 @@ def require_role(user: Any, *roles: str) -> None:
 def require_auditor(user: Any) -> None:
     """Apply the platform-wide evidence-only policy for client users."""
     require_role(user, "admin", "partner", "manager", "preparer")
+
+
+def get_engagement(db: Session, engagement_id: int, user: User, *, auditors_only: bool = True):
+    """The engagement if it belongs to the user's firm, else 404. Client users are refused unless auditors_only=False."""
+    from app.audit.planning import Engagement  # planning imports this module
+
+    if auditors_only:
+        require_auditor(user)
+    row = db.scalar(select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == user.organization_id))
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
+    return row

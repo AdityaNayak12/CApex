@@ -9,9 +9,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.audit.controls import Control, ControlDeficiency, ControlQuestionnaire, ControlService, ControlTest, ReviewPoint
-from app.audit.activity import require_auditor
+from app.audit.activity import get_engagement
 from app.auth.security import get_current_user
-from app.audit.planning import Engagement
 from app.db.models import User
 from app.db.session import get_db
 
@@ -72,14 +71,6 @@ class ReviewPointPatch(BaseModel):
     resolution: str | None = None
 
 
-def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
-    require_auditor(user)
-    row = db.scalar(select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == user.organization_id))
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
-    return row
-
-
 def _serialize_questionnaire(row: ControlQuestionnaire) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -130,7 +121,7 @@ def _serialize_review_point(row: ReviewPoint) -> dict[str, Any]:
 
 @router.get("/engagements/{engagement_id}/controls")
 def list_controls(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    engagement = _engagement(db, engagement_id, current_user)
+    engagement = get_engagement(db, engagement_id, current_user)
     rows = db.scalars(
         select(ControlQuestionnaire).options(
             selectinload(ControlQuestionnaire.controls).selectinload(Control.tests),
@@ -143,7 +134,7 @@ def list_controls(engagement_id: int, current_user: User = Depends(get_current_u
 @router.post("/engagements/{engagement_id}/controls", status_code=status.HTTP_201_CREATED)
 @router.post("/engagements/{engagement_id}/controls/questionnaires", status_code=status.HTTP_201_CREATED)
 def create_questionnaire(engagement_id: int, payload: QuestionnaireInput, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _engagement(db, engagement_id, current_user)
+    get_engagement(db, engagement_id, current_user)
     row = ControlService(db).create_questionnaire(engagement_id, title=payload.title, actor_id=current_user.id)
     db.commit()
     return _serialize_questionnaire(row)
@@ -151,7 +142,7 @@ def create_questionnaire(engagement_id: int, payload: QuestionnaireInput, curren
 
 @router.post("/engagements/{engagement_id}/controls/questionnaires/{questionnaire_id}/controls", status_code=status.HTTP_201_CREATED)
 def create_control(engagement_id: int, questionnaire_id: int, payload: ControlInput, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    engagement = _engagement(db, engagement_id, current_user)
+    engagement = get_engagement(db, engagement_id, current_user)
     questionnaire = db.get(ControlQuestionnaire, questionnaire_id)
     if questionnaire is None or questionnaire.organization_id != engagement.organization_id or questionnaire.engagement_id != engagement.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Questionnaire not found")
@@ -164,7 +155,7 @@ def create_control(engagement_id: int, questionnaire_id: int, payload: ControlIn
 
 @router.post("/engagements/{engagement_id}/controls/{control_id}/tests", status_code=status.HTTP_201_CREATED)
 def create_control_test(engagement_id: int, control_id: int, payload: ControlTestInput, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    engagement = _engagement(db, engagement_id, current_user)
+    engagement = get_engagement(db, engagement_id, current_user)
     control = db.get(Control, control_id)
     if control is None or control.organization_id != engagement.organization_id or control.engagement_id != engagement.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Control not found")
@@ -177,7 +168,7 @@ def create_control_test(engagement_id: int, control_id: int, payload: ControlTes
 
 @router.post("/engagements/{engagement_id}/controls/{control_id}/deficiencies", status_code=status.HTTP_201_CREATED)
 def create_deficiency(engagement_id: int, control_id: int, payload: DeficiencyInput, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    engagement = _engagement(db, engagement_id, current_user)
+    engagement = get_engagement(db, engagement_id, current_user)
     control = db.get(Control, control_id)
     if control is None or control.organization_id != engagement.organization_id or control.engagement_id != engagement.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Control not found")
@@ -190,7 +181,7 @@ def create_deficiency(engagement_id: int, control_id: int, payload: DeficiencyIn
 
 @router.patch("/engagements/{engagement_id}/controls/deficiencies/{deficiency_id}")
 def update_deficiency(engagement_id: int, deficiency_id: int, payload: DeficiencyPatch, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    engagement = _engagement(db, engagement_id, current_user)
+    engagement = get_engagement(db, engagement_id, current_user)
     deficiency = db.get(ControlDeficiency, deficiency_id)
     if deficiency is None or deficiency.organization_id != engagement.organization_id or deficiency.engagement_id != engagement.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deficiency not found")
@@ -208,13 +199,13 @@ def update_deficiency(engagement_id: int, deficiency_id: int, payload: Deficienc
 
 @router.get("/engagements/{engagement_id}/review-queue")
 def list_review_points(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _engagement(db, engagement_id, current_user)
+    get_engagement(db, engagement_id, current_user)
     return [_serialize_review_point(row) for row in ControlService(db).review_queue(engagement_id, actor_id=current_user.id)]
 
 
 @router.post("/engagements/{engagement_id}/review-queue", status_code=status.HTTP_201_CREATED)
 def create_review_point(engagement_id: int, payload: ReviewPointInput, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _engagement(db, engagement_id, current_user)
+    get_engagement(db, engagement_id, current_user)
     row = ControlService(db).create_review_point(engagement_id, actor_id=current_user.id, **payload.model_dump())
     db.commit()
     return _serialize_review_point(row)
@@ -222,7 +213,7 @@ def create_review_point(engagement_id: int, payload: ReviewPointInput, current_u
 
 @router.patch("/engagements/{engagement_id}/review-queue/{review_point_id}")
 def transition_review_point(engagement_id: int, review_point_id: int, payload: ReviewPointPatch, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    engagement = _engagement(db, engagement_id, current_user)
+    engagement = get_engagement(db, engagement_id, current_user)
     point = db.get(ReviewPoint, review_point_id)
     if point is None or point.organization_id != engagement.organization_id or point.engagement_id != engagement.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Review point not found")
