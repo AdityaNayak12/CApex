@@ -25,12 +25,15 @@ class UploadTooLargeError(ValueError):
     """Raised when an uploaded part exceeds its materialization limit."""
 
 
-async def read_upload_limited(file: UploadFile, limit: int) -> bytes:
-    """Read an upload while never materializing more than ``limit + 1`` bytes."""
+def read_upload_limited(file: UploadFile, limit: int) -> bytes:
+    """Read an upload while never materializing more than ``limit + 1`` bytes.
+
+    Synchronous on purpose: callers are plain `def` routes running in the thread pool.
+    """
     chunks: list[bytes] = []
     total = 0
     while True:
-        chunk = await file.read(min(_READ_CHUNK_BYTES, limit - total + 1))
+        chunk = file.file.read(min(_READ_CHUNK_BYTES, limit - total + 1))
         if not chunk:
             return b"".join(chunks)
         total += len(chunk)

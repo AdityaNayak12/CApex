@@ -194,12 +194,12 @@ def _source_payload(row: TdsSource) -> dict[str, Any]:
     return {"id": row.id, "kind": row.kind, "original_filename": row.original_filename, "content_sha256": row.content_sha256, "row_count": row.row_count, "rows": row.rows, "meta": row.meta or {}, "created_at": row.created_at}
 
 
-async def _store_source(db: Session, engagement: Engagement, user: User, response: Response, *, kind: str, file: UploadFile, parse, action: str) -> dict[str, Any]:
+def _store_source(db: Session, engagement: Engagement, user: User, response: Response, *, kind: str, file: UploadFile, parse, action: str) -> dict[str, Any]:
     """Shared upload path: size limit, parse, idempotent on content hash, evidence kept, activity logged."""
     require_role(user, *WRITE_ROLES)
     require_mutable_engagement(engagement)
     try:
-        content = await read_upload_limited(file, MAX_UPLOAD_BYTES)
+        content = read_upload_limited(file, MAX_UPLOAD_BYTES)
     except ValueError as exc:
         raise HTTPException(status_code=413, detail=public_detail(exc)) from exc
     sha = hashlib.sha256(content).hexdigest()
@@ -220,7 +220,7 @@ async def _store_source(db: Session, engagement: Engagement, user: User, respons
 
 
 @router.post("/engagements/{engagement_id}/tds/statements", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
-async def upload_statement(engagement_id: int, response: Response, file: UploadFile = File(...), filed_on: date = Form(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def upload_statement(engagement_id: int, response: Response, file: UploadFile = File(...), filed_on: date = Form(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """26Q statement text (.txt/.fvu) plus the date it was filed, which the file does not carry."""
     engagement = _engagement(db, engagement_id, current_user)
 
@@ -229,14 +229,14 @@ async def upload_statement(engagement_id: int, response: Response, file: UploadF
         deductees = statement.pop("deductees")
         return deductees, {**statement, "filed_on": filed_on}
 
-    return await _store_source(db, engagement, current_user, response, kind="statement", file=file, parse=parse, action="tds.statement.uploaded")
+    return _store_source(db, engagement, current_user, response, kind="statement", file=file, parse=parse, action="tds.statement.uploaded")
 
 
 @router.post("/engagements/{engagement_id}/tds/form26as", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
-async def upload_form26as(engagement_id: int, response: Response, file: UploadFile = File(...), as_of: date = Form(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def upload_form26as(engagement_id: int, response: Response, file: UploadFile = File(...), as_of: date = Form(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """26AS (TRACES text or CSV/XLSX) plus the date it was downloaded; the latest upload is used."""
     engagement = _engagement(db, engagement_id, current_user)
-    return await _store_source(db, engagement, current_user, response, kind="form26as", file=file, parse=lambda content: (parse_form26as(content, file.filename), {"as_of": as_of}), action="tds.form26as.uploaded")
+    return _store_source(db, engagement, current_user, response, kind="form26as", file=file, parse=lambda content: (parse_form26as(content, file.filename), {"as_of": as_of}), action="tds.form26as.uploaded")
 
 
 @router.get("/engagements/{engagement_id}/tds/form26as")
@@ -250,12 +250,12 @@ def list_statements(engagement_id: int, db: Session = Depends(get_db), current_u
 
 
 @router.post("/engagements/{engagement_id}/tds/challans", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
-async def upload_challans(engagement_id: int, response: Response, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def upload_challans(engagement_id: int, response: Response, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     require_role(current_user, *WRITE_ROLES)
     require_mutable_engagement(engagement)
     try:
-        content = await read_upload_limited(file, MAX_UPLOAD_BYTES)
+        content = read_upload_limited(file, MAX_UPLOAD_BYTES)
     except ValueError as exc:
         raise HTTPException(status_code=413, detail=public_detail(exc)) from exc
     try:
