@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { Moon, Sun } from "lucide-react";
 import ConnectorSettings from "../components/ConnectorSettings";
 import TeamSettings from "../components/TeamSettings";
+import YourData from "../components/YourData";
 import { canManageTeam } from "../lib/live/team";
 import { canManageConnector } from "../permissions";
 import { logoutEverywhere } from "../audit-api";
@@ -59,6 +60,7 @@ export default function SettingsPage() {
             Sign out everywhere
           </button>
         </Card>
+        {user?.email && <YourData baseUrl={BASE_URL} authFetch={authFetch} email={user.email} onClosed={logout} />}
       </div>
       {canManageTeam(role) && (
         <div className="mt-4">

@@ -552,6 +552,19 @@ export async function logoutEverywhere(baseUrl: string, authFetch: AuthFetch): P
   if (!response.ok) throw new Error(`Request failed (HTTP ${response.status})`);
 }
 
+/** The signed-in user's own personal data, as a JSON file. */
+export async function exportMyData(baseUrl: string, authFetch: AuthFetch): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, "/account/export"));
+  if (!response.ok) throw await failure(response);
+  return response.blob();
+}
+
+/** Closes the signed-in user's account; the server signs them out everywhere. */
+export async function closeMyAccount(baseUrl: string, authFetch: AuthFetch, confirmEmail: string): Promise<void> {
+  const response = await authFetch(endpoint(baseUrl, "/account/close"), json({ confirm_email: confirmEmail }));
+  if (!response.ok) throw await failure(response);
+}
+
 // Public: the invitee has no session yet. Callers surface errors with utils.responseError.
 export function inspectInvite(baseUrl: string, token: string) {
   return fetch(endpoint(baseUrl, "/auth/invite/inspect"), json({ token }));

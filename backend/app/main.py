@@ -31,6 +31,7 @@ from app.routers.connector import router as connector_router
 from app.routers.tds import router as tds_router
 from app.routers.financials import router as financials_router
 from app.routers.users import router as users_router
+from app.routers.account import router as account_router
 
 def _env_list(name: str, default: str) -> list[str]:
     return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]
@@ -135,3 +136,4 @@ app.include_router(connector_router)
 app.include_router(tds_router)
 app.include_router(financials_router)
 app.include_router(users_router)
+app.include_router(account_router)

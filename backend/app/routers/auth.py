@@ -178,6 +178,8 @@ def auth_google(req: GoogleAuthRequest, request: Request, db: Session = Depends(
         user = db.query(User).filter(User.email == email).first()
 
         if user:
+            if not user.is_active:  # before linking: a closed account must not get a sign-in method back
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=DEACTIVATED)
             if user.google_sub and user.google_sub != google_sub:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
