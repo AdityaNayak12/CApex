@@ -113,13 +113,27 @@ export function canStartEvidenceReview(request: EvidenceRequest, file: EvidenceF
 
 const endpoint = (baseUrl: string, path: string) => `${baseUrl.replace(/\/$/, "")}${path}`;
 
+async function failure(response: Response): Promise<Error> {
+  const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+  const detail = body?.detail;
+  return new Error(typeof detail === "string" ? detail : `Request failed (HTTP ${response.status})`);
+}
+
 async function requestJson<T>(authFetch: AuthFetch, url: string, options?: RequestInit): Promise<T> {
   const response = await authFetch(url, options);
   if (response.ok) return response.json() as Promise<T>;
-  const body = await response.json().catch(() => null) as { detail?: unknown } | null;
-  const detail = body?.detail;
-  const message = typeof detail === "string" ? detail : `Request failed (HTTP ${response.status})`;
-  throw new Error(message);
+  throw await failure(response);
+}
+
+/** A capped list: the rows sent plus the server's full match count (X-Total-Count). */
+export type Paged<T> = { rows: T[]; total: number };
+
+async function requestPage<T>(authFetch: AuthFetch, url: string): Promise<Paged<T>> {
+  const response = await authFetch(url);
+  if (!response.ok) throw await failure(response);
+  const rows = (await response.json()) as T[];
+  const total = Number(response.headers.get("X-Total-Count"));
+  return { rows, total: Number.isFinite(total) && total >= rows.length ? total : rows.length };
 }
 
 const json = (body: unknown): RequestInit => ({
@@ -152,7 +166,7 @@ export function listEngagements(baseUrl: string, authFetch: AuthFetch) {
 
 export function listFindings(baseUrl: string, authFetch: AuthFetch, engagementId: number, status?: string) {
   const query = status ? `?status=${encodeURIComponent(status)}` : "";
-  return requestJson<Finding[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings${query}`));
+  return requestPage<Finding>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings${query}`));
 }
 
 export function getAnalytics(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
@@ -371,7 +385,7 @@ export function listExceptions(baseUrl: string, authFetch: AuthFetch, entityId: 
     params.set("period_end", periodEnd);
   }
   const query = params.toString();
-  return requestJson<Exception[]>(authFetch, endpoint(baseUrl, `/entities/${entityId}/exceptions${query ? `?${query}` : ""}`));
+  return requestPage<Exception>(authFetch, endpoint(baseUrl, `/entities/${entityId}/exceptions${query ? `?${query}` : ""}`));
 }
 
 // Legacy entity-scoped review PATCH; the backend only accepts PENDING / REVIEWED / CLEARED here.

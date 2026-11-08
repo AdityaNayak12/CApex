@@ -4,7 +4,7 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { useFindingsData } from "../components/use-findings";
-import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Stat } from "../components/ui/bits";
+import { Card, Chip, Empty, FlowRail, Notice, PageHeader, Pill, Progress, Stat } from "../components/ui/bits";
 import { inr } from "../lib/format";
 import { runScrutiny } from "../audit-api";
 import { canWriteAudit } from "../permissions";
@@ -66,7 +66,7 @@ export default function ScrutinyPage() {
   const [, nav] = useLocation();
   const { authFetch, user, activeEngagement, activeEntity, activePeriod, lastIngestion, loading: sessionLoading } = useSession();
   const { toast } = useToast();
-  const { views: findings, loading: findingsLoading, reload } = useFindingsData();
+  const { views: findings, loading: findingsLoading, reload, notice } = useFindingsData();
   const [running, setRunning] = useState(false);
   const [pct, setPct] = useState(0);
   const [lastRun, setLastRun] = useState<{ summary: ScrutinyRunSummary; at: string } | null>(null);
@@ -187,6 +187,7 @@ export default function ScrutinyPage() {
           </>
         }
       />
+      <Notice text={notice} />
 
       {running && (
         <div className="card rise mb-4 p-5">
