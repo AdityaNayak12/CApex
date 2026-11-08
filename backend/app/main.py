@@ -8,6 +8,7 @@ load_dotenv()
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from app.routers.auth import router as auth_router
 from app.routers.scrutiny import router as scrutiny_router
 from app.routers.engagements import router as engagements_router
@@ -66,11 +67,35 @@ from app.routers.tds import router as tds_router
 from app.routers.financials import router as financials_router
 from app.routers.users import router as users_router
 
+def _env_list(name: str, default: str) -> list[str]:
+    return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]
+
+
+def api_docs_urls() -> dict:
+    """Interactive docs and the schema map every endpoint, so they are off unless ENABLE_API_DOCS=1."""
+    if os.getenv("ENABLE_API_DOCS") == "1":
+        return {}
+    return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+
+
 app = FastAPI(
     title="Audit Scrutiny Engine API",
     description="API for Tally XML ingestion and trial balance scrutiny engine with JWT authentication and Google GIS.",
-    version="1.0.0"
+    version="1.0.0",
+    **api_docs_urls(),
 )
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    # Behind a TLS proxy, uvicorn needs --proxy-headers for the scheme to read as https.
+    if request.url.scheme == "https":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 
 @app.exception_handler(ValueError)
@@ -95,14 +120,7 @@ def on_startup():
     Base.metadata.create_all(bind=engine)
 
 # Explicit local origins keep credentialed browser requests standards-compliant.
-cors_origins = [
-    origin.strip()
-    for origin in os.getenv(
-        "CORS_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173",
-    ).split(",")
-    if origin.strip()
-]
+cors_origins = _env_list("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
@@ -110,6 +128,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Rejects requests whose Host header is not ours (host-header injection, DNS rebinding).
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=_env_list("ALLOWED_HOSTS", "localhost,127.0.0.1"))
 
 app.include_router(auth_router)
 app.include_router(scrutiny_router)

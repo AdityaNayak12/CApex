@@ -1,3 +1,8 @@
+import os
+
+# Must precede the app import: the trusted-host list is read when the app is built.
+os.environ.setdefault("ALLOWED_HOSTS", "testserver")
+
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
