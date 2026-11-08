@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 import pytest
 from sqlalchemy import create_engine, inspect
@@ -155,7 +155,6 @@ def test_database_models_lifecycle():
 
 
 def test_entity_transient_properties_fail_loud():
-    import pytest
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine)

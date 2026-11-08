@@ -25,7 +25,6 @@ from app.audit.evidence import (
     _storage_path,
     cleanup_evidence_version,
     store_evidence_version,
-    validate_evidence_bytes,
     transition_request,
 )
 from app.auth.rate_limit import limit_heavy

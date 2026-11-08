@@ -11,7 +11,6 @@ from app.db.base import Base
 from app.db.models import (
     BalanceCheckpoint,
     Entity,
-    ImportBatch,
     JournalEntry,
     JournalLine,
     LedgerAccount,

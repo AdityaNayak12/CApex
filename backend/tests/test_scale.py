@@ -19,7 +19,6 @@ def _generate_journal_entries(count: int):
         2: LedgerAccount(id=2, entity_id=1, name="Bank", group_name="Assets", normal_balance="debit")
     }
     
-    current_date = START
     days_in_year = (END - START).days + 1
     
     for i in range(1, count + 1):

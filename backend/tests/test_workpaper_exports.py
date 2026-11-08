@@ -3,7 +3,6 @@ import json
 import zipfile
 from decimal import Decimal
 
-import pytest
 
 from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx
 

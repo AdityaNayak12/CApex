@@ -29,7 +29,9 @@ def test_compliance_preserves_tds_evidence(creditors, tds, threshold, expected):
         period_end=END, opening_balance=Decimal("0"), closing_balance=closing,
         total_debits=Decimal("0"), total_credits=Decimal("0"),
     ) for account, closing in zip(accounts, [-Decimal(creditors), Decimal(tds)])]
-    findings = run_compliance_checks(entity, accounts, snapshots, START, END)
+    all_findings = run_compliance_checks(entity, accounts, snapshots, START, END)
+    # Only the TDS rule is under test; large creditors with no current assets also trip SA 570 (going concern).
+    findings = [f for f in all_findings if f.rule_name == "tds_liability_check"]
     assert len(findings) == expected
     if expected:
         finding = findings[0]

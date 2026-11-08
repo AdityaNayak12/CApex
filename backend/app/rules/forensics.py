@@ -319,7 +319,7 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
             if "related party" in group or "related parties" in group:
                 line_amount = _decimal(_value(line, "amount")).copy_abs()
                 if line_amount >= _decimal(_value(entity, "materiality_threshold")):
-                    findings.append(_finding(entity, "SA-550-RELATED-PARTY", row, period_start, period_end, f"Related party transaction exceeds materiality threshold.", action="Review terms for arm's length pricing and disclose under SA 550.", account_id=_account_id(line), professional_reference="SA 550 Related Parties"))
+                    findings.append(_finding(entity, "SA-550-RELATED-PARTY", row, period_start, period_end, "Related party transaction exceeds materiality threshold.", action="Review terms for arm's length pricing and disclose under SA 550.", account_id=_account_id(line), professional_reference="SA 550 Related Parties"))
 
     high_threshold = configured.get("high_value_threshold")
     if high_threshold is None:

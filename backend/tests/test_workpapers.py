@@ -15,9 +15,6 @@ from app.audit.exports import export_evidence_zip
 from app.audit.workpapers import (
     WORKPAPER_REGISTRY,
     Workpaper,
-    WorkpaperEvidenceLink,
-    WorkpaperFindingLink,
-    WorkpaperReviewNote,
     WorkpaperVersion,
     WorkpaperService,
     generate_workpaper,

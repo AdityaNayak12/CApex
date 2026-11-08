@@ -17,7 +17,7 @@ from app.audit.immutability import require_mutable_engagement
 from app.audit.lineage import scoped_to_engagement
 from app.audit.evidence import EvidenceFile, EvidenceLink
 from app.audit.planning import Engagement
-from app.db.models import AuditException, Entity, ReviewAction, User
+from app.db.models import AuditException, ReviewAction, User
 
 
 FINDING_STATES = ("open", "assigned", "investigating", "client_query", "resolved", "accepted_risk", "false_positive")

@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from app.db.models import User, UserInvite
+from app.db.models import UserInvite
 from app.main import app
 from app.routers.auth import INVALID_CREDENTIALS
 from conftest import TestingSessionLocal

@@ -20,9 +20,6 @@ from app.audit.reconciliations import Reconciliation
 from app.audit.workpapers import (
     WORKPAPER_REGISTRY,
     Workpaper,
-    WorkpaperEvidenceLink,
-    WorkpaperFindingLink,
-    WorkpaperReviewNote,
     WorkpaperService,
     WorkpaperVersion,
     generate_workpaper,
@@ -276,7 +273,7 @@ def update_workpaper(engagement_id: int, workpaper_id: int, payload: WorkpaperPa
     engagement = _engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)
     require_role(current_user, *WRITE_ROLES)
-    row = _workpaper(db, engagement, workpaper_id)
+    _workpaper(db, engagement, workpaper_id)  # 404 unless it belongs to this engagement
     try:
         updated = WorkpaperService(db).update(workpaper_id, payload.model_dump(exclude_unset=True), actor_id=current_user.id)
     except ValueError as exc:

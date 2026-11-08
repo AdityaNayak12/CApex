@@ -14,14 +14,14 @@ import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from pathlib import PurePath
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, JSON, LargeBinary, Numeric, String, Text, UniqueConstraint, func
-from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
+from sqlalchemy import DateTime, ForeignKey, Integer, JSON, LargeBinary, Numeric, String, Text, UniqueConstraint, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.audit.planning import Engagement
 from app.db.base import Base

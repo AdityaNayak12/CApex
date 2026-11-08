@@ -1,0 +1,6 @@
+# Correctness checks only (pyflakes + syntax errors). Style rules are left off on purpose.
+target-version = "py314"
+extend-exclude = ["venv"]
+
+[lint]
+select = ["F", "E9"]

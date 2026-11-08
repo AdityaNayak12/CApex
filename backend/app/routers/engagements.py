@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_auditor, require_role
 from app.audit.planning import (
-    PLANNING_STATES,
     AuditTask,
     Engagement,
     EngagementMember,

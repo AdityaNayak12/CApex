@@ -8,7 +8,6 @@ os.environ.setdefault("DATABASE_URL", "sqlite://")
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
-from fastapi.testclient import TestClient
 
 from app.db.base import Base
 from app.db.session import get_db

@@ -113,6 +113,12 @@ def cleanup_evidence_version(version: "EvidenceVersion | None") -> None:
     """Best-effort removal for a materialized version that was not committed."""
     if version is None:
         return
+    try:
+        path = _storage_path(version.storage_key)
+        if path.is_file():
+            path.unlink()
+    except (OSError, ValueError):
+        return
 
 
 def gc_evidence_storage(db: Any, *, dry_run: bool = False) -> list[str]:
@@ -135,12 +141,6 @@ def gc_evidence_storage(db: Any, *, dry_run: bool = False) -> list[str]:
             except OSError:
                 pass
     return removed
-    try:
-        path = _storage_path(version.storage_key)
-        if path.is_file():
-            path.unlink()
-    except (OSError, ValueError):
-        return
 
 
 class EvidenceFolder(Base):
