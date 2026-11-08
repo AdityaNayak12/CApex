@@ -1,3 +1,4 @@
+import email.message
 import asyncio
 import io
 import uuid
@@ -309,3 +310,41 @@ def test_rejection_records_version_and_resubmission_requires_new_version():
     )
     assert reviewed.status_code == 200, reviewed.text
     assert reviewed.json()["rejected_version_id"] == rejected_version_id
+
+
+def test_download_keeps_a_non_ascii_filename():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    name = "बैंक statement – März.pdf"
+    upload = client.post(
+        f"/engagements/{engagement_id}/evidence/files",
+        headers=headers,
+        files={"file": (name, b"%PDF-1.7 evidence", "application/pdf")},
+    )
+    assert upload.status_code == 201, upload.text
+    file_body = upload.json()
+    for url in (file_body["download_url"], f"/engagements/{engagement_id}/evidence/versions/{file_body['versions'][0]['id']}/download"):
+        downloaded = client.get(url, headers=headers)
+        assert downloaded.status_code == 200
+        disposition = downloaded.headers["content-disposition"]
+        assert disposition.startswith("attachment;")
+        assert "filename*=utf-8''" in disposition
+        message = email.message.Message()
+        message["content-disposition"] = disposition
+        assert message.get_filename() == name
+
+
+def test_download_quotes_in_filename_cannot_break_the_header():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    upload = client.post(
+        f"/engagements/{engagement_id}/evidence/files",
+        headers=headers,
+        files={"file": ('a"; filename="evil.html.pdf', b"%PDF-1.7 evidence", "application/pdf")},
+    )
+    assert upload.status_code == 201, upload.text
+    disposition = client.get(upload.json()["download_url"], headers=headers).headers["content-disposition"]
+    message = email.message.Message()
+    message["content-disposition"] = disposition
+    assert message.get_filename() == upload.json()["versions"][0]["original_filename"]
+    assert [key for key, _ in message.get_params(header="content-disposition")] == ["attachment", "filename"]  # one parameter: the quote cannot inject a second
