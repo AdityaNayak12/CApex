@@ -479,7 +479,8 @@ def download_file(engagement_id: int, file_id: int, db: Session = Depends(get_db
     path = _storage_path(version.storage_key)
     if not path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence content not found")
-    return FileResponse(path, media_type=version.media_type, filename=version.original_filename, headers={"X-Content-Type-Options": "nosniff", "Content-Disposition": f'attachment; filename="{version.original_filename.replace(chr(34), "")}"'})
+    # FileResponse writes Content-Disposition itself, RFC 5987-encoding names that are not plain ASCII.
+    return FileResponse(path, media_type=version.media_type, filename=version.original_filename, headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/engagements/{engagement_id}/evidence/versions/{version_id}/download")
@@ -491,7 +492,8 @@ def download_version(engagement_id: int, version_id: int, db: Session = Depends(
     path = _storage_path(version.storage_key)
     if not path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence content not found")
-    return FileResponse(path, media_type=version.media_type, filename=version.original_filename, headers={"X-Content-Type-Options": "nosniff", "Content-Disposition": f'attachment; filename="{version.original_filename.replace(chr(34), "")}"'})
+    # FileResponse writes Content-Disposition itself, RFC 5987-encoding names that are not plain ASCII.
+    return FileResponse(path, media_type=version.media_type, filename=version.original_filename, headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/engagements/{engagement_id}/evidence/requests", response_model=list[EvidenceRequestResponse])
