@@ -3,7 +3,7 @@ import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useFindingsData } from "../components/use-findings";
-import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, Stat, Th, Td } from "../components/ui/bits";
+import { Avatar, Card, Chip, Empty, FlowRail, Notice, PageHeader, Pill, SeverityDot, Stat, Th, Td } from "../components/ui/bits";
 import { inr } from "../lib/format";
 import { filterFindings, summarizeFindings } from "../lib/live/findings";
 import { cn } from "@/lib/utils";
@@ -15,7 +15,7 @@ const packs = ["All", "Core", "Compliance", "Manufacturing", "Forensic"];
 
 export default function FindingsPage() {
   const { activeEngagement, loading: sessionLoading } = useSession();
-  const { views: findings, loading, loaded } = useFindingsData();
+  const { views: findings, loading, loaded, notice } = useFindingsData();
   const [sev, setSev] = useState("All");
   const [st, setSt] = useState("All");
   const [pack, setPack] = useState("All");
@@ -65,6 +65,7 @@ export default function FindingsPage() {
           </>
         }
       />
+      <Notice text={notice} />
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <Stat label="Open findings" value={open} tone="critical" sub={`${closed} closed (resolved / accepted / false positive)`} />

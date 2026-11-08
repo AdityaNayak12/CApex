@@ -109,6 +109,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Total-Count", "X-Request-ID"],  # readable by the frontend across origins
 )
 # Rejects requests whose Host header is not ours (host-header injection, DNS rebinding).
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=_env_list("ALLOWED_HOSTS", "localhost,127.0.0.1"))

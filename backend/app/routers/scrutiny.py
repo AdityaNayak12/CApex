@@ -5,7 +5,7 @@ import re
 from typing import Any, List, Literal, Optional
 from decimal import Decimal
 from datetime import datetime, date, timezone
-from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Query, Form, status
+from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Query, Form, Response, status
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, inspect, or_, select, delete
 from pydantic import BaseModel, ConfigDict
@@ -47,6 +47,7 @@ from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.errors import public_detail
 from app.observability import error_origin
+from app.pagination import Page, page_params, paginate
 
 # Router without prefix to match the exact URL layout
 logger = logging.getLogger(__name__)
@@ -1852,9 +1853,11 @@ def trigger_scrutiny_run(
 @router.get("/entities/{entity_id}/exceptions", response_model=List[ExceptionResponse])
 def list_exceptions(
     entity_id: int,
+    response: Response,
     period_start: Optional[date] = Query(None),
     period_end: Optional[date] = Query(None),
     severity: Optional[str] = Query(None, description="Filter exceptions by severity"),
+    page: Page = Depends(page_params),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -1892,11 +1895,11 @@ def list_exceptions(
     if severity:
         query = query.where(AuditException.severity == severity)
 
-    db_exceptions = db.execute(query).scalars().all()
+    db_exceptions = paginate(db, query.order_by(AuditException.id), page, response)
 
-    response = []
+    rows = []
     for exc in db_exceptions:
-        response.append(
+        rows.append(
             ExceptionResponse(
                 id=exc.id,
                 rule_name=exc.rule_name,
@@ -1908,7 +1911,7 @@ def list_exceptions(
                 created_at=exc.created_at
             )
         )
-    return response
+    return rows
 
 
 @router.patch("/entities/{entity_id}/exceptions/{exception_id}", response_model=ExceptionResponse)

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
@@ -12,6 +12,7 @@ from app.audit.findings import FINDING_STATES, LEGACY_FINDING_STATES, _engagemen
 from app.auth.security import get_current_user
 from app.db.models import AuditException, FinancialPeriod, ScrutinyRun, User
 from app.db.session import get_db
+from app.pagination import Page, page_params, paginate
 
 
 router = APIRouter(tags=["findings"])
@@ -108,9 +109,11 @@ def _latest_run_id(db: Session, engagement: Any) -> int | None:
 @router.get("/engagements/{engagement_id}/findings", response_model=list[FindingResponse])
 def list_findings(
     engagement_id: int,
+    response: Response,
     finding_status: str | None = Query(None, alias="status"),
     severity: str | None = None,
     rule_name: str | None = None,
+    page: Page = Depends(page_params),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -133,7 +136,7 @@ def list_findings(
         query = query.where(AuditException.severity == severity)
     if rule_name:
         query = query.where(AuditException.rule_name == rule_name)
-    rows = db.scalars(query.order_by(AuditException.id.desc())).all()
+    rows = paginate(db, query.order_by(AuditException.id.desc()), page, response)
     evidence = linked_evidence(db, engagement_id, [row.id for row in rows])
     return [finding_payload(row, evidence.get(row.id, [])) for row in rows]
 

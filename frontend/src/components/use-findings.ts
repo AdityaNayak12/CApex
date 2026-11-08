@@ -3,7 +3,7 @@ import { listExceptions, listFindings } from "../audit-api";
 import type { Exception, Finding } from "../types";
 import { BASE_URL, formatSeverity, requestErrorMessage, ruleLabel } from "../utils";
 import { datasetPillState, ingestionMatchesPeriod, periodKey } from "../lib/live/dataset";
-import { mergeFindings, scrutinyBlocked, type FindingSource } from "../lib/live/findings";
+import { mergeFindings, scrutinyBlocked, truncationNotice, type FindingSource } from "../lib/live/findings";
 import { useSession } from "./session";
 import { useToast } from "./toast";
 
@@ -15,6 +15,7 @@ export function useFindingsData() {
   const { toast } = useToast();
   const [findings, setFindings] = useState<Finding[]>([]);
   const [exceptions, setExceptions] = useState<Exception[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const seq = useRef(0);
@@ -31,6 +32,7 @@ export function useFindingsData() {
     if (engagementId === null) {
       setFindings([]);
       setExceptions([]);
+      setNotice(null);
       setLoading(false);
       setLoaded(false);
       return;
@@ -38,19 +40,20 @@ export function useFindingsData() {
     setLoading(true);
     const [fRes, eRes] = await Promise.allSettled([
       listFindings(BASE_URL, authFetch, engagementId),
-      entityId !== null && pStart && pEnd && !blocked ? listExceptions(BASE_URL, authFetch, entityId, pStart, pEnd) : Promise.resolve([] as Exception[]),
+      entityId !== null && pStart && pEnd && !blocked ? listExceptions(BASE_URL, authFetch, entityId, pStart, pEnd) : Promise.resolve({ rows: [] as Exception[], total: 0 }),
     ]);
     if (mine !== seq.current) return;
-    if (fRes.status === "fulfilled") setFindings(fRes.value);
+    if (fRes.status === "fulfilled") setFindings(fRes.value.rows);
     else {
       setFindings([]);
       toast("Could not load findings", requestErrorMessage(fRes.reason), "info");
     }
-    if (eRes.status === "fulfilled") setExceptions(eRes.value);
+    if (eRes.status === "fulfilled") setExceptions(eRes.value.rows);
     else {
       setExceptions([]);
       toast("Could not load exceptions", requestErrorMessage(eRes.reason), "info");
     }
+    setNotice(truncationNotice([fRes, eRes].flatMap((r) => (r.status === "fulfilled" ? [r.value] : []))));
     setLoading(false);
     setLoaded(true);
     // activeKey keys the period; pStart / pEnd are derived from it.
@@ -69,5 +72,5 @@ export function useFindingsData() {
     else setExceptions((cur) => cur.map((e) => (e.id === updated.id ? { ...e, ...updated } : e)));
   }, []);
 
-  return { views, loading, loaded, reload, applyUpdate };
+  return { views, loading, loaded, reload, applyUpdate, notice };
 }

@@ -231,6 +231,16 @@ export function StateFlow({ states, current, branches }: { states: string[]; cur
   );
 }
 
+/** Amber status line, e.g. when a list was cut at the server's cap. Renders nothing for null. */
+export function Notice({ text }: { text: string | null }) {
+  if (!text) return null;
+  return (
+    <p role="status" className="mb-4 rounded-md border border-amber-600/60 bg-amber-500/10 px-3 py-2 text-[13px]">
+      {text}
+    </p>
+  );
+}
+
 export function Empty({ text }: { text: string }) {
   return <div className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">{text}</div>;
 }

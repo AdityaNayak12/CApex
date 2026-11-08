@@ -3,10 +3,11 @@ import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, Stat } from "../components/ui/bits";
+import { Card, Chip, Empty, FlowRail, Notice, PageHeader, Pill, SeverityDot, Stat } from "../components/ui/bits";
 import { getEvidence, listFindings, listReconciliations, listReviewPoints, listWorkpapers } from "../audit-api";
 import { displayCount, overviewDescription, settledValue, severityLabel, summarizeEvidence, summarizeFindings, summarizeReconciliations, summarizeReviewPoints, summarizeWorkpapers } from "../lib/live/overview";
 import { engagementCode } from "../lib/live/session";
+import { truncationNotice } from "../lib/live/findings";
 import { BASE_URL } from "../utils";
 import type { EvidenceRoom, Finding, Reconciliation, ReviewPoint, Workpaper } from "../types";
 import { ArrowRight, Play } from "lucide-react";
@@ -14,6 +15,7 @@ import { ArrowRight, Play } from "lucide-react";
 // null = that list endpoint failed (shown as the reference placeholder).
 interface OverviewData {
   findings: Finding[] | null;
+  findingsNotice: string | null;
   evidence: EvidenceRoom | null;
   recons: Reconciliation[] | null;
   workpapers: Workpaper[] | null;
@@ -39,9 +41,10 @@ export default function OverviewPage() {
       listReviewPoints(BASE_URL, authFetch, engagementId),
     ]).then(([f, e, r, w, rv]) => {
       if (requestId !== requestSeq.current) return;
-      const next = { findings: settledValue(f), evidence: settledValue(e), recons: settledValue(r), workpapers: settledValue(w), reviewPoints: settledValue(rv) };
+      const page = settledValue(f);
+      const next = { findings: page?.rows ?? null, findingsNotice: page ? truncationNotice([page]) : null, evidence: settledValue(e), recons: settledValue(r), workpapers: settledValue(w), reviewPoints: settledValue(rv) };
       setData(next);
-      if (Object.values(next).some((v) => v === null)) toast("Some counts could not load", "Unavailable figures are shown as —.", "info");
+      if ([next.findings, next.evidence, next.recons, next.workpapers, next.reviewPoints].some((v) => v === null)) toast("Some counts could not load", "Unavailable figures are shown as —.", "info");
     });
   }, [engagementId, authFetch, toast]);
 
@@ -92,6 +95,7 @@ export default function OverviewPage() {
           </>
         }
       />
+      <Notice text={data?.findingsNotice ?? null} />
 
       {data === null && <div className="mb-3 text-xs text-muted-foreground">Loading engagement figures…</div>}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">

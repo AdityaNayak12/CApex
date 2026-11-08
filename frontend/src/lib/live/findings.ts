@@ -259,3 +259,12 @@ export function stageFor(pct: number): number {
 export function scrutinyBlocked(datasetState: string): boolean {
   return datasetState === "PARTIAL" || datasetState === "INVALID";
 }
+
+/** Notice for lists the server cut at its page cap, or null when every row loaded. */
+export function truncationNotice(lists: ReadonlyArray<{ rows: readonly unknown[]; total: number }>): string | null {
+  const shown = lists.reduce((n, l) => n + l.rows.length, 0);
+  const total = lists.reduce((n, l) => n + l.total, 0);
+  if (total <= shown) return null;
+  const fmt = (n: number) => n.toLocaleString("en-IN");
+  return `Showing ${fmt(shown)} of ${fmt(total)} findings. Counts and filters cover only the rows shown.`;
+}

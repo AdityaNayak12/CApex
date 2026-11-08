@@ -165,3 +165,9 @@ test("scrutinyBlocked only for unusable readiness", () => {
   assert.equal(scrutinyBlocked("READY_WITH_WARNINGS"), false);
   assert.equal(scrutinyBlocked("not_started"), false);
 });
+
+test("truncationNotice speaks only when the server cut a list", async () => {
+  const { truncationNotice } = await import("./src/lib/live/findings.ts");
+  assert.equal(truncationNotice([{ rows: [1, 2], total: 2 }, { rows: [], total: 0 }]), null);
+  assert.equal(truncationNotice([{ rows: new Array(5000), total: 7342 }, { rows: [1], total: 1 }]), "Showing 5,001 of 7,343 findings. Counts and filters cover only the rows shown.");
+});
