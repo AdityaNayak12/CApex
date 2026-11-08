@@ -1,10 +1,13 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, JSON, LargeBinary, Numeric, String, Text, UniqueConstraint, event, false, func, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.db.base import Base
+
+if TYPE_CHECKING:
+    from app.audit.planning import Engagement  # defined there; resolved by name at runtime
 
 VALID_ROLES = frozenset({"admin", "partner", "manager", "preparer", "client"})
 

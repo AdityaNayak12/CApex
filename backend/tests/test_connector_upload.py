@@ -3,7 +3,6 @@ import hashlib
 import json
 import logging
 import re
-import uuid
 import zlib
 from decimal import Decimal
 from pathlib import Path

@@ -10,13 +10,11 @@ from sqlalchemy import select
 from app.audit.evidence import (
     EvidenceRequest,
     EvidenceVersion,
-    REQUEST_TRANSITIONS,
+    cleanup_evidence_version,
     store_evidence_version,
     transition_request,
 )
-from app.db.models import AuditActivity, Entity, Organization, User
-from app.db.session import get_db
-from app.audit.planning import Engagement, EngagementMember
+from app.db.models import AuditActivity, User
 from app.main import app
 from conftest import TestingSessionLocal
 from fastapi.testclient import TestClient
@@ -90,6 +88,16 @@ def test_store_evidence_version_uses_uuid_key_and_hashes_content(tmp_path, monke
     assert Path(version.storage_path).read_bytes() == b"%PDF-1.7 evidence"
     assert "/" not in version.storage_key
     assert version.content_sha256 == "9e8c0ceac32564d501b881dee18a9324aa8ab6c2b4d47c777f3d5ecdd0b18952"
+
+
+def test_cleanup_removes_a_stored_version_that_was_not_committed(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVIDENCE_STORAGE_ROOT", str(tmp_path))
+    upload = UploadFile(filename="statement.pdf", file=io.BytesIO(b"%PDF-1.7 evidence"), headers={"content-type": "application/pdf"})
+    version = store_evidence_version(upload, organization_id=7, engagement_id=11, uploader_id=3)
+    assert Path(version.storage_path).is_file()
+    cleanup_evidence_version(version)
+    assert not Path(version.storage_path).exists()
+    cleanup_evidence_version(None)  # nothing stored, nothing to do
 
 
 def test_upload_list_and_download_do_not_expose_storage_path():

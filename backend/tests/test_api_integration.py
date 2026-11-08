@@ -28,7 +28,7 @@ from app.db.models import (
 )
 from app.ingestion import baseline as baseline_module
 from app.ingestion.datasets import resolve_active_dataset
-from app.ingestion.tally_parser import TallyConnectorError, parse_tally_amount, parse_tally_xml
+from app.ingestion.tally_parser import parse_tally_amount
 from app.ingestion.xlsx_normalizer import validate_gl_xlsx_replay
 from conftest import TestingSessionLocal
 

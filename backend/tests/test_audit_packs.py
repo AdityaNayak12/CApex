@@ -13,7 +13,7 @@ from pypdf import PdfReader
 from sqlalchemy import create_engine, delete, select, update
 from sqlalchemy.orm import Session
 
-from app.audit.controls import ControlService, ControlDeficiency, ControlQuestionnaire, ControlTest, ReviewPoint
+from app.audit.controls import ControlService
 from app.audit.evidence import EvidenceFile, EvidenceVersion
 from app.audit.findings import engagement_finding_scope
 from app.audit.packs import AuditPack, AuditPackService, export_audit_pack
@@ -478,7 +478,7 @@ def test_udin_persists_through_exports(session, engagement, monkeypatch, tmp_pat
     
     # Test XLSX
     xlsx_bytes = export_audit_pack(pack, "xlsx")
-    workbook = load_workbook(io.BytesIO(xlsx_bytes), data_only=True)
+    assert load_workbook(io.BytesIO(xlsx_bytes), data_only=True).sheetnames
     assert len(xlsx_bytes) > 0
     
     # Test ZIP

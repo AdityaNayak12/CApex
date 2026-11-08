@@ -7,12 +7,12 @@ from decimal import Decimal
 from datetime import datetime, date, timezone
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Query, Form, Response, status
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import func, inspect, or_, select, delete
+from sqlalchemy import inspect, or_, select
 from pydantic import BaseModel, ConfigDict
 
 from app.db.session import get_db
 from app.audit.planning import Engagement
-from app.audit.activity import append_activity, require_auditor, require_role
+from app.audit.activity import append_activity, require_auditor
 from app.audit.immutability import require_mutable_engagement
 from app.db.models import AuditException, Entity, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount, ReviewAction, ScrutinyRun, TrialBalanceSnapshot, User
 from app.ingestion.batches import (

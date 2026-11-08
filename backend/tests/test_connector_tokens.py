@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, inspect
 
 from app.auth.connector_auth import get_connector_token, hash_token, mint_token
 from app.auth.security import create_access_token, hash_password

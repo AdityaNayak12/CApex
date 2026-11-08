@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date
 import hashlib
 import json
 from typing import Any, Literal
@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.audit.activity import append_activity, require_auditor, require_role
 from app.audit.immutability import require_mutable_engagement
-from app.audit.analytics import build_ageing, build_lead_schedule, build_schedule_iii
+from app.audit.analytics import build_schedule_iii
 from app.audit.planning import Engagement
 from app.auth.security import get_current_user
 from app.db.models import (

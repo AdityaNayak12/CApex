@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -17,8 +17,6 @@ from app.audit.immutability import require_mutable_engagement
 from app.audit.lineage import journal_line_scoped
 from app.audit.planning import Engagement
 from app.audit.reconciliations import (
-    RECONCILIATION_KINDS,
-    RECONCILIATION_STATES,
     Reconciliation,
     ReconciliationException,
     ReconciliationMatch,

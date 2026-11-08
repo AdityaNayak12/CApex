@@ -294,7 +294,7 @@ def test_migration_rejects_populated_partial_canonical_tables(tmp_path: Path, ca
     result = _run_upgrade(db_path)
 
     assert result.returncode != 0
-    assert f"Cannot add required column" in result.stderr
+    assert "Cannot add required column" in result.stderr
     assert canonical_table in result.stderr
 
 

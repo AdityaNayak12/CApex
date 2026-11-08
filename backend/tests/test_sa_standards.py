@@ -1,7 +1,6 @@
 from datetime import date
 from decimal import Decimal
 
-import pytest
 
 from app.db.models import Entity, JournalEntry, JournalLine, LedgerAccount, TrialBalanceSnapshot
 from app.rules.compliance import run_compliance_checks

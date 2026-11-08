@@ -1,11 +1,10 @@
 import os
 from decimal import Decimal
-from datetime import date
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.db.base import Base
-from app.db.models import Entity, LedgerAccount, TrialBalanceSnapshot, AuditException
+from app.db.models import LedgerAccount, TrialBalanceSnapshot
 from app.ingestion.tally_parser import parse_tally_xml
 from app.ingestion.tally_normalizer import normalize_tally_data
 from app.rules.engine import run_scrutiny
