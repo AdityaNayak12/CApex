@@ -211,7 +211,7 @@ def auth_google(req: GoogleAuthRequest, request: Request, db: Session = Depends(
 
     if not req.organization_name or not req.organization_name.strip():
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="New account: organization_name is required"
         )
     user = _new_org_admin(db, organization_name=req.organization_name.strip(), email=email,

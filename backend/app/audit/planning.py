@@ -305,14 +305,14 @@ def transition_planning(
     """Apply one explicit planning transition and append its immutable history entry."""
     target_status = "draft" if target_status == "rejected" else target_status
     if target_status not in PLANNING_STATES:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown planning status")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Unknown planning status")
     # Check least privilege before state validity so a disallowed action never
     # leaks workflow state to the caller.
     require_role(actor, *TRANSITION_ROLES[target_status])
     if engagement.status not in PLANNING_STATES or target_status not in PLANNING_TRANSITIONS.get(engagement.status, set()):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invalid planning transition")
     if target_status == "draft" and not str(note or "").strip():
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Rejection note is required")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Rejection note is required")
 
     previous_status = engagement.status
     if target_status == "locked":
