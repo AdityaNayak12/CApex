@@ -1,7 +1,9 @@
 import os
 
-# Must precede the app import: the trusted-host list is read when the app is built.
+# Must precede the app import: these are read when the app is built.
 os.environ.setdefault("ALLOWED_HOSTS", "testserver")
+# Tests bind their own in-memory database; this only satisfies the required setting.
+os.environ.setdefault("DATABASE_URL", "sqlite://")
 
 import pytest
 from sqlalchemy import create_engine, text
