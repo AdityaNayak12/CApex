@@ -28,6 +28,8 @@ services:
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      ENABLE_API_DOCS: ${ENABLE_API_DOCS:-0}
       GST_LOOKUP_MODE: ${GST_LOOKUP_MODE:-demo}
       EVIDENCE_STORAGE_ROOT: /data/evidence
     ports:
