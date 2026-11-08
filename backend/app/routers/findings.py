@@ -129,7 +129,7 @@ def list_findings(
         query = query.where(scope)
     if finding_status:
         if finding_status not in FINDING_STATES:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Unknown finding state: {finding_status}")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"Unknown finding state: {finding_status}")
         legacy = [old for old, new in LEGACY_FINDING_STATES.items() if new == finding_status]
         query = query.where(AuditException.status.in_([finding_status, *legacy]))
     if severity:

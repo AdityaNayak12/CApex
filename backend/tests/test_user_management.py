@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -86,7 +86,7 @@ def test_invite_rejects_existing_user_and_dead_links():
 
     expired = _invite(admin, "expired@firm.com")
     with TestingSessionLocal() as db:
-        db.get(UserInvite, expired["id"]).expires_at = datetime.utcnow() - timedelta(minutes=1)
+        db.get(UserInvite, expired["id"]).expires_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1)
         db.commit()
     assert client.post("/auth/invite/accept", json={"token": expired["token"], "password": PASSWORD}).status_code == 400
     assert client.post("/auth/invite/accept", json={"token": "made-up", "password": PASSWORD}).status_code == 400

@@ -922,14 +922,14 @@ def upload_source_adapter(
     source_family_by_adapter = {"zoho": SourceFamily.ZOHO.value, "sap": SourceFamily.SAP.value}
     if adapter_key not in parser_by_adapter:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Only validated Zoho and SAP CSV/XLSX exports are supported; live provider APIs are unavailable.",
         )
     filename = file.filename or f"{adapter_key}.csv"
     if not filename.lower().endswith((".csv", ".xlsx")):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only CSV and XLSX exports are supported.")
     if target_period_start > target_period_end:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Target period start must be on or before end.")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Target period start must be on or before end.")
     entity = db.scalar(select(Entity).where(Entity.id == entity_id, Entity.organization_id == current_user.organization_id))
     if entity is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Entity with ID {entity_id} not found.")

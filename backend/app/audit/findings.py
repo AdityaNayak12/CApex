@@ -138,12 +138,12 @@ def update_finding(
     require_role(actor, "admin", "partner", "manager", "preparer")
     require_mutable_engagement(engagement)
     if state not in FINDING_STATES:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Unknown finding state: {state}")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"Unknown finding state: {state}")
     if not scoped_to_engagement(db, exception, engagement):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found")
     current_state = LEGACY_FINDING_STATES.get(exception.status, exception.status)
     if state not in FINDING_TRANSITIONS.get(current_state, set()):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Cannot transition finding from {current_state} to {state}")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"Cannot transition finding from {current_state} to {state}")
     if assignee_id is not None:
         assignee = db.scalar(select(User).where(User.id == assignee_id, User.organization_id == actor.organization_id))
         if assignee is None:

@@ -1,5 +1,6 @@
 import logging
 import os
+from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
 
@@ -45,11 +46,18 @@ def api_docs_urls() -> dict:
 configure_logging()
 logger = logging.getLogger(__name__)
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    on_startup()
+    yield
+
+
 app = FastAPI(
     title="Audit Scrutiny Engine API",
     description="API for Tally XML ingestion and trial balance scrutiny engine with JWT authentication and Google GIS.",
     version="1.0.0",
     **api_docs_urls(),
+    lifespan=lifespan,
 )
 
 
@@ -95,8 +103,7 @@ def readiness():
         return JSONResponse(status_code=503, content={"status": "unavailable", "database": "unreachable"})
     return {"status": "ok", "database": "ok"}
 
-# Fail fast on missing auth configuration. The schema is owned by Alembic: run `alembic upgrade head` before starting.
-@app.on_event("startup")
+# Fail fast on missing auth configuration (run by `lifespan`). The schema is owned by Alembic: run `alembic upgrade head` before starting.
 def on_startup():
     get_secret_key()
     get_google_client_id()

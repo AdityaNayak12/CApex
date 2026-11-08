@@ -282,7 +282,7 @@ class ControlService:
             if finding is None or not scoped_to_engagement(self.db, finding, engagement):
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Review source is outside the engagement")
             return
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown review source type")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Unknown review source type")
 
     def create_questionnaire(self, engagement_id: int, *, title: str, actor_id: int) -> ControlQuestionnaire:
         engagement, actor = self._scope(engagement_id, actor_id)
@@ -317,7 +317,7 @@ class ControlService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Control not found")
         require_role(actor, "admin", "partner", "manager", "preparer")
         if result not in CONTROL_TEST_RESULTS:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown control test result")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Unknown control test result")
         control_test = ControlTest(organization_id=engagement.organization_id, engagement_id=engagement.id, control_id=control.id, procedure=procedure.strip(), result=result, sample_size=sample_size, evidence_reference=evidence_reference or {}, notes=notes, tested_by_user_id=actor.id, tested_at=_utcnow() if result != "not_started" else None)
         control.status = "effective" if result == "passed" else "deficient" if result == "failed" else control.status
         self.db.add(control_test)
@@ -359,7 +359,7 @@ class ControlService:
         require_role(actor, "admin", "partner", "manager", "preparer")
         owner_user_id = self._scoped_user(engagement, owner_user_id)
         if status_value is not None and status_value not in CONTROL_DEFICIENCY_STATUSES:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown deficiency status")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Unknown deficiency status")
         if status_value is not None:
             deficiency.status = status_value
             if status_value in {"remediated", "accepted", "closed"}:
@@ -398,12 +398,12 @@ class ControlService:
         if point.organization_id != engagement.organization_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Review point not found")
         if target_status not in REVIEW_POINT_STATES:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown review point status")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Unknown review point status")
         require_role(actor, *REVIEW_POINT_ROLES[target_status])
         if target_status not in REVIEW_POINT_TRANSITIONS.get(point.status, set()):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invalid review point transition")
         if target_status in {"resolved", "waived"} and not str(resolution or point.resolution or "").strip():
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Resolution is required")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Resolution is required")
         previous = point.status
         point.status = target_status
         point.resolution = str(resolution).strip() if resolution is not None else point.resolution

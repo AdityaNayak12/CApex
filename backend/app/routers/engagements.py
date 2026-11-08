@@ -556,7 +556,7 @@ def save_checklist(
     _mutable(row)
     key = payload.item_key or payload.key
     if not key:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="item_key is required")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="item_key is required")
     item = db.scalar(select(PlanningChecklist).where(PlanningChecklist.engagement_id == row.id, PlanningChecklist.item_key == key))
     if item is None:
         item = PlanningChecklist(engagement_id=row.id, item_key=key, title=payload.title)

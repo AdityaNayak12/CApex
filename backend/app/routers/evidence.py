@@ -430,7 +430,7 @@ def upload_file(
         row = _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, folder_id=folder_id, tags=tags, description=description)
         db.commit()
     except UploadTooLargeError as error:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=public_detail(error))
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(error))
     except ValueError as error:
         raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=public_detail(error))
     db.refresh(row)
@@ -461,7 +461,7 @@ def upload_version(
         _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, existing_file=row, tags=tags, description=description)
         db.commit()
     except UploadTooLargeError as error:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=public_detail(error))
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(error))
     except ValueError as error:
         raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=public_detail(error))
     db.refresh(row)
@@ -568,7 +568,7 @@ def change_request_status(engagement_id: int, request_id: int, payload: RequestT
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=public_detail(error))
     if payload.status == "rejected":
         if not payload.note or not payload.note.strip():
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Rejection note is required")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Rejection note is required")
         row.rejection_note = payload.note.strip()
         row.rejected_version_id = latest_version.id if latest_version is not None else None
     elif payload.status in {"uploaded", "resubmitted", "under_review", "accepted"}:
@@ -611,7 +611,7 @@ def upload_request_evidence(
             transition_request(request_row, "uploaded")
         db.commit()
     except UploadTooLargeError as error:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=public_detail(error))
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(error))
     except ValueError as error:
         raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=public_detail(error))
     db.refresh(row)
@@ -660,7 +660,7 @@ def comment_on_file(engagement_id: int, file_id: int, payload: CommentInput, db:
     if payload.evidence_request_id is not None:
         request_row = _request(db, engagement, payload.evidence_request_id)
         if request_row.evidence_file_id != file_id:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Evidence request is not attached to this file")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Evidence request is not attached to this file")
     comment = EvidenceComment(organization_id=engagement.organization_id, engagement_id=engagement.id, evidence_file_id=file_id, evidence_request_id=payload.evidence_request_id, author_id=current_user.id, body=payload.body.strip())
     db.add(comment)
     db.flush()
