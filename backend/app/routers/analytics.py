@@ -331,7 +331,6 @@ def get_variance_findings(engagement_id: int, current_user: User = Depends(get_c
 
 
 @router.get("/engagements/{engagement_id}/analytics/mappings", response_model=list[AccountMappingResponse])
-@router.get("/engagements/{engagement_id}/analytics/account-mappings", response_model=list[AccountMappingResponse])
 def list_mappings(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     engagement = get_engagement(db, engagement_id, current_user)
     year = _financial_year(engagement)
@@ -345,7 +344,6 @@ def list_mappings(engagement_id: int, current_user: User = Depends(get_current_u
 
 
 @router.post("/engagements/{engagement_id}/analytics/mappings", response_model=AccountMappingResponse, status_code=status.HTTP_201_CREATED)
-@router.post("/engagements/{engagement_id}/analytics/account-mappings", response_model=AccountMappingResponse, status_code=status.HTTP_201_CREATED)
 def save_mapping(
     engagement_id: int,
     payload: AccountMappingInput,
@@ -379,7 +377,6 @@ def save_mapping(
 
 
 @router.patch("/engagements/{engagement_id}/analytics/mappings/{mapping_id}", response_model=AccountMappingResponse)
-@router.patch("/engagements/{engagement_id}/analytics/account-mappings/{mapping_id}", response_model=AccountMappingResponse)
 def patch_mapping(
     engagement_id: int,
     mapping_id: int,

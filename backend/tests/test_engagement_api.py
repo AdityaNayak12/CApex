@@ -157,7 +157,7 @@ def test_invalid_member_role_is_rejected_at_api_boundary():
     owner = _register("partner")
     engagement = _engagement(owner, _entity(owner))
     response = client.post(
-        f"/engagements/{engagement['id']}/members",
+        f"/engagements/{engagement['id']}/planning/members",
         headers=owner,
         json={"user_id": 1, "role": "auditor"},
     )

@@ -497,7 +497,6 @@ def planning_history(engagement_id: int, db: Session = Depends(get_db), current_
     ).all()
 
 
-@router.post("/engagements/{engagement_id}/members", response_model=MemberResponse, status_code=status.HTTP_201_CREATED)
 @router.post("/engagements/{engagement_id}/planning/members", response_model=MemberResponse, status_code=status.HTTP_201_CREATED)
 def add_member(
     engagement_id: int,
@@ -525,7 +524,6 @@ def add_member(
     return member
 
 
-@router.get("/engagements/{engagement_id}/members", response_model=list[MemberResponse])
 @router.get("/engagements/{engagement_id}/planning/members", response_model=list[MemberResponse])
 def list_members(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     row = _engagement(db, engagement_id, current_user)

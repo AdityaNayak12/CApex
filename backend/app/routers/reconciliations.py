@@ -464,7 +464,6 @@ def get_reconciliation(engagement_id: int, reconciliation_id: int, db: Session =
     return _response(row)
 
 
-@router.post("/engagements/{engagement_id}/reconciliations/{reconciliation_id}/match", response_model=ReconciliationResponse, dependencies=[Depends(limit_heavy)])
 @router.post("/engagements/{engagement_id}/reconciliations/{reconciliation_id}/run", response_model=ReconciliationResponse, dependencies=[Depends(limit_heavy)])
 def run_reconciliation(engagement_id: int, reconciliation_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)

@@ -115,8 +115,7 @@ All routes require the existing bearer-token authentication unless noted.
 - `GET /engagements/{id}/analytics`, `/schedule-iii`, `/rollforward`,
   `/lead-schedule`, `/ageing`, `/mapping-exceptions`, and `/variance-findings`
 - Account mappings are created/updated under
-  `/engagements/{id}/analytics/mappings` (the `account-mappings` alias is also
-  retained).
+  `/engagements/{id}/analytics/mappings`.
 - Reconciliation create/import/read/run/transition routes are under
   `/engagements/{id}/reconciliations`; exception review is nested below a
   reconciliation.

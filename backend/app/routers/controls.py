@@ -131,7 +131,6 @@ def list_controls(engagement_id: int, current_user: User = Depends(get_current_u
     return [_serialize_questionnaire(row) for row in rows]
 
 
-@router.post("/engagements/{engagement_id}/controls", status_code=status.HTTP_201_CREATED)
 @router.post("/engagements/{engagement_id}/controls/questionnaires", status_code=status.HTTP_201_CREATED)
 def create_questionnaire(engagement_id: int, payload: QuestionnaireInput, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     get_engagement(db, engagement_id, current_user)
