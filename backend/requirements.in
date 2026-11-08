@@ -1,0 +1,18 @@
+# Runtime dependencies. requirements.txt is the pinned lock built from this file:
+#   uv pip compile requirements.in --universal --python-version 3.14 --generate-hashes -o requirements.txt
+# Then rebuild requirements-dev.txt (see requirements-dev.in) so both stay in step.
+alembic
+bcrypt
+email-validator
+fastapi
+google-auth
+lxml
+openpyxl
+psycopg2-binary
+pyjwt
+python-dotenv
+python-multipart
+reportlab
+requests  # google-auth's transport for verifying Google ID tokens
+sqlalchemy>=2.0
+uvicorn
