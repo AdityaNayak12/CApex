@@ -1,3 +1,4 @@
+import logging
 import os
 
 from dotenv import load_dotenv
@@ -6,6 +7,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from fastapi import FastAPI, Request
+from sqlalchemy import text
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -18,47 +20,8 @@ from app.routers.analytics import router as analytics_router
 from app.routers.reconciliations import router as reconciliations_router
 from app.auth.security import get_secret_key, get_google_client_id
 from app.errors import public_detail
-from app.db.base import Base
+from app.db import registry  # noqa: F401 - every table, before the routers use them
 from app.db.session import engine
-from app.audit.activity import AuditActivity  # noqa: F401
-from app.audit.planning import (  # noqa: F401
-    AuditTask,
-    Engagement,
-    EngagementMember,
-    MaterialityAssessment,
-    PlanningChecklist,
-    RiskAssessment,
-    SamplingPlan,
-)
-from app.audit.evidence import (  # noqa: F401
-    EvidenceComment,
-    EvidenceFile,
-    EvidenceFolder,
-    EvidenceLink,
-    EvidenceRequest,
-    EvidenceVersion,
-)
-from app.audit.reconciliations import (  # noqa: F401
-    Reconciliation,
-    ReconciliationException,
-    ReconciliationMatch,
-    ReconciliationSource,
-)
-from app.audit.workpapers import (  # noqa: F401
-    Workpaper,
-    WorkpaperEvidenceLink,
-    WorkpaperFindingLink,
-    WorkpaperReviewNote,
-    WorkpaperVersion,
-)
-from app.audit.controls import (  # noqa: F401
-    Control,
-    ControlDeficiency,
-    ControlQuestionnaire,
-    ControlTest,
-    ReviewPoint,
-)
-from app.audit.packs import AuditPack  # noqa: F401
 from app.routers.workpapers import router as workpapers_router
 from app.routers.controls import router as controls_router
 from app.routers.audit_packs import router as audit_packs_router
@@ -77,6 +40,8 @@ def api_docs_urls() -> dict:
         return {}
     return {"docs_url": None, "redoc_url": None, "openapi_url": None}
 
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="Audit Scrutiny Engine API",
@@ -109,15 +74,26 @@ async def _value_error_handler(request: Request, exc: ValueError):
 
 @app.get("/health", tags=["operations"])
 def healthcheck():
-    """Lightweight liveness endpoint for container orchestration."""
+    """Liveness: the process is up. Does not touch the database."""
     return {"status": "ok", "service": "capex"}
 
-# Enforce authentication configuration, then create tables on startup for fresh local databases.
+
+@app.get("/health/ready", tags=["operations"])
+def readiness():
+    """Readiness: the database answers. 503 otherwise, so traffic is held back."""
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except Exception:
+        logger.exception("Readiness check: database unreachable")
+        return JSONResponse(status_code=503, content={"status": "unavailable", "database": "unreachable"})
+    return {"status": "ok", "database": "ok"}
+
+# Fail fast on missing auth configuration. The schema is owned by Alembic: run `alembic upgrade head` before starting.
 @app.on_event("startup")
 def on_startup():
     get_secret_key()
     get_google_client_id()
-    Base.metadata.create_all(bind=engine)
 
 # Explicit local origins keep credentialed browser requests standards-compliant.
 cors_origins = _env_list("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
