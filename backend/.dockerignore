@@ -6,3 +6,5 @@ __pycache__
 *.db
 .evidence-storage
 tests
+.env
+*.env
