@@ -37,7 +37,10 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
       - name: Install dependencies (pinned, hash-checked)
-        run: pip install -r requirements-dev.txt ruff==0.14.0
+        run: pip install -r requirements-dev.txt
+      # Separate call: an unhashed requirement in the same call as the lock trips --require-hashes.
+      - name: Install ruff
+        run: pip install ruff==0.14.0
       - name: Lint
         run: ruff check app tests alembic
       - name: Tests
