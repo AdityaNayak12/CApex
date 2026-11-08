@@ -8,11 +8,23 @@ import ConnectorSettings from "../components/ConnectorSettings";
 import TeamSettings from "../components/TeamSettings";
 import { canManageTeam } from "../lib/live/team";
 import { canManageConnector } from "../permissions";
-import { BASE_URL } from "../utils";
+import { logoutEverywhere } from "../audit-api";
+import { useToast } from "../components/toast";
+import { BASE_URL, requestErrorMessage } from "../utils";
 
 export default function SettingsPage() {
   const { theme, toggle } = useTheme();
-  const { authFetch, user } = useSession();
+  const { authFetch, user, logout } = useSession();
+  const { toast } = useToast();
+  const signOutEverywhere = async () => {
+    if (!window.confirm("Sign out on every device, including this one?")) return;
+    try {
+      await logoutEverywhere(BASE_URL, authFetch);
+      logout();
+    } catch (err: unknown) {
+      toast("Could not sign out everywhere", requestErrorMessage(err), "info");
+    }
+  };
   const role = user?.role ?? null;
   return (
     <Shell>
@@ -43,6 +55,9 @@ export default function SettingsPage() {
               <dd>{user?.organization_name ?? "—"}</dd>
             </div>
           </dl>
+          <button type="button" onClick={() => void signOutEverywhere()} className="mt-4 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated">
+            Sign out everywhere
+          </button>
         </Card>
       </div>
       {canManageTeam(role) && (
