@@ -1,3 +1,4 @@
+import logging
 import hashlib
 import hmac
 import secrets
@@ -9,6 +10,8 @@ from sqlalchemy.orm import Session
 
 from app.db.models import ConnectorToken, User
 from app.db.session import get_db
+
+logger = logging.getLogger(__name__)
 
 TOKEN_PREFIX = "tcn_"
 DISPLAY_PREFIX_LENGTH = 8
@@ -70,6 +73,7 @@ def get_connector_token(
         try:
             db.commit()
         except Exception:  # best-effort bookkeeping must never fail a valid request
+            logger.warning("Could not record connector token use", exc_info=True)
             db.rollback()
     return row
 

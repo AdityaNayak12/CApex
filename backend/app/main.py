@@ -20,6 +20,7 @@ from app.routers.analytics import router as analytics_router
 from app.routers.reconciliations import router as reconciliations_router
 from app.auth.security import get_secret_key, get_google_client_id
 from app.errors import public_detail
+from app.observability import configure_logging, request_context
 from app.db import registry  # noqa: F401 - every table, before the routers use them
 from app.db.session import engine
 from app.routers.workpapers import router as workpapers_router
@@ -41,6 +42,7 @@ def api_docs_urls() -> dict:
     return {"docs_url": None, "redoc_url": None, "openapi_url": None}
 
 
+configure_logging()
 logger = logging.getLogger(__name__)
 
 app = FastAPI(
@@ -49,6 +51,10 @@ app = FastAPI(
     version="1.0.0",
     **api_docs_urls(),
 )
+
+
+# Registered first, so it sits inside the security headers and its 500s get them too.
+app.middleware("http")(request_context)
 
 
 @app.middleware("http")

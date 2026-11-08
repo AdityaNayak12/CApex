@@ -39,6 +39,7 @@ docker build -t capex-frontend \
 | `EVIDENCE_STORAGE_ROOT` | no | Defaults to `/data/evidence`; mount a persistent volume there |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | no | Default 5 and 10 |
 | `ENABLE_API_DOCS` | no | `1` serves `/docs`; leave unset in production |
+| `LOG_LEVEL` | no | Default `INFO`. Each line carries the request ID, also returned as `X-Request-ID` |
 
 ## Upgrading an existing volume
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -34,6 +36,7 @@ from app.errors import public_detail
 
 
 router = APIRouter(tags=["workpapers"])
+logger = logging.getLogger(__name__)
 WRITE_ROLES = ("admin", "partner", "manager", "preparer")
 
 
@@ -159,6 +162,7 @@ def _source_data(db: Session, engagement: Engagement, workpaper_type: str) -> di
         source["source_batch_ids"] = dataset.get("source_batch_ids", [])
         return source
     except Exception:
+        logger.warning("Could not resolve workpaper source dataset", exc_info=True)
         return None
 
 
