@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Callable, Mapping
 
@@ -16,6 +16,7 @@ from app.audit.planning import Engagement
 from app.audit.lineage import scoped_to_engagement
 from app.db.base import Base
 from app.db.models import AuditException, User
+from app.clock import utcnow
 
 
 WORKPAPER_STATES = ("draft", "prepared", "manager_review", "partner_review", "approved", "issued", "locked")
@@ -37,10 +38,6 @@ WORKPAPER_TRANSITION_ROLES: dict[str, tuple[str, ...]] = {
     "locked": ("admin", "partner"),
     "draft": ("admin", "partner", "manager"),
 }
-
-
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 @dataclass(frozen=True)
@@ -110,8 +107,8 @@ class Workpaper(Base):
     prepared_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     reviewed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     locked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now())
 
     engagement: Mapped[Engagement] = relationship("Engagement")
     versions: Mapped[list["WorkpaperVersion"]] = relationship(
@@ -143,7 +140,7 @@ class WorkpaperVersion(Base):
     prepared_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     reviewed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     locked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     workpaper: Mapped[Workpaper] = relationship("Workpaper", back_populates="versions")
 
@@ -157,7 +154,7 @@ class WorkpaperEvidenceLink(Base):
     evidence_file_id: Mapped[int | None] = mapped_column(ForeignKey("evidence_files.id", ondelete="CASCADE"), nullable=True, index=True)
     evidence_version_id: Mapped[int | None] = mapped_column(ForeignKey("evidence_versions.id", ondelete="CASCADE"), nullable=True, index=True)
     link_role: Mapped[str] = mapped_column(String(50), nullable=False, default="supporting", server_default="supporting")
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     workpaper: Mapped[Workpaper] = relationship("Workpaper", back_populates="evidence_links")
 
@@ -170,7 +167,7 @@ class WorkpaperFindingLink(Base):
     version_id: Mapped[int | None] = mapped_column(ForeignKey("workpaper_versions.id", ondelete="SET NULL"), nullable=True, index=True)
     exception_id: Mapped[int] = mapped_column(ForeignKey("exceptions.id", ondelete="CASCADE"), nullable=False, index=True)
     link_role: Mapped[str] = mapped_column(String(50), nullable=False, default="addressed", server_default="addressed")
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     workpaper: Mapped[Workpaper] = relationship("Workpaper", back_populates="finding_links")
 
@@ -183,7 +180,7 @@ class WorkpaperReviewNote(Base):
     version_id: Mapped[int | None] = mapped_column(ForeignKey("workpaper_versions.id", ondelete="SET NULL"), nullable=True, index=True)
     author_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     body: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     workpaper: Mapped[Workpaper] = relationship("Workpaper", back_populates="review_notes")
 
@@ -449,7 +446,7 @@ class WorkpaperService:
                     professional_references=professional_references,
                     prepared_by_user_id=workpaper.prepared_by_user_id,
                     reviewed_by_user_id=workpaper.reviewed_by_user_id,
-                    locked_at=_utcnow(),
+                    locked_at=utcnow(),
                 )
                 previous_version_row._allow_locked_successor_mutation = True
                 self.db.add(previous_version_row)
@@ -489,7 +486,7 @@ class WorkpaperService:
                 if "status" in changes:
                     workpaper.versions[-1].status = str(changes["status"])
                     if changes["status"] == "locked":
-                        workpaper.locked_at = _utcnow()
+                        workpaper.locked_at = utcnow()
         self.db.flush()
         return workpaper
 
@@ -520,7 +517,7 @@ class WorkpaperService:
             workpaper._allow_locked_successor_mutation = True
         workpaper.status = target_status
         if target_status == "locked":
-            workpaper.locked_at = _utcnow()
+            workpaper.locked_at = utcnow()
         current = workpaper.versions[-1] if workpaper.versions else None
         if current is not None:
             if engagement_locked or target_status == "locked":

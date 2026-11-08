@@ -4,7 +4,7 @@ import hashlib
 import re
 from typing import Any, List, Literal, Optional
 from decimal import Decimal
-from datetime import datetime, date, timezone
+from datetime import datetime, date
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Query, Form, Response, status
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import inspect, or_, select
@@ -48,6 +48,7 @@ from app.auth.security import get_current_user
 from app.errors import public_detail
 from app.observability import error_origin
 from app.pagination import Page, page_params, paginate
+from app.clock import utcnow
 
 # Router without prefix to match the exact URL layout
 logger = logging.getLogger(__name__)
@@ -608,7 +609,6 @@ def _canonical_period_snapshots(
             closing_balance=opening_balance + movement,
         ))
     return snapshots
-
 
 
 # --- Entity management endpoints ---
@@ -1833,7 +1833,7 @@ def trigger_scrutiny_run(
 
         db.add(exc)
     scrutiny_run.status = "COMPLETED"
-    scrutiny_run.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    scrutiny_run.completed_at = utcnow()
     scrutiny_run.summary = {
         "exceptions_count": len(exceptions),
         "rule_set_version": scrutiny_run.rule_set_version,

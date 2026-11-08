@@ -7,7 +7,7 @@ import mimetypes
 import os
 import re
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,6 +18,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.audit.planning import Engagement
 from app.db.base import Base
 from app.ingestion.limits import UploadTooLargeError, read_upload_limited
+from app.clock import utcnow
 
 
 DEFAULT_MAX_EVIDENCE_BYTES = 32 * 1024 * 1024
@@ -52,10 +53,6 @@ ALLOWED_MEDIA_TYPES = frozenset(
 EvidenceTargetType = Literal["engagement", "evidence_request", "audit_task", "exception", "journal_entry"]
 EVIDENCE_TARGET_TYPES = ("engagement", "evidence_request", "audit_task", "exception", "journal_entry")
 SUPPORTED_LINK_TYPES = frozenset(EVIDENCE_TARGET_TYPES)
-
-
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def evidence_storage_root() -> Path:
@@ -153,7 +150,7 @@ class EvidenceFolder(Base):
     parent_id: Mapped[int | None] = mapped_column(ForeignKey("evidence_folders.id", ondelete="CASCADE"), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     engagement: Mapped[Engagement] = relationship("Engagement")
     parent: Mapped["EvidenceFolder | None"] = relationship("EvidenceFolder", remote_side=[id], back_populates="children")
@@ -176,7 +173,7 @@ class EvidenceFile(Base):
     description: Mapped[str | None] = mapped_column(String(2000), nullable=True)
     tags: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
     # Intentionally an integer pointer rather than a second FK: the versions
     # table already points back to this file, so a FK here creates a DDL cycle.
     latest_version_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -203,7 +200,7 @@ class EvidenceVersion(Base):
     media_type: Mapped[str] = mapped_column(String(150), nullable=False)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
     uploader_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     file: Mapped[EvidenceFile | None] = relationship("EvidenceFile", back_populates="versions", foreign_keys=[evidence_file_id])
 
@@ -230,8 +227,8 @@ class EvidenceRequest(Base):
     assigned_to_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     rejection_note: Mapped[str | None] = mapped_column(String(2000), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now())
 
     engagement: Mapped[Engagement] = relationship("Engagement")
     evidence_file: Mapped[EvidenceFile | None] = relationship("EvidenceFile")
@@ -247,7 +244,7 @@ class EvidenceComment(Base):
     evidence_request_id: Mapped[int | None] = mapped_column(ForeignKey("evidence_requests.id", ondelete="CASCADE"), nullable=True, index=True)
     author_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     body: Mapped[str] = mapped_column(String(4000), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
 
 class EvidenceLink(Base):
@@ -264,7 +261,7 @@ class EvidenceLink(Base):
     target_type: Mapped[EvidenceTargetType] = mapped_column(String(50), nullable=False)
     target_id: Mapped[int] = mapped_column(Integer, nullable=False)
     created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
 
 @event.listens_for(EvidenceVersion, "before_update")
@@ -288,7 +285,7 @@ def transition_request(
         if newer_version_attached is not True:
             raise ValueError("A newer evidence version is required after rejection")
     request.status = target_status
-    request.updated_at = _utcnow()
+    request.updated_at = utcnow()
     return request
 
 

@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db.models import FinancialPeriod, ImportBatch
+from app.db.models import Entity, FinancialPeriod, ImportBatch
 from app.ingestion.schema import BatchKind, BatchStatus, SourceFamily
 
 
@@ -31,6 +31,14 @@ class BatchConflictError(BatchLifecycleError):
 
 class BatchValidationError(BatchLifecycleError):
     """A candidate batch failed validation before activation."""
+
+
+def require_entity(session: Session, entity_id: int) -> Entity:
+    """The entity, or ValueError (surfaced to the client as an ingestion error)."""
+    entity = session.get(Entity, entity_id)
+    if entity is None:
+        raise ValueError(f"Entity with ID {entity_id} not found.")
+    return entity
 
 
 def is_duplicate_import_batch(batch: ImportBatch) -> bool:

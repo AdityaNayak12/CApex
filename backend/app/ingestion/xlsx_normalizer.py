@@ -20,7 +20,7 @@ from app.db.models import (
     LedgerAccount,
     TrialBalanceSnapshot,
 )
-from app.ingestion.batches import fail_import_batch
+from app.ingestion.batches import fail_import_batch, require_entity
 from app.ingestion.limits import validate_xlsx_zip
 from app.ingestion.reconciliation import build_reconciliation_report
 from app.ingestion.schema import (
@@ -645,13 +645,6 @@ def parse_gl_xlsx(
     ).entries
 
 
-def _entity(session: Session, entity_id: int) -> Entity:
-    entity = session.execute(select(Entity).where(Entity.id == entity_id)).scalar_one_or_none()
-    if entity is None:
-        raise ValueError(f"Entity with ID {entity_id} not found.")
-    return entity
-
-
 def safe_xlsx_error(error: BaseException) -> str:
     """Keep workbook/parser failures actionable without exposing library details."""
     detail = str(error)
@@ -873,7 +866,7 @@ def normalize_gl_xlsx(
     coverage_end: Any = None,
 ) -> dict[str, Any]:
     """Parse and persist fixed-profile GL records without depending on FastAPI."""
-    entity = _entity(session, entity_id)
+    entity = require_entity(session, entity_id)
     if import_batch_id is None:
         raise ValueError("Fixed GL normalization requires an import_batch_id.")
     batch = session.get(ImportBatch, import_batch_id)
@@ -1063,7 +1056,7 @@ def normalize_xlsx_confirm(
     import_batch_id: Optional[int] = None,
 ) -> Entity:
     """Dispatch only the fixed canonical GL profile."""
-    entity = _entity(session, entity_id)
+    entity = require_entity(session, entity_id)
     if not _uses_fixed_gl_profile(column_mapping):
         raise ValueError(
             "Only the fixed canonical GL profile is supported for XLSX ingestion. "

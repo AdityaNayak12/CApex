@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -18,6 +17,7 @@ from app.audit.lineage import scoped_to_engagement
 from app.audit.evidence import EvidenceFile, EvidenceLink
 from app.audit.planning import Engagement
 from app.db.models import AuditException, ReviewAction, User
+from app.clock import utcnow
 
 
 FINDING_STATES = ("open", "assigned", "investigating", "client_query", "resolved", "accepted_risk", "false_positive")
@@ -146,7 +146,7 @@ def update_finding(
     metadata = dict(exception.resolution_metadata or {})
     metadata.update(resolution_metadata or {})
     if state in {"resolved", "accepted_risk", "false_positive"}:
-        metadata.update({"resolved_by_user_id": actor.id, "resolved_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat()})
+        metadata.update({"resolved_by_user_id": actor.id, "resolved_at": utcnow().isoformat()})
     exception.resolution_metadata = metadata
     db.add(ReviewAction(exception_id=exception.id, user_id=actor.id, status=state, auditor_notes=auditor_notes))
     append_activity(db, actor_id=actor.id, organization_id=actor.organization_id, entity_id=engagement.entity_id,

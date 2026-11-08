@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -32,6 +32,7 @@ from app.tds.form26as import parse_form26as
 from app.tds.statement import parse_statement
 from app.tds.models import TdsException, TdsNatureMapping, TdsRun, TdsSource
 from app.errors import public_detail
+from app.clock import utcnow
 
 router = APIRouter(tags=["tds"])
 
@@ -44,10 +45,6 @@ def _is_tds_receivable(account: LedgerAccount) -> bool:
     details = account.tax_details or {}
     return "tds" in account.name.casefold() and str(details.get("tax_type") or "").upper() != "TDS" and account_in_group(account, *RECEIVABLE_GROUPS)
 CASH_BANK_GROUPS = ("Bank Accounts", "Cash-in-hand", "Bank OD A/c")
-
-
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _jsonable(value: Any) -> Any:
@@ -183,7 +180,7 @@ def put_nature_mapping(engagement_id: int, payload: NatureMappingInput, db: Sess
     row.nature_code = payload.nature_code
     row.rationale = payload.rationale
     row.confirmed_by_user_id = current_user.id
-    row.confirmed_at = _utcnow()
+    row.confirmed_at = utcnow()
     db.flush()
     append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="tds.nature_mapping.confirmed", object_type="ledger_account", object_id=account.id, metadata={"before": before, "after": payload.nature_code, "rationale": payload.rationale})
     db.commit()
@@ -439,7 +436,7 @@ def update_exception(engagement_id: int, exception_id: int, payload: ExceptionUp
     if row is None:
         raise HTTPException(status_code=404, detail="TDS exception not found")
     before = row.state
-    row.state, row.rationale, row.updated_by_user_id, row.updated_at = payload.state, payload.rationale, current_user.id, _utcnow()
+    row.state, row.rationale, row.updated_by_user_id, row.updated_at = payload.state, payload.rationale, current_user.id, utcnow()
     append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="tds.exception.dispositioned", object_type="tds_exception", object_id=row.id, metadata={"code": row.code, "before": before, "after": payload.state, "rationale": payload.rationale})
     db.commit()
     return _exception_payload(row)

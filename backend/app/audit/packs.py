@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from collections import Counter
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Mapping
 
@@ -22,15 +22,12 @@ from app.audit.reconciliations import Reconciliation, ReconciliationException, R
 from app.audit.workpapers import Workpaper
 from app.db.base import Base
 from app.db.models import AuditActivity, AuditException, User
+from app.clock import utcnow
 
 
 PACK_STATES = ("draft", "approved", "issued", "locked")
 PACK_PROTECTED_STATES = {"approved", "issued", "locked"}
 PACK_WRITE_ROLES = ("admin", "partner", "manager", "preparer")
-
-
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _json_safe(value: Any) -> Any:
@@ -88,8 +85,8 @@ class AuditPack(Base):
     locked_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     locked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now())
 
     @property
     def missing_inputs(self) -> list[Any]: return self.missing_inputs_json or []
@@ -421,7 +418,7 @@ class AuditPackService:
         pack._allow_transition = True
         pack.status = "approved"
         pack.partner_approved_by_user_id = user.id
-        pack.partner_approved_at = _utcnow()
+        pack.partner_approved_at = utcnow()
         pack.signoff_json = {"status": "approved", "partner_user_id": user.id, "approved_at": pack.partner_approved_at.isoformat() if pack.partner_approved_at else None}
         self._sync_sections(pack)
         pack.audit_trail_json = [*(pack.audit_trail_json or []), _activity_item(activity)]
@@ -441,7 +438,7 @@ class AuditPackService:
         pack._allow_transition = True
         pack.status = "issued"
         pack.issued_by_user_id = user.id
-        pack.issued_at = _utcnow()
+        pack.issued_at = utcnow()
         pack.signoff_json = {**(pack.signoff_json or {}), "status": "issued", "issued_by_user_id": user.id, "issued_at": pack.issued_at.isoformat() if pack.issued_at else None}
         self._sync_sections(pack)
         pack.audit_trail_json = [*(pack.audit_trail_json or []), _activity_item(activity)]
@@ -459,7 +456,7 @@ class AuditPackService:
         pack._allow_transition = True
         pack.status = "locked"
         pack.locked_by_user_id = user.id
-        pack.locked_at = _utcnow()
+        pack.locked_at = utcnow()
         pack.signoff_json = {**(pack.signoff_json or {}), "status": "locked", "locked_by_user_id": user.id, "locked_at": pack.locked_at.isoformat() if pack.locked_at else None}
         self._sync_sections(pack)
         pack.audit_trail_json = [*(pack.audit_trail_json or []), _activity_item(activity)]

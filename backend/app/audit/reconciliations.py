@@ -14,7 +14,7 @@ import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from pathlib import PurePath
@@ -27,6 +27,7 @@ from app.audit.planning import Engagement
 from app.db.base import Base
 from app.db.models import Entity, JournalLine, User
 from app.ingestion import limits
+from app.clock import utcnow
 
 
 class ReconciliationKind(str, Enum):
@@ -85,10 +86,6 @@ def normalize_kind(value: str | ReconciliationKind) -> str:
         raise ValueError(f"Unsupported reconciliation kind: {value}") from exc
 
 
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
 class Reconciliation(Base):
     """One organization and engagement-scoped statutory reconciliation."""
 
@@ -115,8 +112,8 @@ class Reconciliation(Base):
     approved_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     created_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now())
 
     engagement: Mapped[Engagement] = relationship("Engagement")
     entity: Mapped[Entity] = relationship("Entity")
@@ -143,7 +140,7 @@ class ReconciliationSource(Base):
     evidence_reference: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
     raw_evidence: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
     imported_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     reconciliation: Mapped[Reconciliation] = relationship("Reconciliation", back_populates="sources")
 
@@ -162,7 +159,7 @@ class ReconciliationMatch(Base):
     book_amount: Mapped[Decimal] = mapped_column(Numeric(20, 2), nullable=False, default=Decimal("0"), server_default="0")
     amount_difference: Mapped[Decimal] = mapped_column(Numeric(20, 2), nullable=False, default=Decimal("0"), server_default="0")
     comparison: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     reconciliation: Mapped[Reconciliation] = relationship("Reconciliation", back_populates="matches")
     journal_line: Mapped[Optional[JournalLine]] = relationship("JournalLine")
@@ -188,7 +185,7 @@ class ReconciliationException(Base):
     reviewer_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="open", server_default="open")
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
     reconciliation: Mapped[Reconciliation] = relationship("Reconciliation", back_populates="exceptions")
     journal_line: Mapped[Optional[JournalLine]] = relationship("JournalLine")

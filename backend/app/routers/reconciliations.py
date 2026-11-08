@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -34,14 +34,11 @@ from app.ingestion.bank_statement import parse_bank_statement
 from app.ingestion.challan import parse_challan
 from app.ingestion.limits import MAX_UPLOAD_BYTES, read_upload_limited
 from app.errors import public_detail
+from app.clock import utcnow
 
 
 router = APIRouter(tags=["reconciliations"])
 WRITE_ROLES = ("admin", "partner", "manager", "preparer")
-
-
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class ReconciliationInput(BaseModel):
@@ -516,12 +513,12 @@ def transition_reconciliation(engagement_id: int, reconciliation_id: int, payloa
         if any(item.status == "open" for item in row.exceptions):
             raise HTTPException(status_code=409, detail="All reconciliation exceptions must be reviewed before approval")
         row.approved_by_user_id = current_user.id
-        row.approved_at = _utcnow()
+        row.approved_at = utcnow()
     if payload.status == "reviewed":
         row.reviewed_by_user_id = current_user.id
-        row.reviewed_at = _utcnow()
+        row.reviewed_at = utcnow()
     row.status = payload.status
-    row.updated_at = _utcnow()
+    row.updated_at = utcnow()
     append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=row.entity_id, engagement_id=row.engagement_id, action="reconciliation.status_changed", object_type="reconciliation", object_id=row.id, metadata={"status": row.status, "note": payload.note})
     db.commit()
     db.refresh(row)
@@ -546,13 +543,13 @@ def update_reconciliation_exception(engagement_id: int, reconciliation_id: int, 
         row.explanation = payload.explanation
     if row.status in {"reviewed", "resolved", "accepted"}:
         row.reviewer_user_id = current_user.id
-        row.reviewed_at = _utcnow()
-    row.reconciliation.updated_at = _utcnow()
+        row.reviewed_at = utcnow()
+    row.reconciliation.updated_at = utcnow()
     open_count = db.scalar(select(ReconciliationException.id).where(ReconciliationException.reconciliation_id == reconciliation_id, ReconciliationException.status == "open").limit(1))
     if not open_count and row.reconciliation.status == "exceptions":
         row.reconciliation.status = "reviewed"
         row.reconciliation.reviewed_by_user_id = current_user.id
-        row.reconciliation.reviewed_at = _utcnow()
+        row.reconciliation.reviewed_at = utcnow()
     append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="reconciliation.exception_updated", object_type="reconciliation_exception", object_id=row.id, metadata={"status": row.status, "resolution": row.resolution})
     db.commit()
     db.refresh(row)

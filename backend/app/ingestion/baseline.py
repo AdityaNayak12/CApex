@@ -14,8 +14,8 @@ import openpyxl
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import BalanceCheckpoint, Entity, ImportBatch, LedgerAccount
-from app.ingestion.batches import activate_import_batch, fail_import_batch
+from app.db.models import BalanceCheckpoint, ImportBatch, LedgerAccount
+from app.ingestion.batches import activate_import_batch, fail_import_batch, require_entity
 from app.ingestion.limits import validate_xlsx_zip
 from app.ingestion.reconciliation import build_reconciliation_report, compute_dataset_fingerprint
 from app.ingestion.schema import (
@@ -544,13 +544,6 @@ def _retain_pdf_evidence(batch: ImportBatch, pdf_bytes: bytes, filename: str | N
     batch.source_metadata = metadata
 
 
-def _entity(session: Session, entity_id: int) -> Entity:
-    entity = session.execute(select(Entity).where(Entity.id == entity_id)).scalar_one_or_none()
-    if entity is None:
-        raise ValueError(f"Entity with ID {entity_id} not found.")
-    return entity
-
-
 def normalize_baseline_xlsx(
     file_bytes: bytes,
     entity_id: int,
@@ -565,7 +558,7 @@ def normalize_baseline_xlsx(
     activate: bool = True,
 ) -> dict[str, Any]:
     """Persist a validated baseline into a staged checkpoint batch."""
-    entity = _entity(session, entity_id)
+    entity = require_entity(session, entity_id)
     batch = session.get(ImportBatch, import_batch_id)
     if batch is None:
         raise ValueError(f"Import batch {import_batch_id} not found.")

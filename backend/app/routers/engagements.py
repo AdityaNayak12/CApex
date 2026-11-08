@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal, Optional
 
@@ -25,6 +25,7 @@ from app.audit.planning import (
 from app.auth.security import get_current_user
 from app.db.models import AuditActivity, Entity, FinancialPeriod, User
 from app.db.session import get_db
+from app.clock import utcnow
 
 
 router = APIRouter(tags=["engagements"])
@@ -431,7 +432,7 @@ def update_engagement(
             raise HTTPException(status_code=422, detail="Engagement dates must exactly match the financial period")
     for key, value in changes.items():
         setattr(row, key, value)
-    row.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    row.updated_at = utcnow()
     _add_change_activity(db, row, current_user, "engagement.updated", {"fields": sorted(changes)})
     db.commit()
     db.refresh(row)
@@ -552,7 +553,7 @@ def save_checklist(
     item.is_complete = payload.is_complete
     item.notes = payload.notes
     item.completed_by_user_id = current_user.id if payload.is_complete else None
-    item.completed_at = datetime.now(timezone.utc).replace(tzinfo=None) if payload.is_complete else None
+    item.completed_at = utcnow() if payload.is_complete else None
     db.flush()
     _add_change_activity(db, row, current_user, "planning.checklist_updated", {"item_key": key, "is_complete": item.is_complete})
     db.commit()
@@ -704,7 +705,7 @@ def add_task(
             _actor_in_org(db, user_id, current_user)
     task = AuditTask(engagement_id=row.id, **payload.model_dump())
     if task.status in {"done", "completed"}:
-        task.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        task.completed_at = utcnow()
     db.add(task)
     db.flush()
     _add_change_activity(db, row, current_user, "planning.task_created", {"task_id": task.id})
@@ -740,7 +741,7 @@ def update_task(
     for key, value in changes.items():
         setattr(task, key, value)
     if task.status in {"done", "completed"}:
-        task.completed_at = task.completed_at or datetime.now(timezone.utc).replace(tzinfo=None)
+        task.completed_at = task.completed_at or utcnow()
     else:
         task.completed_at = None
     _add_change_activity(db, row, current_user, "planning.task_updated", {"task_id": task.id, "fields": sorted(changes)})

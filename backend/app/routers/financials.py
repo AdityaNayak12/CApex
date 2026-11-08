@@ -24,6 +24,7 @@ from app.financials.render import to_xlsx
 from app.routers.analytics import _dataset_for_engagement, _financial_year
 from app.routers.reconciliations import WRITE_ROLES, _engagement
 from app.errors import public_detail
+from app.clock import utcnow
 
 router = APIRouter(tags=["financials"])
 
@@ -445,7 +446,7 @@ def confirm_disclosure(engagement_id: int, form_code: str, body: DisclosureConfi
         row.reason = None
     row.status = body.status
     row.updated_by_user_id = row.confirmed_by_user_id = current_user.id
-    row.confirmed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    row.confirmed_at = utcnow()
     db.flush()
     _log(db, current_user, engagement, f"financials.disclosure.{body.status}", "fs_disclosure", row.id, {"form": form_code, "payload": row.payload, "reason": row.reason})
     db.commit()

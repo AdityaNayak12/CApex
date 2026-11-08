@@ -1,21 +1,18 @@
 """One-time links for joining an organization and for admin-issued password resets."""
 import hashlib
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import User, UserInvite
+from app.clock import utcnow
 
 INVITE_TTL = timedelta(days=7)
 RESET_TTL = timedelta(hours=24)
 INVALID_LINK = "This link is invalid, expired or already used. Ask your administrator for a new one."
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _hash(token: str) -> str:
@@ -29,7 +26,7 @@ def _open(query, now: datetime):
 def _issue(db: Session, *, kind: str, organization_id: int, email: str, actor: User, ttl: timedelta,
            role: str | None = None, user_id: int | None = None) -> tuple[UserInvite, str]:
     """Revoke any open link of the same kind for this person, then mint a new one."""
-    now = _now()
+    now = utcnow()
     target = UserInvite.user_id == user_id if kind == "password_reset" else UserInvite.email == email.strip().lower()
     for old in db.scalars(_open(select(UserInvite).where(
         UserInvite.organization_id == organization_id, UserInvite.kind == kind, target,
@@ -56,7 +53,7 @@ def issue_password_reset(db: Session, actor: User, user: User) -> tuple[UserInvi
 
 def redeemable(db: Session, token: str) -> UserInvite:
     """The open link for this token, or 400. Every failure gets the same message."""
-    row = db.scalar(_open(select(UserInvite).where(UserInvite.token_hash == _hash(token)), _now()))
+    row = db.scalar(_open(select(UserInvite).where(UserInvite.token_hash == _hash(token)), utcnow()))
     if row is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=INVALID_LINK)
     if row.kind == "password_reset":
@@ -70,19 +67,19 @@ def pending_invite_for(db: Session, email: str) -> UserInvite | None:
     """Newest open invite for this address, used when the invitee signs in with Google."""
     return db.scalar(_open(select(UserInvite).where(
         UserInvite.kind == "invite", UserInvite.email == email.strip().lower(),
-    ), _now()).order_by(UserInvite.created_at.desc(), UserInvite.id.desc()))
+    ), utcnow()).order_by(UserInvite.created_at.desc(), UserInvite.id.desc()))
 
 
 def mark_used(row: UserInvite) -> None:
-    row.used_at = _now()
+    row.used_at = utcnow()
 
 
 def open_invites(db: Session, organization_id: int) -> list[UserInvite]:
     return list(db.scalars(_open(select(UserInvite).where(
         UserInvite.organization_id == organization_id, UserInvite.kind == "invite",
-    ), _now()).order_by(UserInvite.created_at.desc(), UserInvite.id.desc())))
+    ), utcnow()).order_by(UserInvite.created_at.desc(), UserInvite.id.desc())))
 
 
 def revoke(row: UserInvite) -> None:
     if row.used_at is None and row.revoked_at is None:
-        row.revoked_at = _now()
+        row.revoked_at = utcnow()
