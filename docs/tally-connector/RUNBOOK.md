@@ -1,6 +1,6 @@
 # Tally Connector runbook
 
-Two audiences: the CA who runs the connector on the Tally machine (part A), and the operator who runs the Ledger Scrutiny server (part B). Developer reference: `tally_connector/README.md`.
+Two audiences: the CA who runs the connector on the Tally machine (part A), and the operator who runs the CAPEX server (part B). Developer reference: `tally_connector/README.md`.
 
 The connector only reads from Tally. It sends Tally `Export` requests and never Import, Alter, Create or Delete. It uploads one gzip-compressed XML export per company and period to the server.
 
@@ -40,7 +40,7 @@ The token acts as the user who created it. If that user is removed, moves organi
 ### A5. Pair
 
 1. Run `TallyConnector.exe`.
-2. In **Server URL**, enter the base URL of your Ledger Scrutiny server (for example `https://scrutiny.example.com`). Plain `http://` is accepted only for `localhost`, `127.0.0.1` and `::1`.
+2. In **Server URL**, enter the base URL of your CAPEX server (for example `https://scrutiny.example.com`). Plain `http://` is accepted only for `localhost`, `127.0.0.1` and `::1`.
 3. In **Connector token**, paste the token.
 4. Click **Pair**. The status line changes to "Paired with <organisation> (token <masked>)".
 

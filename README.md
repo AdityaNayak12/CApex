@@ -1,4 +1,4 @@
-# Ledger Scrutiny (CApex)
+# CAPEX
 
 An audit workspace for Indian chartered accountants. It ingests a client's books, runs deterministic scrutiny
 checks, and carries the engagement through planning, evidence, findings, reconciliations, workpapers,

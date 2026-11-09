@@ -1,7 +1,7 @@
 # Tally Connector
 
 Windows-first desktop and command-line client that reads ledger data from a local
-TallyPrime (read-only) and uploads it to the Ledger Scrutiny server. Standard library
+TallyPrime (read-only) and uploads it to the CAPEX server. Standard library
 only, Python 3.9+.
 
 Tally is only ever sent `<TALLYREQUEST>Export</TALLYREQUEST>` requests. The connector
