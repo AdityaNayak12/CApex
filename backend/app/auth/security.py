@@ -1,4 +1,3 @@
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 import bcrypt
@@ -7,6 +6,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
+from app import settings
 from app.db.session import get_db
 from app.db.models import User
 
@@ -16,29 +16,12 @@ ACCESS_TOKEN_EXPIRE_HOURS = 8
 security_bearer = HTTPBearer()
 
 
-def get_secret_key() -> str:
-    secret = os.getenv("SECRET_KEY")
-    if not secret:
-        raise RuntimeError(
-            "SECRET_KEY environment variable is not set. "
-            "A valid SECRET_KEY must be provided for security-critical JWT signing."
-        )
-    return secret
-
-
-def get_google_client_id() -> str:
-    client_id = os.getenv("GOOGLE_CLIENT_ID")
-    if not client_id:
-        raise RuntimeError(
-            "GOOGLE_CLIENT_ID environment variable is not set. "
-            "A valid GOOGLE_CLIENT_ID must be provided for Google Sign-In authentication."
-        )
-    return client_id
+get_secret_key = settings.secret_key
+get_google_client_id = settings.google_client_id
 
 
 def hash_password(plain_password: str) -> str:
-    # Cost 12 in production. Only the test suite lowers it (BCRYPT_ROUNDS=4); stored hashes carry their own cost.
-    salt = bcrypt.gensalt(rounds=int(os.getenv("BCRYPT_ROUNDS", "12")))
+    salt = bcrypt.gensalt(rounds=settings.bcrypt_rounds())
     hashed = bcrypt.hashpw(plain_password.encode("utf-8"), salt)
     return hashed.decode("utf-8")
 

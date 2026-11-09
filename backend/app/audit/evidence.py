@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import mimetypes
-import os
 import re
 import uuid
 from datetime import date, datetime
@@ -19,10 +18,11 @@ from app.audit.planning import Engagement
 from app.db.base import Base
 from app.ingestion.limits import UploadTooLargeError, read_upload_limited
 from app.clock import utcnow
+from app.settings import EVIDENCE_MAX_BYTES_DEFAULT, evidence_storage_root
+from app.settings import evidence_max_upload_bytes as evidence_size_limit
 
 
-DEFAULT_MAX_EVIDENCE_BYTES = 32 * 1024 * 1024
-MAX_EVIDENCE_BYTES = DEFAULT_MAX_EVIDENCE_BYTES
+MAX_EVIDENCE_BYTES = EVIDENCE_MAX_BYTES_DEFAULT
 REQUEST_STATES = ("requested", "uploaded", "under_review", "accepted", "rejected", "resubmitted")
 REQUEST_TRANSITIONS: dict[str, set[str]] = {
     "requested": {"uploaded"},
@@ -53,20 +53,6 @@ ALLOWED_MEDIA_TYPES = frozenset(
 EvidenceTargetType = Literal["engagement", "evidence_request", "audit_task", "exception", "journal_entry"]
 EVIDENCE_TARGET_TYPES = ("engagement", "evidence_request", "audit_task", "exception", "journal_entry")
 SUPPORTED_LINK_TYPES = frozenset(EVIDENCE_TARGET_TYPES)
-
-
-def evidence_storage_root() -> Path:
-    return Path(os.getenv("EVIDENCE_STORAGE_ROOT", ".evidence-storage")).expanduser().resolve()
-
-
-def evidence_size_limit() -> int:
-    raw = os.getenv("EVIDENCE_MAX_UPLOAD_BYTES") or os.getenv("EVIDENCE_MAX_BYTES")
-    if raw:
-        try:
-            return max(1, int(raw))
-        except ValueError:
-            pass
-    return MAX_EVIDENCE_BYTES
 
 
 def _safe_filename(filename: str | None) -> str:

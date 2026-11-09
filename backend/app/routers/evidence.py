@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app import settings
 from app.audit.activity import append_activity, require_role, get_engagement
 from app.audit.immutability import require_mutable_engagement
 from app.audit.lineage import journal_entry_scoped, scoped_to_engagement
@@ -247,19 +248,11 @@ def _activity(db: Session, engagement: Engagement, user: User, action: str, obje
     )
 
 
-def _quota_bytes(name: str, default: int) -> int:
-    import os
-    try:
-        return max(1, int(os.getenv(name, str(default))))
-    except ValueError:
-        return default
-
-
 def _check_quota(db: Session, engagement: Engagement, incoming: int, *, existing_file: EvidenceFile | None = None) -> None:
     # A file quota prevents one version from consuming the entire tenant; an
     # organization quota bounds aggregate retained immutable versions.
-    max_file = _quota_bytes("EVIDENCE_MAX_FILE_BYTES", 128 * 1024 * 1024)
-    max_org = _quota_bytes("EVIDENCE_MAX_ORG_BYTES", 512 * 1024 * 1024)
+    max_file = settings.evidence_max_file_bytes()
+    max_org = settings.evidence_max_org_bytes()
     if incoming > max_file:
         raise UploadTooLargeError("Evidence file exceeds the maximum per-file quota")
     used = db.scalar(select(func.coalesce(func.sum(EvidenceVersion.byte_size), 0)).where(EvidenceVersion.organization_id == engagement.organization_id)) or 0
