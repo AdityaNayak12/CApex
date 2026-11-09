@@ -100,6 +100,7 @@ The full production list is in [docs/deployment.md](docs/deployment.md).
 cd backend && PYTHONPATH=. pytest -q          # API, rules, ingestion, TDS, financials
 cd frontend && npm test                       # node --test
 cd frontend && npm run lint && npm run build  # oxlint, tsc + vite build
+cd frontend && npm run e2e                     # Playwright: starts the backend (needs its deps) and the built app
 python -m pytest -q tally_connector/tests     # connector (from repo root)
 ```
 
