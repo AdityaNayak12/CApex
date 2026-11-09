@@ -10,6 +10,7 @@ import {
   revokeConnectorToken,
   tallyBindingLabel,
 } from "./src/audit-api.ts";
+import { setupSteps } from "./src/lib/live/connector.ts";
 import { canManageConnector } from "./src/permissions.ts";
 
 const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -78,8 +79,9 @@ test("ConnectorSettings never persists or logs the plaintext token", () => {
   assert.match(source, /I have copied it/);
   assert.match(source, /setNewToken\(null\)/);
   assert.match(source, /window\.confirm/);
-  assert.match(source, /TallyConnector\.exe/);
-  assert.match(source, /Connectivity/);
+  assert.match(source, /setupSteps\.map/);
+  assert.match(setupSteps.join(" "), /TallyConnector\.exe/);
+  assert.match(setupSteps.join(" "), /Connectivity/);
 });
 
 test("Settings shows the connector panel only to roles that can manage it, and the badge renders in the scrutiny header", () => {

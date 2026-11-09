@@ -1,6 +1,6 @@
-import { ThemeProvider } from "./theme";
-import { SessionProvider } from "./session";
-import { ToastProvider } from "./toast";
+import { ThemeProvider } from "./ThemeProvider";
+import { SessionProvider } from "./SessionProvider";
+import { ToastProvider } from "./ToastProvider";
 
 interface ProviderProps {
   children: React.ReactNode;

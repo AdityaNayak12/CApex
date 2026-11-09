@@ -1,7 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getDatasetReadiness, listEngagements, listEntities, listPeriods, type AuthFetch } from "../audit-api";
 import type { AuthUser, Engagement, Entity, IngestionResult, Period } from "../types";
 import { BASE_URL, requestErrorMessage, responseError } from "../utils";
+import { SessionContext, type SessionCtx } from "./session";
 import { parseStoredEngagementId, resolveActiveEngagementId } from "../lib/live/session";
 import { ingestionMatchesPeriod, parseStoredPeriodId, periodKey, resolveActivePeriodId, sortPeriodsRecent } from "../lib/live/dataset";
 
@@ -10,32 +11,6 @@ const USER_KEY = "ledger_scrutiny_user";
 const ENGAGEMENT_KEY = "capex-engagement";
 const PERIOD_KEY = "capex-period";
 
-export type SessionCtx = {
-  token: string | null;
-  user: AuthUser | null;
-  isAuthenticated: boolean;
-  authFetch: AuthFetch;
-  login: (token: string, user: AuthUser) => void;
-  logout: () => void;
-  entities: Entity[];
-  engagements: Engagement[];
-  activeEngagement: Engagement | null;
-  activeEntity: Entity | null;
-  setActiveEngagementId: (id: number | null) => void;
-  refresh: () => Promise<void>;
-  periods: Period[];
-  activePeriod: Period | null;
-  setActivePeriodId: (id: number | null) => void;
-  refreshPeriods: () => Promise<void>;
-  periodsError: string | null;
-  periodsLoading: boolean;
-  lastIngestion: IngestionResult | null;
-  setLastIngestion: (r: IngestionResult | null) => void;
-  loading: boolean;
-  error: string | null;
-};
-
-const Ctx = createContext<SessionCtx>(null as unknown as SessionCtx);
 
 function readStorage(key: string): string | null {
   try {
@@ -260,7 +235,5 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     loading,
     error,
   };
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
-
-export const useSession = () => useContext(Ctx);

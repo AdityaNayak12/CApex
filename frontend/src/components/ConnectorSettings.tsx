@@ -3,6 +3,7 @@ import { createConnectorToken, formatServerTimestamp, listConnectorTokens, revok
 import type { ConnectorToken, ConnectorTokenCreated, PlanningRole } from "../types";
 import { canManageConnector } from "../permissions";
 import { requestErrorMessage } from "../utils";
+import { setupSteps } from "../lib/live/connector";
 import { Card, Empty, Td, Th } from "./ui/bits";
 import { cn } from "@/lib/utils";
 
@@ -15,13 +16,6 @@ interface ConnectorSettingsProps {
 const fieldCls = "mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal/50";
 const primaryBtn = "rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50";
 const quietBtn = "rounded-md border px-2.5 py-1 text-[12px] hover:bg-elevated disabled:opacity-50";
-
-export const setupSteps = [
-  "Download TallyConnector.exe from your administrator.",
-  "In TallyPrime press F1 (Help) > Settings > Connectivity, set \"TallyPrime acts as\" to Server or Both, port 9000, restart Tally and open the company.",
-  "Run TallyConnector.exe, paste the server URL and a connector token, click Pair.",
-  "Pick the Tally company and the client it belongs to, choose the financial year, click Sync.",
-];
 
 export default function ConnectorSettings({ baseUrl, authFetch, role }: ConnectorSettingsProps) {
   const [tokens, setTokens] = useState<ConnectorToken[]>([]);
