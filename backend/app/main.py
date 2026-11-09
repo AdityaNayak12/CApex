@@ -1,5 +1,4 @@
 import logging
-import os
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
@@ -21,7 +20,7 @@ from app.routers.evidence import router as evidence_router
 from app.routers.findings import router as findings_router
 from app.routers.analytics import router as analytics_router
 from app.routers.reconciliations import router as reconciliations_router
-from app.auth.security import get_secret_key, get_google_client_id
+from app import settings
 from app.errors import public_detail
 from app.observability import configure_logging, request_context
 from app.db import registry  # noqa: F401 - every table, before the routers use them
@@ -35,13 +34,8 @@ from app.routers.financials import router as financials_router
 from app.routers.users import router as users_router
 from app.routers.account import router as account_router
 
-def _env_list(name: str, default: str) -> list[str]:
-    return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]
-
-
 def api_docs_urls() -> dict:
-    """Interactive docs and the schema map every endpoint, so they are off unless ENABLE_API_DOCS=1."""
-    if os.getenv("ENABLE_API_DOCS") == "1":
+    if settings.api_docs_enabled():
         return {}
     return {"docs_url": None, "redoc_url": None, "openapi_url": None}
 
@@ -108,11 +102,10 @@ def readiness():
 
 # Fail fast on missing auth configuration (run by `lifespan`). The schema is owned by Alembic: run `alembic upgrade head` before starting.
 def on_startup():
-    get_secret_key()
-    get_google_client_id()
+    settings.validate()
 
 # Explicit local origins keep credentialed browser requests standards-compliant.
-cors_origins = _env_list("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+cors_origins = settings.cors_origins()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
@@ -122,7 +115,7 @@ app.add_middleware(
     expose_headers=["X-Total-Count", "X-Request-ID"],  # readable by the frontend across origins
 )
 # Rejects requests whose Host header is not ours (host-header injection, DNS rebinding).
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=_env_list("ALLOWED_HOSTS", "localhost,127.0.0.1"))
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts())
 
 app.include_router(auth_router)
 app.include_router(entities_router)

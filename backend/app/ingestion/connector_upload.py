@@ -8,7 +8,6 @@ ingest code as the server-side Tally pull so both paths yield identical data.
 import hashlib
 import logging
 import math
-import os
 import re
 import threading
 import time
@@ -22,10 +21,10 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app import settings
 from app.audit.activity import require_auditor
 from app.db.models import ConnectorToken, Entity, ImportBatch, User
 from app.ingestion.limits import (
-    MAX_TALLY_RESPONSE_BYTES,
     MAX_UPLOAD_BYTES,
     UploadTooLargeError,
     read_upload_limited,
@@ -99,18 +98,6 @@ class GzipTooLargeError(ValueError):
 
 class InvalidGzipError(ValueError):
     """Input is not a complete, well-formed gzip stream."""
-
-
-def max_connector_xml_bytes() -> int:
-    raw = os.environ.get("MAX_CONNECTOR_XML_BYTES")
-    if raw:
-        try:
-            value = int(raw)
-            if value > 0:
-                return value
-        except ValueError:
-            pass
-    return MAX_TALLY_RESPONSE_BYTES
 
 
 def read_gzip_bounded(raw: bytes, max_out: int, max_ratio: int = MAX_GZIP_RATIO) -> bytes:
@@ -334,7 +321,7 @@ def process_upload(
             413, "payload_too_large", "Upload exceeds the maximum allowed size."
         ) from None
     try:
-        xml = read_gzip_bounded(raw, max_connector_xml_bytes(), max_ratio=MAX_GZIP_RATIO)
+        xml = read_gzip_bounded(raw, settings.max_connector_xml_bytes(), max_ratio=MAX_GZIP_RATIO)
     except GzipTooLargeError:
         raise error(
             413,

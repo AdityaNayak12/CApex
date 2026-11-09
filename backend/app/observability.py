@@ -9,6 +9,8 @@ from contextvars import ContextVar
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from app import settings
+
 request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
 _INCOMING_ID = re.compile(r"[A-Za-z0-9._-]{8,64}")  # a proxy's ID is reused only if it is safe to log
 access_logger = logging.getLogger("app.access")
@@ -30,7 +32,7 @@ def configure_logging() -> None:
     handler.addFilter(_RequestIdFilter())
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s [%(request_id)s] %(message)s"))
     app_logger.addHandler(handler)
-    app_logger.setLevel(os.getenv("LOG_LEVEL", "INFO").upper())
+    app_logger.setLevel(settings.log_level())
 
 
 async def request_context(request: Request, call_next):

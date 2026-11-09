@@ -28,10 +28,12 @@ docker build -t capex-frontend \
 
 ## Backend environment
 
+All of these except `FORWARDED_ALLOW_IPS` (read by uvicorn) are read in `backend/app/settings.py`. A missing or malformed value stops the server at startup, with the variable named in the error.
+
 | Variable | Required | Notes |
 |---|---|---|
 | `DATABASE_URL` | yes | `postgresql+psycopg2://user:pass@host:5432/db` |
-| `SECRET_KEY` | yes | Long random value; signs access tokens |
+| `SECRET_KEY` | yes | Random, at least 32 characters; signs access tokens. `python3 -c "import secrets; print(secrets.token_hex(32))"` |
 | `GOOGLE_CLIENT_ID` | yes | Same value as the frontend build arg |
 | `ALLOWED_HOSTS` | yes | API hostname(s), comma-separated; other `Host` headers get 400 |
 | `CORS_ORIGINS` | yes | Frontend origin(s), e.g. `https://app.example.com` |
@@ -40,6 +42,9 @@ docker build -t capex-frontend \
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | no | Default 5 and 10 |
 | `ENABLE_API_DOCS` | no | `1` serves `/docs`; leave unset in production |
 | `LOG_LEVEL` | no | Default `INFO`. Each line carries the request ID, also returned as `X-Request-ID` |
+| `EVIDENCE_MAX_UPLOAD_BYTES` | no | One evidence upload; default 32 MiB |
+| `EVIDENCE_MAX_FILE_BYTES`, `EVIDENCE_MAX_ORG_BYTES` | no | Retained evidence per file and per firm; default 128 MiB and 512 MiB |
+| `MAX_CONNECTOR_XML_BYTES` | no | Decompressed Tally connector upload; default 32 MiB |
 
 ## Upgrading an existing volume
 
