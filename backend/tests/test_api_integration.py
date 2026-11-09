@@ -13,6 +13,7 @@ import openpyxl
 
 from app.main import app
 from app.routers import scrutiny as scrutiny_router
+from app.routers import uploads as uploads_router
 from app.db.models import (
     AuditException,
     BalanceCheckpoint,
@@ -173,8 +174,8 @@ def _upload_public_baseline(entity_id: int, headers: dict[str, str], contents: b
 
 
 def test_public_upload_limits_reject_before_batch_staging(monkeypatch):
-    monkeypatch.setattr(scrutiny_router, "MAX_UPLOAD_BYTES", 4)
-    monkeypatch.setattr(scrutiny_router, "MAX_SIGNED_PDF_BYTES", 3)
+    monkeypatch.setattr(uploads_router, "MAX_UPLOAD_BYTES", 4)
+    monkeypatch.setattr(uploads_router, "MAX_SIGNED_PDF_BYTES", 3)
     headers = get_auth_headers()
     entity = client.post(
         "/entities",

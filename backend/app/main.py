@@ -14,6 +14,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from app.routers.auth import router as auth_router
 from app.routers.scrutiny import router as scrutiny_router
+from app.routers.entities import router as entities_router
+from app.routers.uploads import router as uploads_router
 from app.routers.engagements import router as engagements_router
 from app.routers.evidence import router as evidence_router
 from app.routers.findings import router as findings_router
@@ -123,6 +125,8 @@ app.add_middleware(
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=_env_list("ALLOWED_HOSTS", "localhost,127.0.0.1"))
 
 app.include_router(auth_router)
+app.include_router(entities_router)
+app.include_router(uploads_router)
 app.include_router(scrutiny_router)
 app.include_router(engagements_router)
 app.include_router(evidence_router)
