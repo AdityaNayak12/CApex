@@ -17,7 +17,7 @@ Design rules that shape the whole codebase:
 
 | Area | Summary |
 |---|---|
-| Ingestion | Tally XML-over-HTTP, GL `.xlsx` upload (plus signed prior-year trial balance baseline), SAP and Zoho adapters, bank statements, challans. Every batch is validated, reconciled and activated atomically. |
+| Ingestion | Tally (connector upload or exported XML), GL `.xlsx` upload (plus signed prior-year trial balance baseline), SAP and Zoho adapters, bank statements, challans. Every batch is validated, reconciled and activated atomically. |
 | Scrutiny rules | Rule packs `forensic_v1`, `manufacturing_v1` and `compliance_v1`: normal balance, opening/closing continuity, materiality filtering and more. |
 | Engagements | Planning, materiality, controls and deficiencies, review points, partner sign-off, activity trail. |
 | Evidence and findings | Evidence requests and uploads, finding states, evidence linked to findings. |
@@ -59,13 +59,14 @@ Google; the Google button needs an OAuth client ID set in both `GOOGLE_CLIENT_ID
 
 ## Running without Docker
 
-Backend (Python 3.14 in the Docker image; Python 3.11+ per the original spec):
+Backend (Python 3.14, as in the Docker image):
 
 ```bash
 cd backend
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-export DATABASE_URL=sqlite:///./ledger_scrutiny.db SECRET_KEY=dev-secret GOOGLE_CLIENT_ID=<id>
+export DATABASE_URL=sqlite:///./ledger_scrutiny.db GOOGLE_CLIENT_ID=<id>
+export SECRET_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")  # 32+ characters required
 alembic upgrade head
 uvicorn app.main:app --reload
 ```
@@ -84,12 +85,11 @@ Copy `.env.example` to `.env`. Main variables:
 
 | Variable | Purpose |
 |---|---|
-| `SECRET_KEY` | Signs access tokens. Required. |
+| `SECRET_KEY` | Signs access tokens. Required; random, at least 32 characters. |
 | `DATABASE_URL` | SQLAlchemy URL. Compose supplies Postgres; SQLite works for local runs. |
 | `GOOGLE_CLIENT_ID`, `VITE_GOOGLE_CLIENT_ID` | Google sign-in, backend and frontend. |
 | `CORS_ORIGINS`, `ALLOWED_HOSTS` | Allowed frontend origins and API hostnames. |
 | `VITE_API_BASE_URL` | Backend URL the frontend calls. |
-| `GST_LOOKUP_MODE` | `demo` by default. |
 | `ENABLE_API_DOCS` | `1` serves `/docs`, `/redoc`, `/openapi.json`. Keep `0` in shared deployments. |
 
 The full production list is in [docs/deployment.md](docs/deployment.md).
