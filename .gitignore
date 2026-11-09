@@ -33,3 +33,6 @@ tally_probe_*.zip
 # Local agent tooling: notes and worktrees, not project files
 .superpowers/
 .claude/worktrees/
+
+# Playwright end-to-end runs (throwaway database and evidence)
+backend/.e2e/

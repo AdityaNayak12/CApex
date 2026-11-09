@@ -39,7 +39,9 @@ const money = (n: number | null) => (n === null ? "—" : Math.abs(n) >= 1000000
 const fyShort = (fy: number | null) => (fy === null ? "" : ` FY${String(fy).slice(-2)}`);
 
 export default function AnalyticsPage() {
-  const { authFetch, user, activeEngagement, loading: sessionLoading } = useSession();
+  const { authFetch, user, activeEngagement, activeEntity, loading: sessionLoading } = useSession();
+  // Statements (and so ratios) need a format pack, which the entity's constitution picks; without it the API says 409.
+  const constitution = activeEntity?.constitution ?? null;
   const { toast } = useToast();
   const engagementId = activeEngagement?.id ?? null;
   const engagementRef = useRef(engagementId);
@@ -70,7 +72,7 @@ export default function AnalyticsPage() {
       return;
     }
     setLoading(true);
-    const [analytics, maps, statements] = await Promise.allSettled([getAnalytics(BASE_URL, authFetch, engagementId), listAccountMappings(BASE_URL, authFetch, engagementId), getFsStatements(BASE_URL, authFetch, engagementId)]);
+    const [analytics, maps, statements] = await Promise.allSettled([getAnalytics(BASE_URL, authFetch, engagementId), listAccountMappings(BASE_URL, authFetch, engagementId), constitution ? getFsStatements(BASE_URL, authFetch, engagementId) : Promise.resolve(null)]);
     if (requestId !== requestSequence.current) return;
     if (analytics.status === "fulfilled") setReport(analytics.value);
     else {
@@ -83,7 +85,7 @@ export default function AnalyticsPage() {
       toast("Could not load account mappings", requestErrorMessage(maps.reason), "info");
     }
     if (statements.status === "fulfilled") {
-      setRatios(statements.value.notes.find((n) => n.ratios)?.ratios ?? null);
+      setRatios(statements.value?.notes.find((n) => n.ratios)?.ratios ?? null);
       setRatiosFailed(false);
     } else {
       setRatios(null);
@@ -91,7 +93,7 @@ export default function AnalyticsPage() {
       toast("Could not load ratios", requestErrorMessage(statements.reason), "info");
     }
     setLoading(false);
-  }, [authFetch, engagementId, toast]);
+  }, [authFetch, engagementId, constitution, toast]);
 
   useEffect(() => {
     setCreating(null);
@@ -532,7 +534,7 @@ export default function AnalyticsPage() {
             <div className="text-sm text-muted-foreground">Loading ratios…</div>
           ) : ratioView.length === 0 ? (
             <>
-              <Empty text={ratiosFailed ? "Financial statements could not be loaded, so ratios are unavailable." : "No ratios for this pack. Ratios apply to companies under Schedule III Division I."} />
+              <Empty text={ratiosFailed ? "Financial statements could not be loaded, so ratios are unavailable." : !constitution ? "Set the entity's constitution on the Financial statements page to see ratios." : "No ratios for this pack. Ratios apply to companies under Schedule III Division I."} />
               <Link to="/app/financials" className="mt-3 inline-block text-[12px] text-teal hover:underline">
                 Go to Financial statements →
               </Link>

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
@@ -16,10 +16,11 @@ const steps = ["Client entity", "Financial period", "Review"];
 
 // Controlled input wired to the backend payload.
 function Field({ label, value, mono, placeholder, onChange }: { label: string; value: string; mono?: boolean; placeholder?: string; onChange: (v: string) => void }) {
+  const id = useId();
   return (
     <div>
-      <label className="caps">{label}</label>
-      <input placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)} className={cn("mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal/50", mono && "mono")} />
+      <label htmlFor={id} className="caps">{label}</label>
+      <input id={id} placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)} className={cn("mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal/50", mono && "mono")} />
     </div>
   );
 }
@@ -108,8 +109,8 @@ export default function SetupPage() {
                 </div>
                 <Field label="GSTIN (principal)" value={gstin} mono placeholder="15-character GSTIN" onChange={editEntity(setGstin)} />
                 <div>
-                  <label className="caps">Sector</label>
-                  <select value={sector} onChange={(e) => editEntity(setSector)(e.target.value)} className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm">
+                  <label htmlFor="setup-sector" className="caps">Sector</label>
+                  <select id="setup-sector" value={sector} onChange={(e) => editEntity(setSector)(e.target.value)} className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm">
                     <option>Manufacturing</option>
                     <option>Trading</option>
                     <option>Services</option>
