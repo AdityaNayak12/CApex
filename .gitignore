@@ -29,3 +29,7 @@ htmlcov/
 # Tally Probe dumps contain client accounting data
 tally_probe_*/
 tally_probe_*.zip
+
+# Local agent tooling: notes and worktrees, not project files
+.superpowers/
+.claude/worktrees/
