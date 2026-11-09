@@ -20,7 +20,7 @@ from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx
 from app.audit.planning import Engagement
 from app.audit.reconciliations import Reconciliation, ReconciliationException, ReconciliationMatch, ReconciliationSource
 from app.audit.workpapers import Workpaper
-from app.db.base import Base
+from app.db.base import Base, lock_row
 from app.db.models import AuditActivity, AuditException, User
 from app.clock import utcnow
 
@@ -148,7 +148,8 @@ def _actor(db: Session, actor: User | int | None) -> User:
 
 
 def _engagement(db: Session, engagement_id: int, actor: User) -> Engagement:
-    row = db.scalar(select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == actor.organization_id))
+    # Locked so concurrent builds can't both read the same max(version).
+    row = lock_row(db, Engagement, engagement_id, Engagement.organization_id == actor.organization_id)
     if row is None:
         raise ValueError("Engagement not found")
     return row
@@ -213,7 +214,7 @@ class AuditPackService:
 
     def _pack(self, pack_id: int, actor: User | int | None = None) -> tuple[AuditPack, User]:
         user = self._actor(actor)
-        pack = self.db.scalar(select(AuditPack).where(AuditPack.id == pack_id, AuditPack.organization_id == user.organization_id))
+        pack = lock_row(self.db, AuditPack, pack_id, AuditPack.organization_id == user.organization_id)
         if pack is None:
             raise ValueError("Audit pack not found")
         return pack, user

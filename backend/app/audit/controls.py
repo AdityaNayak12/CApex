@@ -13,7 +13,7 @@ from app.audit.activity import append_activity, require_role
 from app.audit.planning import Engagement
 from app.audit.lineage import scoped_to_engagement
 from app.audit.workpapers import Workpaper, WorkpaperEvidenceLink, WorkpaperFindingLink, WorkpaperReviewNote, WorkpaperVersion
-from app.db.base import Base
+from app.db.base import Base, lock_row
 from app.db.models import AuditException, User
 from app.clock import utcnow
 
@@ -246,7 +246,8 @@ class ControlService:
         self.db = db
 
     def _scope(self, engagement_id: int, actor_id: int, *, mutable: bool = True) -> tuple[Engagement, User]:
-        engagement = self.db.get(Engagement, engagement_id)
+        # Mutations lock the engagement row so they serialise against approve/lock; readers don't.
+        engagement = lock_row(self.db, Engagement, engagement_id) if mutable else self.db.get(Engagement, engagement_id)
         actor = self.db.get(User, actor_id)
         if engagement is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")

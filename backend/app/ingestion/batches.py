@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.db.base import lock_row
 from app.db.models import Entity, FinancialPeriod, ImportBatch
 from app.ingestion.schema import BatchKind, BatchStatus, SourceFamily
 
@@ -434,6 +435,9 @@ def activate_import_batch(
 ) -> ImportBatch:
     """Atomically activate validated batch and supersede replaced coverage."""
     batch = _get_batch(session, batch_or_id)
+    # Entity lock serialises overlap checks; batch is re-read under it so a racing activation sees ACTIVE.
+    lock_row(session, Entity, batch.entity_id)
+    batch = lock_row(session, ImportBatch, batch.id) or batch
     if batch.status == BatchStatus.ACTIVE.value:
         return batch
     if batch.status != BatchStatus.STAGED.value:
