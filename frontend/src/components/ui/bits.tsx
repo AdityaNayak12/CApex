@@ -136,7 +136,7 @@ export function PageHeader({ eyebrow, title, desc, actions }: { eyebrow?: string
   );
 }
 
-export const flowSteps = [
+const flowSteps = [
   { key: "import", label: "Accounting file", to: "/app/import" },
   { key: "parse", label: "Parse & validate", to: "/app/import" },
   { key: "canonical", label: "Canonical records", to: "/app/dataset" },

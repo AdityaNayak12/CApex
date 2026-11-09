@@ -11,7 +11,7 @@ import { BASE_URL, requestErrorMessage, responseError } from "../utils";
 import type { IngestionResult } from "../types";
 import { cn } from "@/lib/utils";
 import EntityTallyBinding from "../components/EntityTallyBinding";
-import { setupSteps } from "../components/ConnectorSettings";
+import { setupSteps } from "../lib/live/connector";
 import { AlertTriangle, ArrowRight, CheckCircle2, FileSpreadsheet, FileText, Landmark, Laptop, RefreshCw, UploadCloud, X } from "lucide-react";
 
 const sources = [

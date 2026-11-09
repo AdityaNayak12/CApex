@@ -1,9 +1,7 @@
-import { createContext, useCallback, useContext, useState } from "react";
+import { useCallback, useState } from "react";
 import { CheckCircle2, Info, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-
-type Toast = { id: number; title: string; desc?: string; tone?: "success" | "info" };
-const Ctx = createContext<{ toast: (title: string, desc?: string, tone?: Toast["tone"]) => void }>({ toast: () => {} });
+import { ToastContext, type Toast } from "./toast";
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<Toast[]>([]);
@@ -13,7 +11,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     setTimeout(() => setItems((s) => s.filter((t) => t.id !== id)), 3800);
   }, []);
   return (
-    <Ctx.Provider value={{ toast }}>
+    <ToastContext.Provider value={{ toast }}>
       {children}
       <div role="status" aria-live="polite" className="pointer-events-none fixed bottom-14 right-5 z-[60] flex w-[340px] flex-col gap-2">
         {items.map((t) => (
@@ -29,8 +27,6 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           </div>
         ))}
       </div>
-    </Ctx.Provider>
+    </ToastContext.Provider>
   );
 }
-
-export const useToast = () => useContext(Ctx);
