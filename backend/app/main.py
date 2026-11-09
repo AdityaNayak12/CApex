@@ -50,8 +50,8 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="Audit Scrutiny Engine API",
-    description="API for Tally XML ingestion and trial balance scrutiny engine with JWT authentication and Google GIS.",
+    title="CAPEX API",
+    description="Audit workspace API: ingestion, scrutiny, evidence, workpapers, reconciliations and audit packs.",
     version="1.0.0",
     **api_docs_urls(),
     lifespan=lifespan,

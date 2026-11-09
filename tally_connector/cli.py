@@ -69,7 +69,7 @@ def _build_parser() -> argparse.ArgumentParser:
     common.add_argument("--config", metavar="PATH", default=argparse.SUPPRESS,
                         help="path to config.json (its folder holds the token, spool and work files)")
     parser = argparse.ArgumentParser(prog="tally_connector", parents=[common],
-                                     description="Pull TallyPrime ledger data (read-only) and upload it to Ledger Scrutiny.")
+                                     description="Pull TallyPrime ledger data (read-only) and upload it to CAPEX.")
     parser.add_argument("--version", action="version", version="tally_connector " + __version__)
     sub = parser.add_subparsers(dest="command", metavar="command")
 

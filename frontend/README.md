@@ -1,6 +1,6 @@
 # CAPEX audit workspace (frontend)
 
-React 19 + Vite + TypeScript single-page app for the ledger-scrutiny backend
+React 19 + Vite + TypeScript single-page app for the CAPEX backend
 API (Tailwind CSS 4, `wouter` router, `lucide-react`).
 
 ## Run and verify
