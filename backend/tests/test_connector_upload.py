@@ -406,7 +406,7 @@ def test_ingest_failure_returns_422_and_rolls_back_binding(monkeypatch):
     def boom(*_args, **_kwargs):
         raise ValueError("normalizer exploded")
 
-    monkeypatch.setattr("app.routers.scrutiny.normalize_tally_data", boom)
+    monkeypatch.setattr("app.ingestion.pipeline.normalize_tally_data", boom)
     response = _upload(ctx["token"], entity_id=ctx["entity_id"])
     assert response.status_code == 422, response.text
     detail = response.json()["detail"]

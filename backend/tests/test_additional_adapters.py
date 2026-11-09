@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 import app.main  # noqa: F401 - register all foreign-key models for the isolated metadata
 from app.main import app
 from app.audit.reconciliations import match_payroll_challan
-from app.routers.scrutiny import _ingestion_failure_detail
+from app.ingestion.pipeline import _ingestion_failure_detail
 from app.db.base import Base
 from app.db.models import Entity, ImportBatch, JournalEntry, JournalLine, Organization
 from app.ingestion.batches import activate_import_batch, stage_import_batch

@@ -1,0 +1,890 @@
+"""Upload routes: Tally export, source adapters (SAP, Zoho), GL workbook confirm, and the opening-balance baseline."""
+
+import json
+import logging
+from typing import Optional
+from datetime import date
+from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Query, Form, status
+from sqlalchemy.orm import Session
+from sqlalchemy import select
+
+from app.db.session import get_db
+from app.audit.planning import Engagement
+from app.audit.activity import require_auditor
+from app.audit.immutability import require_mutable_engagement
+from app.db.models import Entity, ImportBatch, User
+from app.ingestion.batches import (
+    activate_import_batch,
+    create_import_batch,
+    fail_import_batch,
+    is_duplicate_import_batch,
+    retry_failed_import_batch,
+)
+from app.ingestion.baseline import _retain_pdf_evidence, normalize_balance_checkpoint_xlsx
+from app.ingestion.limits import (
+    MAX_SIGNED_PDF_BYTES,
+    MAX_UPLOAD_BYTES,
+    UploadTooLargeError,
+    read_upload_limited,
+)
+from app.ingestion.schema import GL_REQUIRED_HEADERS, SourceFamily
+from app.ingestion.pipeline import (
+    IngestionResponse,
+    _BatchIngestionError,
+    _active_source_overlap,
+    _existing_import_batch,
+    _failure_error,
+    _ingest_tally_batch,
+    _ingestion_failure_detail,
+    _ingestion_response,
+    _retain_tally_parse_failure,
+    _safe_source_adapter_error,
+    _safe_tally_error,
+)
+from app.ingestion.sap import parse_sap
+from app.ingestion.zoho import AdapterValidationError, parse_zoho, persist_journal_result
+from app.ingestion.tally_parser import TallyConnectorError, parse_tally_xml
+from app.ingestion.xlsx_normalizer import (
+    materialize_trial_balance_snapshots,
+    normalize_xlsx_confirm,
+    safe_xlsx_error,
+    validate_gl_xlsx_replay,
+)
+from app.auth.rate_limit import limit_heavy
+from app.auth.security import get_current_user
+from app.errors import public_detail
+from app.observability import error_origin
+
+logger = logging.getLogger(__name__)
+router = APIRouter(tags=["uploads"])
+
+
+def _ensure_entity_mutable(db: Session, entity_id: int, period_start: date | None = None, period_end: date | None = None) -> None:
+    query = select(Engagement).where(Engagement.entity_id == entity_id, Engagement.status == "locked")
+    if period_start is not None:
+        query = query.where(Engagement.period_start == period_start)
+    if period_end is not None:
+        query = query.where(Engagement.period_end == period_end)
+    locked = db.scalar(query.limit(1))
+    if locked is not None:
+        require_mutable_engagement(locked)
+
+
+@router.post("/entities/{entity_id}/upload", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
+def upload_tally_export(
+    entity_id: int,
+    clear_only_period: bool = Query(False),
+    target_period_start: Optional[date] = Query(None),
+    target_period_end: Optional[date] = Query(None),
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Upload a Tally XML export for a specific entity, parsing and normalizing it.
+    """
+    require_auditor(current_user)
+    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
+    if not file.filename.endswith(".xml"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only XML files are supported."
+        )
+
+    # Verify entity exists in the user's organization
+    entity = db.execute(
+        select(Entity).where(
+            Entity.id == entity_id,
+            Entity.organization_id == current_user.organization_id
+        )
+    ).scalar_one_or_none()
+    if not entity:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Entity with ID {entity_id} not found."
+        )
+
+    period_start = target_period_start
+    period_end = target_period_end
+    contents: bytes | None = None
+    try:
+        contents = read_upload_limited(file, MAX_UPLOAD_BYTES)
+        parsed_data = parse_tally_xml(contents)
+    except UploadTooLargeError as e:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(e)) from None
+    except Exception as e:
+        logger.warning("Tally XML upload rejected: %s", error_origin(e))
+        failed_batch = None
+        if (
+            contents is not None
+            and target_period_start is not None
+            and target_period_end is not None
+            and target_period_start <= target_period_end
+        ):
+            failed_batch = _retain_tally_parse_failure(
+                db,
+                entity=entity,
+                current_user=current_user,
+                contents=contents,
+                period_start=target_period_start,
+                period_end=target_period_end,
+                original_filename=file.filename,
+                error=e,
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.TALLY.value,
+                message=_safe_tally_error(e),
+                period_start=target_period_start,
+                batch=failed_batch,
+                errors=[_safe_tally_error(e)],
+            ),
+        )
+
+    try:
+        period_start = target_period_start if clear_only_period and target_period_start else parsed_data["entity"]["financial_year_start"]
+        period_end = target_period_end if clear_only_period and target_period_end else parsed_data["entity"]["financial_year_end"]
+        batch = _ingest_tally_batch(
+            db,
+            entity=entity,
+            current_user=current_user,
+            parsed_data=parsed_data,
+            contents=contents,
+            period_start=period_start,
+            period_end=period_end,
+            source="tally_xml",
+            original_filename=file.filename,
+            source_metadata={"parser": "tally_xml"},
+        )
+        return _ingestion_response(db, entity, batch, message="Ingestion successful")
+    except _BatchIngestionError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.TALLY.value,
+                message=e.safe_message,
+                period_start=period_start,
+                failed_batch_id=e.batch_id,
+                failed_batch_status=e.batch_status,
+                failed_batch_report=e.batch_report,
+                errors=[e.safe_message],
+            ),
+        )
+    except TallyConnectorError as e:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.TALLY.value,
+                message=_safe_tally_error(e),
+                period_start=period_start,
+                errors=[_safe_tally_error(e)],
+            ),
+        )
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.TALLY.value,
+                message=_safe_tally_error(e),
+                period_start=period_start,
+                errors=[_safe_tally_error(e)],
+            ),
+        )
+    except Exception as e:
+        logger.exception("Ingestion failed with an unexpected error")
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.TALLY.value,
+                message="Failed to normalize and save ledger data.",
+                period_start=period_start,
+                errors=[_safe_tally_error(e)],
+            ),
+        )
+
+
+@router.post("/entities/{entity_id}/upload-source", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
+def upload_source_adapter(
+    entity_id: int,
+    adapter: str = Form(..., description="zoho or sap file export; live provider APIs are unsupported"),
+    target_period_start: date = Form(...),
+    target_period_end: date = Form(...),
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Ingest a validated Zoho/SAP export through the canonical journal path.
+
+    Bank statements and challans are reconciliation sources, not ledger
+    imports; they are parsed by their typed adapters in the reconciliation
+    workflow.  This route intentionally does not pretend to support provider
+    APIs or promote those source rows into journal data.
+    """
+    require_auditor(current_user)
+    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
+    adapter_key = str(adapter).strip().lower()
+    parser_by_adapter = {"zoho": parse_zoho, "sap": parse_sap}
+    source_family_by_adapter = {"zoho": SourceFamily.ZOHO.value, "sap": SourceFamily.SAP.value}
+    if adapter_key not in parser_by_adapter:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Only validated Zoho and SAP CSV/XLSX exports are supported; live provider APIs are unavailable.",
+        )
+    filename = file.filename or f"{adapter_key}.csv"
+    if not filename.lower().endswith((".csv", ".xlsx")):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only CSV and XLSX exports are supported.")
+    if target_period_start > target_period_end:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Target period start must be on or before end.")
+    entity = db.scalar(select(Entity).where(Entity.id == entity_id, Entity.organization_id == current_user.organization_id))
+    if entity is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Entity with ID {entity_id} not found.")
+
+    batch: ImportBatch | None = None
+    try:
+        contents = read_upload_limited(file, MAX_UPLOAD_BYTES)
+        existing = _existing_import_batch(db, entity.id, contents)
+        if existing is not None and existing.status == "FAILED":
+            if (existing.source_family != source_family_by_adapter[adapter_key] or existing.financial_period.period_start != target_period_start or existing.financial_period.period_end != target_period_end):
+                raise _BatchIngestionError(existing, "The exact source bytes already have a failed import with a different source scope.")
+            batch = retry_failed_import_batch(
+                db,
+                existing,
+                period_start=target_period_start,
+                period_end=target_period_end,
+                source=f"{adapter_key}_export",
+                coverage_start=target_period_start,
+                coverage_end=target_period_end,
+                validation_report={"parser": f"{adapter_key}_export", "source_family": source_family_by_adapter[adapter_key]},
+            )
+        elif existing is not None and existing.status != "ACTIVE":
+            raise _BatchIngestionError(existing, f"Exact duplicate batch {existing.id} is {existing.status}; no active import exists.")
+        elif existing is not None and existing.status == "ACTIVE":
+            # Hash-identical, scope-identical active uploads are idempotent.
+            # The parser/persistence replay below still rejects changed scope metadata.
+            batch = existing
+        else:
+            conflict = _active_source_overlap(db, entity.id, target_period_start, target_period_end)
+            if conflict is not None:
+                raise _BatchIngestionError(
+                    conflict,
+                    f"Active journal coverage overlaps batch {conflict.id}; replacement is not permitted.",
+                    conflict_reason="active_dataset_overlap",
+                )
+            batch = create_import_batch(
+                db,
+                entity_id=entity.id,
+                period_start=target_period_start,
+                period_end=target_period_end,
+                source=f"{adapter_key}_export",
+                source_family=source_family_by_adapter[adapter_key],
+                coverage_start=target_period_start,
+                coverage_end=target_period_end,
+                original_filename=filename,
+                contents=contents,
+                uploaded_by_user_id=current_user.id,
+                source_metadata={"parser": f"{adapter_key}_export", "source_adapter": adapter_key},
+                validation_report={"parser": f"{adapter_key}_export", "source_family": source_family_by_adapter[adapter_key]},
+                activate=False,
+            )
+
+        duplicate = is_duplicate_import_batch(batch) or (existing is not None and existing.status == "ACTIVE")
+        savepoint = db.begin_nested()
+        try:
+            parsed = parser_by_adapter[adapter_key](
+                contents,
+                target_period_start,
+                target_period_end,
+                filename=filename,
+            )
+            persist_journal_result(
+                contents,
+                parsed,
+                entity.id,
+                db,
+                import_batch_id=batch.id,
+                parser_name=f"{adapter_key}_export",
+            )
+            if not duplicate:
+                batch = activate_import_batch(db, batch, replace=False)
+        except AdapterValidationError as error:
+            savepoint.rollback()
+            safe_error = _safe_source_adapter_error(error)
+            if duplicate:
+                replay_scope = "active_replay_scope_mismatch" if batch.status == "ACTIVE" and "outside declared coverage" in str(error) else None
+                raise _BatchIngestionError(batch, safe_error, conflict_reason=replay_scope) from error
+            failure_report = dict(batch.validation_report or {})
+            failure_report.update({
+                "input_rows": error.input_rows,
+                "accepted_rows": 0,
+                "rejected_rows": max(0, error.input_rows - error.skipped_rows),
+                "skipped_rows": error.skipped_rows,
+                "errors": [safe_error],
+                "readiness": "INVALID",
+            })
+            fail_import_batch(db, batch, errors=[safe_error], validation_report=failure_report)
+            ingestion_error = _BatchIngestionError(batch, safe_error)
+            db.commit()
+            raise ingestion_error from error
+        except ValueError as error:
+            savepoint.rollback()
+            safe_error = _safe_source_adapter_error(error)
+            if duplicate:
+                replay_scope = "active_replay_scope_mismatch" if batch.status == "ACTIVE" and ("requested period" in str(error) or "replay coverage" in str(error)) else None
+                raise _BatchIngestionError(batch, safe_error, conflict_reason=replay_scope) from error
+            failure_report = dict(batch.validation_report or {})
+            failure_report.update({"errors": [safe_error], "readiness": "INVALID"})
+            fail_import_batch(db, batch, errors=[safe_error], validation_report=failure_report)
+            ingestion_error = _BatchIngestionError(batch, safe_error)
+            db.commit()
+            raise ingestion_error from error
+        except Exception as error:
+            logger.warning("Import failed and was recorded on its batch: %s", error_origin(error))
+            savepoint.rollback()
+            if duplicate:
+                raise _BatchIngestionError(batch, "Exact duplicate source import could not be replayed safely.") from error
+            safe_error = "Source adapter import failed before canonical activation."
+            fail_import_batch(db, batch, errors=[safe_error], validation_report={"errors": [safe_error], "readiness": "INVALID"})
+            ingestion_error = _BatchIngestionError(batch, safe_error)
+            db.commit()
+            raise ingestion_error from error
+        else:
+            savepoint.commit()
+        db.commit()
+        return _ingestion_response(db, entity, batch, message=f"{adapter_key.title()} export ingestion successful")
+    except UploadTooLargeError as error:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(error)) from None
+    except _BatchIngestionError as error:
+        db.rollback()
+        detail = _ingestion_failure_detail(
+            db,
+            entity,
+            source_family=source_family_by_adapter[adapter_key],
+            message=error.safe_message,
+            period_start=target_period_start,
+            failed_batch_id=error.batch_id,
+            failed_batch_status=error.batch_status,
+            failed_batch_report=error.batch_report,
+            errors=[] if error.conflict_reason else [error.safe_message],
+        )
+        if error.conflict_reason:
+            detail["conflict_reason"] = error.conflict_reason
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT if error.batch_status == "ACTIVE" else status.HTTP_400_BAD_REQUEST,
+            detail=detail,
+        ) from error
+    except AdapterValidationError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=source_family_by_adapter[adapter_key],
+                message=_safe_source_adapter_error(error),
+                period_start=target_period_start,
+                batch=batch,
+                errors=[_safe_source_adapter_error(error)],
+            ),
+        ) from error
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=source_family_by_adapter[adapter_key],
+                message=_safe_source_adapter_error(error),
+                period_start=target_period_start,
+                batch=batch,
+                errors=[_safe_source_adapter_error(error)],
+            ),
+        ) from error
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        logger.exception("Ingestion failed with an unexpected error")
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Source adapter ingestion failed.") from None
+
+
+@router.post("/entities/{entity_id}/upload-xlsx/confirm", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
+def upload_xlsx_confirm(
+    entity_id: int,
+    column_mapping: str = Form(..., description="JSON string mapping field names to exact spreadsheet column headers"),
+    sign_convention: str = Form("negative_is_credit", description="Fixed canonical GL sign convention: positive amounts are debits and negative amounts are credits"),
+    target_period_start: date = Form(...),
+    target_period_end: date = Form(...),
+    clear_only_period: bool = Form(True),
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Confirm a fixed canonical GL workbook and stage its source-preserving journal."""
+    require_auditor(current_user)
+    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
+    fn_lower = file.filename.lower()
+    if not fn_lower.endswith(".xlsx"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only XLSX files are supported."
+        )
+
+    entity = db.execute(
+        select(Entity).where(
+            Entity.id == entity_id,
+            Entity.organization_id == current_user.organization_id
+        )
+    ).scalar_one_or_none()
+    if not entity:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Entity with ID {entity_id} not found."
+        )
+
+    try:
+        mapping_dict = json.loads(column_mapping)
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.GL_UPLOAD.value,
+                message="Invalid JSON string provided for column_mapping.",
+                period_start=target_period_start,
+                errors=["Invalid JSON string provided for column_mapping."],
+            ),
+        )
+    if not isinstance(mapping_dict, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.GL_UPLOAD.value,
+                message="column_mapping must be a JSON object.",
+                period_start=target_period_start,
+                errors=["column_mapping must be a JSON object."],
+            ),
+        )
+    mapped_headers = {str(value).strip() for value in mapping_dict.values()}
+    if mapping_dict and not set(GL_REQUIRED_HEADERS).issubset(mapped_headers):
+        message = "Only the fixed canonical GL profile is supported for XLSX ingestion."
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.GL_UPLOAD.value,
+                message=message,
+                period_start=target_period_start,
+                errors=[f"{message} Use exact headers: {', '.join(GL_REQUIRED_HEADERS)}."],
+            ),
+        )
+    if sign_convention != "negative_is_credit":
+        message = "Fixed canonical GL imports require signed amounts: positive values are debits and negative values are credits."
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.GL_UPLOAD.value,
+                message=message,
+                period_start=target_period_start,
+                errors=[message],
+            ),
+        )
+
+    batch: ImportBatch | None = None
+    try:
+        contents = read_upload_limited(file, MAX_UPLOAD_BYTES)
+        existing = _existing_import_batch(db, entity.id, contents)
+        if existing is not None and existing.status == "FAILED":
+            batch = retry_failed_import_batch(
+                db,
+                existing,
+                period_start=target_period_start,
+                period_end=target_period_end,
+                source="xlsx_gl",
+                coverage_start=target_period_start,
+                coverage_end=target_period_end,
+                validation_report={"parser": "xlsx_gl", "sign_convention": sign_convention},
+            )
+        elif existing is not None and existing.status != "ACTIVE":
+            raise _BatchIngestionError(
+                existing,
+                f"Exact duplicate batch {existing.id} is {existing.status}; no active import exists.",
+            )
+        else:
+            batch = create_import_batch(
+                db,
+                entity_id=entity.id,
+                period_start=target_period_start,
+                period_end=target_period_end,
+                source="xlsx_gl",
+                source_family=SourceFamily.GL_UPLOAD.value,
+                coverage_start=target_period_start,
+                coverage_end=target_period_end,
+                original_filename=file.filename,
+                contents=contents,
+                uploaded_by_user_id=current_user.id,
+                validation_report={"parser": "xlsx_gl", "sign_convention": sign_convention},
+                activate=False,
+            )
+        if is_duplicate_import_batch(batch):
+            try:
+                validate_gl_xlsx_replay(
+                    contents,
+                    target_period_start,
+                    target_period_end,
+                    entity.id,
+                    db,
+                    import_batch_id=batch.id,
+                )
+            except ValueError as error:
+                safe_error = safe_xlsx_error(error)
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=_ingestion_failure_detail(
+                        db,
+                        entity,
+                        source_family=SourceFamily.GL_UPLOAD.value,
+                        message=safe_error,
+                        period_start=target_period_start,
+                        batch=batch,
+                        errors=[safe_error],
+                    ),
+                ) from error
+        else:
+            savepoint = db.begin_nested()
+            try:
+                normalize_xlsx_confirm(
+                    file_bytes=contents,
+                    column_mapping=mapping_dict,
+                    sign_convention=sign_convention,
+                    target_period_start=str(target_period_start),
+                    target_period_end=str(target_period_end),
+                    entity_id=entity.id,
+                    session=db,
+                    clear_only_period=clear_only_period,
+                    import_batch_id=batch.id,
+                )
+                batch = activate_import_batch(db, batch, replace=True)
+            except ValueError as val_err:
+                failure_report = dict(batch.validation_report or {})
+                safe_error = safe_xlsx_error(val_err)
+                savepoint.rollback()
+                fail_import_batch(
+                    db,
+                    batch,
+                    errors=[safe_error],
+                    validation_report=failure_report,
+                )
+                ingestion_error = _BatchIngestionError(batch, safe_error)
+                db.commit()
+                raise ingestion_error from val_err
+            except Exception as error:
+                logger.warning("Import failed and was recorded on its batch: %s", error_origin(error))
+                failure_report = dict(batch.validation_report or {})
+                savepoint.rollback()
+                safe_error = safe_xlsx_error(error)
+                fail_import_batch(
+                    db,
+                    batch,
+                    errors=[safe_error],
+                    validation_report=failure_report,
+                )
+                ingestion_error = _BatchIngestionError(batch, safe_error)
+                db.commit()
+                raise ingestion_error from error
+            else:
+                savepoint.commit()
+        materialize_trial_balance_snapshots(
+            db,
+            entity.id,
+            target_period_start.year if target_period_start.month >= 4 else target_period_start.year - 1,
+        )
+        db.commit()
+        return _ingestion_response(db, entity, batch, message="XLSX ingestion successful")
+    except UploadTooLargeError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=public_detail(error),
+        ) from None
+    except _BatchIngestionError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.GL_UPLOAD.value,
+                message=error.safe_message,
+                period_start=target_period_start,
+                failed_batch_id=error.batch_id,
+                failed_batch_status=error.batch_status,
+                failed_batch_report=error.batch_report,
+                errors=[error.safe_message],
+            ),
+        )
+    except HTTPException:
+        db.rollback()
+        raise
+    except ValueError as val_err:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.GL_UPLOAD.value,
+                message=safe_xlsx_error(val_err),
+                period_start=target_period_start,
+                batch=batch,
+                errors=[safe_xlsx_error(val_err)],
+            ),
+        )
+    except Exception as error:
+        logger.exception("Ingestion failed with an unexpected error")
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.GL_UPLOAD.value,
+                message="Failed to ingest XLSX file.",
+                period_start=target_period_start,
+                batch=batch,
+                errors=[safe_xlsx_error(error)],
+            ),
+        )
+
+
+@router.post("/entities/{entity_id}/upload-xlsx/baseline", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
+def upload_xlsx_baseline(
+    entity_id: int,
+    target_period_start: date = Form(...),
+    target_period_end: date = Form(...),
+    expected_balance_date: Optional[date] = Form(None),
+    expected_currency: Optional[str] = Form(None),
+    file: UploadFile = File(...),
+    signed_pdf: Optional[UploadFile] = File(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Upload the structured signed opening baseline for the GL workflow."""
+    require_auditor(current_user)
+    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only XLSX files are supported for an opening baseline.",
+        )
+    if signed_pdf is not None and not (signed_pdf.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Signed baseline evidence must be a PDF file.",
+        )
+
+    entity = db.execute(
+        select(Entity).where(
+            Entity.id == entity_id,
+            Entity.organization_id == current_user.organization_id,
+        )
+    ).scalar_one_or_none()
+    if not entity:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Entity with ID {entity_id} not found.",
+        )
+
+    batch: ImportBatch | None = None
+    try:
+        contents = read_upload_limited(file, MAX_UPLOAD_BYTES)
+        signed_pdf_bytes = (
+            read_upload_limited(signed_pdf, MAX_SIGNED_PDF_BYTES)
+            if signed_pdf is not None
+            else None
+        )
+        if signed_pdf_bytes is not None and not signed_pdf_bytes.lstrip().startswith(b"%PDF-"):
+            raise HTTPException(status_code=422, detail="Signed baseline evidence has an invalid PDF signature")
+        existing = _existing_import_batch(db, entity.id, contents)
+        if existing is not None and existing.status != "ACTIVE":
+            raise _BatchIngestionError(
+                existing,
+                f"Exact duplicate batch {existing.id} is {existing.status}; no active import exists.",
+            )
+        batch = create_import_batch(
+            db,
+            entity_id=entity.id,
+            period_start=target_period_start,
+            period_end=target_period_end,
+            source="xlsx_baseline",
+            source_family=SourceFamily.GL_UPLOAD.value,
+            coverage_start=target_period_start,
+            coverage_end=target_period_end,
+            original_filename=file.filename or "opening-baseline.xlsx",
+            contents=contents,
+            uploaded_by_user_id=current_user.id,
+            kind="balance_checkpoint",
+            source_metadata={"parser": "xlsx_baseline"},
+            validation_report={
+                "parser": "xlsx_baseline",
+                "source_family": SourceFamily.GL_UPLOAD.value,
+            },
+            activate=False,
+        )
+        if is_duplicate_import_batch(batch):
+            try:
+                normalize_balance_checkpoint_xlsx(
+                    contents,
+                    entity.id,
+                    db,
+                    import_batch_id=batch.id,
+                    expected_currency=expected_currency or None,
+                    expected_balance_date=expected_balance_date,
+                    signed_pdf_bytes=signed_pdf_bytes,
+                    signed_pdf_filename=signed_pdf.filename if signed_pdf is not None else None,
+                )
+            except ValueError as error:
+                safe_error = _failure_error(error, SourceFamily.GL_UPLOAD.value)
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=_ingestion_failure_detail(
+                        db,
+                        entity,
+                        source_family=SourceFamily.GL_UPLOAD.value,
+                        message=safe_error,
+                        period_start=target_period_start,
+                        batch=batch,
+                        errors=[safe_error],
+                    ),
+                ) from error
+        else:
+            savepoint = db.begin_nested()
+            try:
+                normalize_balance_checkpoint_xlsx(
+                    contents,
+                    entity.id,
+                    db,
+                    import_batch_id=batch.id,
+                    expected_currency=expected_currency or None,
+                    expected_balance_date=expected_balance_date,
+                    signed_pdf_bytes=signed_pdf_bytes,
+                    signed_pdf_filename=signed_pdf.filename if signed_pdf is not None else None,
+                    activate=True,
+                )
+            except ValueError as error:
+                failure_report = dict(batch.validation_report or {})
+                safe_error = _failure_error(error, SourceFamily.GL_UPLOAD.value)
+                savepoint.rollback()
+                if signed_pdf_bytes is not None:
+                    _retain_pdf_evidence(
+                        batch,
+                        signed_pdf_bytes,
+                        signed_pdf.filename if signed_pdf is not None else None,
+                    )
+                fail_import_batch(db, batch, errors=[safe_error], validation_report=failure_report)
+                ingestion_error = _BatchIngestionError(batch, safe_error)
+                db.commit()
+                raise ingestion_error from error
+            except Exception as error:
+                logger.warning("Import failed and was recorded on its batch: %s", error_origin(error))
+                failure_report = dict(batch.validation_report or {})
+                safe_error = _failure_error(error, SourceFamily.GL_UPLOAD.value)
+                savepoint.rollback()
+                if signed_pdf_bytes is not None:
+                    _retain_pdf_evidence(
+                        batch,
+                        signed_pdf_bytes,
+                        signed_pdf.filename if signed_pdf is not None else None,
+                    )
+                fail_import_batch(db, batch, errors=[safe_error], validation_report=failure_report)
+                ingestion_error = _BatchIngestionError(batch, safe_error)
+                db.commit()
+                raise ingestion_error from error
+            else:
+                savepoint.commit()
+        materialize_trial_balance_snapshots(
+            db,
+            entity.id,
+            target_period_start.year if target_period_start.month >= 4 else target_period_start.year - 1,
+        )
+        db.commit()
+        return _ingestion_response(db, entity, batch, message="Opening baseline ingestion successful")
+    except UploadTooLargeError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=public_detail(error),
+        ) from None
+    except _BatchIngestionError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.GL_UPLOAD.value,
+                message=error.safe_message,
+                period_start=target_period_start,
+                failed_batch_id=error.batch_id,
+                failed_batch_status=error.batch_status,
+                failed_batch_report=error.batch_report,
+                errors=[error.safe_message],
+            ),
+        )
+    except HTTPException:
+        db.rollback()
+        raise
+    except ValueError as error:
+        if batch is not None:
+            db.rollback()
+        safe_error = _failure_error(error, SourceFamily.GL_UPLOAD.value)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.GL_UPLOAD.value,
+                message=safe_error,
+                period_start=target_period_start,
+                batch=batch,
+                errors=[safe_error],
+            ),
+        )
+    except Exception as error:
+        logger.exception("Ingestion failed with an unexpected error")
+        db.rollback()
+        safe_error = _failure_error(error, SourceFamily.GL_UPLOAD.value)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_ingestion_failure_detail(
+                db,
+                entity,
+                source_family=SourceFamily.GL_UPLOAD.value,
+                message="Failed to ingest opening baseline.",
+                period_start=target_period_start,
+                batch=batch,
+                errors=[safe_error],
+            ),
+        )

@@ -34,7 +34,7 @@ from app.ingestion.tally_http import validate_parsed_tally
 from app.ingestion.tally_parser import parse_tally_xml
 from app.ingestion.schema import SourceFamily
 from app.observability import error_origin
-from app.routers.scrutiny import (
+from app.ingestion.pipeline import (
     _BatchIngestionError,
     _existing_import_batch,
     _ingest_tally_batch,
