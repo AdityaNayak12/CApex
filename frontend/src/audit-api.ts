@@ -152,6 +152,10 @@ export async function listEntities(baseUrl: string, authFetch: AuthFetch) {
   return entities.map(withEntityDefaults);
 }
 
+export function listSectors(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<{ id: string; label: string }[]>(authFetch, endpoint(baseUrl, "/sectors"));
+}
+
 export async function createEntity(
   baseUrl: string,
   authFetch: AuthFetch,

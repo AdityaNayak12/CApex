@@ -18,6 +18,9 @@ from app.rules.forensics import run_forensic_checks
 from app.rules.manufacturing import manufacturing_gross_margin_shift, manufacturing_low_inventory_movement
 
 PACK_DIR = Path(__file__).parent / "packs"
+# Ids match the lowercased labels the setup screen has always stored, so existing entities need no migration.
+SECTORS: tuple[dict[str, str], ...] = tuple(json.loads((Path(__file__).parent / "sectors.json").read_text())["sectors"])
+SECTOR_IDS = frozenset(sector["id"] for sector in SECTORS)
 
 # Each mechanism takes (tb, entries, settings); tb is (entity, accounts, snapshots, period_start, period_end).
 MECHANISMS: dict[str, Callable[..., list]] = {
@@ -54,6 +57,9 @@ def _parse(path: Path) -> dict[str, Any]:
         raise RulePackError(f"{path.name}: 'pack' must match the file name")
     if not isinstance(data.get("version"), str) or not data["version"]:
         raise RulePackError(f"{path.name}: 'version' is required")
+    unknown = set(data.get("sectors", [])) - SECTOR_IDS
+    if unknown:
+        raise RulePackError(f"{path.name}: unknown sector(s) {sorted(unknown)}")
     for check in data.get("checks", []):
         if check.get("kind") not in MECHANISMS:
             raise RulePackError(f"{path.name}: check kind '{check.get('kind')}' is not a registered mechanism")
