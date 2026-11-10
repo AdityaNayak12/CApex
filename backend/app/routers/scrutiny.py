@@ -17,6 +17,7 @@ from app.db.models import AuditException, Entity, FinancialPeriod, ImportBatch, 
 from app.ingestion.datasets import resolve_active_dataset
 from app.ingestion.pipeline import _json_safe
 from app.rules.engine import rule_set_version, run_scrutiny
+from app.rules.rulepack import get_pack
 from app.audit.findings import finding_fingerprint
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
@@ -331,7 +332,9 @@ def trigger_scrutiny_run(
         db, entity, dataset, accounts, period_start, period_end
     )
     entries = []
-    if entity.rule_pack == "forensic_v1":
+    pack = get_pack(entity.rule_pack)
+    pack_needs_entries = bool(pack and pack.needs_entries)
+    if pack_needs_entries:
         entries = db.execute(
             select(JournalEntry)
             .options(joinedload(JournalEntry.lines).joinedload(JournalLine.ledger_account))
@@ -380,7 +383,7 @@ def trigger_scrutiny_run(
     )
     db.add(scrutiny_run)
     db.flush()
-    if entity.rule_pack == "forensic_v1":
+    if pack_needs_entries:
         exceptions = run_scrutiny(
             entity, accounts, snapshots, period_start, period_end, entity.rule_pack,
             entries=entries, settings=getattr(entity, "forensic_settings", None),

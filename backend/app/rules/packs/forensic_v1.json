@@ -1,0 +1,7 @@
+{
+  "pack": "forensic_v1",
+  "version": "forensics-v1",
+  "checks": [
+    {"kind": "forensic_journals"}
+  ]
+}

@@ -4,21 +4,15 @@ from typing import List
 
 from app.db.models import AuditException, Entity, LedgerAccount, TrialBalanceSnapshot
 from app.rules.account_groups import account_in_group
-from app.rules.compliance import run_compliance_checks, tds_liability_check
-from app.rules.forensics import run_forensic_checks
-from app.rules.manufacturing import manufacturing_gross_margin_shift, manufacturing_low_inventory_movement
+from app.rules.compliance import tds_liability_check
+from app.rules.rulepack import MECHANISMS, get_pack
 
 CORE_RULE_SET_VERSION = "core-v1"
 
 
 def rule_set_version(rule_pack: str | None) -> str:
-    if rule_pack == "forensic_v1":
-        return f"{CORE_RULE_SET_VERSION}+forensics-v1"
-    if rule_pack == "manufacturing_v1":
-        return f"{CORE_RULE_SET_VERSION}+compliance-v1+manufacturing-v1"
-    if rule_pack == "compliance_v1":
-        return f"{CORE_RULE_SET_VERSION}+compliance-v1"
-    return CORE_RULE_SET_VERSION
+    pack = get_pack(rule_pack)
+    return "+".join((CORE_RULE_SET_VERSION,) + (pack.version_tags if pack else ()))
 
 
 def check_normal_balance(entity: Entity, accounts: List[LedgerAccount], snapshots: List[TrialBalanceSnapshot], period_start: date, period_end: date) -> List[AuditException]:
@@ -161,24 +155,19 @@ def run_scrutiny(
     entries: list | None = None,
     settings: dict | None = None,
 ) -> List[AuditException]:
+    tb = (entity, accounts, snapshots, period_start, period_end)
     exceptions = (
-        check_normal_balance(entity, accounts, snapshots, period_start, period_end)
-        + current_account_credit_balance(entity, accounts, snapshots, period_start, period_end)
-        + creditor_debit_balance(entity, accounts, snapshots, period_start, period_end)
-        + debtor_credit_balance(entity, accounts, snapshots, period_start, period_end)
-        + (
-            run_compliance_checks(entity, accounts, snapshots, period_start, period_end)
-            if rule_pack in {"compliance_v1", "manufacturing_v1"}
-            else tds_liability_check(entity, accounts, snapshots, period_start, period_end)
-        )
-        + check_opening_balance_continuity(entity, accounts, snapshots, period_start, period_end)
-        + trial_balance_balances(entity, accounts, snapshots, period_start, period_end)
-        + negative_cash_balance(entity, accounts, snapshots, period_start, period_end)
-        + suspense_account_nonzero(entity, accounts, snapshots, period_start, period_end)
+        check_normal_balance(*tb)
+        + current_account_credit_balance(*tb)
+        + creditor_debit_balance(*tb)
+        + debtor_credit_balance(*tb)
+        + tds_liability_check(*tb)
+        + check_opening_balance_continuity(*tb)
+        + trial_balance_balances(*tb)
+        + negative_cash_balance(*tb)
+        + suspense_account_nonzero(*tb)
     )
-    if rule_pack == "manufacturing_v1":
-        exceptions += manufacturing_low_inventory_movement(entity, accounts, snapshots, period_start, period_end)
-        exceptions += manufacturing_gross_margin_shift(entity, accounts, snapshots, period_start, period_end)
-    if entries is not None and rule_pack == "forensic_v1":
-        exceptions += run_forensic_checks(entity, entries, period_start, period_end, settings)
+    pack = get_pack(rule_pack)
+    for kind in pack.kinds if pack else ():
+        exceptions += MECHANISMS[kind](tb, entries, settings)
     return filter_by_materiality(entity, exceptions)

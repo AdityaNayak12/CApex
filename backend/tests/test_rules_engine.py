@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 
 from app.db.models import Entity, LedgerAccount, TrialBalanceSnapshot
-from app.rules import engine
+from app.rules import engine, rulepack
 from app.rules.compliance import tds_liability_check as compliance_tds_liability_check
 from app.rules.engine import rule_set_version, run_scrutiny, tds_liability_check
 
@@ -39,6 +39,7 @@ def test_engine_reexports_tds_liability_check():
     ("unknown", "core-v1"),
     ("compliance_v1", "core-v1+compliance-v1"),
     ("manufacturing_v1", "core-v1+compliance-v1+manufacturing-v1"),
+    ("forensic_v1", "core-v1+forensics-v1"),
 ])
 def test_pack_contract(pack, version):
     start, end = date(2025, 4, 1), date(2026, 3, 31)
@@ -77,10 +78,10 @@ def test_clean_pack_does_not_depend_on_gst(pack, gstin):
 ])
 def test_compliance_dispatch_is_explicit(monkeypatch, pack, expected_calls):
     calls = []
-    def record(*args):
-        calls.append(args)
+    def record(tb, entries, settings):
+        calls.append(tb)
         return []
-    monkeypatch.setattr(engine, "run_compliance_checks", record)
+    monkeypatch.setitem(rulepack.MECHANISMS, "sa570_going_concern", record)
     entity = Entity(id=1, name="Example", rule_pack="compliance_v1",
                     materiality_threshold=Decimal("100"))
     start, end = date(2025, 4, 1), date(2026, 3, 31)

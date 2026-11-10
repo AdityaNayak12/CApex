@@ -1,0 +1,7 @@
+{
+  "pack": "compliance_v1",
+  "version": "compliance-v1",
+  "checks": [
+    {"kind": "sa570_going_concern"}
+  ]
+}
