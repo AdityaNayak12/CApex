@@ -1,0 +1,10 @@
+{
+  "pack": "manufacturing_v1",
+  "version": "manufacturing-v1",
+  "sectors": ["manufacturing"],
+  "includes": ["compliance_v1"],
+  "checks": [
+    {"kind": "low_inventory_movement"},
+    {"kind": "gross_margin_shift"}
+  ]
+}

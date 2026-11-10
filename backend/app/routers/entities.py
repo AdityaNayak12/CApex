@@ -12,6 +12,7 @@ from app.db.session import get_db
 from app.audit.activity import append_activity, require_auditor
 from app.db.models import Entity, FinancialPeriod, ImportBatch, TrialBalanceSnapshot, User
 from app.auth.security import get_current_user
+from app.rules.rulepack import get_pack
 
 router = APIRouter(tags=["entities"])
 
@@ -75,10 +76,11 @@ def create_entity(
 ):
     """Create a new business entity associated with the user's organization."""
     require_auditor(current_user)
-    if entity_in.rule_pack not in (None, "compliance_v1", "manufacturing_v1", "forensic_v1"):
+    pack = get_pack(entity_in.rule_pack)
+    if entity_in.rule_pack is not None and pack is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported scrutiny rule pack.")
-    if entity_in.rule_pack == "manufacturing_v1" and entity_in.sector != "manufacturing":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Manufacturing v1 requires the manufacturing sector.")
+    if pack and pack.sectors and entity_in.sector not in pack.sectors:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Rule pack {pack.name} requires sector: {', '.join(pack.sectors)}.")
     entity = Entity(
         organization_id=current_user.organization_id,
         name=entity_in.name,
