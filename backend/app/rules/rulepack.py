@@ -50,6 +50,16 @@ class RulePack:
     def needs_entries(self) -> bool:
         return any(kind in JOURNAL_KINDS for kind in self.kinds)
 
+    def snapshot(self) -> dict[str, Any]:
+        return {"name": self.name, "version_tags": list(self.version_tags), "sectors": list(self.sectors), "kinds": list(self.kinds)}
+
+    @classmethod
+    def from_snapshot(cls, data: dict[str, Any]) -> "RulePack":
+        unknown = set(data["kinds"]) - MECHANISMS.keys()
+        if unknown:
+            raise RulePackError(f"pinned rule pack '{data['name']}' uses removed check kind(s) {sorted(unknown)}")
+        return cls(name=data["name"], version_tags=tuple(data["version_tags"]), sectors=tuple(data["sectors"]), kinds=tuple(data["kinds"]))
+
 
 def _parse(path: Path) -> dict[str, Any]:
     data = json.loads(path.read_text())
@@ -95,6 +105,8 @@ def all_packs() -> dict[str, RulePack]:
     return load_dir(PACK_DIR)
 
 
-def get_pack(name: str | None) -> RulePack | None:
-    """The named pack, or None for no pack or a name no pack file defines (core rules only)."""
+def get_pack(name: "str | RulePack | None") -> RulePack | None:
+    """The named pack, or None for no pack or a name no pack file defines (core rules only). A RulePack passes through."""
+    if isinstance(name, RulePack):
+        return name
     return all_packs().get(name) if name else None

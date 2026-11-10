@@ -17,7 +17,7 @@ from app.db.models import AuditException, Entity, FinancialPeriod, ImportBatch, 
 from app.ingestion.datasets import resolve_active_dataset
 from app.ingestion.pipeline import _json_safe
 from app.rules.engine import rule_set_version, run_scrutiny
-from app.rules.rulepack import get_pack
+from app.rules.rulepack import RulePack, get_pack
 from app.audit.findings import finding_fingerprint
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
@@ -292,10 +292,12 @@ def trigger_scrutiny_run(
             })
         if period_matches:
             target_engagement_id = period_matches[0].id
-    if target_engagement_id is not None:
-        target_engagement = db.get(Engagement, target_engagement_id)
-        if target_engagement is not None:
-            require_mutable_engagement(target_engagement)
+    target_engagement = db.get(Engagement, target_engagement_id) if target_engagement_id is not None else None
+    if target_engagement is not None:
+        require_mutable_engagement(target_engagement)
+    # An engagement runs the pack pinned at its creation; engagements from before pinning use the entity's live pack.
+    pinned = target_engagement.rule_pack_snapshot if target_engagement is not None else None
+    pack = RulePack.from_snapshot(pinned) if pinned else get_pack(entity.rule_pack)
 
     dataset, message, detail = _scrutiny_readiness(db, entity_id, period_start)
     if message is not None:
@@ -332,7 +334,6 @@ def trigger_scrutiny_run(
         db, entity, dataset, accounts, period_start, period_end
     )
     entries = []
-    pack = get_pack(entity.rule_pack)
     pack_needs_entries = bool(pack and pack.needs_entries)
     if pack_needs_entries:
         entries = db.execute(
@@ -376,7 +377,7 @@ def trigger_scrutiny_run(
         financial_period_id=financial_period.id,
         import_batch_id=(active_batch.id if active_batch else dataset["active_batch_ids"][0]),
         triggered_by_user_id=current_user.id,
-        rule_set_version=rule_set_version(entity.rule_pack),
+        rule_set_version=rule_set_version(pack),
         status="RUNNING",
         dataset_fingerprint=dataset["dataset_fingerprint"],
         source_batch_ids=dataset["source_batch_ids"],
@@ -385,11 +386,11 @@ def trigger_scrutiny_run(
     db.flush()
     if pack_needs_entries:
         exceptions = run_scrutiny(
-            entity, accounts, snapshots, period_start, period_end, entity.rule_pack,
+            entity, accounts, snapshots, period_start, period_end, pack,
             entries=entries, settings=getattr(entity, "forensic_settings", None),
         )
     else:
-        exceptions = run_scrutiny(entity, accounts, snapshots, period_start, period_end, entity.rule_pack)
+        exceptions = run_scrutiny(entity, accounts, snapshots, period_start, period_end, pack)
 
     for exc in exceptions:
         exc.period_start = period_start
@@ -418,7 +419,7 @@ def trigger_scrutiny_run(
     scrutiny_run.summary = {
         "exceptions_count": len(exceptions),
         "rule_set_version": scrutiny_run.rule_set_version,
-        "rule_pack": entity.rule_pack,
+        "rule_pack": pack.name if pack else entity.rule_pack,
         "dataset_fingerprint": dataset["dataset_fingerprint"],
         "source_batch_ids": dataset["source_batch_ids"],
         "engagement_id": target_engagement_id,

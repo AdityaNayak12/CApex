@@ -5,12 +5,12 @@ from typing import List
 from app.db.models import AuditException, Entity, LedgerAccount, TrialBalanceSnapshot
 from app.rules.account_groups import account_in_group
 from app.rules.compliance import tds_liability_check
-from app.rules.rulepack import MECHANISMS, get_pack
+from app.rules.rulepack import MECHANISMS, RulePack, get_pack
 
 CORE_RULE_SET_VERSION = "core-v1"
 
 
-def rule_set_version(rule_pack: str | None) -> str:
+def rule_set_version(rule_pack: str | RulePack | None) -> str:
     pack = get_pack(rule_pack)
     return "+".join((CORE_RULE_SET_VERSION,) + (pack.version_tags if pack else ()))
 
@@ -150,7 +150,7 @@ def run_scrutiny(
     snapshots: List[TrialBalanceSnapshot],
     period_start: date,
     period_end: date,
-    rule_pack: str | None = None,
+    rule_pack: str | RulePack | None = None,
     *,
     entries: list | None = None,
     settings: dict | None = None,

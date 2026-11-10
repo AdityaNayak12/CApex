@@ -253,6 +253,7 @@ export default function PlanningPage() {
 
   const mat = planning.materiality;
   const progress = checklistProgress(planning.checklist);
+  const pack = activeEngagement.rule_pack_snapshot;
 
   return (
     <Shell>
@@ -266,11 +267,12 @@ export default function PlanningPage() {
           </Link>
         }
       />
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
         <Stat label="Overall materiality" value={materialityAmount(mat?.overall_materiality)} sub={mat ? `${mat.percentage ?? "—"}% of ${benchmarkLabels[mat.benchmark] ?? stateLabel(mat.benchmark)} benchmark` : "Not set"} />
         <Stat label="Performance materiality" value={materialityAmount(mat?.performance_materiality)} sub={mat ? `${mat.performance_percentage ?? "—"}% of overall` : "Not set"} />
         <Stat label="Clearly trivial" value={materialityAmount(mat?.trivial_error)} sub={mat ? `${mat.trivial_error_percentage ?? "—"}% of overall` : "Not set"} />
         <Stat label="Progress" value={`${progress.pct}%`} tone="teal" sub={`${progress.done} of ${progress.total} checklist items`} />
+        <Stat label="Rule pack" value={pack?.name ?? "Core rules"} sub={pack ? pack.version_tags.join(" + ") : "No pack pinned"} />
       </div>
       <div className="mt-4 grid gap-4 xl:grid-cols-3">
         <div className="space-y-4">

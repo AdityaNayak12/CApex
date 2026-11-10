@@ -117,6 +117,8 @@ export interface Engagement {
   reviewed_by_user_id: number | null;
   approved_by_user_id: number | null;
   locked_by_user_id: number | null;
+  // Rule pack resolved when the engagement was created; null for core rules only or engagements created before pinning.
+  rule_pack_snapshot?: { name: string; version_tags: string[]; sectors: string[]; kinds: string[] } | null;
   created_at: string;
   updated_at: string;
 }

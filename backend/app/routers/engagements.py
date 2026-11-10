@@ -25,6 +25,7 @@ from app.audit.planning import (
 from app.auth.security import get_current_user
 from app.db.models import AuditActivity, Entity, FinancialPeriod, User
 from app.db.session import get_db
+from app.rules.rulepack import get_pack
 from app.clock import utcnow
 
 
@@ -83,6 +84,7 @@ class EngagementResponse(BaseModel):
     reviewed_by_user_id: Optional[int]
     approved_by_user_id: Optional[int]
     locked_by_user_id: Optional[int]
+    rule_pack_snapshot: Optional[dict[str, Any]] = None
     created_at: datetime
     updated_at: datetime
 
@@ -380,6 +382,7 @@ def create_engagement(
 
     if (period_start is None) != (period_end is None) or (period_start is not None and period_end is not None and period_start > period_end):
         raise HTTPException(status_code=422, detail="Engagement period_start and period_end must be provided in chronological order")
+    pack = get_pack(entity.rule_pack)
     row = Engagement(
         organization_id=current_user.organization_id,
         entity_id=entity.id,
@@ -390,11 +393,12 @@ def create_engagement(
         scope=payload.scope,
         letter_metadata=payload.engagement_letter_metadata or payload.letter_metadata,
         created_by_user_id=current_user.id,
+        rule_pack_snapshot=pack.snapshot() if pack else None,
     )
     db.add(row)
     db.flush()
     db.add(EngagementMember(engagement_id=row.id, user_id=current_user.id, role=current_user.role, member_role=current_user.role))
-    _add_change_activity(db, row, current_user, "engagement.created", {"status": row.status})
+    _add_change_activity(db, row, current_user, "engagement.created", {"status": row.status, "rule_pack": pack.name if pack else None})
     db.commit()
     db.refresh(row)
     return row

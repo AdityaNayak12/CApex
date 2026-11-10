@@ -326,7 +326,7 @@ class AuditPackService:
         workpaper_items = [_workpaper_item(item) for item in workpapers]
         fingerprints = sorted({item["source_dataset_fingerprint"] for item in workpaper_items if item["source_dataset_fingerprint"]})
         source_references = {
-            "engagement": {"id": engagement.id, "entity_id": engagement.entity_id, "period_start": engagement.period_start, "period_end": engagement.period_end},
+            "engagement": {"id": engagement.id, "entity_id": engagement.entity_id, "period_start": engagement.period_start, "period_end": engagement.period_end, "rule_pack": engagement.rule_pack_snapshot},
             "workpapers": {str(item["id"]): item["source_references"] for item in workpaper_items if item["source_references"]},
             "findings": {str(item.id): {"source_reference": item.source_reference or {}, "evidence_reference": item.evidence_reference or {}, "evidence_links": finding_lineage.get(str(item.id), [])} for item in findings},
             "reconciliations": {str(item.id): {"kind": item.kind, "input_fingerprint": item.input_fingerprint, **reconciliation_lineage.get(str(item.id), {})} for item in reconciliations},
