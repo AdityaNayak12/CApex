@@ -9,7 +9,7 @@ from app.rules import engine
 from app.rules.compliance import run_compliance_checks, tds_liability_check
 from app.rules.forensics import run_forensic_checks
 from app.rules.manufacturing import manufacturing_gross_margin_shift, manufacturing_low_inventory_movement
-from app.rules.rulepack import RulePackError, all_packs, load_dir
+from app.rules.rulepack import RulePack, RulePackError, all_packs, get_pack, load_dir
 
 START, END = date(2025, 4, 1), date(2026, 3, 31)
 PRIOR_START, PRIOR_END = date(2024, 4, 1), date(2025, 3, 31)
@@ -104,3 +104,11 @@ def test_loader_rejects_name_mismatch(tmp_path):
     (tmp_path / "a.json").write_text(json.dumps({"pack": "b", "version": "x"}))
     with pytest.raises(RulePackError, match="file name"):
         load_dir(tmp_path)
+
+
+def test_snapshot_round_trip_and_removed_kind():
+    pack = get_pack("manufacturing_v1")
+    assert RulePack.from_snapshot(pack.snapshot()) == pack
+    assert get_pack(pack) is pack
+    with pytest.raises(RulePackError, match="removed check kind"):
+        RulePack.from_snapshot({**pack.snapshot(), "kinds": ["gone"]})

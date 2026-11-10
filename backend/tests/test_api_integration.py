@@ -17,6 +17,7 @@ from app.routers import uploads as uploads_router
 from app.db.models import (
     AuditException,
     BalanceCheckpoint,
+    Entity,
     FinancialPeriod,
     ImportBatch,
     JournalEntry,
@@ -27,6 +28,7 @@ from app.db.models import (
     TrialBalanceSnapshot,
     User,
 )
+from app.audit.planning import Engagement
 from app.ingestion import baseline as baseline_module
 from app.ingestion.datasets import resolve_active_dataset
 from app.ingestion.tally_parser import parse_tally_amount
@@ -323,6 +325,44 @@ def test_sectors_endpoint_lists_taxonomy():
     assert response.status_code == 200
     assert {"id": "manufacturing", "label": "Manufacturing"} in response.json()
     assert [s["id"] for s in response.json()] == ["manufacturing", "trading", "services", "nbfc", "real estate"]
+
+
+def test_engagement_pins_rule_pack_at_creation():
+    headers = get_auth_headers()
+    entity_id = client.post("/entities", headers=headers, json={
+        "name": "Pinned pack", "materiality_threshold": "100.00", "rule_pack": "compliance_v1",
+    }).json()["id"]
+    fixture = Path(__file__).parent / "fixtures" / "golden_tally.xml"
+    upload = client.post(f"/entities/{entity_id}/upload", headers=headers,
+                         files={"file": ("ready.xml", fixture.read_bytes(), "text/xml")})
+    assert upload.status_code == 200, upload.text
+    params = {"period_start": "2025-04-01", "period_end": "2026-03-31"}
+    engagement = client.post("/engagements", headers=headers, json={"entity_id": entity_id, "name": "FY 2025-26", **params})
+    assert engagement.status_code == 201, engagement.text
+    engagement_id = engagement.json()["id"]
+    assert engagement.json()["rule_pack_snapshot"] == {
+        "name": "compliance_v1", "version_tags": ["compliance-v1"], "sectors": [], "kinds": ["sa570_going_concern"],
+    }
+
+    # A later change to the entity's pack does not reach the pinned engagement.
+    with TestingSessionLocal() as session:
+        session.get(Entity, entity_id).rule_pack = "forensic_v1"
+        session.commit()
+    run = client.post(f"/entities/{entity_id}/scrutiny-run", params=params, headers=headers)
+    assert run.status_code == 200, run.text
+    with TestingSessionLocal() as session:
+        saved = session.get(ScrutinyRun, run.json()["scrutiny_run_id"])
+        assert (saved.rule_set_version, saved.summary["rule_pack"]) == ("core-v1+compliance-v1", "compliance_v1")
+
+    # Engagements created before pinning keep following the entity's live pack.
+    with TestingSessionLocal() as session:
+        session.get(Engagement, engagement_id).rule_pack_snapshot = None
+        session.commit()
+    run = client.post(f"/entities/{entity_id}/scrutiny-run", params=params, headers=headers)
+    assert run.status_code == 200, run.text
+    with TestingSessionLocal() as session:
+        saved = session.get(ScrutinyRun, run.json()["scrutiny_run_id"])
+        assert (saved.rule_set_version, saved.summary["rule_pack"]) == ("core-v1+forensics-v1", "forensic_v1")
 
 
 def test_compliance_versions_and_review_survive_rerun():

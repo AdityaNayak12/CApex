@@ -53,6 +53,8 @@ class Engagement(Base):
     period_end: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     scope: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
     letter_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    # The entity's rule pack as resolved when the engagement was created; later pack edits do not change it.
+    rule_pack_snapshot: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", server_default="draft", index=True)
     partner_review_state: Mapped[str] = mapped_column(
         String(30), nullable=False, default="not_started", server_default="not_started"
