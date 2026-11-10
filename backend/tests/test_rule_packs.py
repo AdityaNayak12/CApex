@@ -92,6 +92,7 @@ def _write(directory, **packs):
     ({"a": {"checks": [{"kind": "os_system"}]}}, "not a registered mechanism"),
     ({"a": {"includes": ["missing"]}}, "unknown pack"),
     ({"a": {"includes": ["b"]}, "b": {"includes": ["a"]}}, "cycle"),
+    ({"a": {"sectors": ["aerospace"]}}, "unknown sector"),
 ])
 def test_loader_rejects_bad_packs(tmp_path, packs, error):
     _write(tmp_path, **packs)

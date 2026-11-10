@@ -12,7 +12,7 @@ from app.db.session import get_db
 from app.audit.activity import append_activity, require_auditor
 from app.db.models import Entity, FinancialPeriod, ImportBatch, TrialBalanceSnapshot, User
 from app.auth.security import get_current_user
-from app.rules.rulepack import get_pack
+from app.rules.rulepack import SECTOR_IDS, SECTORS, get_pack
 
 router = APIRouter(tags=["entities"])
 
@@ -56,6 +56,12 @@ class PeriodResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+@router.get("/sectors")
+def list_sectors(current_user: User = Depends(get_current_user)):
+    """Sectors an entity can be assigned; the sector decides which rule packs apply."""
+    return list(SECTORS)
+
+
 @router.get("/entities", response_model=List[EntityResponse])
 def list_entities(
     current_user: User = Depends(get_current_user),
@@ -76,6 +82,8 @@ def create_entity(
 ):
     """Create a new business entity associated with the user's organization."""
     require_auditor(current_user)
+    if entity_in.sector is not None and entity_in.sector not in SECTOR_IDS:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported sector.")
     pack = get_pack(entity_in.rule_pack)
     if entity_in.rule_pack is not None and pack is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported scrutiny rule pack.")

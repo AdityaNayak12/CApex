@@ -1,0 +1,10 @@
+{
+  "version": "2026.1",
+  "sectors": [
+    {"id": "manufacturing", "label": "Manufacturing"},
+    {"id": "trading", "label": "Trading"},
+    {"id": "services", "label": "Services"},
+    {"id": "nbfc", "label": "NBFC"},
+    {"id": "real estate", "label": "Real estate"}
+  ]
+}

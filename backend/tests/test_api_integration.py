@@ -303,6 +303,9 @@ def test_error_responses_include_local_cors_headers():
     ("manufacturing_v1", "manufacturing", 201),
     ("manufacturing_v1", None, 400),
     ("unknown", None, 400),
+    (None, "real estate", 201),
+    (None, "Manufacturing", 400),
+    (None, "aerospace", 400),
 ])
 def test_entity_rule_pack_contract(pack, sector, expected):
     response = client.post("/entities", headers=get_auth_headers(), json={
@@ -312,6 +315,14 @@ def test_entity_rule_pack_contract(pack, sector, expected):
     assert response.status_code == expected, response.text
     if expected == 201:
         assert response.json()["rule_pack"] == pack
+
+
+def test_sectors_endpoint_lists_taxonomy():
+    assert client.get("/sectors").status_code == 401
+    response = client.get("/sectors", headers=get_auth_headers())
+    assert response.status_code == 200
+    assert {"id": "manufacturing", "label": "Manufacturing"} in response.json()
+    assert [s["id"] for s in response.json()] == ["manufacturing", "trading", "services", "nbfc", "real estate"]
 
 
 def test_compliance_versions_and_review_survive_rerun():
