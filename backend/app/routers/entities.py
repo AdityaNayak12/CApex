@@ -12,6 +12,8 @@ from app.db.session import get_db
 from app.audit.activity import append_activity, require_auditor
 from app.db.models import Entity, FinancialPeriod, ImportBatch, TrialBalanceSnapshot, User
 from app.auth.security import get_current_user
+from app.errors import public_detail
+from app.gstin import GstinError, parse_gstin
 from app.rules.rulepack import SECTOR_IDS, SECTORS, get_pack
 
 router = APIRouter(tags=["entities"])
@@ -56,6 +58,19 @@ class PeriodResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class GstinParseRequest(BaseModel):
+    gstin: str
+
+
+@router.post("/gstin/parse")
+def parse_gstin_route(body: GstinParseRequest, current_user: User = Depends(get_current_user)):
+    """State and PAN holder type read from the GSTIN itself, after checking its check character."""
+    try:
+        return parse_gstin(body.gstin)
+    except GstinError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_detail(exc)) from exc
+
+
 @router.get("/sectors")
 def list_sectors(current_user: User = Depends(get_current_user)):
     """Sectors an entity can be assigned; the sector decides which rule packs apply."""
@@ -82,6 +97,10 @@ def create_entity(
 ):
     """Create a new business entity associated with the user's organization."""
     require_auditor(current_user)
+    try:
+        gstin = parse_gstin(entity_in.gstin)["gstin"] if entity_in.gstin and entity_in.gstin.strip() else None
+    except GstinError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_detail(exc)) from exc
     if entity_in.sector is not None and entity_in.sector not in SECTOR_IDS:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported sector.")
     pack = get_pack(entity_in.rule_pack)
@@ -93,7 +112,7 @@ def create_entity(
         organization_id=current_user.organization_id,
         name=entity_in.name,
         materiality_threshold=entity_in.materiality_threshold,
-        gstin=entity_in.gstin.strip().upper() if entity_in.gstin else None,
+        gstin=gstin,
         sector=entity_in.sector,
         rule_pack=entity_in.rule_pack,
         constitution=entity_in.constitution,

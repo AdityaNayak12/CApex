@@ -3,7 +3,7 @@ import { Link, useLocation } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { createEntity, createEngagement, listSectors } from "../audit-api";
+import { createEntity, createEngagement, listSectors, parseGstin } from "../audit-api";
 import { buildEngagementPayload, buildEntityPayload } from "../lib/live/setup";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { Card, PageHeader } from "../components/ui/bits";
@@ -34,6 +34,7 @@ export default function SetupPage() {
   const [gstin, setGstin] = useState("");
   const [sector, setSector] = useState("manufacturing");
   const [sectors, setSectors] = useState<{ id: string; label: string }[]>([]);
+  const [gstinHint, setGstinHint] = useState("");
   const [materiality, setMateriality] = useState("");
   const [range] = useState(() => defaultPeriodRange(new Date()));
   const [fy, setFy] = useState(fiscalYearLabel(range.start, range.end) ?? "");
@@ -52,6 +53,21 @@ export default function SetupPage() {
     // Without the list, send no sector rather than a default the user never saw.
     listSectors(BASE_URL, authFetch).then(setSectors, () => setSector(""));
   }, [authFetch]);
+
+  // Check a full-length GSTIN as it is typed, so a typo shows before submit.
+  useEffect(() => {
+    const value = gstin.trim();
+    setGstinHint("");
+    if (value.length !== 15) return;
+    let current = true;
+    parseGstin(BASE_URL, authFetch, value).then(
+      (parsed) => current && setGstinHint(`${parsed.state} · ${parsed.pan_holder}`),
+      (err: unknown) => current && setGstinHint(requestErrorMessage(err)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [gstin, authFetch]);
 
   const finish = async () => {
     const entityPayload = buildEntityPayload({ name: entityName, materiality, gstin, sector });
@@ -113,7 +129,10 @@ export default function SetupPage() {
                 <div className="md:col-span-2">
                   <Field label="Legal name" value={entityName} placeholder="Legal name" onChange={editEntity(setEntityName)} />
                 </div>
-                <Field label="GSTIN (principal)" value={gstin} mono placeholder="15-character GSTIN" onChange={editEntity(setGstin)} />
+                <div>
+                  <Field label="GSTIN (principal)" value={gstin} mono placeholder="15-character GSTIN" onChange={editEntity(setGstin)} />
+                  <div aria-live="polite" className="mt-1 text-[11px] text-muted-foreground">{gstinHint}</div>
+                </div>
                 <div>
                   <label htmlFor="setup-sector" className="caps">Sector</label>
                   <select id="setup-sector" value={sector} onChange={(e) => editEntity(setSector)(e.target.value)} className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm">
