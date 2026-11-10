@@ -319,6 +319,24 @@ def test_entity_rule_pack_contract(pack, sector, expected):
         assert response.json()["rule_pack"] == pack
 
 
+def test_gstin_parse_and_entity_validation():
+    assert client.post("/gstin/parse", json={"gstin": "29AAGCB7383J1Z4"}).status_code == 401
+    headers = get_auth_headers()
+    parsed = client.post("/gstin/parse", headers=headers, json={"gstin": "29aagcb7383j1z4"})
+    assert parsed.status_code == 200
+    assert parsed.json()["state"] == "Karnataka"
+    bad = client.post("/gstin/parse", headers=headers, json={"gstin": "29AAGCB7383J1Z5"})
+    assert bad.status_code == 400
+    assert "check character" in bad.json()["detail"]
+
+    payload = {"name": "GSTIN client", "materiality_threshold": "100.00"}
+    assert client.post("/entities", headers=headers, json={**payload, "gstin": "29AAGCB7383J1Z5"}).status_code == 400
+    created = client.post("/entities", headers=headers, json={**payload, "gstin": " 29aagcb7383j1z4 "})
+    assert created.status_code == 201, created.text
+    assert created.json()["gstin"] == "29AAGCB7383J1Z4"
+    assert client.post("/entities", headers=headers, json={**payload, "gstin": "  "}).json()["gstin"] is None
+
+
 def test_sectors_endpoint_lists_taxonomy():
     assert client.get("/sectors").status_code == 401
     response = client.get("/sectors", headers=get_auth_headers())

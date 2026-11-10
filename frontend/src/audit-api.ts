@@ -152,6 +152,10 @@ export async function listEntities(baseUrl: string, authFetch: AuthFetch) {
   return entities.map(withEntityDefaults);
 }
 
+export function parseGstin(baseUrl: string, authFetch: AuthFetch, gstin: string) {
+  return requestJson<{ gstin: string; state_code: string; state: string; pan_holder: string; constitution_hint: string | null }>(authFetch, endpoint(baseUrl, "/gstin/parse"), json({ gstin }));
+}
+
 export function listSectors(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<{ id: string; label: string }[]>(authFetch, endpoint(baseUrl, "/sectors"));
 }

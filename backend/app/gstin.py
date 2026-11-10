@@ -1,0 +1,67 @@
+"""Facts a GSTIN carries on its own, without calling GSTN.
+
+A regular GSTIN is 2-digit state code + 10-character PAN + entity number +
+'Z' (by default) + a mod-36 check character.
+"""
+
+from __future__ import annotations
+
+import re
+
+_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+# shortcut: regular taxpayer format only; UN bodies, NRTP and TDS/TCS registrations use other layouts. Widen if a client needs one.
+_PATTERN = re.compile(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z][A-Z0-9][0-9A-Z]")
+
+STATES = {
+    "01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh",
+    "05": "Uttarakhand", "06": "Haryana", "07": "Delhi", "08": "Rajasthan", "09": "Uttar Pradesh",
+    "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh", "13": "Nagaland", "14": "Manipur",
+    "15": "Mizoram", "16": "Tripura", "17": "Meghalaya", "18": "Assam", "19": "West Bengal",
+    "20": "Jharkhand", "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat",
+    "25": "Daman and Diu", "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra",
+    "28": "Andhra Pradesh (before division)", "29": "Karnataka", "30": "Goa", "31": "Lakshadweep",
+    "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry", "35": "Andaman and Nicobar Islands",
+    "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory",
+    "99": "Centre Jurisdiction",
+}
+
+# PAN 4th character: (holder type, entity constitution it implies). F covers both
+# partnership firms and LLPs, so it implies no single constitution.
+PAN_HOLDERS = {
+    "A": ("Association of persons", "aop"), "B": ("Body of individuals", None), "C": ("Company", "company"),
+    "F": ("Firm or LLP", None), "G": ("Government", None), "H": ("Hindu undivided family", None),
+    "J": ("Artificial juridical person", None), "L": ("Local authority", None),
+    "P": ("Individual", "proprietorship"), "T": ("Trust", "trust"),
+}
+
+
+class GstinError(ValueError):
+    pass
+
+
+def check_char(first14: str) -> str:
+    total = 0
+    for index, char in enumerate(first14):
+        product = _CHARS.index(char) * (2 if index % 2 else 1)
+        total += product // 36 + product % 36
+    return _CHARS[(36 - total % 36) % 36]
+
+
+def parse_gstin(value: str) -> dict[str, str | None]:
+    gstin = value.strip().upper()
+    if not _PATTERN.fullmatch(gstin):
+        raise GstinError("GSTIN must be 15 characters: state code, PAN, entity number, 'Z' and a check character.")
+    if gstin[:2] not in STATES:
+        raise GstinError(f"GSTIN state code {gstin[:2]} is not a GST state code.")
+    if gstin[5] not in PAN_HOLDERS:
+        raise GstinError(f"PAN holder type '{gstin[5]}' in the GSTIN is not a valid PAN category.")
+    if check_char(gstin[:14]) != gstin[14]:
+        raise GstinError("GSTIN check character does not match; the number has a typo.")
+    holder, constitution = PAN_HOLDERS[gstin[5]]  # 4th character of the PAN
+    return {
+        "gstin": gstin,
+        "state_code": gstin[:2],
+        "state": STATES[gstin[:2]],
+        "pan_holder": holder,
+        "constitution_hint": constitution,
+    }
