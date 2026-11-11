@@ -39,6 +39,7 @@ import type {
   IssuedLink,
 } from "./types";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
+import { formatErrorDetail } from "./lib/error-detail.ts";
 import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
 
 export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response>;
@@ -380,10 +381,51 @@ export function updateFinding(baseUrl: string, authFetch: AuthFetch, engagementI
 }
 
 // Returns the raw Response so callers can surface structured readiness errors via responseError.
+// A 202 body is the queued Job; pass its id to waitForJob.
 export function runScrutiny(baseUrl: string, authFetch: AuthFetch, entityId: number, periodStart: string, periodEnd: string, engagementId?: number): Promise<Response> {
   const params = new URLSearchParams({ period_start: periodStart, period_end: periodEnd });
   if (engagementId !== undefined) params.set("engagement_id", String(engagementId));
   return authFetch(endpoint(baseUrl, `/entities/${entityId}/scrutiny-run?${params.toString()}`), { method: "POST" });
+}
+
+export type Job<T = unknown> = {
+  id: number;
+  kind: string;
+  status: "queued" | "running" | "succeeded" | "failed";
+  result: T | null;
+  error: unknown;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+};
+
+const pause = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
+/** Polls GET /jobs/{id} about every second until the job finishes: resolves with its result, rejects with its error. Stops when `signal` aborts. */
+export async function waitForJob<T>(baseUrl: string, authFetch: AuthFetch, jobId: number, signal?: AbortSignal): Promise<T> {
+  for (;;) {
+    signal?.throwIfAborted();
+    const job = await requestJson<Job<T>>(authFetch, endpoint(baseUrl, `/jobs/${jobId}`), { signal });
+    if (job.status === "succeeded") return job.result as T;
+    if (job.status === "failed") {
+      // The formatter's fallback names an HTTP status; a job failure has none, so an unreadable error reads plainly.
+      const fallback = `Job ${jobId} failed`;
+      const message = formatErrorDetail(job.error, fallback, 0);
+      throw new Error(!message.trim() || message === formatErrorDetail(undefined, fallback, 0) ? fallback : message);
+    }
+    await pause(1000, signal);
+  }
 }
 
 export function listExceptions(baseUrl: string, authFetch: AuthFetch, entityId: number, periodStart?: string, periodEnd?: string) {

@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from app.auth.security import create_access_token, hash_password
 from app.db.models import User
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, job_result
 from test_api_integration import _strict_fixture_bytes
 
 
@@ -209,12 +209,14 @@ def test_complete_audit_journey_is_scoped_and_partner_issued(tmp_path, monkeypat
     assert accepted["status"] == "accepted"
     assert client.get(f"/engagements/{engagement_id}/evidence", headers=foreign_headers).status_code == 404
 
-    scrutiny = _assert_ok(
+    scrutiny = job_result(
+        client,
         client.post(
             f"/entities/{entity_id}/scrutiny-run",
             headers=preparer_headers,
             params={"period_start": "2025-04-01", "period_end": "2026-03-31", "engagement_id": engagement_id},
-        )
+        ),
+        preparer_headers,
     )
     assert scrutiny["status"] == "success"
     findings = _assert_ok(client.get(f"/engagements/{engagement_id}/findings", headers=preparer_headers))

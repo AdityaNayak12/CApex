@@ -33,7 +33,7 @@ from app.ingestion import baseline as baseline_module
 from app.ingestion.datasets import resolve_active_dataset
 from app.ingestion.tally_parser import parse_tally_amount
 from app.ingestion.xlsx_normalizer import validate_gl_xlsx_replay
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, job_result
 
 client = TestClient(app)
 
@@ -367,9 +367,9 @@ def test_engagement_pins_rule_pack_at_creation():
         session.get(Entity, entity_id).rule_pack = "forensic_v1"
         session.commit()
     run = client.post(f"/entities/{entity_id}/scrutiny-run", params=params, headers=headers)
-    assert run.status_code == 200, run.text
+    run = job_result(client, run, headers)
     with TestingSessionLocal() as session:
-        saved = session.get(ScrutinyRun, run.json()["scrutiny_run_id"])
+        saved = session.get(ScrutinyRun, run["scrutiny_run_id"])
         assert (saved.rule_set_version, saved.summary["rule_pack"]) == ("core-v1+compliance-v1", "compliance_v1")
 
     # Engagements created before pinning keep following the entity's live pack.
@@ -377,9 +377,9 @@ def test_engagement_pins_rule_pack_at_creation():
         session.get(Engagement, engagement_id).rule_pack_snapshot = None
         session.commit()
     run = client.post(f"/entities/{entity_id}/scrutiny-run", params=params, headers=headers)
-    assert run.status_code == 200, run.text
+    run = job_result(client, run, headers)
     with TestingSessionLocal() as session:
-        saved = session.get(ScrutinyRun, run.json()["scrutiny_run_id"])
+        saved = session.get(ScrutinyRun, run["scrutiny_run_id"])
         assert (saved.rule_set_version, saved.summary["rule_pack"]) == ("core-v1+forensics-v1", "forensic_v1")
 
 
@@ -404,8 +404,8 @@ def test_compliance_versions_and_review_survive_rerun():
     for attempt in range(2):
         response = client.post(f"/entities/{entity_id}/scrutiny-run",
                                params=params, headers=headers)
-        assert response.status_code == 200, response.text
-        run_id = response.json()["scrutiny_run_id"]
+        response = job_result(client, response, headers)
+        run_id = response["scrutiny_run_id"]
         run_ids.append(run_id)
         with TestingSessionLocal() as session:
             run = session.get(ScrutinyRun, run_id)
@@ -483,8 +483,7 @@ def test_api_entities_lifecycle_flow():
 
     # 4. Trigger Scrutiny Run
     run_res = client.post(f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31", headers=headers)
-    assert run_res.status_code == 200
-    summary = run_res.json()
+    summary = job_result(client, run_res, headers)
     assert summary["status"] == "success"
     assert summary["exceptions_count"] == 0
 
@@ -821,8 +820,7 @@ def test_api_scrutiny_with_violations():
 
     # 4. Trigger Scrutiny
     run_res = client.post(f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31", headers=headers)
-    assert run_res.status_code == 200
-    summary = run_res.json()
+    summary = job_result(client, run_res, headers)
     assert summary["status"] == "success"
     assert summary["exceptions_count"] == 4
 
@@ -925,8 +923,8 @@ def test_api_exception_review_workflow():
 
     # 3. Trigger Scrutiny Run
     run_res = client.post(f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31", headers=headers)
-    assert run_res.status_code == 200
-    assert run_res.json()["exceptions_count"] == 4
+    run_res = job_result(client, run_res, headers)
+    assert run_res["exceptions_count"] == 4
 
     # 4. List exceptions and verify default status and empty notes
     list_res = client.get(f"/entities/{entity_id}/exceptions", params={"period_start": "2025-04-01", "period_end": "2026-03-31"}, headers=headers)
@@ -959,8 +957,8 @@ def test_api_exception_review_workflow():
 
     # 6. Re-run Scrutiny Run
     run_res_2 = client.post(f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31", headers=headers)
-    assert run_res_2.status_code == 200
-    assert run_res_2.json()["exceptions_count"] == 4
+    run_res_2 = job_result(client, run_res_2, headers)
+    assert run_res_2["exceptions_count"] == 4
 
     # 7. List exceptions and verify status/notes are preserved
     list_res_2 = client.get(f"/entities/{entity_id}/exceptions", params={"period_start": "2025-04-01", "period_end": "2026-03-31"}, headers=headers)
@@ -1039,8 +1037,8 @@ def test_api_preserve_notes_multiple_exceptions_for_same_account(monkeypatch):
 
     # Trigger scrutiny run
     run_res = client.post(f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31", headers=headers)
-    assert run_res.status_code == 200
-    assert run_res.json()["exceptions_count"] == 2
+    run_res = job_result(client, run_res, headers)
+    assert run_res["exceptions_count"] == 2
 
     # Get exceptions list
     list_res = client.get(f"/entities/{entity_id}/exceptions", params={"period_start": "2025-04-01", "period_end": "2026-03-31"}, headers=headers)
@@ -1059,7 +1057,7 @@ def test_api_preserve_notes_multiple_exceptions_for_same_account(monkeypatch):
 
     # Re-run scrutiny run to verify status preservation
     run_res_2 = client.post(f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31", headers=headers)
-    assert run_res_2.status_code == 200
+    run_res_2 = job_result(client, run_res_2, headers)
 
     # List exceptions again and verify exception 1 is CLEARED (with notes), and exception 2 is still PENDING
     list_res_2 = client.get(f"/entities/{entity_id}/exceptions", params={"period_start": "2025-04-01", "period_end": "2026-03-31"}, headers=headers)
@@ -1111,7 +1109,7 @@ def test_forensic_rerun_preserves_finding_workflow_metadata(monkeypatch):
         f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31",
         headers=headers,
     )
-    assert first_run.status_code == 200
+    first_run = job_result(client, first_run, headers)
 
     db = TestingSessionLocal()
     first_finding = db.scalar(select(AuditException).order_by(AuditException.id.desc()))
@@ -1129,7 +1127,7 @@ def test_forensic_rerun_preserves_finding_workflow_metadata(monkeypatch):
         f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31",
         headers=headers,
     )
-    assert second_run.status_code == 200
+    second_run = job_result(client, second_run, headers)
 
     db = TestingSessionLocal()
     second_finding = db.scalar(select(AuditException).order_by(AuditException.id.desc()))
@@ -1616,8 +1614,8 @@ def test_tally_and_gl_complete_parity_has_equal_scrutiny_inputs_and_findings():
         params={"period_start": period_start.isoformat(), "period_end": period_end.isoformat()},
         headers=headers,
     )
-    assert tally_run.status_code == 200, tally_run.text
-    assert gl_run.status_code == 200, gl_run.text
+    tally_run = job_result(client, tally_run, headers)
+    gl_run = job_result(client, gl_run, headers)
 
     def deterministic_findings(entity_id):
         findings = client.get(
@@ -1648,8 +1646,8 @@ def test_tally_and_gl_complete_parity_has_equal_scrutiny_inputs_and_findings():
 
     with TestingSessionLocal() as session:
         for entity_id, run_id, dataset in (
-            (tally_entity["id"], tally_run.json()["scrutiny_run_id"], tally_dataset),
-            (gl_entity["id"], gl_run.json()["scrutiny_run_id"], gl_dataset),
+            (tally_entity["id"], tally_run["scrutiny_run_id"], tally_dataset),
+            (gl_entity["id"], gl_run["scrutiny_run_id"], gl_dataset),
         ):
             stored_run = session.get(ScrutinyRun, run_id)
             assert stored_run.status == "COMPLETED"
@@ -2165,9 +2163,9 @@ def test_scrutiny_reports_readiness_block_and_persists_ready_dataset_lineage():
         params={"period_start": "2025-04-01", "period_end": "2026-03-31"},
         headers=headers,
     )
-    assert run.status_code == 200, run.text
+    run = job_result(client, run, headers)
     with TestingSessionLocal() as session:
-        scrutiny_run = session.get(ScrutinyRun, run.json()["scrutiny_run_id"])
+        scrutiny_run = session.get(ScrutinyRun, run["scrutiny_run_id"])
         assert scrutiny_run.dataset_fingerprint == ready_body["dataset_fingerprint"]
         assert scrutiny_run.source_batch_ids == ready_body["source_batch_ids"]
         assert scrutiny_run.import_batch_id == ready_body["import_batch_id"]

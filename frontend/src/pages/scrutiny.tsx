@@ -6,7 +6,7 @@ import { useToast } from "../components/toast";
 import { useFindingsData } from "../components/use-findings";
 import { Card, Chip, Empty, FlowRail, Notice, PageHeader, Pill, Progress, Stat } from "../components/ui/bits";
 import { inr } from "../lib/format";
-import { runScrutiny } from "../audit-api";
+import { runScrutiny, waitForJob, type Job } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import EntityTallyBinding from "../components/EntityTallyBinding";
 import { BASE_URL, requestErrorMessage, responseError } from "../utils";
@@ -76,6 +76,7 @@ export default function ScrutinyPage() {
   const mounted = useRef(true);
   const navTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runSeq = useRef(0);
+  const polling = useRef<AbortController | null>(null);
   const canWrite = canWriteAudit(user?.role ?? null);
   const datasetState = datasetPillState(activePeriod, lastIngestion);
   const blocked = activePeriod ? ingestionMatchesPeriod(lastIngestion, activePeriod) && scrutinyBlocked(datasetState) : false;
@@ -86,6 +87,7 @@ export default function ScrutinyPage() {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      polling.current?.abort();
       if (navTimer.current) clearTimeout(navTimer.current);
     };
   }, []);
@@ -93,13 +95,14 @@ export default function ScrutinyPage() {
   // A different entity / period invalidates any run still in flight and its recorded result.
   useEffect(() => {
     runSeq.current += 1;
+    polling.current?.abort();
     setRunning(false);
     setPct(0);
     setLastRun(null);
     setHistory([]);
   }, [entityId, activeKey]);
 
-  // Animate while the request is in flight; the response handler completes the bar.
+  // Animate while the job runs; the result handler completes the bar.
   useEffect(() => {
     if (!running) return;
     const t = setInterval(() => setPct((p) => (p >= 100 ? p : nextProgress(p))), 120);
@@ -109,12 +112,15 @@ export default function ScrutinyPage() {
   const start = async () => {
     if (!activeEntity || !activePeriod || running) return;
     const mine = ++runSeq.current;
+    const poll = new AbortController();
+    polling.current = poll;
     setPct(0);
     setRunning(true);
     try {
       const res = await runScrutiny(BASE_URL, authFetch, activeEntity.id, activePeriod.period_start, activePeriod.period_end, activeEngagement?.id);
       if (!res.ok) throw await responseError(res, "Scrutiny run failed");
-      const summary = (await res.json()) as ScrutinyRunSummary;
+      const job = (await res.json()) as Job;
+      const summary = await waitForJob<ScrutinyRunSummary>(BASE_URL, authFetch, job.id, poll.signal);
       if (mine !== runSeq.current) return;
       setPct(100);
       const at = new Date().toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -127,7 +133,7 @@ export default function ScrutinyPage() {
         if (mounted.current) nav("/app/findings");
       }, 500);
     } catch (err: unknown) {
-      if (mine !== runSeq.current) return;
+      if (mine !== runSeq.current || poll.signal.aborted) return;
       setRunning(false);
       setPct(0);
       toast("Scrutiny run failed", requestErrorMessage(err), "info");

@@ -24,7 +24,7 @@ from app import settings
 from app.errors import public_detail
 from app.observability import configure_logging, request_context
 from app.db import registry  # noqa: F401 - every table, before the routers use them
-from app.db.session import engine
+from app.db.session import SessionLocal, engine
 from app.routers.workpapers import router as workpapers_router
 from app.routers.controls import router as controls_router
 from app.routers.audit_packs import router as audit_packs_router
@@ -33,6 +33,8 @@ from app.routers.tds import router as tds_router
 from app.routers.financials import router as financials_router
 from app.routers.users import router as users_router
 from app.routers.account import router as account_router
+from app.routers.jobs import router as jobs_router
+from app.jobs import JobWorker
 
 def api_docs_urls() -> dict:
     if settings.api_docs_enabled():
@@ -46,7 +48,12 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     on_startup()
-    yield
+    worker = JobWorker(SessionLocal)
+    worker.start()
+    try:
+        yield
+    finally:
+        worker.stop()
 
 
 app = FastAPI(
@@ -134,3 +141,4 @@ app.include_router(tds_router)
 app.include_router(financials_router)
 app.include_router(users_router)
 app.include_router(account_router)
+app.include_router(jobs_router)

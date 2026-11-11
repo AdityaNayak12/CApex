@@ -5,3 +5,4 @@ from app.db import models  # noqa: F401
 from app.audit import controls, evidence, packs, planning, reconciliations, workpapers  # noqa: F401
 from app.financials import models as financials_models  # noqa: F401
 from app.tds import models as tds_models  # noqa: F401
+from app import jobs  # noqa: F401

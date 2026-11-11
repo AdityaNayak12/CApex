@@ -23,6 +23,7 @@ from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.pagination import Page, page_params, paginate
 from app.clock import utcnow
+from app.jobs import HANDLERS, JobResponse, enqueue
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["scrutiny"])
@@ -237,18 +238,8 @@ def get_dataset_readiness(
     })
 
 
-@router.post("/entities/{entity_id}/scrutiny-run", response_model=ScrutinyRunSummary, dependencies=[Depends(limit_heavy)])
-def trigger_scrutiny_run(
-    entity_id: int,
-    period_start: date = Query(...),
-    period_end: date = Query(...),
-    engagement_id: int | None = Query(None, description="Explicit engagement scope when the entity has overlapping or periodless engagements."),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """
-    Trigger the rules engine scrutiny run for the specified entity and period.
-    """
+def _scrutiny_scope(db: Session, current_user: User, entity_id: int, period_start: date, period_end: date, engagement_id: int | None):
+    """Every check a scrutiny run must pass. Run when the job is queued and again when it runs."""
     require_auditor(current_user)
     entity = db.execute(
         select(Entity).where(
@@ -303,15 +294,62 @@ def trigger_scrutiny_run(
     if message is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
 
-    accounts = db.execute(
-        select(LedgerAccount).where(LedgerAccount.entity_id == entity_id)
-    ).scalars().all()
-
     financial_period = db.execute(select(FinancialPeriod).where(
         FinancialPeriod.entity_id == entity_id,
         FinancialPeriod.period_start == period_start,
         FinancialPeriod.period_end == period_end,
     ).order_by(FinancialPeriod.id.desc())).scalars().first()
+    # A period that does not exist yet has no batches, so it is created only when the run writes.
+    active_batch = db.execute(select(ImportBatch).where(
+        ImportBatch.financial_period_id == financial_period.id,
+        ImportBatch.status == "ACTIVE",
+        or_(ImportBatch.kind.is_(None), ImportBatch.kind == "journal"),
+    ).order_by(ImportBatch.id.desc())).scalar_one_or_none() if financial_period else None
+    if not active_batch and not dataset["active_batch_ids"]:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This period has no active import batch.")
+    return entity, target_engagement_id, pack, dataset, financial_period, active_batch
+
+
+@router.post(
+    "/entities/{entity_id}/scrutiny-run",
+    response_model=JobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(limit_heavy)],
+)
+def trigger_scrutiny_run(
+    entity_id: int,
+    period_start: date = Query(...),
+    period_end: date = Query(...),
+    engagement_id: int | None = Query(None, description="Explicit engagement scope when the entity has overlapping or periodless engagements."),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Queue the rules engine scrutiny run for the specified entity and period. Poll GET /jobs/{id} for the result.
+    """
+    _entity, target_engagement_id, *_ = _scrutiny_scope(db, current_user, entity_id, period_start, period_end, engagement_id)
+    # The resolved engagement is queued, so the run and the duplicate check use the same scope.
+    return enqueue(db, current_user, "scrutiny_run", {
+        "entity_id": entity_id,
+        "period_start": period_start.isoformat(),
+        "period_end": period_end.isoformat(),
+        "engagement_id": target_engagement_id,
+    })
+
+
+def _run_scrutiny_job(db: Session, current_user: User, params: dict) -> dict:
+    """The scrutiny run itself, as a job handler. Writes the run and its findings without committing."""
+    entity_id = params["entity_id"]
+    period_start = date.fromisoformat(params["period_start"])
+    period_end = date.fromisoformat(params["period_end"])
+    entity, target_engagement_id, pack, dataset, financial_period, active_batch = _scrutiny_scope(
+        db, current_user, entity_id, period_start, period_end, params["engagement_id"]
+    )
+
+    accounts = db.execute(
+        select(LedgerAccount).where(LedgerAccount.entity_id == entity_id)
+    ).scalars().all()
+
     if not financial_period:
         financial_period = FinancialPeriod(
             entity_id=entity_id,
@@ -321,14 +359,6 @@ def trigger_scrutiny_run(
         )
         db.add(financial_period)
         db.flush()
-
-    active_batch = db.execute(select(ImportBatch).where(
-        ImportBatch.financial_period_id == financial_period.id,
-        ImportBatch.status == "ACTIVE",
-        or_(ImportBatch.kind.is_(None), ImportBatch.kind == "journal"),
-    ).order_by(ImportBatch.id.desc())).scalar_one_or_none()
-    if not active_batch and not dataset["active_batch_ids"]:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This period has no active import batch.")
 
     snapshots = _canonical_period_snapshots(
         db, entity, dataset, accounts, period_start, period_end
@@ -424,13 +454,16 @@ def trigger_scrutiny_run(
         "source_batch_ids": dataset["source_batch_ids"],
         "engagement_id": target_engagement_id,
     }
-    db.commit()
 
     return ScrutinyRunSummary(
         status="success",
         exceptions_count=len(exceptions),
         scrutiny_run_id=scrutiny_run.id,
-    )
+    ).model_dump()
+
+
+HANDLERS["scrutiny_run"] = _run_scrutiny_job
+
 
 @router.get("/entities/{entity_id}/exceptions", response_model=List[ExceptionResponse])
 def list_exceptions(

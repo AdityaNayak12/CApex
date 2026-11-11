@@ -17,6 +17,9 @@ docker build -t capex-frontend \
 - Python 3.14, pinned and hash-checked dependencies, no compiler, runs as uid 10001.
 - On start it runs `alembic upgrade head`, then one uvicorn worker. Keep one replica: the login rate
   limiter counts in process memory.
+- Long runs (scrutiny) execute in a worker thread inside the API process; the request only queues a job
+  in the `jobs` table and the browser polls `GET /jobs/{id}`. Queued jobs survive a restart and run when
+  the process is back; jobs that were running when it stopped are marked failed and must be run again.
 - Health check: `GET /health/ready` (checks the database). `GET /health` is liveness only.
 
 **Frontend** (`frontend/Dockerfile`, port 8080)
