@@ -204,6 +204,26 @@ export function createWorkpaper(baseUrl: string, authFetch: AuthFetch, engagemen
   return requestJson<Workpaper | WorkpaperGenerationResult>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpapers`), json(payload));
 }
 
+export function updateWorkpaper(baseUrl: string, authFetch: AuthFetch, engagementId: number, workpaperId: number, payload: { status?: string; name?: string; commentary?: string }) {
+  return requestJson<Workpaper>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpapers/${workpaperId}`), { ...json(payload), method: "PATCH" });
+}
+
+export function addWorkpaperReviewNote(baseUrl: string, authFetch: AuthFetch, engagementId: number, workpaperId: number, body: string, versionId?: number) {
+  return requestJson<{ id: number; workpaper_id: number; version_id: number | null; author_user_id: number; body: string; created_at: string }>(
+    authFetch,
+    endpoint(baseUrl, `/engagements/${engagementId}/workpapers/${workpaperId}/review-notes`),
+    json({ body, version_id: versionId ?? null }),
+  );
+}
+
+export type WorkpaperExportKind = "pdf" | "xlsx" | "zip";
+
+export async function exportWorkpaper(baseUrl: string, authFetch: AuthFetch, engagementId: number, workpaperId: number, kind: WorkpaperExportKind): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/workpapers/${workpaperId}/export/${kind}`));
+  if (!response.ok) throw await failure(response);
+  return response.blob();
+}
+
 export function listAuditPacks(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
   return requestJson<AuditPack[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/audit-packs`));
 }

@@ -192,6 +192,107 @@ def test_entity_delete_of_another_firms_locked_entity_is_404_not_409():
         assert db.get(Entity, entity_id) is not None
 
 
+# --- workpapers: the HTTP contract the UI's transition, return and export buttons rely on ---
+
+
+def _workpaper(headers, engagement_id: int) -> dict:
+    response = client.post(f"/engagements/{engagement_id}/workpapers", headers=headers, json={"workpaper_type": "engagement_planning"})
+    assert response.status_code == 201, response.text
+    assert response.json()["status"] == "draft"
+    return response.json()
+
+
+def _move(headers, engagement_id: int, workpaper_id: int, status: str):
+    return client.patch(f"/engagements/{engagement_id}/workpapers/{workpaper_id}", headers=headers, json={"status": status})
+
+
+def test_workpaper_transitions_are_refused_by_role_or_edge_with_the_codes_the_ui_maps():
+    admin, org_id = _register()
+    engagement_id = _engagement(admin, _entity(admin))
+    workpaper_id = _workpaper(admin, engagement_id)["id"]
+    preparer, _ = _user(org_id, "preparer")
+    manager, _ = _user(org_id, "manager")
+    partner, _ = _user(org_id, "partner")
+
+    assert _move(preparer, engagement_id, workpaper_id, "prepared").status_code == 200
+    refused_review = _move(preparer, engagement_id, workpaper_id, "manager_review")
+    assert refused_review.status_code == 403, refused_review.text
+    assert "Insufficient role for workpaper transition" in refused_review.json()["detail"]
+    refused_return = _move(preparer, engagement_id, workpaper_id, "draft")
+    assert refused_return.status_code == 403, refused_return.text
+    assert _move(manager, engagement_id, workpaper_id, "manager_review").status_code == 200
+    invalid = _move(manager, engagement_id, workpaper_id, "approved")
+    assert invalid.status_code == 409, invalid.text
+    assert invalid.json()["detail"] == "Invalid workpaper transition: manager_review -> approved"
+    assert _move(manager, engagement_id, workpaper_id, "partner_review").status_code == 200
+    assert _move(manager, engagement_id, workpaper_id, "approved").status_code == 403
+    assert _move(partner, engagement_id, workpaper_id, "approved").status_code == 200
+    assert _move(partner, engagement_id, workpaper_id, "issued").status_code == 200
+    assert _move(partner, engagement_id, workpaper_id, "locked").status_code == 200
+    final = client.get(f"/engagements/{engagement_id}/workpapers/{workpaper_id}", headers=partner).json()
+    assert final["status"] == "locked"
+
+
+def test_sa_220_refusal_is_a_409_on_the_preparer_own_review_move():
+    admin, org_id = _register()
+    engagement_id = _engagement(admin, _entity(admin))
+    manager, _ = _user(org_id, "manager")
+    workpaper_id = _workpaper(manager, engagement_id)["id"]
+    assert _move(manager, engagement_id, workpaper_id, "prepared").status_code == 200
+
+    refused = _move(manager, engagement_id, workpaper_id, "manager_review")
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == "SA 220: Preparer cannot be reviewer/approver"
+
+
+def test_return_with_review_point_pins_the_note_to_the_current_version_then_moves_to_draft():
+    admin, org_id = _register()
+    engagement_id = _engagement(admin, _entity(admin))
+    workpaper_id = _workpaper(admin, engagement_id)["id"]
+    partner, _ = _user(org_id, "partner")
+    manager, _ = _user(org_id, "manager")
+    for status in ("prepared", "manager_review", "partner_review"):
+        assert _move(partner, engagement_id, workpaper_id, status).status_code == 200
+    current = client.get(f"/engagements/{engagement_id}/workpapers/{workpaper_id}", headers=manager).json()
+    version_id = current["versions"][-1]["id"]
+
+    note = client.post(
+        f"/engagements/{engagement_id}/workpapers/{workpaper_id}/review-notes",
+        headers=manager,
+        json={"body": "Tie the balance to the TB", "version_id": version_id},
+    )
+    assert note.status_code == 201, note.text
+    returned = _move(manager, engagement_id, workpaper_id, "draft")
+
+    assert returned.status_code == 200, returned.text
+    assert returned.json()["status"] == "draft"
+    after = client.get(f"/engagements/{engagement_id}/workpapers/{workpaper_id}", headers=manager).json()
+    assert [(n["body"], n["version_id"]) for n in after["review_notes"]] == [("Tie the balance to the TB", version_id)]
+
+
+def test_workpaper_exports_return_each_kind_and_refuse_another_firms_workpaper():
+    admin, org_id = _register()
+    engagement_id = _engagement(admin, _entity(admin))
+    workpaper_id = _workpaper(admin, engagement_id)["id"]
+
+    pdf = client.get(f"/engagements/{engagement_id}/workpapers/{workpaper_id}/export/pdf", headers=admin)
+    assert pdf.status_code == 200, pdf.text
+    assert pdf.headers["content-type"] == "application/pdf"
+    assert pdf.content.startswith(b"%PDF")
+    xlsx = client.get(f"/engagements/{engagement_id}/workpapers/{workpaper_id}/export/xlsx", headers=admin)
+    assert xlsx.status_code == 200, xlsx.text
+    assert xlsx.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    assert xlsx.content.startswith(b"PK")
+    zipped = client.get(f"/engagements/{engagement_id}/workpapers/{workpaper_id}/export/zip", headers=admin)
+    assert zipped.status_code == 200, zipped.text
+    assert zipped.headers["content-type"] == "application/zip"
+    assert zipped.content.startswith(b"PK")
+
+    outsider, _ = _register()
+    assert client.get(f"/engagements/{engagement_id}/workpapers/{workpaper_id}/export/pdf", headers=outsider).status_code == 404
+
+
 # --- row locks on the engagement reads behind the lock checks (SQLite ignores FOR UPDATE, so compile for Postgres) ---
 
 
