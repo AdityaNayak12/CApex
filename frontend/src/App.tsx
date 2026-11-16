@@ -21,6 +21,7 @@ import TdsPage from "./pages/tds";
 import FinancialsPage from "./pages/financials";
 import WorkpapersPage from "./pages/workpapers";
 import ReviewPage from "./pages/review";
+import ControlsPage from "./pages/controls";
 import AuditPackPage from "./pages/audit-pack";
 import SettingsPage from "./pages/settings";
 import InvitePage from "./pages/invite";
@@ -70,6 +71,7 @@ function Routes() {
       <Route path="/app/financials" component={FinancialsPage} />
       <Route path="/app/workpapers" component={WorkpapersPage} />
       <Route path="/app/review" component={ReviewPage} />
+      <Route path="/app/controls" component={ControlsPage} />
       <Route path="/app/audit-pack" component={AuditPackPage} />
       <Route path="/app/settings" component={SettingsPage} />
       <Route>

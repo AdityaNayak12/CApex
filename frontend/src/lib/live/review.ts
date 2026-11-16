@@ -22,6 +22,38 @@ export function reviewActionsFor(status: ReviewPointStatus, role: PlanningRole |
   return REVIEW_POINT_TRANSITIONS[status].filter((target) => REVIEW_POINT_ROLES[target].includes(role));
 }
 
+// Sources the backend accepts a source_id for (controls.py REVIEW_SOURCE_MODELS plus "finding"); "manual" takes none.
+export const REVIEW_SOURCE_TYPES = ["finding", "workpaper", "control", "control_test", "control_deficiency"] as const;
+export const REVIEW_PRIORITIES = ["low", "normal", "high", "critical"] as const;
+
+export interface ReviewPointInput {
+  title: string;
+  description?: string;
+  priority: string;
+  blocking: boolean;
+  source_type: string;
+  source_id?: number;
+}
+
+/** POST /review-queue body, or null when the title is blank or the link is half-filled. A blank source type means a manual point. */
+export function buildReviewPointPayload(form: { title: string; description: string; priority: string; blocking: boolean; sourceType: string; sourceId: string }): ReviewPointInput | null {
+  const title = form.title.trim();
+  const sourceType = form.sourceType.trim();
+  const sourceId = form.sourceId.trim();
+  if (!title) return null;
+  if (sourceType && !(REVIEW_SOURCE_TYPES as readonly string[]).includes(sourceType)) return null;
+  if (Boolean(sourceType) !== Boolean(sourceId) || (sourceId && !/^[1-9]\d*$/.test(sourceId))) return null;
+  const description = form.description.trim();
+  return {
+    title,
+    ...(description ? { description } : {}),
+    priority: form.priority || "normal",
+    blocking: form.blocking,
+    source_type: sourceType || "manual",
+    ...(sourceId ? { source_id: Number(sourceId) } : {}),
+  };
+}
+
 export const needsResolution = (target: ReviewPointStatus) => target === "resolved" || target === "waived";
 
 export const reviewRef = (id: number) => `RP-${String(id).padStart(2, "0")}`;

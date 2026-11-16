@@ -32,12 +32,18 @@ import type {
   WorkpaperGenerationResult,
   AuditPack,
   ReviewPoint,
+  Control,
+  ControlDeficiency,
+  ControlQuestionnaire,
+  ControlTest,
   ConnectorToken,
   ConnectorTokenCreated,
   TeamInvite,
   TeamUser,
   IssuedLink,
 } from "./types";
+import type { ControlInput, ControlTestInput, DeficiencyInput } from "./lib/live/controls";
+import type { ReviewPointInput } from "./lib/live/review";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
 import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
 
@@ -208,6 +214,34 @@ export function transitionReviewPoint(baseUrl: string, authFetch: AuthFetch, eng
     ...json({ status, resolution }),
     method: "PATCH",
   });
+}
+
+export function createReviewPoint(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: ReviewPointInput) {
+  return requestJson<ReviewPoint>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/review-queue`), json(payload));
+}
+
+export function listControls(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<ControlQuestionnaire[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/controls`));
+}
+
+export function createQuestionnaire(baseUrl: string, authFetch: AuthFetch, engagementId: number, title: string) {
+  return requestJson<ControlQuestionnaire>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/controls/questionnaires`), json({ title }));
+}
+
+export function createControl(baseUrl: string, authFetch: AuthFetch, engagementId: number, questionnaireId: number, payload: ControlInput) {
+  return requestJson<Control>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/controls/questionnaires/${questionnaireId}/controls`), json(payload));
+}
+
+export function createControlTest(baseUrl: string, authFetch: AuthFetch, engagementId: number, controlId: number, payload: ControlTestInput) {
+  return requestJson<ControlTest>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/controls/${controlId}/tests`), json(payload));
+}
+
+export function createDeficiency(baseUrl: string, authFetch: AuthFetch, engagementId: number, controlId: number, payload: DeficiencyInput) {
+  return requestJson<ControlDeficiency>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/controls/${controlId}/deficiencies`), json(payload));
+}
+
+export function updateDeficiency(baseUrl: string, authFetch: AuthFetch, engagementId: number, deficiencyId: number, payload: { status?: string; remediation_plan?: string; due_date?: string }) {
+  return requestJson<ControlDeficiency>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/controls/deficiencies/${deficiencyId}`), { ...json(payload), method: "PATCH" });
 }
 
 export function approveEngagement(baseUrl: string, authFetch: AuthFetch, engagementId: number) {

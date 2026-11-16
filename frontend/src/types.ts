@@ -147,6 +147,63 @@ export interface ReviewPoint {
   updated_at: string;
 }
 
+export type ControlTestResult = "not_started" | "passed" | "failed" | "inconclusive";
+export type DeficiencyStatus = "open" | "remediated" | "accepted" | "closed";
+
+export interface ControlTest {
+  id: number;
+  control_id: number;
+  engagement_id: number;
+  procedure: string;
+  result: ControlTestResult;
+  sample_size: number | null;
+  evidence_reference: Record<string, unknown>;
+  notes: string | null;
+  tested_by_user_id: number | null;
+  tested_at: string | null;
+}
+
+export interface ControlDeficiency {
+  id: number;
+  control_id: number;
+  engagement_id: number;
+  title: string;
+  description: string | null;
+  severity: string;
+  status: DeficiencyStatus;
+  remediation_plan: string | null;
+  owner_user_id: number | null;
+  due_date: string | null;
+  resolved_by_user_id: number | null;
+  resolved_at: string | null;
+}
+
+export interface Control {
+  id: number;
+  questionnaire_id: number;
+  engagement_id: number;
+  code: string;
+  title: string;
+  description: string | null;
+  risk: string | null;
+  assertion: string | null;
+  frequency: string | null;
+  owner_user_id: number | null;
+  status: "not_tested" | "effective" | "deficient" | "not_applicable";
+  tests: ControlTest[];
+  deficiencies: ControlDeficiency[];
+}
+
+export interface ControlQuestionnaire {
+  id: number;
+  organization_id: number;
+  engagement_id: number;
+  title: string;
+  status: string;
+  owner_user_id: number | null;
+  controls: Control[];
+}
+
 export interface EngagementCreateInput {
   entity_id: number;
   financial_period_id?: number;

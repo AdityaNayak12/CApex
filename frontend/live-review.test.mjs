@@ -57,3 +57,15 @@ test("reviewStats", () => {
   const s = reviewStats([rp(1, "open", { blocking: true }), rp(2, "in_progress"), rp(3, "resolved"), rp(4, "waived", { blocking: true })]);
   assert.deepEqual(s, { open: 2, blockingOpen: 1, closed: 2, total: 4 });
 });
+
+test("buildReviewPointPayload builds manual and linked review points", async () => {
+  const { buildReviewPointPayload } = await import("./src/lib/live/review.ts");
+  const form = { title: " Check cut-off ", description: " ", priority: "high", blocking: true, sourceType: "", sourceId: "" };
+  assert.deepEqual(buildReviewPointPayload(form), { title: "Check cut-off", priority: "high", blocking: true, source_type: "manual" });
+  assert.deepEqual(buildReviewPointPayload({ ...form, description: "See WP", sourceType: "workpaper", sourceId: "12" }), { title: "Check cut-off", description: "See WP", priority: "high", blocking: true, source_type: "workpaper", source_id: 12 });
+  assert.equal(buildReviewPointPayload({ ...form, title: "" }), null);
+  assert.equal(buildReviewPointPayload({ ...form, sourceType: "finding", sourceId: "" }), null);
+  assert.equal(buildReviewPointPayload({ ...form, sourceType: "", sourceId: "4" }), null);
+  assert.equal(buildReviewPointPayload({ ...form, sourceType: "finding", sourceId: "0" }), null);
+  assert.equal(buildReviewPointPayload({ ...form, sourceType: "invoice", sourceId: "4" }), null);
+});
