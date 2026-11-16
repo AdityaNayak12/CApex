@@ -261,6 +261,179 @@ def test_c1_cleanup_failure_does_not_fail_the_delete(monkeypatch, caplog, error)
 
 
 # =============================================================================
+# C2 - client role scoping
+# =============================================================================
+
+
+def test_c2_client_list_and_access_follow_active_membership_only():
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    member_engagement = _engagement(headers, entity_id, name="Member")
+    unlinked_engagement = _engagement(headers, entity_id, name="Unlinked")
+    inactive_engagement = _engagement(headers, entity_id, name="Inactive")
+    member_file = _evidence(headers, member_engagement)
+    unlinked_file = _evidence(headers, unlinked_engagement)
+    inactive_file = _evidence(headers, inactive_engagement)
+    client_headers, client_id = _user(org_id, "client")
+    assert _add_member(headers, member_engagement, client_id).status_code == 201
+    assert _add_member(headers, inactive_engagement, client_id).status_code == 201
+    with TestingSessionLocal() as db:
+        link = db.scalar(select(EngagementMember).where(EngagementMember.engagement_id == inactive_engagement, EngagementMember.user_id == client_id))
+        link.is_active = False
+        db.commit()
+
+    assert [row["id"] for row in client.get("/engagements", headers=client_headers).json()] == [member_engagement]
+
+    # Active membership: evidence list, download and upload all work.
+    assert client.get(f"/engagements/{member_engagement}/evidence", headers=client_headers).status_code == 200
+    assert client.get(member_file["download_url"], headers=client_headers).status_code == 200
+    # Inactive membership and unlinked engagements are invisible on every evidence route.
+    for engagement_id, file_row in ((inactive_engagement, inactive_file), (unlinked_engagement, unlinked_file)):
+        assert client.get(f"/engagements/{engagement_id}/evidence", headers=client_headers).status_code == 404
+        assert client.get(file_row["download_url"], headers=client_headers).status_code == 404
+        upload = client.post(f"/engagements/{engagement_id}/evidence/files", headers=client_headers, files={"file": ("x.pdf", b"%PDF-1.7 x", "application/pdf")})
+        assert upload.status_code == 404
+    assert client.get(f"/engagements/{inactive_engagement}/evidence/files", headers=client_headers).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "method, path, payload",
+    [
+        ("get", "/engagements/{e}/evidence", None),
+        ("get", "/engagements/{e}/evidence/folders", None),
+        ("get", "/engagements/{e}/evidence/files", None),
+        ("get", "/engagements/{e}/evidence/files/{f}", None),
+        ("get", "/engagements/{e}/evidence/files/{f}/download", None),
+        ("get", "/engagements/{e}/evidence/requests", None),
+        ("post", "/engagements/{e}/evidence/folders", {"name": "Client folder"}),
+        ("post", "/engagements/{e}/evidence/requests", {"title": "Client request"}),
+        ("post", "/engagements/{e}/evidence/files/{f}/links", {"target_type": "engagement", "target_id": 0}),
+        ("post", "/engagements/{e}/evidence/files/{f}/versions", None),
+    ],
+)
+def test_c2_every_evidence_route_hides_an_engagement_from_an_unlinked_client(method, path, payload):
+    headers, org_id = _register()
+    engagement_id = _engagement(headers, _entity(headers))
+    file_row = _evidence(headers, engagement_id)
+    client_headers, _ = _user(org_id, "client")
+    url = path.format(e=engagement_id, f=file_row["id"])
+    if payload and "target_id" in payload:
+        payload = {**payload, "target_id": engagement_id}
+    request = getattr(client, method)
+    if method == "post" and path.endswith("/versions"):
+        response = request(url, headers=client_headers, files={"file": ("v2.pdf", b"%PDF-1.7 v2", "application/pdf")})
+    elif payload is None:
+        response = request(url, headers=client_headers)
+    else:
+        response = request(url, headers=client_headers, json=payload)
+    assert response.status_code == 404, f"{method} {url}: {response.status_code} {response.text}"
+
+
+def test_c2_linked_client_can_read_every_evidence_list_and_download():
+    headers, org_id = _register()
+    engagement_id = _engagement(headers, _entity(headers))
+    file_row = _evidence(headers, engagement_id, body=b"%PDF-1.7 readable")
+    client_headers, client_id = _user(org_id, "client")
+    assert _add_member(headers, engagement_id, client_id).status_code == 201
+    for path in ("", "/folders", "/files", "/requests", f"/files/{file_row['id']}"):
+        response = client.get(f"/engagements/{engagement_id}/evidence{path}", headers=client_headers)
+        assert response.status_code == 200, f"{path}: {response.text}"
+    download = client.get(f"/engagements/{engagement_id}/evidence/files/{file_row['id']}/download", headers=client_headers)
+    assert download.status_code == 200
+    assert download.content == b"%PDF-1.7 readable"
+
+
+def test_c2_reactivated_membership_restores_listing():
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    engagement_id = _engagement(headers, entity_id)
+    client_headers, client_id = _user(org_id, "client")
+    assert _add_member(headers, engagement_id, client_id).status_code == 201
+    with TestingSessionLocal() as db:
+        db.scalar(select(EngagementMember).where(EngagementMember.engagement_id == engagement_id, EngagementMember.user_id == client_id)).is_active = False
+        db.commit()
+    assert client.get("/engagements", headers=client_headers).json() == []
+    assert _add_member(headers, engagement_id, client_id).status_code == 201
+    assert [row["id"] for row in client.get("/engagements", headers=client_headers).json()] == [engagement_id]
+
+
+def test_c2_client_uploads_and_downloads_only_on_member_engagements():
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    member_engagement = _engagement(headers, entity_id, name="Mine")
+    other_engagement = _engagement(headers, entity_id, name="Not mine")
+    staff_file = _evidence(headers, other_engagement, body=b"%PDF-1.7 staff only")
+    client_headers, client_id = _user(org_id, "client")
+    assert _add_member(headers, member_engagement, client_id).status_code == 201
+
+    body = b"%PDF-1.7 client upload"
+    uploaded = client.post(f"/engagements/{member_engagement}/evidence/files", headers=client_headers, files={"file": ("client.pdf", body, "application/pdf")})
+    assert uploaded.status_code == 201, uploaded.text
+    downloaded = client.get(uploaded.json()["download_url"], headers=client_headers)
+    assert downloaded.status_code == 200
+    assert downloaded.content == body
+    assert client.get(staff_file["download_url"], headers=client_headers).status_code == 404
+    refused = client.post(f"/engagements/{other_engagement}/evidence/files", headers=client_headers, files={"file": ("nope.pdf", b"%PDF-1.7 n", "application/pdf")})
+    assert refused.status_code == 404
+
+
+def test_c2_membership_row_pointing_into_another_org_grants_nothing():
+    headers_a, org_a = _register()
+    headers_b, _ = _register()
+    entity_b = _entity(headers_b, name="Other firm client")
+    engagement_b = _engagement(headers_b, entity_b)
+    file_b = _evidence(headers_b, engagement_b)
+    client_headers, client_id = _user(org_a, "client")
+    with TestingSessionLocal() as db:
+        db.add(EngagementMember(engagement_id=engagement_b, user_id=client_id, role="client"))
+        db.commit()
+
+    assert client.get("/engagements", headers=client_headers).json() == []
+    assert client.get(f"/engagements/{engagement_b}/evidence", headers=client_headers).status_code == 404
+    assert client.get(file_b["download_url"], headers=client_headers).status_code == 404
+
+
+@pytest.mark.parametrize("role", ["admin", "partner", "manager", "preparer"])
+def test_c2_non_client_roles_stay_firm_wide_without_membership(role):
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    engagement_id = _engagement(headers, entity_id)
+    file_row = _evidence(headers, engagement_id)
+    staff_headers, _ = _user(org_id, role)
+    assert [row["id"] for row in client.get("/engagements", headers=staff_headers).json()] == [engagement_id]
+    assert client.get(f"/engagements/{engagement_id}/evidence", headers=staff_headers).status_code == 200
+    assert client.get(file_row["download_url"], headers=staff_headers).status_code == 200
+
+
+def test_c2_get_engagement_helper_refuses_unlinked_and_inactive_clients_with_404():
+    with TestingSessionLocal() as db:
+        org = Organization(name="Helper Firm")
+        db.add(org)
+        db.flush()
+        entity = Entity(organization_id=org.id, name="Helper", materiality_threshold=Decimal("1"))
+        db.add(entity)
+        db.flush()
+        engagement = Engagement(organization_id=org.id, entity_id=entity.id, name="H", period_start=FY25[0], period_end=FY25[1])
+        linked = User(organization_id=org.id, email="linked@firm.com", role="client")
+        unlinked = User(organization_id=org.id, email="unlinked@firm.com", role="client")
+        db.add_all([engagement, linked, unlinked])
+        db.flush()
+        db.add(EngagementMember(engagement_id=engagement.id, user_id=linked.id, role="client", is_active=False))
+        db.flush()
+
+        for user in (unlinked, linked):
+            with pytest.raises(HTTPException) as refused:
+                get_engagement(db, engagement.id, user, auditors_only=False)
+            assert refused.value.status_code == 404
+
+        member = db.scalar(select(EngagementMember).where(EngagementMember.user_id == linked.id))
+        member.is_active = True
+        db.flush()
+        assert get_engagement(db, engagement.id, linked, auditors_only=False).id == engagement.id
+        db.rollback()
+
+
+# =============================================================================
 # C4 - normal balance with null normal_balance
 # =============================================================================
 

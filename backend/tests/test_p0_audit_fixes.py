@@ -121,6 +121,31 @@ def test_entity_delete_by_partner_logs_surviving_activity_and_removes_evidence_f
     assert not (Path(tmp_path) / key).exists()
 
 
+# --- C2 client scoping ---
+
+
+def test_client_sees_only_engagements_they_are_a_member_of():
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    engagement_a = _engagement(headers, entity_id, name="A")
+    engagement_b = _engagement(headers, entity_id, name="B")
+    file_a = _upload_evidence(headers, engagement_a)
+    file_b = _upload_evidence(headers, engagement_b)
+    client_headers, client_id = _user(org_id, "client")
+    member = client.post(f"/engagements/{engagement_a}/planning/members", headers=headers, json={"user_id": client_id, "role": "client"})
+    assert member.status_code == 201, member.text
+
+    listed = client.get("/engagements", headers=client_headers)
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()] == [engagement_a]
+    assert client.get(file_b["download_url"], headers=client_headers).status_code == 404
+    assert client.get(f"/engagements/{engagement_b}/evidence", headers=client_headers).status_code == 404
+    assert client.get(file_a["download_url"], headers=client_headers).status_code == 200
+    assert client.get(f"/engagements/{engagement_a}/evidence", headers=client_headers).status_code == 200
+    # Firm staff remain firm-wide.
+    assert {row["id"] for row in client.get("/engagements", headers=headers).json()} == {engagement_a, engagement_b}
+
+
 # --- C4 scrutiny on the minimal GL workbook ---
 
 

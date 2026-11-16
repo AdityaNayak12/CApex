@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.audit.activity import get_engagement
-from app.audit.planning import Engagement
+from app.audit.planning import Engagement, EngagementMember
 from app.db.models import Entity, Organization, User
 from conftest import TestingSessionLocal
 
@@ -29,6 +29,12 @@ def test_lookup_is_firm_scoped_and_refuses_clients_unless_asked():
     with pytest.raises(HTTPException) as refused:
         get_engagement(db, engagement.id, client)
     assert refused.value.status_code == 403
+    # Clients see only engagements they are a member of.
+    with pytest.raises(HTTPException) as not_member:
+        get_engagement(db, engagement.id, client, auditors_only=False)
+    assert not_member.value.status_code == 404
+    db.add(EngagementMember(engagement_id=engagement.id, user_id=client.id, role="client"))
+    db.flush()
     assert get_engagement(db, engagement.id, client, auditors_only=False).id == engagement.id
     with pytest.raises(HTTPException) as hidden:
         get_engagement(db, engagement.id, outsider)
