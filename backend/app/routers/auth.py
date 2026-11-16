@@ -10,7 +10,7 @@ from google.auth.transport import requests as google_requests
 from app.db.session import get_db
 from app.db.models import Organization, User
 from app.auth import invites
-from app.auth.rate_limit import LOGIN_LOCKOUT_SECONDS, LOGIN_MAX_FAILURES, client_ip, limiter
+from app.auth.rate_limit import LOGIN_EMAIL_MAX_FAILURES, LOGIN_LOCKOUT_SECONDS, LOGIN_MAX_FAILURES, client_ip, limiter
 from app.auth.security import hash_password, verify_password, create_access_token, get_current_user, get_google_client_id, revoke_sessions
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -119,25 +119,32 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
 
 @router.post("/login", response_model=TokenResponse)
 def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
-    limiter.hit(f"login:ip:{client_ip(request)}", limit=20, window_seconds=60)
-    failures_key = f"login:failures:{req.email}"
-    limiter.hit(
-        failures_key,
-        limit=LOGIN_MAX_FAILURES,
-        window_seconds=LOGIN_LOCKOUT_SECONDS,
-        record=False,
-        detail="Too many failed sign-in attempts. Please try again later.",
-    )
+    ip = client_ip(request)
+    limiter.hit(f"login:ip:{ip}", limit=20, window_seconds=60)
+    failure_limits = {
+        f"login:failures:{ip}:{req.email}": LOGIN_MAX_FAILURES,
+        f"login:failures:{req.email}": LOGIN_EMAIL_MAX_FAILURES,
+    }
+    for failures_key, limit in failure_limits.items():
+        limiter.hit(
+            failures_key,
+            limit=limit,
+            window_seconds=LOGIN_LOCKOUT_SECONDS,
+            record=False,
+            detail="Too many failed sign-in attempts. Please try again later.",
+        )
     user = db.query(User).filter(User.email == req.email).first()
     # Unknown, Google-only, deactivated and wrong-password logins must look identical (same message,
     # same bcrypt cost, same lockout count) so the response never reveals whether an email has an account.
     stored_hash = user.hashed_password if user and user.hashed_password else _DUMMY_PASSWORD_HASH
     password_ok = verify_password(req.password, stored_hash)
     if not user or not user.hashed_password or not user.is_active or not password_ok:
-        limiter.record(failures_key, LOGIN_LOCKOUT_SECONDS)
+        for failures_key in failure_limits:
+            limiter.record(failures_key, LOGIN_LOCKOUT_SECONDS)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=INVALID_CREDENTIALS)
 
-    limiter.clear(failures_key)
+    for failures_key in failure_limits:
+        limiter.clear(failures_key)
     return _token_response(db, user)
 
 
@@ -248,6 +255,8 @@ def accept_invite(req: InviteAcceptRequest, request: Request, db: Session = Depe
     invites.mark_used(row)
     db.commit()
     db.refresh(user)
+    # shortcut: clears this IP's pair and the email backstop only; other IPs' pair counters expire after the lockout window.
+    limiter.clear(f"login:failures:{client_ip(request)}:{user.email}")
     limiter.clear(f"login:failures:{user.email}")
     return _token_response(db, user)
 

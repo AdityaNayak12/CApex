@@ -147,3 +147,42 @@ def test_h4_planning_approve_keeps_partner_role_rule():
     assert client.post(f"/engagements/{engagement_id}/planning/approve", headers=preparer).status_code == 403
 
 
+# --- H8: lockout keyed per (IP, email) ---
+
+
+def _login_from(ip: str, email: str, password: str):
+    with TestClient(app, client=(ip, 50000)) as ip_client:
+        return ip_client.post("/auth/login", json={"email": email, "password": password})
+
+
+def test_h8_attacker_ip_is_locked_but_owner_can_still_sign_in_elsewhere():
+    email = f"{uuid.uuid4().hex}@firm.com"
+    assert client.post("/auth/register", json={"organization_name": "Lock Firm", "email": email, "password": PASSWORD}).status_code == 201
+    for _ in range(5):
+        assert _login_from("203.0.113.9", email, "wrong").status_code == 401
+
+    # Same IP: locked, even with the right password.
+    assert _login_from("203.0.113.9", email, PASSWORD).status_code == 429
+    # Another IP: not locked; the owner signs in.
+    assert _login_from("198.51.100.7", email, "wrong").status_code == 401
+    assert _login_from("198.51.100.7", email, PASSWORD).status_code == 200
+    # The attacker IP stays locked.
+    assert _login_from("203.0.113.9", email, PASSWORD).status_code == 429
+
+
+def test_h8_success_clears_the_pair_counter():
+    email = f"{uuid.uuid4().hex}@firm.com"
+    assert client.post("/auth/register", json={"organization_name": "Reset Firm", "email": email, "password": PASSWORD}).status_code == 201
+    for _ in range(4):
+        assert _login_from("192.0.2.1", email, "wrong").status_code == 401
+    assert _login_from("192.0.2.1", email, PASSWORD).status_code == 200
+    for _ in range(4):
+        assert _login_from("192.0.2.1", email, "wrong").status_code == 401
+    assert _login_from("192.0.2.1", email, PASSWORD).status_code == 200
+
+
+def test_h8_email_backstop_locks_distributed_guessing():
+    email = f"{uuid.uuid4().hex}@firm.com"
+    for i in range(50):
+        assert _login_from(f"10.0.{i}.1", email, "wrong").status_code == 401
+    assert _login_from("10.9.9.9", email, "wrong").status_code == 429
