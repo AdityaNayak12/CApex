@@ -4,15 +4,20 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat, Th, Td } from "../components/ui/bits";
-import { createWorkpaper, listWorkpapers } from "../audit-api";
+import { addWorkpaperReviewNote, createWorkpaper, exportWorkpaper, listWorkpapers, updateWorkpaper, type WorkpaperExportKind } from "../audit-api";
+import { saveBlob } from "../lib/download";
+import { stateLabel } from "../lib/live/planning";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import {
   DEFAULT_WORKPAPER_TYPE,
   WORKPAPER_FLOW,
+  WORKPAPER_RETURN_STATE,
   WORKPAPER_TYPES,
+  canMoveWorkpaperTo,
   coveredTypes,
   filterWorkpapers,
+  nextWorkpaperStates,
   workpaperContents,
   workpaperCounts,
   workpaperRow,
@@ -20,7 +25,7 @@ import {
 } from "../lib/live/workpapers";
 import type { Workpaper } from "../types";
 import { cn } from "@/lib/utils";
-import { ArrowRight, Copy, Download, FilePlus2, GitBranch, Lock, MessageSquare, Plus } from "lucide-react";
+import { ArrowRight, Copy, Download, FilePlus2, GitBranch, Lock, MessageSquare, Plus, Send } from "lucide-react";
 
 const NA = "Not available from API";
 const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
@@ -39,6 +44,9 @@ export default function WorkpapersPage() {
   const [newType, setNewType] = useState(DEFAULT_WORKPAPER_TYPE);
   const [saving, setSaving] = useState(false);
   const [missing, setMissing] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [returning, setReturning] = useState(false);
+  const [note, setNote] = useState("");
   const currentEngagement = useRef<number | null>(engagementId);
   currentEngagement.current = engagementId;
 
@@ -59,6 +67,8 @@ export default function WorkpapersPage() {
     setList([]);
     setSelId(null);
     setMissing([]);
+    setReturning(false);
+    setNote("");
     if (engagementId !== null) void load(engagementId);
     else setLoading(false);
   }, [engagementId, load]);
@@ -69,6 +79,9 @@ export default function WorkpapersPage() {
   const shown = filterWorkpapers(rows, filter);
   const selRow = rows.find((r) => r.id === selId) ?? rows[0] ?? null;
   const sel = selRow ? list.find((w) => w.id === selRow.id) ?? null : null;
+  // Only the moves this role may make; SA 220 (preparer reviewing own work) is left to the backend: the session has no user id.
+  const nextStates = sel ? nextWorkpaperStates(sel.status).filter((target) => canMoveWorkpaperTo(target, user?.role ?? null)) : [];
+  const canReturn = nextStates.includes(WORKPAPER_RETURN_STATE);
 
   const generate = async () => {
     if (engagementId === null || !canWrite || saving) return;
@@ -91,6 +104,42 @@ export default function WorkpapersPage() {
       if (currentEngagement.current === startedFor) toast("Could not generate workpaper", requestErrorMessage(err), "info");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const replaceRow = (updated: Workpaper) => setList((cur) => cur.map((w) => (w.id === updated.id ? updated : w)));
+
+  const transition = async (workpaper: Workpaper, target: string, reviewNote?: string) => {
+    if (engagementId === null || !canWrite || busy) return;
+    const startedFor = engagementId;
+    setBusy(true);
+    try {
+      if (reviewNote) await addWorkpaperReviewNote(BASE_URL, authFetch, startedFor, workpaper.id, reviewNote, workpaper.versions?.at(-1)?.id);
+      const updated = await updateWorkpaper(BASE_URL, authFetch, startedFor, workpaper.id, { status: target });
+      if (currentEngagement.current !== startedFor) return;
+      replaceRow(updated);
+      setReturning(false);
+      setNote("");
+      toast(reviewNote ? "Returned with review point" : "Workpaper updated", `${workpaper.name} · ${stateLabel(updated.status)}`);
+    } catch (err) {
+      if (currentEngagement.current !== startedFor) return;
+      toast("Could not update workpaper", requestErrorMessage(err), "info");
+      // A note may have been saved before a failed transition; refresh to show it.
+      if (reviewNote) void load(startedFor);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const download = async (workpaper: Workpaper, kind: WorkpaperExportKind) => {
+    if (engagementId === null) return;
+    const startedFor = engagementId;
+    try {
+      const blob = await exportWorkpaper(BASE_URL, authFetch, startedFor, workpaper.id, kind);
+      if (currentEngagement.current !== startedFor) return;
+      saveBlob(blob, kind === "zip" ? `workpaper-${workpaper.id}-evidence.zip` : `workpaper-${workpaper.id}.${kind}`);
+    } catch (err) {
+      if (currentEngagement.current === startedFor) toast("Could not export workpaper", requestErrorMessage(err), "info");
     }
   };
 
@@ -221,7 +270,7 @@ export default function WorkpapersPage() {
               </thead>
               <tbody>
                 {shown.map((w) => (
-                  <tr key={w.id} onClick={() => setSelId(w.id)} className={cn("cursor-pointer border-b last:border-0 hover:bg-elevated/60", selRow?.id === w.id && "bg-teal/5")}>
+                  <tr key={w.id} onClick={() => { setSelId(w.id); setReturning(false); setNote(""); }} className={cn("cursor-pointer border-b last:border-0 hover:bg-elevated/60", selRow?.id === w.id && "bg-teal/5")}>
                     <Td mono className="whitespace-nowrap">{w.ref}</Td>
                     <Td>
                       <div className="flex items-center gap-1.5 font-medium">
@@ -260,19 +309,56 @@ export default function WorkpapersPage() {
                 </ul>
               </div>
               <div className="mt-4 grid grid-cols-2 gap-2">
+                {nextStates
+                  .filter((target) => target !== WORKPAPER_RETURN_STATE)
+                  .map((target) => (
+                    <button
+                      key={target}
+                      disabled={!canWrite || busy}
+                      title={canWrite ? undefined : "Read-only for this role"}
+                      onClick={() => void transition(sel, target)}
+                      className="col-span-2 flex items-center justify-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50"
+                    >
+                      <ArrowRight className="size-3.5" /> Move to {stateLabel(target)}
+                    </button>
+                  ))}
                 {selRow.status === "locked" && (
                   <button disabled title={NA} className="col-span-2 flex items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-[12px] font-medium hover:bg-elevated disabled:opacity-50">
                     <GitBranch className="size-3.5" /> Create successor version (v{selRow.version + 1})
                   </button>
                 )}
-                {["manager_review", "partner_review"].includes(selRow.status) && (
-                  <button disabled title={NA} className="col-span-2 flex items-center justify-center gap-1.5 rounded-md border border-high/40 px-3 py-1.5 text-[12px] text-high hover:bg-elevated disabled:opacity-50">
+                {canReturn && !returning && (
+                  <button
+                    disabled={!canWrite || busy}
+                    title={canWrite ? undefined : "Read-only for this role"}
+                    onClick={() => setReturning(true)}
+                    className="col-span-2 flex items-center justify-center gap-1.5 rounded-md border border-high/40 px-3 py-1.5 text-[12px] text-high hover:bg-elevated disabled:opacity-50"
+                  >
                     <MessageSquare className="size-3.5" /> Return with review point
                   </button>
                 )}
-                <button disabled title={NA} className="flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated disabled:opacity-50">
-                  <Download className="size-3.5" /> PDF
-                </button>
+                {canReturn && returning && canWrite && (
+                  <div className="col-span-2 space-y-2">
+                    <textarea aria-label="Review point" value={note} onChange={(e) => setNote(e.target.value)} rows={3} placeholder="What must the preparer address?" className={inputCls} />
+                    <div className="flex gap-2">
+                      <button
+                        disabled={busy || !note.trim()}
+                        onClick={() => void transition(sel, WORKPAPER_RETURN_STATE, note.trim())}
+                        className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-high/40 px-3 py-1.5 text-[12px] text-high hover:bg-elevated disabled:opacity-50"
+                      >
+                        <Send className="size-3.5" /> Return to {stateLabel(WORKPAPER_RETURN_STATE)}
+                      </button>
+                      <button onClick={() => { setReturning(false); setNote(""); }} className="rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated">
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {(["pdf", "xlsx", "zip"] as const).map((kind) => (
+                  <button key={kind} onClick={() => void download(sel, kind)} className="flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated">
+                    <Download className="size-3.5" /> {kind === "zip" ? "Evidence ZIP" : kind.toUpperCase()}
+                  </button>
+                ))}
                 <button disabled title={NA} className="flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated disabled:opacity-50">
                   <Copy className="size-3.5" /> Duplicate
                 </button>

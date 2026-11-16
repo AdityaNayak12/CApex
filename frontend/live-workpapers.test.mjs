@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   WORKPAPER_FLOW,
+  WORKPAPER_RETURN_STATE,
+  WORKPAPER_TRANSITIONS,
+  WORKPAPER_TRANSITION_ROLES,
   WORKPAPER_TYPES,
+  canMoveWorkpaperTo,
   coveredTypes,
   filterWorkpapers,
+  nextWorkpaperStates,
   workpaperContents,
   workpaperCounts,
   workpaperRef,
@@ -73,4 +78,50 @@ test("workpaperContents lists only real fields", () => {
   assert.ok(lines.includes("Finding links: 0"));
   assert.ok(lines.includes("Review notes: 1"));
   assert.ok(!lines.some((l) => /412|F-00|RP-1/.test(l)));
+});
+
+test("transitions mirror the backend and next states come from them", () => {
+  assert.deepEqual(WORKPAPER_TRANSITIONS, {
+    draft: ["prepared"],
+    prepared: ["manager_review", "draft"],
+    manager_review: ["partner_review", "draft"],
+    partner_review: ["approved", "draft"],
+    approved: ["issued", "locked", "draft"],
+    issued: ["locked"],
+    locked: [],
+  });
+  assert.deepEqual(Object.keys(WORKPAPER_TRANSITIONS), WORKPAPER_FLOW);
+  assert.deepEqual(nextWorkpaperStates("draft"), ["prepared"]);
+  assert.deepEqual(nextWorkpaperStates("partner_review"), ["approved", "draft"]);
+  assert.deepEqual(nextWorkpaperStates("locked"), []);
+  assert.deepEqual(nextWorkpaperStates("unknown"), []);
+  assert.equal(WORKPAPER_RETURN_STATE, "draft");
+  for (const status of ["prepared", "manager_review", "partner_review", "approved"]) assert.ok(nextWorkpaperStates(status).includes(WORKPAPER_RETURN_STATE));
+  const next = nextWorkpaperStates("approved");
+  next.push("bogus");
+  assert.deepEqual(nextWorkpaperStates("approved"), ["issued", "locked", "draft"]);
+});
+
+test("role gating mirrors the backend transition roles", () => {
+  assert.deepEqual(WORKPAPER_TRANSITION_ROLES, {
+    prepared: ["admin", "partner", "manager", "preparer"],
+    manager_review: ["admin", "partner", "manager"],
+    partner_review: ["admin", "partner", "manager"],
+    approved: ["admin", "partner"],
+    issued: ["admin", "partner"],
+    locked: ["admin", "partner"],
+    draft: ["admin", "partner", "manager"],
+  });
+  const allowed = (status, role) => nextWorkpaperStates(status).filter((t) => canMoveWorkpaperTo(t, role));
+  assert.deepEqual(allowed("draft", "preparer"), ["prepared"]);
+  assert.deepEqual(allowed("prepared", "preparer"), []); // cannot submit to review or return to draft
+  assert.deepEqual(allowed("prepared", "manager"), ["manager_review", "draft"]);
+  assert.deepEqual(allowed("partner_review", "manager"), ["draft"]);
+  assert.deepEqual(allowed("partner_review", "partner"), ["approved", "draft"]);
+  assert.deepEqual(allowed("approved", "admin"), ["issued", "locked", "draft"]);
+  assert.deepEqual(allowed("approved", "client"), []);
+  assert.equal(canMoveWorkpaperTo("prepared", null), false);
+  assert.equal(canMoveWorkpaperTo("constructor", "admin"), false);
+  assert.deepEqual(nextWorkpaperStates("constructor"), []);
+  assert.deepEqual(nextWorkpaperStates("__proto__"), []);
 });

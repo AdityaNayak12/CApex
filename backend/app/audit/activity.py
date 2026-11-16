@@ -59,13 +59,24 @@ def require_auditor(user: Any) -> None:
     require_role(user, "admin", "partner", "manager", "preparer")
 
 
+def client_engagement_ids(user: User):
+    """Subquery of engagement ids a client user is an active member of."""
+    from app.audit.planning import EngagementMember  # planning imports this module
+
+    return select(EngagementMember.engagement_id).where(EngagementMember.user_id == user.id, EngagementMember.is_active.is_(True))
+
+
 def get_engagement(db: Session, engagement_id: int, user: User, *, auditors_only: bool = True):
-    """The engagement if it belongs to the user's firm, else 404. Client users are refused unless auditors_only=False."""
+    """The engagement if it belongs to the user's firm, else 404. Client users are refused unless auditors_only=False,
+    and then only see engagements they are an active member of."""
     from app.audit.planning import Engagement  # planning imports this module
 
     if auditors_only:
         require_auditor(user)
-    row = db.scalar(select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == user.organization_id))
+    query = select(Engagement).where(Engagement.id == engagement_id, Engagement.organization_id == user.organization_id)
+    if getattr(user, "role", None) == "client":
+        query = query.where(Engagement.id.in_(client_engagement_ids(user)))
+    row = db.scalar(query)
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Engagement not found")
     return row

@@ -9,9 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select
 
 from app.db.session import get_db
-from app.audit.planning import Engagement
 from app.audit.activity import require_auditor
-from app.audit.immutability import require_mutable_engagement
 from app.db.models import Entity, ImportBatch, User
 from app.ingestion.batches import (
     activate_import_batch,
@@ -32,6 +30,7 @@ from app.ingestion.pipeline import (
     IngestionResponse,
     _BatchIngestionError,
     _active_source_overlap,
+    _ensure_entity_mutable,
     _existing_import_batch,
     _failure_error,
     _ingest_tally_batch,
@@ -58,18 +57,6 @@ from app.observability import error_origin
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["uploads"])
 
-
-def _ensure_entity_mutable(db: Session, entity_id: int, period_start: date | None = None, period_end: date | None = None) -> None:
-    query = select(Engagement).where(Engagement.entity_id == entity_id, Engagement.status == "locked")
-    if period_start is not None:
-        query = query.where(Engagement.period_start == period_start)
-    if period_end is not None:
-        query = query.where(Engagement.period_end == period_end)
-    locked = db.scalar(query.limit(1))
-    if locked is not None:
-        require_mutable_engagement(locked)
-
-
 @router.post("/entities/{entity_id}/upload", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
 def upload_tally_export(
     entity_id: int,
@@ -84,7 +71,6 @@ def upload_tally_export(
     Upload a Tally XML export for a specific entity, parsing and normalizing it.
     """
     require_auditor(current_user)
-    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
     if not file.filename.endswith(".xml"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -103,6 +89,8 @@ def upload_tally_export(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Entity with ID {entity_id} not found."
         )
+    if target_period_start is not None or target_period_end is not None:  # else the file's period is checked after parsing
+        _ensure_entity_mutable(db, entity.id, target_period_start, target_period_end)
 
     period_start = target_period_start
     period_end = target_period_end
@@ -160,6 +148,8 @@ def upload_tally_export(
             source_metadata={"parser": "tally_xml"},
         )
         return _ingestion_response(db, entity, batch, message="Ingestion successful")
+    except HTTPException:  # locked engagement over the file's period; refused before any write
+        raise
     except _BatchIngestionError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -235,7 +225,6 @@ def upload_source_adapter(
     APIs or promote those source rows into journal data.
     """
     require_auditor(current_user)
-    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
     adapter_key = str(adapter).strip().lower()
     parser_by_adapter = {"zoho": parse_zoho, "sap": parse_sap}
     source_family_by_adapter = {"zoho": SourceFamily.ZOHO.value, "sap": SourceFamily.SAP.value}
@@ -252,6 +241,7 @@ def upload_source_adapter(
     entity = db.scalar(select(Entity).where(Entity.id == entity_id, Entity.organization_id == current_user.organization_id))
     if entity is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Entity with ID {entity_id} not found.")
+    _ensure_entity_mutable(db, entity.id, target_period_start, target_period_end)
 
     batch: ImportBatch | None = None
     try:
@@ -438,7 +428,6 @@ def upload_xlsx_confirm(
 ):
     """Confirm a fixed canonical GL workbook and stage its source-preserving journal."""
     require_auditor(current_user)
-    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
     fn_lower = file.filename.lower()
     if not fn_lower.endswith(".xlsx"):
         raise HTTPException(
@@ -457,6 +446,7 @@ def upload_xlsx_confirm(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Entity with ID {entity_id} not found."
         )
+    _ensure_entity_mutable(db, entity.id, target_period_start, target_period_end)
 
     try:
         mapping_dict = json.loads(column_mapping)
@@ -693,7 +683,6 @@ def upload_xlsx_baseline(
 ):
     """Upload the structured signed opening baseline for the GL workflow."""
     require_auditor(current_user)
-    _ensure_entity_mutable(db, entity_id, target_period_start, target_period_end)
     if not (file.filename or "").lower().endswith(".xlsx"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -716,6 +705,7 @@ def upload_xlsx_baseline(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Entity with ID {entity_id} not found.",
         )
+    _ensure_entity_mutable(db, entity.id, target_period_start, target_period_end)
 
     batch: ImportBatch | None = None
     try:

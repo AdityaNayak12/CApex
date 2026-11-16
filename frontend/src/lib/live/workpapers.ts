@@ -4,6 +4,38 @@ import type { Workpaper } from "../../types";
 // Verbatim from backend/app/audit/workpapers.py WORKPAPER_STATES.
 export const WORKPAPER_FLOW = ["draft", "prepared", "manager_review", "partner_review", "approved", "issued", "locked"] as const;
 
+// Verbatim from backend/app/audit/workpapers.py WORKPAPER_TRANSITIONS (forward step listed first).
+export const WORKPAPER_TRANSITIONS: Readonly<Record<string, readonly string[]>> = {
+  draft: ["prepared"],
+  prepared: ["manager_review", "draft"],
+  manager_review: ["partner_review", "draft"],
+  partner_review: ["approved", "draft"],
+  approved: ["issued", "locked", "draft"],
+  issued: ["locked"],
+  locked: [],
+};
+
+// The backend's only backward edge; the UI takes it with a review note.
+export const WORKPAPER_RETURN_STATE = "draft";
+
+// Verbatim from backend/app/audit/workpapers.py WORKPAPER_TRANSITION_ROLES (roles allowed to move a workpaper INTO the state).
+export const WORKPAPER_TRANSITION_ROLES: Readonly<Record<string, readonly string[]>> = {
+  prepared: ["admin", "partner", "manager", "preparer"],
+  manager_review: ["admin", "partner", "manager"],
+  partner_review: ["admin", "partner", "manager"],
+  approved: ["admin", "partner"],
+  issued: ["admin", "partner"],
+  locked: ["admin", "partner"],
+  draft: ["admin", "partner", "manager"],
+};
+
+// Object.hasOwn: a status like "constructor" must not reach Object.prototype.
+export const nextWorkpaperStates = (status: string): string[] => (Object.hasOwn(WORKPAPER_TRANSITIONS, status) ? [...WORKPAPER_TRANSITIONS[status]] : []);
+
+/** Whether this role may move a workpaper into `target` (the backend also enforces SA 220 on the preparer). */
+export const canMoveWorkpaperTo = (target: string, role: string | null): boolean =>
+  role !== null && Object.hasOwn(WORKPAPER_TRANSITION_ROLES, target) && WORKPAPER_TRANSITION_ROLES[target].includes(role);
+
 // Verbatim from backend/app/audit/workpapers.py WORKPAPER_REGISTRY (key, title).
 export const WORKPAPER_TYPES: ReadonlyArray<{ key: string; title: string }> = [
   { key: "engagement_planning", title: "Engagement planning" },

@@ -7,9 +7,10 @@ from typing import Any, List, Optional
 from decimal import Decimal
 from datetime import datetime, date
 from sqlalchemy.orm import Session
-from sqlalchemy import inspect, select
+from sqlalchemy import inspect, or_, select
 from pydantic import BaseModel
 
+from app.audit.immutability import require_mutable_engagement
 from app.db.models import Entity, ImportBatch, User
 from app.ingestion.batches import (
     activate_import_batch,
@@ -89,6 +90,21 @@ def _existing_import_batch(db: Session, entity_id: int, contents: bytes) -> Impo
             ImportBatch.content_sha256 == content_sha256,
         ).order_by(ImportBatch.id.desc())
     ).scalars().first()
+
+
+def _ensure_entity_mutable(db: Session, entity_id: int, period_start: date | None = None, period_end: date | None = None) -> None:
+    """409 if a locked engagement of the entity overlaps the period; a missing bound on either side is open-ended."""
+    from app.audit.planning import Engagement  # planning sits above ingestion
+
+    query = select(Engagement).where(Engagement.entity_id == entity_id)
+    if period_end is not None:
+        query = query.where(or_(Engagement.period_start.is_(None), Engagement.period_start <= period_end))
+    if period_start is not None:
+        query = query.where(or_(Engagement.period_end.is_(None), Engagement.period_end >= period_start))
+    # FOR SHARE on every overlapping engagement (any status): a lock transition (FOR UPDATE) waits for this import,
+    # while child-row inserts (FOR KEY SHARE) and concurrent imports do not.
+    for engagement in db.scalars(query.order_by(Engagement.id).with_for_update(read=True).execution_options(populate_existing=True)).all():
+        require_mutable_engagement(engagement)
 
 
 def _active_source_overlap(db: Session, entity_id: int, period_start: date, period_end: date) -> ImportBatch | None:
@@ -335,6 +351,7 @@ def _ingest_tally_batch(
     original_filename: str,
     source_metadata: dict[str, Any] | None = None,
 ) -> ImportBatch:
+    _ensure_entity_mutable(db, entity.id, period_start, period_end)
     existing = _existing_import_batch(db, entity.id, contents)
     if existing is not None and existing.status != "ACTIVE":
         raise _BatchIngestionError(

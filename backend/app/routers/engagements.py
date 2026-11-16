@@ -7,9 +7,10 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.audit.activity import append_activity, require_role, get_engagement as _engagement  # this module has a get_engagement route
+from app.audit.activity import append_activity, client_engagement_ids, require_role, get_engagement as _engagement  # this module has a get_engagement route
 from app.audit.planning import (
     AuditTask,
     Engagement,
@@ -334,11 +335,10 @@ def _add_change_activity(db: Session, engagement: Engagement, actor: User, actio
 
 @router.get("/engagements", response_model=list[EngagementResponse])
 def list_engagements(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    return db.scalars(
-        select(Engagement)
-        .where(Engagement.organization_id == current_user.organization_id)
-        .order_by(Engagement.id.desc())
-    ).all()
+    query = select(Engagement).where(Engagement.organization_id == current_user.organization_id)
+    if current_user.role == "client":
+        query = query.where(Engagement.id.in_(client_engagement_ids(current_user)))
+    return db.scalars(query.order_by(Engagement.id.desc())).all()
 
 
 @router.post("/engagements", response_model=EngagementResponse, status_code=status.HTTP_201_CREATED)
@@ -396,7 +396,11 @@ def create_engagement(
         rule_pack_snapshot=pack.snapshot() if pack else None,
     )
     db.add(row)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An engagement with this name and period already exists for the entity") from None
     db.add(EngagementMember(engagement_id=row.id, user_id=current_user.id, role=current_user.role, member_role=current_user.role))
     _add_change_activity(db, row, current_user, "engagement.created", {"status": row.status, "rule_pack": pack.name if pack else None})
     db.commit()

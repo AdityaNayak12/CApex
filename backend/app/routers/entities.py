@@ -1,5 +1,6 @@
 """Client entities: create, list, update, delete, and the periods each one has data for."""
 
+import logging
 from typing import List, Literal, Optional
 from decimal import Decimal
 from datetime import date
@@ -9,13 +10,17 @@ from sqlalchemy import select
 from pydantic import BaseModel, ConfigDict
 
 from app.db.session import get_db
-from app.audit.activity import append_activity, require_auditor
+from app.audit.activity import append_activity, require_auditor, require_role
+from app.audit.evidence import EvidenceVersion, _storage_path
+from app.audit.immutability import require_mutable_engagement
+from app.audit.planning import Engagement
 from app.db.models import Entity, FinancialPeriod, ImportBatch, TrialBalanceSnapshot, User
 from app.auth.security import get_current_user
 from app.errors import public_detail
 from app.gstin import GstinError, parse_gstin
 from app.rules.rulepack import SECTOR_IDS, SECTORS, get_pack
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["entities"])
 
 
@@ -151,8 +156,8 @@ def delete_entity(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Delete a business entity and all its associated data (cascade)."""
-    require_auditor(current_user)
+    """Delete a business entity and all its associated data (cascade); refused while any engagement is locked."""
+    require_role(current_user, "admin", "partner")
     entity = db.execute(
         select(Entity).where(
             Entity.id == entity_id,
@@ -164,8 +169,21 @@ def delete_entity(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Entity with ID {entity_id} not found."
         )
+    engagement_ids = []
+    # FOR UPDATE: a concurrent lock transition must not commit between this check and the delete.
+    for engagement in db.scalars(select(Engagement).where(Engagement.entity_id == entity.id).order_by(Engagement.id).with_for_update().execution_options(populate_existing=True)).all():
+        require_mutable_engagement(engagement)
+        engagement_ids.append(engagement.id)
+    storage_keys = db.scalars(select(EvidenceVersion.storage_key).where(EvidenceVersion.engagement_id.in_(engagement_ids))).all()
+    # entity_id stays empty: the row must outlive the entity the cascade removes.
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, action="entity.deleted", object_type="entity", object_id=entity.id, metadata={"entity_id": entity.id, "name": entity.name})
     db.delete(entity)
     db.commit()
+    for key in storage_keys:
+        try:
+            _storage_path(key).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            logger.warning("Could not remove evidence file %s after deleting entity %s", key, entity_id, exc_info=True)
     return None
 
 

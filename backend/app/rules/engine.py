@@ -1,3 +1,4 @@
+import logging
 from datetime import date
 from decimal import Decimal
 from typing import List
@@ -6,6 +7,8 @@ from app.db.models import AuditException, Entity, LedgerAccount, TrialBalanceSna
 from app.rules.account_groups import account_in_group
 from app.rules.compliance import tds_liability_check
 from app.rules.rulepack import MECHANISMS, RulePack, get_pack
+
+logger = logging.getLogger(__name__)
 
 CORE_RULE_SET_VERSION = "core-v1"
 
@@ -20,7 +23,12 @@ def check_normal_balance(entity: Entity, accounts: List[LedgerAccount], snapshot
     exceptions = []
     for account in accounts:
         snapshot = snapshots_by_account.get(account.id)
-        if not snapshot or account.normal_balance.lower() == "any":
+        if not snapshot:
+            continue
+        if not account.normal_balance:
+            logger.warning("Skipping normal balance check for account %s: no normal balance recorded", account.id)
+            continue
+        if account.normal_balance.lower() == "any":
             continue
             
         if account_in_group(account, "Sundry Creditors"):
