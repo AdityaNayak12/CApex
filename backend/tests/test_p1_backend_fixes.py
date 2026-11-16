@@ -99,3 +99,51 @@ def test_h7_unhandled_integrity_error_is_a_generic_409_and_rolls_back(own_db):
     assert client.get(url, headers=headers).status_code == 200
 
 
+# --- H4: one planning approval path ---
+
+
+def _to_under_review(headers, engagement_id: int) -> None:
+    for action in ("prepare", "submit"):
+        response = client.post(f"/engagements/{engagement_id}/planning/{action}", headers=headers)
+        assert response.status_code == 200, response.text
+
+
+def test_h4_planning_approve_is_gated_by_blocking_review_points():
+    headers, org_id = _register()
+    partner, _ = _user(org_id, "partner")
+    engagement_id = _engagement(headers, _entity(headers))
+    _to_under_review(headers, engagement_id)
+    point = client.post(f"/engagements/{engagement_id}/review-queue", headers=headers, json={"title": "Tie out bank", "blocking": True})
+    assert point.status_code == 201, point.text
+
+    blocked = client.post(f"/engagements/{engagement_id}/planning/approve", headers=partner)
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["detail"] == "Blocking review points must be resolved before approval"
+
+    resolved = client.patch(
+        f"/engagements/{engagement_id}/review-queue/{point.json()['id']}",
+        headers=headers,
+        json={"status": "resolved", "resolution": "Tied out"},
+    )
+    assert resolved.status_code == 200, resolved.text
+    approved = client.post(f"/engagements/{engagement_id}/planning/approve", headers=partner)
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+
+    locked = client.post(f"/engagements/{engagement_id}/planning/lock", headers=partner)
+    assert locked.status_code == 200, locked.text
+    assert locked.json()["status"] == "locked"
+    with TestingSessionLocal() as db:
+        actions = db.scalars(select(AuditActivity.action).where(AuditActivity.engagement_id == engagement_id)).all()
+    assert "engagement.approved" in actions and "engagement.locked" in actions
+    assert "engagement.planning_approved" not in actions and "engagement.planning_locked" not in actions
+
+
+def test_h4_planning_approve_keeps_partner_role_rule():
+    headers, org_id = _register()
+    preparer, _ = _user(org_id, "preparer")
+    engagement_id = _engagement(headers, _entity(headers))
+    _to_under_review(headers, engagement_id)
+    assert client.post(f"/engagements/{engagement_id}/planning/approve", headers=preparer).status_code == 403
+
+

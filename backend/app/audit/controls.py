@@ -424,11 +424,12 @@ class ControlService:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Engagement is not ready for partner approval")
         if engagement.status == "approved":
             return engagement
+        previous_status = engagement.status
         engagement.status = "approved"
         engagement.approved_by_user_id = actor.id
         engagement.reviewed_by_user_id = actor.id
         engagement.partner_review_state = "approved"
-        append_activity(self.db, actor_id=actor.id, organization_id=engagement.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="engagement.approved", object_type="engagement", object_id=engagement.id)
+        append_activity(self.db, actor_id=actor.id, organization_id=engagement.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="engagement.approved", object_type="engagement", object_id=engagement.id, metadata={"from_status": previous_status, "to_status": "approved"})
         self.db.flush()
         return engagement
 
@@ -441,7 +442,7 @@ class ControlService:
         engagement.status = "locked"
         engagement.locked_by_user_id = actor.id
         engagement.partner_review_state = "locked"
-        append_activity(self.db, actor_id=actor.id, organization_id=engagement.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="engagement.locked", object_type="engagement", object_id=engagement.id)
+        append_activity(self.db, actor_id=actor.id, organization_id=engagement.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="engagement.locked", object_type="engagement", object_id=engagement.id, metadata={"from_status": "approved", "to_status": "locked"})
         self.db.flush()
         return engagement
 
