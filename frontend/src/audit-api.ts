@@ -44,6 +44,7 @@ import type {
 } from "./types";
 import type { ControlInput, ControlTestInput, DeficiencyInput } from "./lib/live/controls";
 import type { ReviewPointInput } from "./lib/live/review";
+import { settleJob } from "./lib/live/jobs.ts";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
 import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
 
@@ -444,10 +445,11 @@ export function updateFinding(baseUrl: string, authFetch: AuthFetch, engagementI
 }
 
 // Returns the raw Response so callers can surface structured readiness errors via responseError.
-export function runScrutiny(baseUrl: string, authFetch: AuthFetch, entityId: number, periodStart: string, periodEnd: string, engagementId?: number): Promise<Response> {
+export async function runScrutiny(baseUrl: string, authFetch: AuthFetch, entityId: number, periodStart: string, periodEnd: string, engagementId?: number, onQueued?: () => void): Promise<Response> {
   const params = new URLSearchParams({ period_start: periodStart, period_end: periodEnd });
   if (engagementId !== undefined) params.set("engagement_id", String(engagementId));
-  return authFetch(endpoint(baseUrl, `/entities/${entityId}/scrutiny-run?${params.toString()}`), { method: "POST" });
+  const response = await authFetch(endpoint(baseUrl, `/entities/${entityId}/scrutiny-run?${params.toString()}`), { method: "POST" });
+  return settleJob((path) => authFetch(endpoint(baseUrl, path)), response, onQueued);
 }
 
 export function listExceptions(baseUrl: string, authFetch: AuthFetch, entityId: number, periodStart?: string, periodEnd?: string) {
@@ -690,14 +692,15 @@ export function getDatasetReadiness(baseUrl: string, authFetch: AuthFetch, entit
   return authFetch(endpoint(baseUrl, `/entities/${entityId}/dataset-readiness?period_start=${periodStart}&period_end=${periodEnd}`));
 }
 
-export function uploadTallyXml(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string) {
+export async function uploadTallyXml(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string, onQueued?: () => void) {
   const form = new FormData();
   form.append("file", file);
   const query = `clear_only_period=true&target_period_start=${periodStart}&target_period_end=${periodEnd}`;
-  return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload?${query}`), { method: "POST", body: form });
+  const response = await authFetch(endpoint(baseUrl, `/entities/${entityId}/upload?${query}`), { method: "POST", body: form });
+  return settleJob((path) => authFetch(endpoint(baseUrl, path)), response, onQueued);
 }
 
-export function uploadXlsxGl(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string) {
+export async function uploadXlsxGl(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string, onQueued?: () => void) {
   const form = new FormData();
   form.append("file", file);
   form.append("column_mapping", "{}");
@@ -705,7 +708,8 @@ export function uploadXlsxGl(baseUrl: string, authFetch: AuthFetch, entityId: nu
   form.append("target_period_start", periodStart);
   form.append("target_period_end", periodEnd);
   form.append("clear_only_period", "true");
-  return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-xlsx/confirm`), { method: "POST", body: form });
+  const response = await authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-xlsx/confirm`), { method: "POST", body: form });
+  return settleJob((path) => authFetch(endpoint(baseUrl, path)), response, onQueued);
 }
 
 export function uploadXlsxBaseline(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string, signedPdf?: File | null) {

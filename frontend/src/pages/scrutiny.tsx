@@ -68,6 +68,7 @@ export default function ScrutinyPage() {
   const { toast } = useToast();
   const { views: findings, loading: findingsLoading, reload, notice } = useFindingsData();
   const [running, setRunning] = useState(false);
+  const [queued, setQueued] = useState(false);
   const [pct, setPct] = useState(0);
   const [lastRun, setLastRun] = useState<{ summary: ScrutinyRunSummary; at: string } | null>(null);
   const [history, setHistory] = useState<RunRecord[]>([]);
@@ -111,8 +112,9 @@ export default function ScrutinyPage() {
     const mine = ++runSeq.current;
     setPct(0);
     setRunning(true);
+    setQueued(false);
     try {
-      const res = await runScrutiny(BASE_URL, authFetch, activeEntity.id, activePeriod.period_start, activePeriod.period_end, activeEngagement?.id);
+      const res = await runScrutiny(BASE_URL, authFetch, activeEntity.id, activePeriod.period_start, activePeriod.period_end, activeEngagement?.id, () => setQueued(true));
       if (!res.ok) throw await responseError(res, "Scrutiny run failed");
       const summary = (await res.json()) as ScrutinyRunSummary;
       if (mine !== runSeq.current) return;
@@ -182,7 +184,7 @@ export default function ScrutinyPage() {
               title={blocked ? "Dataset is not ready for scrutiny" : !canWrite ? "Your role cannot run scrutiny" : undefined}
               className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-60"
             >
-              {running ? <RotateCcw className="size-4 animate-spin" /> : <Play className="size-4" />} {running ? "Running…" : "Run scrutiny"}
+              {running ? <RotateCcw className="size-4 animate-spin" /> : <Play className="size-4" />} {running ? (queued ? "Processing…" : "Running…") : "Run scrutiny"}
             </button>
           </>
         }

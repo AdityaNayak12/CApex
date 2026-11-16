@@ -34,6 +34,7 @@ from app.routers.tds import router as tds_router
 from app.routers.financials import router as financials_router
 from app.routers.users import router as users_router
 from app.routers.account import router as account_router
+from app.routers.jobs import router as jobs_router
 
 def api_docs_urls() -> dict:
     if settings.api_docs_enabled():
@@ -75,7 +76,6 @@ async def _security_headers(request: Request, call_next):
     return response
 
 
-@app.exception_handler(ValueError)
 @app.exception_handler(IntegrityError)
 async def _integrity_error_handler(request: Request, exc: IntegrityError):
     """Any unhandled unique/foreign-key violation is a client conflict; never echo constraint or SQL text.
@@ -86,6 +86,7 @@ async def _integrity_error_handler(request: Request, exc: IntegrityError):
     return JSONResponse(status_code=409, content={"detail": "Conflict: the request conflicts with existing data"})
 
 
+@app.exception_handler(ValueError)
 async def _value_error_handler(request: Request, exc: ValueError):
     """Map ORM immutability failures to the same public 409 contract."""
     detail = public_detail(exc)
@@ -145,3 +146,4 @@ app.include_router(tds_router)
 app.include_router(financials_router)
 app.include_router(users_router)
 app.include_router(account_router)
+app.include_router(jobs_router)

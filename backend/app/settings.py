@@ -84,6 +84,11 @@ def db_max_overflow() -> int:
     return _int("DB_MAX_OVERFLOW", 10, minimum=0)
 
 
+def redis_url() -> str | None:
+    """Set: slow uploads and scrutiny runs go to the RQ worker and the routes answer 202. Unset: they run inline."""
+    return os.getenv("REDIS_URL") or None
+
+
 # --- HTTP ---
 
 def allowed_hosts() -> list[str]:
