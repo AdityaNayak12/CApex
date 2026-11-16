@@ -32,12 +32,19 @@ import type {
   WorkpaperGenerationResult,
   AuditPack,
   ReviewPoint,
+  Control,
+  ControlDeficiency,
+  ControlQuestionnaire,
+  ControlTest,
   ConnectorToken,
   ConnectorTokenCreated,
   TeamInvite,
   TeamUser,
   IssuedLink,
 } from "./types";
+import type { ControlInput, ControlTestInput, DeficiencyInput } from "./lib/live/controls";
+import type { ReviewPointInput } from "./lib/live/review";
+import { settleJob } from "./lib/live/jobs.ts";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
 import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
 
@@ -168,6 +175,16 @@ export async function createEntity(
   return withEntityDefaults(await requestJson<EntityRecord>(authFetch, endpoint(baseUrl, "/entities"), json(payload)));
 }
 
+// Only the fields sent change; null clears gstin, sector, rule_pack or constitution.
+export async function updateEntity(
+  baseUrl: string,
+  authFetch: AuthFetch,
+  entityId: number,
+  payload: { name?: string; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null },
+) {
+  return withEntityDefaults(await requestJson<EntityRecord>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json(payload), method: "PATCH" }));
+}
+
 export function listEngagements(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<Engagement[]>(authFetch, endpoint(baseUrl, "/engagements"));
 }
@@ -198,6 +215,34 @@ export function transitionReviewPoint(baseUrl: string, authFetch: AuthFetch, eng
     ...json({ status, resolution }),
     method: "PATCH",
   });
+}
+
+export function createReviewPoint(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: ReviewPointInput) {
+  return requestJson<ReviewPoint>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/review-queue`), json(payload));
+}
+
+export function listControls(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<ControlQuestionnaire[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/controls`));
+}
+
+export function createQuestionnaire(baseUrl: string, authFetch: AuthFetch, engagementId: number, title: string) {
+  return requestJson<ControlQuestionnaire>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/controls/questionnaires`), json({ title }));
+}
+
+export function createControl(baseUrl: string, authFetch: AuthFetch, engagementId: number, questionnaireId: number, payload: ControlInput) {
+  return requestJson<Control>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/controls/questionnaires/${questionnaireId}/controls`), json(payload));
+}
+
+export function createControlTest(baseUrl: string, authFetch: AuthFetch, engagementId: number, controlId: number, payload: ControlTestInput) {
+  return requestJson<ControlTest>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/controls/${controlId}/tests`), json(payload));
+}
+
+export function createDeficiency(baseUrl: string, authFetch: AuthFetch, engagementId: number, controlId: number, payload: DeficiencyInput) {
+  return requestJson<ControlDeficiency>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/controls/${controlId}/deficiencies`), json(payload));
+}
+
+export function updateDeficiency(baseUrl: string, authFetch: AuthFetch, engagementId: number, deficiencyId: number, payload: { status?: string; remediation_plan?: string; due_date?: string }) {
+  return requestJson<ControlDeficiency>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/controls/deficiencies/${deficiencyId}`), { ...json(payload), method: "PATCH" });
 }
 
 export function approveEngagement(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
@@ -400,10 +445,11 @@ export function updateFinding(baseUrl: string, authFetch: AuthFetch, engagementI
 }
 
 // Returns the raw Response so callers can surface structured readiness errors via responseError.
-export function runScrutiny(baseUrl: string, authFetch: AuthFetch, entityId: number, periodStart: string, periodEnd: string, engagementId?: number): Promise<Response> {
+export async function runScrutiny(baseUrl: string, authFetch: AuthFetch, entityId: number, periodStart: string, periodEnd: string, engagementId?: number, onQueued?: () => void): Promise<Response> {
   const params = new URLSearchParams({ period_start: periodStart, period_end: periodEnd });
   if (engagementId !== undefined) params.set("engagement_id", String(engagementId));
-  return authFetch(endpoint(baseUrl, `/entities/${entityId}/scrutiny-run?${params.toString()}`), { method: "POST" });
+  const response = await authFetch(endpoint(baseUrl, `/entities/${entityId}/scrutiny-run?${params.toString()}`), { method: "POST" });
+  return settleJob((path) => authFetch(endpoint(baseUrl, path)), response, onQueued);
 }
 
 export function listExceptions(baseUrl: string, authFetch: AuthFetch, entityId: number, periodStart?: string, periodEnd?: string) {
@@ -646,14 +692,15 @@ export function getDatasetReadiness(baseUrl: string, authFetch: AuthFetch, entit
   return authFetch(endpoint(baseUrl, `/entities/${entityId}/dataset-readiness?period_start=${periodStart}&period_end=${periodEnd}`));
 }
 
-export function uploadTallyXml(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string) {
+export async function uploadTallyXml(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string, onQueued?: () => void) {
   const form = new FormData();
   form.append("file", file);
   const query = `clear_only_period=true&target_period_start=${periodStart}&target_period_end=${periodEnd}`;
-  return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload?${query}`), { method: "POST", body: form });
+  const response = await authFetch(endpoint(baseUrl, `/entities/${entityId}/upload?${query}`), { method: "POST", body: form });
+  return settleJob((path) => authFetch(endpoint(baseUrl, path)), response, onQueued);
 }
 
-export function uploadXlsxGl(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string) {
+export async function uploadXlsxGl(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string, onQueued?: () => void) {
   const form = new FormData();
   form.append("file", file);
   form.append("column_mapping", "{}");
@@ -661,7 +708,8 @@ export function uploadXlsxGl(baseUrl: string, authFetch: AuthFetch, entityId: nu
   form.append("target_period_start", periodStart);
   form.append("target_period_end", periodEnd);
   form.append("clear_only_period", "true");
-  return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-xlsx/confirm`), { method: "POST", body: form });
+  const response = await authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-xlsx/confirm`), { method: "POST", body: form });
+  return settleJob((path) => authFetch(endpoint(baseUrl, path)), response, onQueued);
 }
 
 export function uploadXlsxBaseline(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string, signedPdf?: File | null) {

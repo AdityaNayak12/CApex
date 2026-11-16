@@ -13,10 +13,13 @@ from app.db.models import User
 HEAVY_LIMIT = 60
 HEAVY_WINDOW_SECONDS = 60
 
-# Failed password sign-ins per email before that email is locked out.
-# Unknown emails are counted too, so a lockout does not reveal which accounts exist.
+# Failed password sign-ins per (client IP, email) before that pair is locked out, so an attacker
+# elsewhere cannot lock the owner out. Unknown emails are counted too, so a lockout does not
+# reveal which accounts exist.
 LOGIN_MAX_FAILURES = 5
 LOGIN_LOCKOUT_SECONDS = 15 * 60
+# Backstop per email across all IPs against distributed credential stuffing.
+LOGIN_EMAIL_MAX_FAILURES = 50
 
 _SWEEP_THRESHOLD = 10_000
 

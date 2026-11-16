@@ -143,8 +143,9 @@ export default function ImportPage() {
     }
     const meta = `${(file.size / 1048576).toFixed(1)} MB · ${srcMeta?.label}`;
     const call = () => {
-      if (src === "tally-xml") return uploadTallyXml(BASE_URL, authFetch, entityId, file, periodStart, periodEnd);
-      if (src === "gl-xlsx") return uploadXlsxGl(BASE_URL, authFetch, entityId, file, periodStart, periodEnd);
+      const onQueued = () => setPct(70); // the backend queued it; the worker is parsing
+      if (src === "tally-xml") return uploadTallyXml(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, onQueued);
+      if (src === "gl-xlsx") return uploadXlsxGl(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, onQueued);
       if (src === "baseline") return uploadXlsxBaseline(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, signedPdf);
       return uploadErpExport(BASE_URL, authFetch, entityId, erpAdapter, file, periodStart, periodEnd);
     };

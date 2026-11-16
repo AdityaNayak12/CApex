@@ -12,7 +12,9 @@ psycopg2-binary
 pyjwt
 python-dotenv
 python-multipart
+redis  # RQ broker for background jobs
 reportlab
 requests  # google-auth's transport for verifying Google ID tokens
+rq  # background job queue (app.jobs)
 sqlalchemy>=2.0
 uvicorn

@@ -49,6 +49,7 @@ from app.ingestion.xlsx_normalizer import (
     safe_xlsx_error,
     validate_gl_xlsx_replay,
 )
+from app import jobs
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.errors import public_detail
@@ -91,21 +92,51 @@ def upload_tally_export(
         )
     if target_period_start is not None or target_period_end is not None:  # else the file's period is checked after parsing
         _ensure_entity_mutable(db, entity.id, target_period_start, target_period_end)
-
-    period_start = target_period_start
-    period_end = target_period_end
-    contents: bytes | None = None
     try:
         contents = read_upload_limited(file, MAX_UPLOAD_BYTES)
-        parsed_data = parse_tally_xml(contents)
     except UploadTooLargeError as e:
         raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(e)) from None
+
+    if jobs.async_enabled():
+        return jobs.enqueue_job(db, kind="tally_upload", user=current_user, entity=entity, payload=contents, params={
+            "filename": file.filename,
+            "clear_only_period": clear_only_period,
+            "target_period_start": target_period_start.isoformat() if target_period_start else None,
+            "target_period_end": target_period_end.isoformat() if target_period_end else None,
+        })
+    return ingest_tally_upload(
+        db, entity, current_user, contents,
+        filename=file.filename,
+        clear_only_period=clear_only_period,
+        target_period_start=target_period_start,
+        target_period_end=target_period_end,
+    )
+
+
+def ingest_tally_upload(
+    db: Session,
+    entity: Entity,
+    current_user: User,
+    contents: bytes,
+    *,
+    filename: str,
+    clear_only_period: bool,
+    target_period_start: date | None,
+    target_period_end: date | None,
+) -> IngestionResponse:
+    """Parse and ingest an accepted Tally upload; run by the inline route and by the background worker."""
+    if target_period_start is not None and target_period_end is not None:
+        # Before parsing: a parse failure retains a FAILED batch, which must not land in a locked period.
+        _ensure_entity_mutable(db, entity.id, target_period_start, target_period_end)
+    period_start = target_period_start
+    period_end = target_period_end
+    try:
+        parsed_data = parse_tally_xml(contents)
     except Exception as e:
         logger.warning("Tally XML upload rejected: %s", error_origin(e))
         failed_batch = None
         if (
-            contents is not None
-            and target_period_start is not None
+            target_period_start is not None
             and target_period_end is not None
             and target_period_start <= target_period_end
         ):
@@ -116,7 +147,7 @@ def upload_tally_export(
                 contents=contents,
                 period_start=target_period_start,
                 period_end=target_period_end,
-                original_filename=file.filename,
+                original_filename=filename,
                 error=e,
             )
         raise HTTPException(
@@ -144,7 +175,7 @@ def upload_tally_export(
             period_start=period_start,
             period_end=period_end,
             source="tally_xml",
-            original_filename=file.filename,
+            original_filename=filename,
             source_metadata={"parser": "tally_xml"},
         )
         return _ingestion_response(db, entity, batch, message="Ingestion successful")
@@ -256,6 +287,9 @@ def upload_source_adapter(
                 period_start=target_period_start,
                 period_end=target_period_end,
                 source=f"{adapter_key}_export",
+                original_filename=filename,
+                uploaded_by_user_id=current_user.id,
+                source_metadata={"parser": f"{adapter_key}_export", "source_adapter": adapter_key},
                 coverage_start=target_period_start,
                 coverage_end=target_period_end,
                 validation_report={"parser": f"{adapter_key}_export", "source_family": source_family_by_adapter[adapter_key]},
@@ -446,8 +480,43 @@ def upload_xlsx_confirm(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Entity with ID {entity_id} not found."
         )
-    _ensure_entity_mutable(db, entity.id, target_period_start, target_period_end)
+    _gl_confirm_mapping(db, entity, column_mapping, sign_convention, target_period_start, target_period_end)
+    try:
+        contents = read_upload_limited(file, MAX_UPLOAD_BYTES)
+    except UploadTooLargeError as error:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(error)) from None
 
+    if jobs.async_enabled():
+        return jobs.enqueue_job(db, kind="gl_xlsx_confirm", user=current_user, entity=entity, payload=contents, params={
+            "filename": file.filename,
+            "column_mapping": column_mapping,
+            "sign_convention": sign_convention,
+            "target_period_start": target_period_start.isoformat(),
+            "target_period_end": target_period_end.isoformat(),
+            "clear_only_period": clear_only_period,
+        })
+    return ingest_gl_xlsx_confirm(
+        db, entity, current_user, contents,
+        filename=file.filename,
+        column_mapping=column_mapping,
+        sign_convention=sign_convention,
+        target_period_start=target_period_start,
+        target_period_end=target_period_end,
+        clear_only_period=clear_only_period,
+    )
+
+
+def _gl_confirm_mapping(
+    db: Session,
+    entity: Entity,
+    column_mapping: str,
+    sign_convention: str,
+    target_period_start: date,
+    target_period_end: date,
+) -> dict:
+    """The confirm route's request checks (engagement lock, mapping, sign convention); the worker repeats them."""
+    _ensure_entity_mutable(db, entity.id, target_period_start, target_period_end)
     try:
         mapping_dict = json.loads(column_mapping)
     except Exception:
@@ -502,9 +571,26 @@ def upload_xlsx_confirm(
             ),
         )
 
+    return mapping_dict
+
+
+def ingest_gl_xlsx_confirm(
+    db: Session,
+    entity: Entity,
+    current_user: User,
+    contents: bytes,
+    *,
+    filename: str,
+    column_mapping: str,
+    sign_convention: str,
+    target_period_start: date,
+    target_period_end: date,
+    clear_only_period: bool,
+) -> IngestionResponse:
+    """Stage an accepted GL workbook; run by the inline route and by the background worker."""
+    mapping_dict = _gl_confirm_mapping(db, entity, column_mapping, sign_convention, target_period_start, target_period_end)
     batch: ImportBatch | None = None
     try:
-        contents = read_upload_limited(file, MAX_UPLOAD_BYTES)
         existing = _existing_import_batch(db, entity.id, contents)
         if existing is not None and existing.status == "FAILED":
             batch = retry_failed_import_batch(
@@ -513,6 +599,9 @@ def upload_xlsx_confirm(
                 period_start=target_period_start,
                 period_end=target_period_end,
                 source="xlsx_gl",
+                original_filename=filename,
+                uploaded_by_user_id=current_user.id,
+                source_metadata=None,
                 coverage_start=target_period_start,
                 coverage_end=target_period_end,
                 validation_report={"parser": "xlsx_gl", "sign_convention": sign_convention},
@@ -532,7 +621,7 @@ def upload_xlsx_confirm(
                 source_family=SourceFamily.GL_UPLOAD.value,
                 coverage_start=target_period_start,
                 coverage_end=target_period_end,
-                original_filename=file.filename,
+                original_filename=filename,
                 contents=contents,
                 uploaded_by_user_id=current_user.id,
                 validation_report={"parser": "xlsx_gl", "sign_convention": sign_convention},
@@ -613,12 +702,6 @@ def upload_xlsx_confirm(
         )
         db.commit()
         return _ingestion_response(db, entity, batch, message="XLSX ingestion successful")
-    except UploadTooLargeError as error:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail=public_detail(error),
-        ) from None
     except _BatchIngestionError as error:
         db.rollback()
         raise HTTPException(

@@ -4,7 +4,7 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { createEntity, createEngagement, listSectors, parseGstin } from "../audit-api";
-import { buildEngagementPayload, buildEntityPayload } from "../lib/live/setup";
+import { RULE_PACKS, buildEngagementPayload, buildEntityPayload, rulePackError } from "../lib/live/setup";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { Card, PageHeader } from "../components/ui/bits";
 import { defaultPeriodRange } from "../lib/live/dataset";
@@ -34,6 +34,7 @@ export default function SetupPage() {
   const [gstin, setGstin] = useState("");
   const [sector, setSector] = useState("manufacturing");
   const [sectors, setSectors] = useState<{ id: string; label: string }[]>([]);
+  const [rulePack, setRulePack] = useState("");
   const [gstinHint, setGstinHint] = useState("");
   const [materiality, setMateriality] = useState("");
   const [range] = useState(() => defaultPeriodRange(new Date()));
@@ -69,8 +70,15 @@ export default function SetupPage() {
     };
   }, [gstin, authFetch]);
 
+  const packError = rulePackError(rulePack, sector);
+
   const finish = async () => {
-    const entityPayload = buildEntityPayload({ name: entityName, materiality, gstin, sector });
+    if (packError) {
+      toast("Check the rule pack", packError, "info");
+      setStep(0);
+      return;
+    }
+    const entityPayload = buildEntityPayload({ name: entityName, materiality, gstin, sector, rulePack });
     if (!entityPayload) {
       toast("Check the client entity", "Legal name and a numeric overall materiality are required.", "info");
       setStep(0);
@@ -142,6 +150,15 @@ export default function SetupPage() {
                   <div className="mt-1 text-[11px] text-muted-foreground">Sector unlocks sector-specific rule packs.</div>
                 </div>
                 <Field label="Overall materiality" value={materiality} mono placeholder="Amount in ₹" onChange={editEntity(setMateriality)} />
+                <div>
+                  <label htmlFor="setup-rule-pack" className="caps">Scrutiny rule pack</label>
+                  <select id="setup-rule-pack" value={rulePack} onChange={(e) => editEntity(setRulePack)(e.target.value)} aria-describedby="setup-rule-pack-hint" className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm">
+                    {RULE_PACKS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                  </select>
+                  <div id="setup-rule-pack-hint" aria-live="polite" className={cn("mt-1 text-[11px]", packError ? "text-critical" : "text-muted-foreground")}>
+                    {packError ?? "Checks added on top of the core rules. Manufacturing needs the Manufacturing sector."}
+                  </div>
+                </div>
               </div>
             </Card>
           )}
@@ -166,6 +183,7 @@ export default function SetupPage() {
                   ["Organisation", authUser?.organization_name ?? "—"],
                   ["Entity", entityName.trim() || "—"],
                   ["Sector", sectors.find((s) => s.id === sector)?.label ?? "—"],
+                  ["Rule pack", RULE_PACKS.find((p) => p.id === rulePack)?.label ?? "—"],
                   ["Period", `${periodStart} → ${periodEnd}`],
                   ["Overall materiality", materiality.trim() || "—"],
                   ["Engagement", `${entityName.trim() || "—"} · ${fy.trim()}`],

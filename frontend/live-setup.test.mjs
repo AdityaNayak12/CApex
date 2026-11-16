@@ -45,3 +45,22 @@ test("buildEngagementPayload returns null when a non-blank date cannot be parsed
   assert.equal(buildEngagementPayload(7, { name: "X", periodStart: "nope", periodEnd: "31 Mar 2026" }), null);
   assert.equal(buildEngagementPayload(7, { name: "X", periodStart: "01 Apr 2025", periodEnd: "31 Feb 2026" }), null);
 });
+
+test("rule pack options mirror the backend packs and the manufacturing sector rule", async () => {
+  const { RULE_PACKS, rulePackError } = await import("./src/lib/live/setup.ts");
+  assert.deepEqual(RULE_PACKS.map((p) => p.id), ["", "forensic_v1", "compliance_v1", "manufacturing_v1"]);
+  assert.equal(rulePackError("", "trading"), null);
+  assert.equal(rulePackError("forensic_v1", ""), null);
+  assert.equal(rulePackError("manufacturing_v1", "Manufacturing"), null);
+  assert.match(rulePackError("manufacturing_v1", "trading"), /manufacturing/);
+  assert.match(rulePackError("manufacturing_v1", ""), /manufacturing/);
+  assert.equal(rulePackError("made_up", "trading"), "Unknown rule pack.");
+});
+
+test("buildEntityPayload sends rule_pack only when one is chosen and valid for the sector", () => {
+  const base = { name: "A", materiality: "100", gstin: "", sector: "manufacturing" };
+  assert.deepEqual(buildEntityPayload({ ...base, rulePack: "manufacturing_v1" }), { name: "A", materiality_threshold: 100, sector: "manufacturing", rule_pack: "manufacturing_v1" });
+  assert.deepEqual(buildEntityPayload({ ...base, rulePack: "" }), { name: "A", materiality_threshold: 100, sector: "manufacturing" });
+  assert.deepEqual(buildEntityPayload({ ...base, sector: "", rulePack: "compliance_v1" }), { name: "A", materiality_threshold: 100, rule_pack: "compliance_v1" });
+  assert.equal(buildEntityPayload({ ...base, sector: "trading", rulePack: "manufacturing_v1" }), null);
+});

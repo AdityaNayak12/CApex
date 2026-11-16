@@ -310,16 +310,26 @@ def test_replay_with_pending_binding_persists_binding():
     assert len(_batches(ctx["entity_id"])) == 1
 
 
-def test_non_active_duplicate_409():
+def test_superseded_duplicate_is_reactivated():
     ctx = _setup()
     first = _upload(ctx["token"], entity_id=ctx["entity_id"]).json()
     with TestingSessionLocal() as db:
         db.get(ImportBatch, first["import_batch_id"]).status = "SUPERSEDED"
         db.commit()
+    # A later, different export for the same period is now the active batch.
+    other = _upload(ctx["token"], xml=_xml().replace(b"</ENVELOPE>", b"<!-- re-export --></ENVELOPE>"))
+    assert other.status_code == 200, other.text
+    other_id = other.json()["import_batch_id"]
+
     response = _upload(ctx["token"])
-    assert response.status_code == 409
-    assert response.json()["detail"]["code"] == "duplicate_inactive_batch"
-    assert len(_batches(ctx["entity_id"])) == 1
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["idempotent_replay"] is False
+    assert body["import_batch_id"] == first["import_batch_id"]
+    assert {b.id: b.status for b in _batches(ctx["entity_id"])} == {
+        first["import_batch_id"]: "ACTIVE",
+        other_id: "SUPERSEDED",
+    }
 
 
 def test_empty_voucher_xml_rejected_without_batch():

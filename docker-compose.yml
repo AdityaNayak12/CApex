@@ -18,6 +18,19 @@ services:
       timeout: 3s
       retries: 20
 
+  redis:
+    image: redis:7-alpine
+    container_name: ledger_scrutiny_redis
+    restart: always
+    command: ["redis-server", "--appendonly", "yes"]  # queued job ids survive a Redis restart
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
   backend:
     build:
       context: ./backend
@@ -32,6 +45,7 @@ services:
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
       ENABLE_API_DOCS: ${ENABLE_API_DOCS:-0}
       EVIDENCE_STORAGE_ROOT: /data/evidence
+      REDIS_URL: redis://redis:6379/0
     ports:
       - "127.0.0.1:8000:8000"
     # Local development: reload on code changes. The image's own command is the production one.
@@ -39,6 +53,35 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/backend
+      - evidence_data:/data/evidence
+
+  # Runs the uploads and scrutiny runs the backend queues. Same image and settings; restart it after code changes.
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: ledger_scrutiny_worker
+    restart: always
+    environment:
+      DATABASE_URL: postgresql+psycopg2://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/ledger_scrutiny
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      EVIDENCE_STORAGE_ROOT: /data/evidence
+      REDIS_URL: redis://redis:6379/0
+    command: ["python", "-m", "app.jobs.worker"]
+    healthcheck:
+      disable: true  # the image's check probes the API port, which the worker does not serve
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy  # the backend has run the migrations
     volumes:
       - ./backend:/backend
       - evidence_data:/data/evidence
@@ -64,4 +107,5 @@ services:
 
 volumes:
   postgres_data:
+  redis_data:
   evidence_data:

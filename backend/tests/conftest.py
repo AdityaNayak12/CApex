@@ -16,7 +16,10 @@ from app.db.session import get_db
 from app.auth.rate_limit import limiter
 from app.main import app
 
-engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+if os.environ["DATABASE_URL"].startswith("sqlite"):
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+else:  # CI's backend-postgres job: the same per-test schema on a real Postgres
+    engine = create_engine(os.environ["DATABASE_URL"])
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False)
 
 
@@ -26,9 +29,15 @@ def db_session_fixture(monkeypatch):
     monkeypatch.setenv("GOOGLE_CLIENT_ID", "test-google-client-id-12345.apps.googleusercontent.com")
     limiter.reset()
     connection = engine.connect()
-    connection.execute(text("PRAGMA foreign_keys=ON"))
+    if connection.dialect.name == "sqlite":
+        connection.execute(text("PRAGMA foreign_keys=ON"))
     TestingSessionLocal.configure(bind=connection)
     Base.metadata.create_all(bind=connection)
+    postgres = connection.dialect.name != "sqlite"
+    if postgres:
+        # Postgres DDL is transactional: commit the schema so a route's db.rollback() cannot drop the tables
+        # (SQLite's driver already commits DDL on its own).
+        connection.commit()
 
     def _override_get_db():
         db = TestingSessionLocal()
@@ -40,5 +49,9 @@ def db_session_fixture(monkeypatch):
     app.dependency_overrides[get_db] = _override_get_db
     yield
     app.dependency_overrides.clear()
+    if postgres:
+        connection.rollback()
     Base.metadata.drop_all(bind=connection)
+    if postgres:
+        connection.commit()
     connection.close()

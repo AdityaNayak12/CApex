@@ -350,15 +350,9 @@ def process_upload(
             422, "invalid_tally_data", _safe_tally_error(exc)
         ) from None
 
-    # 7. replay / inactive duplicate pre-check
+    # 7. replay pre-check; a SUPERSEDED or FAILED duplicate is re-activated or retried by the ingest below
     existing = _existing_import_batch(db, entity.id, xml)
-    if existing is not None:
-        if existing.status != "ACTIVE":
-            raise error(
-                status.HTTP_409_CONFLICT,
-                "duplicate_inactive_batch",
-                f"An identical export exists as batch {existing.id} with status {existing.status}.",
-            )
+    if existing is not None and existing.status == "ACTIVE":
         if bind_needed:
             apply_binding(db, entity, meta.company_guid, meta.company_name)
             db.commit()

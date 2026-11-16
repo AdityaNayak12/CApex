@@ -3,7 +3,7 @@ import { getDatasetReadiness, listEngagements, listEntities, listPeriods, type A
 import type { AuthUser, Engagement, Entity, IngestionResult, Period } from "../types";
 import { BASE_URL, requestErrorMessage, responseError } from "../utils";
 import { SessionContext, type SessionCtx } from "./session";
-import { parseStoredEngagementId, resolveActiveEngagementId } from "../lib/live/session";
+import { canLoadEntities, parseStoredEngagementId, resolveActiveEngagementId } from "../lib/live/session";
 import { ingestionMatchesPeriod, parseStoredPeriodId, periodKey, resolveActivePeriodId, sortPeriodsRecent } from "../lib/live/dataset";
 
 const TOKEN_KEY = "ledger_scrutiny_token";
@@ -99,12 +99,13 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     [token, logout],
   );
 
+  const loadEntities = canLoadEntities(user?.role);
   const refresh = useCallback(async () => {
     if (!token) return;
     const seq = ++requestSeq.current;
     setLoading(true);
     try {
-      const [nextEntities, nextEngagements] = await Promise.all([listEntities(BASE_URL, authFetch), listEngagements(BASE_URL, authFetch)]);
+      const [nextEntities, nextEngagements] = await Promise.all([loadEntities ? listEntities(BASE_URL, authFetch) : Promise.resolve([]), listEngagements(BASE_URL, authFetch)]);
       if (seq !== requestSeq.current) return;
       setEntities(nextEntities);
       setEngagements(nextEngagements);
@@ -115,7 +116,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
-  }, [token, authFetch]);
+  }, [token, authFetch, loadEntities]);
 
   useEffect(() => {
     if (token) void refresh();

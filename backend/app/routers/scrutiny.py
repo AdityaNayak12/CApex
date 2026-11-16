@@ -10,6 +10,7 @@ from sqlalchemy import or_, select
 from pydantic import BaseModel, ConfigDict
 
 from app.db.session import get_db
+from app import jobs
 from app.audit.planning import Engagement
 from app.audit.activity import append_activity, require_auditor
 from app.audit.immutability import require_mutable_engagement
@@ -262,6 +263,26 @@ def trigger_scrutiny_run(
             detail=f"Entity with ID {entity_id} not found."
         )
 
+    if jobs.async_enabled():
+        _scrutiny_target(db, entity, current_user, period_start, period_end, engagement_id)
+        return jobs.enqueue_job(db, kind="scrutiny_run", user=current_user, entity=entity, params={
+            "period_start": period_start.isoformat(),
+            "period_end": period_end.isoformat(),
+            "engagement_id": engagement_id,
+        })
+    return execute_scrutiny_run(db, entity, current_user, period_start=period_start, period_end=period_end, engagement_id=engagement_id)
+
+
+def _scrutiny_target(
+    db: Session,
+    entity: Entity,
+    current_user: User,
+    period_start: date,
+    period_end: date,
+    engagement_id: int | None,
+) -> tuple[int | None, RulePack | None]:
+    """Resolve the engagement and rule pack and refuse a locked engagement; checked again by the worker."""
+    entity_id = entity.id
     target_engagement_id: int | None = None
     entity_engagements = db.scalars(select(Engagement).where(
         Engagement.organization_id == current_user.organization_id,
@@ -298,7 +319,21 @@ def trigger_scrutiny_run(
     # An engagement runs the pack pinned at its creation; engagements from before pinning use the entity's live pack.
     pinned = target_engagement.rule_pack_snapshot if target_engagement is not None else None
     pack = RulePack.from_snapshot(pinned) if pinned else get_pack(entity.rule_pack)
+    return target_engagement_id, pack
 
+
+def execute_scrutiny_run(
+    db: Session,
+    entity: Entity,
+    current_user: User,
+    *,
+    period_start: date,
+    period_end: date,
+    engagement_id: int | None,
+) -> ScrutinyRunSummary:
+    """The scrutiny run itself; run by the inline route and by the background worker."""
+    entity_id = entity.id
+    target_engagement_id, pack = _scrutiny_target(db, entity, current_user, period_start, period_end, engagement_id)
     dataset, message, detail = _scrutiny_readiness(db, entity_id, period_start)
     if message is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)

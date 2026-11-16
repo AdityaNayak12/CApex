@@ -1,5 +1,5 @@
 // Pure helpers that turn the CAPEX setup form text into backend payloads.
-// Fields the backend has no column for (CIN, PAN, rule packs, ...) are intentionally not sent.
+// Fields the backend has no column for (CIN, PAN, ...) are intentionally not sent.
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
@@ -27,11 +27,28 @@ export function parseDisplayDate(text: string): string | null {
   return isoIfReal(Number(disp[3]), month, Number(disp[1]));
 }
 
+// Mirrors backend/app/rules/packs/*.json; "" is core rules only. `sectors` mirrors the pack's sector restriction.
+export const RULE_PACKS: ReadonlyArray<{ id: string; label: string; sectors?: readonly string[] }> = [
+  { id: "", label: "Core only (default)" },
+  { id: "forensic_v1", label: "Forensic journal checks" },
+  { id: "compliance_v1", label: "Going concern (SA 570)" },
+  { id: "manufacturing_v1", label: "Manufacturing + going concern", sectors: ["manufacturing"] },
+];
+
+/** Why the pack cannot be used with this sector, or null when it can (same rule as POST/PATCH /entities). */
+export function rulePackError(rulePack: string, sector: string): string | null {
+  const pack = RULE_PACKS.find((p) => p.id === rulePack);
+  if (!pack) return "Unknown rule pack.";
+  if (pack.sectors && !pack.sectors.includes(sector.trim().toLowerCase())) return `${pack.label} needs the ${pack.sectors.join(", ")} sector.`;
+  return null;
+}
+
 export interface SetupEntityInput {
   name: string;
   materiality: string;
   gstin: string;
   sector: string;
+  rulePack?: string;
 }
 
 export interface EntityPayload {
@@ -39,12 +56,15 @@ export interface EntityPayload {
   materiality_threshold: number;
   gstin?: string;
   sector?: string;
+  rule_pack?: string;
 }
 
 export function buildEntityPayload(input: SetupEntityInput): EntityPayload | null {
   const name = input.name.trim();
   const materiality = parseMateriality(input.materiality);
   if (!name || materiality === null) return null;
+  const rulePack = input.rulePack ?? "";
+  if (rulePackError(rulePack, input.sector)) return null;
   const gstin = input.gstin.trim().toUpperCase();
   const sector = input.sector.trim().toLowerCase();
   return {
@@ -52,6 +72,7 @@ export function buildEntityPayload(input: SetupEntityInput): EntityPayload | nul
     materiality_threshold: materiality,
     ...(gstin ? { gstin } : {}),
     ...(sector ? { sector } : {}),
+    ...(rulePack ? { rule_pack: rulePack } : {}),
   };
 }
 

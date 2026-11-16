@@ -308,14 +308,20 @@ def transition_planning(
     # Check least privilege before state validity so a disallowed action never
     # leaks workflow state to the caller.
     require_role(actor, *TRANSITION_ROLES[target_status])
+    if target_status in ("approved", "locked"):
+        # One approval path and one lock path: the partner sign-off gates (blocking review points, row lock) live there.
+        from app.audit.controls import ControlService  # controls sits above planning
+
+        service = ControlService(db)
+        if target_status == "approved":
+            return service.approve_engagement(engagement.id, actor_id=actor.id)
+        return service.lock_engagement(engagement.id, actor_id=actor.id)
     if engagement.status not in PLANNING_STATES or target_status not in PLANNING_TRANSITIONS.get(engagement.status, set()):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invalid planning transition")
     if target_status == "draft" and not str(note or "").strip():
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Rejection note is required")
 
     previous_status = engagement.status
-    if target_status == "locked":
-        engagement._allow_lock_transition = True
     engagement.status = target_status
     engagement.updated_at = utcnow()
     engagement.rejection_note = str(note).strip() if target_status == "draft" else None
@@ -324,12 +330,6 @@ def transition_planning(
     elif target_status == "under_review":
         engagement.reviewed_by_user_id = actor.id
         engagement.partner_review_state = "under_review"
-    elif target_status == "approved":
-        engagement.approved_by_user_id = actor.id
-        engagement.partner_review_state = "approved"
-    elif target_status == "locked":
-        engagement.locked_by_user_id = actor.id
-        engagement.partner_review_state = "locked"
     elif target_status == "draft":
         engagement.partner_review_state = "rejected"
 

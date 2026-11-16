@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Shell } from "../components/shell";
 import { useTheme } from "../components/theme";
 import { useSession } from "../components/session";
@@ -8,15 +9,30 @@ import ConnectorSettings from "../components/ConnectorSettings";
 import TeamSettings from "../components/TeamSettings";
 import YourData from "../components/YourData";
 import { canManageTeam } from "../lib/live/team";
-import { canManageConnector } from "../permissions";
-import { logoutEverywhere } from "../audit-api";
+import { canManageConnector, canWriteAudit } from "../permissions";
+import { logoutEverywhere, updateEntity } from "../audit-api";
+import { RULE_PACKS, rulePackError } from "../lib/live/setup";
 import { useToast } from "../components/toast";
 import { BASE_URL, requestErrorMessage } from "../utils";
 
 export default function SettingsPage() {
   const { theme, toggle } = useTheme();
-  const { authFetch, user, logout } = useSession();
+  const { authFetch, user, logout, activeEntity, refresh } = useSession();
   const { toast } = useToast();
+  const [savingPack, setSavingPack] = useState(false);
+  const setRulePack = async (value: string) => {
+    if (!activeEntity) return;
+    setSavingPack(true);
+    try {
+      await updateEntity(BASE_URL, authFetch, activeEntity.id, { rule_pack: value || null });
+      await refresh();
+      toast("Rule pack saved", RULE_PACKS.find((p) => p.id === value)?.label ?? value);
+    } catch (err: unknown) {
+      toast("Could not change the rule pack", requestErrorMessage(err), "info");
+    } finally {
+      setSavingPack(false);
+    }
+  };
   const signOutEverywhere = async () => {
     if (!window.confirm("Sign out on every device, including this one?")) return;
     try {
@@ -60,6 +76,25 @@ export default function SettingsPage() {
             Sign out everywhere
           </button>
         </Card>
+        {activeEntity && (
+          <Card title="Scrutiny rule pack">
+            <label htmlFor="settings-rule-pack" className="caps">{activeEntity.name}</label>
+            <select
+              id="settings-rule-pack"
+              value={activeEntity.rule_pack ?? ""}
+              onChange={(e) => void setRulePack(e.target.value)}
+              disabled={!canWriteAudit(role) || savingPack}
+              className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm disabled:opacity-60"
+            >
+              {RULE_PACKS.map((p) => (
+                <option key={p.id} value={p.id} disabled={rulePackError(p.id, activeEntity.sector ?? "") !== null}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+            <p className="mt-2 text-[12px] text-muted-foreground">An engagement keeps the pack pinned when it was created; new engagements use this one. Manufacturing needs the Manufacturing sector.</p>
+          </Card>
+        )}
         {user?.email && <YourData baseUrl={BASE_URL} authFetch={authFetch} email={user.email} onClosed={logout} />}
       </div>
       {canManageTeam(role) && (

@@ -17,6 +17,8 @@ docker build -t capex-frontend \
 - Python 3.14, pinned and hash-checked dependencies, no compiler, runs as uid 10001.
 - On start it runs `alembic upgrade head`, then one uvicorn worker. Keep one replica: the login rate
   limiter counts in process memory.
+- The same image runs the background worker with the command `python -m app.jobs.worker` (no port; disable the
+  image's health check for it, which probes the API port).
 - Health check: `GET /health/ready` (checks the database). `GET /health` is liveness only.
 
 **Frontend** (`frontend/Dockerfile`, port 8080)
@@ -45,6 +47,33 @@ All of these except `FORWARDED_ALLOW_IPS` (read by uvicorn) are read in `backend
 | `EVIDENCE_MAX_UPLOAD_BYTES` | no | One evidence upload; default 32 MiB |
 | `EVIDENCE_MAX_FILE_BYTES`, `EVIDENCE_MAX_ORG_BYTES` | no | Retained evidence per file and per firm; default 128 MiB and 512 MiB |
 | `MAX_CONNECTOR_XML_BYTES` | no | Decompressed Tally connector upload; default 32 MiB |
+| `REDIS_URL` | no | e.g. `redis://redis:6379/0`. Set: slow work goes to the worker (see below). Unset: it runs inside the request |
+
+## Background jobs (Redis + worker)
+
+The Tally XML upload (`POST /entities/{id}/upload`), the GL workbook confirm (`POST /entities/{id}/upload-xlsx/confirm`)
+and the scrutiny run (`POST /entities/{id}/scrutiny-run`) can take several seconds on large ledgers.
+
+- **`REDIS_URL` unset (inline mode, the default):** these routes do the work in the request and answer 200 as before.
+  Development, SQLite and the test suite use this mode.
+- **`REDIS_URL` set (async mode):** the route still checks the caller, the entity, the file type and size limit, the
+  engagement lock and the request fields at once (those errors come back as 4xx immediately), then stores a
+  `background_jobs` row and answers `202 {"job_id", "status": "queued", "status_url": "/jobs/{id}"}`. Poll
+  `GET /jobs/{id}` until `status` is `succeeded` (`result` holds the body the inline route would have returned) or
+  `failed` (`error.status_code` and `error.detail` are what the inline route would have answered). The frontend does
+  this itself. Redis carries only the job id; the uploaded file waits in the database row and is deleted when the job
+  finishes. If Redis cannot be reached the route answers 503.
+- **Worker:** run `python -m app.jobs.worker` from the backend image with the same environment as the backend plus
+  `REDIS_URL` (queue `capex`, 30-minute job timeout). It re-checks the engagement lock before writing. Run at least one
+  worker whenever `REDIS_URL` is set, or jobs stay `queued`. `docker-compose.yml` starts `redis` and `worker` for
+  local development.
+- The baseline upload, SAP/Zoho source upload and connector routes still run inline in both modes.
+- Each user can have at most 5 jobs queued or running; a sixth request answers 429.
+- **Stuck jobs:** the database row, not Redis, is the record of a job. Give Redis persistence (`--appendonly yes`
+  on a persistent volume, as in `docker-compose.yml`). If Redis loses its data, queued job ids are gone and those
+  jobs never run; nothing else is lost, and the user uploads the file again. Each worker sweeps on start: a job
+  `running` for more than the job timeout plus 5 minutes (its worker died) or `queued` for more than 24 hours is
+  marked `failed` with "The background job did not finish."
 
 ## Upgrading an existing volume
 

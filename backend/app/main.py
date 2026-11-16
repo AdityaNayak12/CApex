@@ -8,6 +8,7 @@ load_dotenv()
 
 from fastapi import FastAPI, Request
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -33,6 +34,7 @@ from app.routers.tds import router as tds_router
 from app.routers.financials import router as financials_router
 from app.routers.users import router as users_router
 from app.routers.account import router as account_router
+from app.routers.jobs import router as jobs_router
 
 def api_docs_urls() -> dict:
     if settings.api_docs_enabled():
@@ -72,6 +74,16 @@ async def _security_headers(request: Request, call_next):
     if request.url.scheme == "https":
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return response
+
+
+@app.exception_handler(IntegrityError)
+async def _integrity_error_handler(request: Request, exc: IntegrityError):
+    """Any unhandled unique/foreign-key violation is a client conflict; never echo constraint or SQL text.
+
+    The request's session is rolled back when get_db closes it.
+    """
+    logger.warning("IntegrityError mapped to 409 on %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=409, content={"detail": "Conflict: the request conflicts with existing data"})
 
 
 @app.exception_handler(ValueError)
@@ -134,3 +146,4 @@ app.include_router(tds_router)
 app.include_router(financials_router)
 app.include_router(users_router)
 app.include_router(account_router)
+app.include_router(jobs_router)
