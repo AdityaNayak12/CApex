@@ -1,3 +1,4 @@
+import logging
 from datetime import date
 from decimal import Decimal
 from typing import List
@@ -7,6 +8,8 @@ from app.rules.account_groups import account_in_group
 from app.rules.compliance import run_compliance_checks, tds_liability_check
 from app.rules.forensics import run_forensic_checks
 from app.rules.manufacturing import manufacturing_gross_margin_shift, manufacturing_low_inventory_movement
+
+logger = logging.getLogger(__name__)
 
 CORE_RULE_SET_VERSION = "core-v1"
 
@@ -26,7 +29,12 @@ def check_normal_balance(entity: Entity, accounts: List[LedgerAccount], snapshot
     exceptions = []
     for account in accounts:
         snapshot = snapshots_by_account.get(account.id)
-        if not snapshot or account.normal_balance.lower() == "any":
+        if not snapshot:
+            continue
+        if not account.normal_balance:
+            logger.warning("Skipping normal balance check for account %s: no normal balance recorded", account.id)
+            continue
+        if account.normal_balance.lower() == "any":
             continue
             
         if account_in_group(account, "Sundry Creditors"):
