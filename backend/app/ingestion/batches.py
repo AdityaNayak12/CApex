@@ -341,11 +341,14 @@ def retry_failed_import_batch(
     period_start: Any,
     period_end: Any,
     source: str,
+    original_filename: str,
+    uploaded_by_user_id: int | None,
+    source_metadata: Mapping[str, Any] | None,
     coverage_start: date | None = None,
     coverage_end: date | None = None,
     validation_report: dict | None = None,
 ) -> ImportBatch:
-    """Reuse a failed raw upload for a new validation attempt."""
+    """Reuse a failed raw upload for a new validation attempt, attributed to this attempt's source and uploader."""
     batch = _get_batch(session, batch_or_id)
     if batch.status != BatchStatus.FAILED.value:
         raise BatchLifecycleError(f"Cannot retry batch {batch.id} from status {batch.status}.")
@@ -377,6 +380,10 @@ def retry_failed_import_batch(
         session.flush()
 
     batch.financial_period = period
+    batch.source = source
+    batch.source_metadata = dict(source_metadata or {})  # replaced: nothing from the failed attempt carries over
+    batch.original_filename = original_filename or "unnamed-upload"
+    batch.uploaded_by_user_id = uploaded_by_user_id
     batch.coverage_start = coverage_start_date
     batch.coverage_end = coverage_end_date
     batch.status = BatchStatus.STAGED.value

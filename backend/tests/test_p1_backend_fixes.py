@@ -44,6 +44,104 @@ def _statuses(entity_id: int) -> dict[int, str]:
     return {batch.id: batch.status for batch in _batches(entity_id)}
 
 
+# --- H6: web upload ---
+
+
+def _web_upload(headers, entity_id: int, xml: bytes):
+    return client.post(f"/entities/{entity_id}/upload", headers=headers, files={"file": ("tally.xml", xml, "application/xml")})
+
+
+def test_h6_web_reupload_of_superseded_batch_reactivates_it():
+    headers, _ = _register()
+    entity_id = _entity(headers)
+    first = _web_upload(headers, entity_id, GOLDEN.read_bytes())
+    assert first.status_code == 200, first.text
+    second = _web_upload(headers, entity_id, _reexport(GOLDEN.read_bytes()))
+    assert second.status_code == 200, second.text
+    first_id, second_id = first.json()["import_batch_id"], second.json()["import_batch_id"]
+    assert _statuses(entity_id) == {first_id: "SUPERSEDED", second_id: "ACTIVE"}
+
+    again = _web_upload(headers, entity_id, GOLDEN.read_bytes())
+    assert again.status_code == 200, again.text
+    assert again.json()["import_batch_id"] == first_id
+    assert again.json()["status"] == "ACTIVE"
+    assert _statuses(entity_id) == {first_id: "ACTIVE", second_id: "SUPERSEDED"}
+
+
+def test_h6_web_reupload_of_failed_batch_is_a_fresh_attempt(monkeypatch):
+    headers, _ = _register()
+    entity_id = _entity(headers)
+    with monkeypatch.context() as patch:
+        _fail_normalizer(patch)
+        first = _web_upload(headers, entity_id, GOLDEN.read_bytes())
+    assert first.status_code == 400, first.text
+    batch_id = first.json()["detail"]["failed_batch_id"]
+    assert _statuses(entity_id) == {batch_id: "FAILED"}
+
+    again = _web_upload(headers, entity_id, GOLDEN.read_bytes())
+    assert again.status_code == 200, again.text
+    assert again.json()["import_batch_id"] == batch_id  # the failed row is reused (content-hash unique constraint)
+    assert _statuses(entity_id) == {batch_id: "ACTIVE"}
+
+
+# --- H6: connector upload ---
+
+
+def test_h6_connector_reupload_of_superseded_batch_reactivates_it():
+    ctx = _setup()
+    first = _upload(ctx["token"], entity_id=ctx["entity_id"])
+    assert first.status_code == 200, first.text
+    second = _upload(ctx["token"], xml=_other_export())
+    assert second.status_code == 200, second.text
+    first_id, second_id = first.json()["import_batch_id"], second.json()["import_batch_id"]
+    assert _statuses(ctx["entity_id"]) == {first_id: "SUPERSEDED", second_id: "ACTIVE"}
+
+    again = _upload(ctx["token"])
+    assert again.status_code == 200, again.text
+    body = again.json()
+    assert body["import_batch_id"] == first_id
+    assert body["idempotent_replay"] is False
+    assert _statuses(ctx["entity_id"]) == {first_id: "ACTIVE", second_id: "SUPERSEDED"}
+
+
+def test_h6_connector_reupload_of_failed_batch_is_a_fresh_attempt(monkeypatch):
+    ctx = _setup()
+    with monkeypatch.context() as patch:
+        _fail_normalizer(patch)
+        first = _upload(ctx["token"], entity_id=ctx["entity_id"])
+    assert first.status_code == 422, first.text
+    batch_id = first.json()["detail"]["failed_batch_id"]
+    assert _statuses(ctx["entity_id"]) == {batch_id: "FAILED"}
+
+    again = _upload(ctx["token"], entity_id=ctx["entity_id"])
+    assert again.status_code == 200, again.text
+    assert again.json()["import_batch_id"] == batch_id
+    assert again.json()["idempotent_replay"] is False
+    assert _statuses(ctx["entity_id"]) == {batch_id: "ACTIVE"}
+
+
+def test_h6_connector_reactivation_still_respects_the_engagement_lock():
+    ctx = _setup()
+    first = _upload(ctx["token"], entity_id=ctx["entity_id"])
+    second = _upload(ctx["token"], xml=_other_export())
+    first_id, second_id = first.json()["import_batch_id"], second.json()["import_batch_id"]
+    _insert_engagement(ctx["org_id"], ctx["entity_id"], status="locked")
+
+    again = _upload(ctx["token"])
+    assert again.status_code == 409, again.text
+    assert again.json()["detail"]["code"] == "engagement_locked"
+    assert _statuses(ctx["entity_id"]) == {first_id: "SUPERSEDED", second_id: "ACTIVE"}
+
+
+def test_h6_connector_active_duplicate_is_still_an_idempotent_replay():
+    ctx = _setup()
+    first = _upload(ctx["token"], entity_id=ctx["entity_id"]).json()
+    again = _upload(ctx["token"])
+    assert again.status_code == 200, again.text
+    assert again.json()["idempotent_replay"] is True
+    assert again.json()["import_batch_id"] == first["import_batch_id"]
+
+
 # --- H7: app-wide IntegrityError -> 409 ---
 
 

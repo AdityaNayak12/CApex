@@ -17,6 +17,7 @@ from app.ingestion.batches import (
     create_import_batch,
     fail_import_batch,
     is_duplicate_import_batch,
+    retry_failed_import_batch,
 )
 from app.ingestion.datasets import resolve_active_dataset
 from app.ingestion.schema import SourceFamily
@@ -353,53 +354,77 @@ def _ingest_tally_batch(
 ) -> ImportBatch:
     _ensure_entity_mutable(db, entity.id, period_start, period_end)
     existing = _existing_import_batch(db, entity.id, contents)
-    if existing is not None and existing.status != "ACTIVE":
+    validation_report = {
+        "parser": "tally_xml",
+        "source_family": SourceFamily.TALLY.value,
+        "ledger_count": len(parsed_data.get("ledgers", ())),
+        "voucher_count": len(parsed_data.get("vouchers", ())),
+    }
+    # A superseded batch was a complete, validated import: re-activating it supersedes the current active batch.
+    reactivate = existing is not None and existing.status == "SUPERSEDED"
+    if reactivate:
+        if (existing.coverage_start, existing.coverage_end) != (period_start, period_end):
+            raise _BatchIngestionError(existing, f"Exact duplicate batch {existing.id} does not match the requested period.")
+        batch = existing
+    elif existing is not None and existing.status == "FAILED":
+        # A failed batch never became an import; the content-hash unique constraint makes us reuse its row.
+        batch = retry_failed_import_batch(
+            db,
+            existing,
+            period_start=period_start,
+            period_end=period_end,
+            source=source,
+            original_filename=original_filename,
+            uploaded_by_user_id=current_user.id,
+            source_metadata=source_metadata,
+            validation_report=validation_report,
+        )
+    elif existing is not None and existing.status != "ACTIVE":
         raise _BatchIngestionError(
             existing,
             f"Exact duplicate batch {existing.id} is {existing.status}; no active import exists.",
         )
-    batch = create_import_batch(
-        db,
-        entity_id=entity.id,
-        period_start=period_start,
-        period_end=period_end,
-        source=source,
-        source_family=SourceFamily.TALLY.value,
-        coverage_start=period_start,
-        coverage_end=period_end,
-        original_filename=original_filename,
-        contents=contents,
-        uploaded_by_user_id=current_user.id,
-        source_metadata=source_metadata,
-        validation_report={
-            "parser": "tally_xml",
-            "source_family": SourceFamily.TALLY.value,
-            "ledger_count": len(parsed_data.get("ledgers", ())),
-            "voucher_count": len(parsed_data.get("vouchers", ())),
-        },
-        activate=False,
-    )
+    else:
+        batch = create_import_batch(
+            db,
+            entity_id=entity.id,
+            period_start=period_start,
+            period_end=period_end,
+            source=source,
+            source_family=SourceFamily.TALLY.value,
+            coverage_start=period_start,
+            coverage_end=period_end,
+            original_filename=original_filename,
+            contents=contents,
+            uploaded_by_user_id=current_user.id,
+            source_metadata=source_metadata,
+            validation_report=validation_report,
+            activate=False,
+        )
     duplicate = is_duplicate_import_batch(batch)
     savepoint = db.begin_nested()
     try:
-        normalize_tally_data(
-            parsed_data,
-            db,
-            entity_id=entity.id,
-            organization_id=current_user.organization_id,
-            materiality_threshold=entity.materiality_threshold,
-            clear_only_period=True,
-            target_period_start=period_start,
-            target_period_end=period_end,
-            import_batch_id=batch.id,
-        )
+        if reactivate:
+            batch.status = "STAGED"  # inside the savepoint, so a failed activation leaves it SUPERSEDED
+        else:
+            normalize_tally_data(
+                parsed_data,
+                db,
+                entity_id=entity.id,
+                organization_id=current_user.organization_id,
+                materiality_threshold=entity.materiality_threshold,
+                clear_only_period=True,
+                target_period_start=period_start,
+                target_period_end=period_end,
+                import_batch_id=batch.id,
+            )
         if not duplicate:
             batch = activate_import_batch(db, batch, replace=True)
     except ValueError as error:
         failure_report = dict(batch.validation_report or {})
         safe_error = _safe_tally_error(error)
         savepoint.rollback()
-        if not duplicate:
+        if not duplicate and not reactivate:
             fail_import_batch(
                 db,
                 batch,
@@ -413,7 +438,7 @@ def _ingest_tally_batch(
         failure_report = dict(batch.validation_report or {})
         savepoint.rollback()
         safe_error = _safe_tally_error(error)
-        if not duplicate:
+        if not duplicate and not reactivate:
             fail_import_batch(
                 db,
                 batch,
