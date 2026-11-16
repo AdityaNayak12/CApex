@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import settings
@@ -636,7 +637,11 @@ def link_evidence(engagement_id: int, file_id: int, payload: LinkInput, db: Sess
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence link target not found")
     link = EvidenceLink(organization_id=engagement.organization_id, engagement_id=engagement.id, evidence_file_id=row.id, target_type=payload.target_type, target_id=payload.target_id, created_by_user_id=current_user.id)
     db.add(link)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Evidence is already linked to this target") from None
     _activity(db, engagement, current_user, "evidence.link_created", "evidence_link", link.id, {"target_type": link.target_type, "target_id": link.target_id})
     db.commit()
     db.refresh(link)

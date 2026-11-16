@@ -212,6 +212,27 @@ def test_scrutiny_runs_on_four_column_gl_workbook_with_baseline():
     assert run.status_code == 200, run.text
 
 
+# --- H7 IntegrityError -> 409 ---
+
+
+def test_duplicate_engagement_returns_409():
+    headers, _ = _register()
+    entity_id = _entity(headers)
+    _engagement(headers, entity_id)
+    duplicate = client.post("/engagements", headers=headers, json={"entity_id": entity_id, "name": "FY25", "period_start": "2025-04-01", "period_end": "2026-03-31"})
+    assert duplicate.status_code == 409, duplicate.text
+
+
+def test_duplicate_evidence_link_returns_409():
+    headers, _ = _register()
+    engagement_id = _engagement(headers, _entity(headers))
+    file_id = _upload_evidence(headers, engagement_id)["id"]
+    url = f"/engagements/{engagement_id}/evidence/files/{file_id}/links"
+    payload = {"target_type": "engagement", "target_id": engagement_id}
+    assert client.post(url, headers=headers, json=payload).status_code == 201
+    assert client.post(url, headers=headers, json=payload).status_code == 409
+
+
 def test_upload_to_another_firms_locked_entity_is_404_not_409():
     owner, owner_org = _register()
     entity_id = _entity(owner)

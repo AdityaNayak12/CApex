@@ -678,3 +678,73 @@ def test_c4_four_column_gl_workbook_with_baseline_runs_scrutiny_to_200():
         assert db.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == entity_id, LedgerAccount.normal_balance.is_(None))).all()
     run = client.post(f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31", headers=headers)
     assert run.status_code == 200, run.text
+
+
+# =============================================================================
+# H7 - duplicate create and link return 409, not 500
+# =============================================================================
+
+
+@pytest.fixture
+def own_db(tmp_path):
+    """A database file of its own for the H7 tests.
+
+    conftest binds every session to one shared connection, so the db.rollback() that the 409 handlers
+    run also rolls back everything the test committed before. Here each request gets its own session.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'h7.db'}", connect_args={"check_same_thread": False})
+
+    @event.listens_for(engine, "connect")
+    def _fk_on(dbapi_connection, _record):
+        dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, autoflush=False)
+
+    def _get_db():
+        db = session_factory()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _get_db
+    yield session_factory
+    app.dependency_overrides.pop(get_db, None)
+    engine.dispose()
+
+
+def test_h7_duplicate_engagement_is_409_and_leaves_one_row_and_a_usable_session(own_db):
+    headers, _ = _register()
+    entity_id = _entity(headers)
+    _engagement(headers, entity_id, name="FY25")
+    duplicate = client.post("/engagements", headers=headers, json={"entity_id": entity_id, "name": "FY25", "period_start": "2025-04-01", "period_end": "2026-03-31"})
+    assert duplicate.status_code == 409, duplicate.text
+    listed = client.get("/engagements", headers=headers)
+    assert listed.status_code == 200
+    assert len(listed.json()) == 1
+    with own_db() as db:
+        assert db.scalar(select(func.count()).select_from(Engagement).where(Engagement.entity_id == entity_id)) == 1
+
+
+def test_h7_same_name_with_a_different_period_is_not_a_duplicate(own_db):
+    headers, _ = _register()
+    entity_id = _entity(headers)
+    _engagement(headers, entity_id, name="FY", start="2025-04-01", end="2026-03-31")
+    other = client.post("/engagements", headers=headers, json={"entity_id": entity_id, "name": "FY", "period_start": "2026-04-01", "period_end": "2027-03-31"})
+    assert other.status_code == 201, other.text
+
+
+def test_h7_duplicate_evidence_link_is_409_and_keeps_one_link(own_db):
+    headers, _ = _register()
+    engagement_id = _engagement(headers, _entity(headers))
+    file_row = _evidence(headers, engagement_id)
+    url = f"/engagements/{engagement_id}/evidence/files/{file_row['id']}/links"
+    payload = {"target_type": "engagement", "target_id": engagement_id}
+    assert client.post(url, headers=headers, json=payload).status_code == 201
+    duplicate = client.post(url, headers=headers, json=payload)
+    assert duplicate.status_code == 409, duplicate.text
+    assert duplicate.json()["detail"] == "Evidence is already linked to this target"
+    with own_db() as db:
+        assert db.scalar(select(func.count()).select_from(EvidenceLink).where(EvidenceLink.evidence_file_id == file_row["id"])) == 1
+    assert client.get(f"/engagements/{engagement_id}/evidence", headers=headers).status_code == 200

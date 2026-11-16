@@ -7,6 +7,7 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, client_engagement_ids, require_role, get_engagement as _engagement  # this module has a get_engagement route
@@ -391,7 +392,11 @@ def create_engagement(
         created_by_user_id=current_user.id,
     )
     db.add(row)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An engagement with this name and period already exists for the entity") from None
     db.add(EngagementMember(engagement_id=row.id, user_id=current_user.id, role=current_user.role, member_role=current_user.role))
     _add_change_activity(db, row, current_user, "engagement.created", {"status": row.status})
     db.commit()
