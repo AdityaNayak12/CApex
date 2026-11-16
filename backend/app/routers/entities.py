@@ -38,7 +38,12 @@ class EntityCreate(BaseModel):
 
 
 class EntityUpdate(BaseModel):
-    constitution: Constitution
+    """Only the fields sent are changed; an explicit null clears gstin, sector, rule_pack or constitution."""
+    name: Optional[str] = None
+    gstin: Optional[str] = None
+    sector: Optional[str] = None
+    rule_pack: Optional[str] = None
+    constitution: Optional[Constitution] = None
 
 
 class EntityResponse(BaseModel):
@@ -135,16 +140,38 @@ def update_entity(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Set the entity's constitution, which picks its financial statement format."""
+    """Edit the entity's name, GSTIN, sector, scrutiny rule pack or constitution (the constitution picks its statement format)."""
     require_auditor(current_user)
     entity = db.execute(
         select(Entity).where(Entity.id == entity_id, Entity.organization_id == current_user.organization_id)
     ).scalar_one_or_none()
     if not entity:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Entity with ID {entity_id} not found.")
-    before = entity.constitution
-    entity.constitution = entity_in.constitution
-    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=entity.id, engagement_id=None, action="entity.constitution.updated", object_type="entity", object_id=entity.id, metadata={"before": before, "after": entity.constitution})
+    changes = entity_in.model_dump(exclude_unset=True)
+    if "name" in changes:
+        if not (changes["name"] or "").strip():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Entity name is required.")
+        changes["name"] = changes["name"].strip()
+    if "gstin" in changes:
+        try:
+            changes["gstin"] = parse_gstin(changes["gstin"])["gstin"] if changes["gstin"] and changes["gstin"].strip() else None
+        except GstinError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_detail(exc)) from exc
+    if changes.get("sector") is not None and changes["sector"] not in SECTOR_IDS:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported sector.")
+    if changes.get("rule_pack") is not None and get_pack(changes["rule_pack"]) is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported scrutiny rule pack.")
+    # Checked on the resulting pair, so a sector change cannot strand a sector-specific pack.
+    sector = changes.get("sector", entity.sector)
+    pack = get_pack(changes.get("rule_pack", entity.rule_pack))
+    if pack and pack.sectors and sector not in pack.sectors:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Rule pack {pack.name} requires sector: {', '.join(pack.sectors)}.")
+    for field, after in changes.items():
+        before = getattr(entity, field)
+        if before == after:
+            continue
+        setattr(entity, field, after)
+        append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=entity.id, engagement_id=None, action=f"entity.{field}.updated", object_type="entity", object_id=entity.id, metadata={"before": before, "after": after})
     db.commit()
     db.refresh(entity)
     return entity

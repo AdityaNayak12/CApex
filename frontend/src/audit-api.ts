@@ -168,6 +168,16 @@ export async function createEntity(
   return withEntityDefaults(await requestJson<EntityRecord>(authFetch, endpoint(baseUrl, "/entities"), json(payload)));
 }
 
+// Only the fields sent change; null clears gstin, sector, rule_pack or constitution.
+export async function updateEntity(
+  baseUrl: string,
+  authFetch: AuthFetch,
+  entityId: number,
+  payload: { name?: string; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null },
+) {
+  return withEntityDefaults(await requestJson<EntityRecord>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json(payload), method: "PATCH" }));
+}
+
 export function listEngagements(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<Engagement[]>(authFetch, endpoint(baseUrl, "/engagements"));
 }
