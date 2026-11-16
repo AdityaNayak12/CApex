@@ -8,6 +8,7 @@ load_dotenv()
 
 from fastapi import FastAPI, Request
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -75,6 +76,16 @@ async def _security_headers(request: Request, call_next):
 
 
 @app.exception_handler(ValueError)
+@app.exception_handler(IntegrityError)
+async def _integrity_error_handler(request: Request, exc: IntegrityError):
+    """Any unhandled unique/foreign-key violation is a client conflict; never echo constraint or SQL text.
+
+    The request's session is rolled back when get_db closes it.
+    """
+    logger.warning("IntegrityError mapped to 409 on %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=409, content={"detail": "Conflict: the request conflicts with existing data"})
+
+
 async def _value_error_handler(request: Request, exc: ValueError):
     """Map ORM immutability failures to the same public 409 contract."""
     detail = public_detail(exc)
