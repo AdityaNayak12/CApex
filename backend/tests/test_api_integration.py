@@ -680,7 +680,7 @@ def test_tally_duplicate_replay_rejects_foreign_account_child_without_mutating_a
         session.add(foreign_account)
         session.flush()
         line = session.scalars(
-            select(JournalLine).join(JournalEntry).where(JournalEntry.import_batch_id == batch_id)
+            select(JournalLine).join(JournalEntry).where(JournalEntry.import_batch_id == batch_id).order_by(JournalLine.id)
         ).first()
         assert line is not None
         line.ledger_account_id = foreign_account.id
@@ -704,7 +704,7 @@ def test_tally_duplicate_replay_rejects_foreign_account_child_without_mutating_a
         assert session.get(ImportBatch, batch_id).status == "ACTIVE"
         assert session.scalar(select(func.count()).select_from(ImportBatch).where(ImportBatch.entity_id == entity["id"])) == 1
         persisted_line = session.scalars(
-            select(JournalLine).join(JournalEntry).where(JournalEntry.import_batch_id == batch_id)
+            select(JournalLine).join(JournalEntry).where(JournalEntry.import_batch_id == batch_id).order_by(JournalLine.id)
         ).first()
         assert persisted_line is not None
         assert persisted_line.ledger_account_id == foreign_account_id
