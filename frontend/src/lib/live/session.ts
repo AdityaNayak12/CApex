@@ -54,3 +54,6 @@ export function resolveLandingRoute(state: { loading: boolean; error: string | n
   if (state.error) return "error";
   return state.engagements.length > 0 ? "/app" : "/setup";
 }
+
+// Client-role users are refused /entities (and so periods/readiness); the session must not request them.
+export const canLoadEntities = (role: string | null | undefined): boolean => role !== "client";
