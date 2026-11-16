@@ -91,6 +91,68 @@ def _entity_binding(entity_id: int) -> tuple[str | None, str | None]:
         return row.tally_company_guid, row.tally_company_name
 
 
+# --- connector: only the exact lock message is relabelled ---
+
+
+@pytest.mark.parametrize("status_code, detail", [(409, "Some other conflict"), (423, "Locked by someone else")])
+def test_connector_non_lock_http_error_passes_through_unchanged_and_rolls_back(monkeypatch, status_code, detail):
+    ctx = _setup()
+
+    def refuse(*_args, **_kwargs):
+        raise HTTPException(status_code=status_code, detail=detail)
+
+    # conftest shares one connection across sessions, so a real rollback also drops the setup rows;
+    # count the rollback instead of reading the entity back afterwards.
+    real_rollback = Session.rollback
+    rollbacks = []
+
+    def counting_rollback(self):
+        rollbacks.append(self)
+        return real_rollback(self)
+
+    monkeypatch.setattr(connector_upload, "_ingest_tally_batch", refuse)
+    monkeypatch.setattr(Session, "rollback", counting_rollback)
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"])
+
+    assert response.status_code == status_code, response.text
+    assert response.json() == {"detail": detail}
+    assert rollbacks, "a non-lock HTTPException must roll the request back"
+
+
+def test_connector_lock_refusal_on_an_already_bound_entity_keeps_the_binding():
+    ctx = _setup()
+    with TestingSessionLocal() as db:
+        entity = db.get(Entity, ctx["entity_id"])
+        entity.tally_company_guid, entity.tally_company_name = GUID, COMPANY
+        db.commit()
+    _insert_engagement(ctx["org_id"], ctx["entity_id"], start=date(2025, 10, 1), end=date(2025, 12, 31))
+
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"])
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == {"code": "engagement_locked", "message": LOCKED_ENGAGEMENT_MESSAGE}
+    assert _batches(ctx["entity_id"]) == []
+    assert _entity_binding(ctx["entity_id"]) == (GUID, COMPANY)
+
+
+# --- web upload: the file's own period is checked when no target is given ---
+
+
+@pytest.mark.parametrize("query", ["", "?target_period_start=2025-06-01", "?target_period_end=2025-06-30"])
+def test_web_upload_overlapping_a_lock_is_refused_when_targets_are_absent_or_partial(query):
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    # Wide lock: whatever period the export carries, it overlaps.
+    _insert_engagement(org_id, entity_id, start=date(2000, 1, 1), end=date(2099, 12, 31))
+
+    response = client.post(f"/entities/{entity_id}/upload{query}", files={"file": ("sample.xml", _strict_fixture_bytes("sample_tally_export.xml"), "text/xml")}, headers=headers)
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == LOCKED_ENGAGEMENT_MESSAGE
+    assert _batches(entity_id) == []
+    assert _periods(entity_id) == []
+
+
 # --- entity delete: scope and ordering ---
 
 
@@ -147,6 +209,20 @@ def _capture_lock_reads():
         yield captured
     finally:
         event.remove(Session, "do_orm_execute", capture)
+
+
+def test_upload_lock_check_reads_engagements_for_update():
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    _insert_engagement(org_id, entity_id)
+
+    with _capture_lock_reads() as reads:
+        response = client.post(f"/entities/{entity_id}/upload", files={"file": ("sample.xml", _strict_fixture_bytes("sample_tally_export.xml"), "text/xml")}, headers=headers)
+
+    assert response.status_code == 409, response.text
+    assert reads, "the lock check must read the engagements it guards"
+    unlocked = [sql[-160:] for sql in reads if "FOR SHARE" not in sql]
+    assert not unlocked, unlocked
 
 
 def test_entity_delete_reads_engagements_for_update():

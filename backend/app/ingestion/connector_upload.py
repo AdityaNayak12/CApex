@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from app import settings
 from app.audit.activity import require_auditor
+from app.audit.immutability import LOCKED_ENGAGEMENT_MESSAGE
 from app.db.models import ConnectorToken, Entity, ImportBatch, User
 from app.ingestion.limits import (
     MAX_UPLOAD_BYTES,
@@ -35,6 +36,7 @@ from app.ingestion.schema import SourceFamily
 from app.observability import error_origin
 from app.ingestion.pipeline import (
     _BatchIngestionError,
+    _ensure_entity_mutable,
     _existing_import_batch,
     _ingest_tally_batch,
     _ingestion_failure_detail,
@@ -366,6 +368,11 @@ def process_upload(
     # 8. ingest; binding rides in the same transaction.
     # Content-hash races are already absorbed (savepoint) inside stage_import_batch, so
     # no separate IntegrityError replay branch is needed here.
+    # Lock check before the binding UPDATE: engagements are locked before the entity, as in delete and web ingest.
+    try:
+        _ensure_entity_mutable(db, entity.id, meta.period_start, meta.period_end)
+    except HTTPException:
+        raise error(status.HTTP_409_CONFLICT, "engagement_locked", LOCKED_ENGAGEMENT_MESSAGE) from None
     if bind_needed:
         apply_binding(db, entity, meta.company_guid, meta.company_name)
     try:
@@ -406,6 +413,11 @@ def process_upload(
         )
         detail["code"] = "ingestion_failed"
         raise HTTPException(status_code=422, detail=detail) from None
+    except HTTPException as exc:
+        if exc.detail != LOCKED_ENGAGEMENT_MESSAGE:
+            db.rollback()
+            raise
+        raise error(exc.status_code, "engagement_locked", LOCKED_ENGAGEMENT_MESSAGE) from None
     except Exception:
         db.rollback()
         raise

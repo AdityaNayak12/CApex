@@ -25,6 +25,7 @@ from app.db.base import Base
 from app.db.models import AuditActivity, Entity, FinancialPeriod, ImportBatch, LedgerAccount, Organization, User
 from app.db.session import get_db
 from app.ingestion import connector_upload
+from app.ingestion.pipeline import _ensure_entity_mutable
 from app.main import app
 from app.rules.engine import check_normal_balance
 from conftest import TestingSessionLocal
@@ -431,6 +432,198 @@ def test_c2_get_engagement_helper_refuses_unlinked_and_inactive_clients_with_404
         db.flush()
         assert get_engagement(db, engagement.id, linked, auditors_only=False).id == engagement.id
         db.rollback()
+
+
+# =============================================================================
+# C3 - locked engagement overlap guard (shared _ensure_entity_mutable)
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    "locked_period, ingested, blocked",
+    [
+        # Adjacent periods do not overlap.
+        ((date(2025, 4, 1), date(2026, 3, 31)), (date(2024, 4, 1), date(2025, 3, 31)), False),
+        ((date(2025, 4, 1), date(2026, 3, 31)), (date(2026, 4, 1), date(2027, 3, 31)), False),
+        # One-day overlaps at either boundary block.
+        ((date(2025, 4, 1), date(2026, 3, 31)), (date(2024, 4, 1), date(2025, 4, 1)), True),
+        ((date(2025, 4, 1), date(2026, 3, 31)), (date(2026, 3, 31), date(2027, 3, 31)), True),
+        # Containment in either direction blocks.
+        ((date(2025, 4, 1), date(2026, 3, 31)), (date(2025, 6, 1), date(2025, 6, 30)), True),
+        ((date(2025, 4, 1), date(2026, 3, 31)), (date(2024, 1, 1), date(2027, 1, 1)), True),
+        # Open-ended locked engagement: NULL start or NULL end is unbounded on that side.
+        ((None, None), (date(2020, 1, 1), date(2020, 1, 31)), True),
+        ((None, date(2025, 6, 30)), (date(2020, 1, 1), date(2020, 1, 31)), True),
+        ((None, date(2025, 6, 30)), (date(2025, 7, 1), date(2026, 3, 31)), False),
+        ((date(2025, 4, 1), None), (date(2024, 1, 1), date(2025, 3, 31)), False),
+        ((date(2025, 4, 1), None), (date(2030, 1, 1), date(2030, 3, 31)), True),
+    ],
+)
+def test_c3_overlap_guard_boundaries(locked_period, ingested, blocked):
+    with TestingSessionLocal() as db:
+        org = Organization(name="Boundary Firm")
+        db.add(org)
+        db.flush()
+        entity = Entity(organization_id=org.id, name="Boundary", materiality_threshold=Decimal("1"))
+        db.add(entity)
+        db.flush()
+        db.add(Engagement(organization_id=org.id, entity_id=entity.id, name="Locked", period_start=locked_period[0], period_end=locked_period[1], status="locked"))
+        db.flush()
+        if blocked:
+            with pytest.raises(HTTPException) as refused:
+                _ensure_entity_mutable(db, entity.id, *ingested)
+            assert refused.value.status_code == 409
+            assert refused.value.detail == LOCKED_ENGAGEMENT_MESSAGE
+        else:
+            _ensure_entity_mutable(db, entity.id, *ingested)
+        db.rollback()
+
+
+def test_c3_guard_ignores_non_locked_engagements_and_other_entities():
+    with TestingSessionLocal() as db:
+        org = Organization(name="Scope Firm")
+        db.add(org)
+        db.flush()
+        entity = Entity(organization_id=org.id, name="Scoped", materiality_threshold=Decimal("1"))
+        other = Entity(organization_id=org.id, name="Other", materiality_threshold=Decimal("1"))
+        db.add_all([entity, other])
+        db.flush()
+        db.add_all([
+            Engagement(organization_id=org.id, entity_id=entity.id, name="Draft", period_start=FY25[0], period_end=FY25[1], status="draft"),
+            Engagement(organization_id=org.id, entity_id=other.id, name="Other locked", period_start=FY25[0], period_end=FY25[1], status="locked"),
+        ])
+        db.flush()
+        _ensure_entity_mutable(db, entity.id, *FY25)
+        _ensure_entity_mutable(db, entity.id, None, None)
+        db.rollback()
+
+
+def test_c3_web_upload_with_mismatched_target_is_refused_by_the_file_period_and_batch_is_unchanged():
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    first = _tally_upload(headers, entity_id)
+    assert first.status_code == 200, first.text
+    active_id = first.json()["import_batch_id"]
+    _insert_engagement(org_id, entity_id)
+    periods_before = len(_periods(entity_id))
+
+    response = _tally_upload(headers, entity_id, query="?target_period_start=2027-04-01&target_period_end=2028-03-31")
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == LOCKED_ENGAGEMENT_MESSAGE
+    assert [(b.id, b.status) for b in _batches(entity_id)] == [(active_id, "ACTIVE")]
+    assert len(_periods(entity_id)) == periods_before
+
+
+def test_c3_web_upload_whose_target_overlaps_the_lock_is_refused_before_any_write():
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    _insert_engagement(org_id, entity_id)
+    response = _tally_upload(headers, entity_id, query="?clear_only_period=true&target_period_start=2025-06-01&target_period_end=2025-06-30")
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == LOCKED_ENGAGEMENT_MESSAGE
+    assert _batches(entity_id) == []
+    assert _periods(entity_id) == []
+
+
+def test_c3_web_upload_with_targets_adjacent_to_a_locked_period_succeeds():
+    # Control for the next test: with explicit targets the early check is overlap-based and passes.
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    _insert_engagement(org_id, entity_id, start=date(2026, 4, 1), end=date(2027, 3, 31))
+    response = _tally_upload(headers, entity_id, query="?target_period_start=2025-04-01&target_period_end=2026-03-31")
+    assert response.status_code == 200, response.text
+
+
+def test_c3_web_upload_without_targets_adjacent_to_a_locked_period_succeeds():
+    # The file covers FY25 (2025-04-01..2026-03-31); the lock covers only the following year, so no overlap.
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    _insert_engagement(org_id, entity_id, start=date(2026, 4, 1), end=date(2027, 3, 31))
+    response = _tally_upload(headers, entity_id)
+    assert response.status_code == 200, response.text
+
+
+def test_c3_web_upload_without_targets_is_not_blocked_by_an_unrelated_lock_years_away():
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    _insert_engagement(org_id, entity_id, start=date(2015, 4, 1), end=date(2016, 3, 31))
+    response = _tally_upload(headers, entity_id)
+    assert response.status_code == 200, response.text
+
+
+def test_c3_web_upload_is_not_blocked_by_a_draft_engagement_or_another_entitys_lock():
+    headers, org_id = _register()
+    entity_id = _entity(headers, name="Target")
+    other_entity = _entity(headers, name="Locked elsewhere")
+    _insert_engagement(org_id, entity_id, status="draft")
+    _insert_engagement(org_id, other_entity, status="locked")
+    response = _tally_upload(headers, entity_id)
+    assert response.status_code == 200, response.text
+
+
+def test_c3_connector_upload_into_locked_period_is_409_in_connector_shape_with_no_write():
+    ctx = _setup()
+    _insert_engagement(ctx["org_id"], ctx["entity_id"], start=date(2025, 10, 1), end=date(2025, 12, 31))
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"])
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == {"code": "engagement_locked", "message": LOCKED_ENGAGEMENT_MESSAGE}
+    with TestingSessionLocal() as db:
+        assert db.scalars(select(ImportBatch).where(ImportBatch.entity_id == ctx["entity_id"])).all() == []
+        assert db.get(Entity, ctx["entity_id"]).tally_company_guid is None
+
+
+def test_c3_connector_upload_adjacent_to_locked_period_succeeds():
+    ctx = _setup()
+    _insert_engagement(ctx["org_id"], ctx["entity_id"], start=date(2026, 4, 1), end=date(2027, 3, 31))
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"])
+    assert response.status_code == 200, response.text
+
+
+def test_c3_gl_xlsx_confirm_into_locked_period_is_refused():
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    _insert_engagement(org_id, entity_id)
+    response = _gl_confirm(headers, entity_id)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == LOCKED_ENGAGEMENT_MESSAGE
+    assert _batches(entity_id) == []
+
+
+def test_c3_baseline_xlsx_into_locked_period_is_refused():
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    _insert_engagement(org_id, entity_id)
+    response = client.post(
+        f"/entities/{entity_id}/upload-xlsx/baseline",
+        data={"target_period_start": "2025-04-01", "target_period_end": "2026-03-31", "expected_currency": "INR", "expected_balance_date": "2025-03-31"},
+        files={"file": ("baseline.xlsx", io.BytesIO(_baseline_bytes()), XLSX)},
+        headers=headers,
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == LOCKED_ENGAGEMENT_MESSAGE
+    assert _batches(entity_id) == []
+
+
+@pytest.mark.parametrize("adapter", ["zoho", "sap"])
+def test_c3_source_adapter_upload_into_locked_period_is_refused(adapter):
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    _insert_engagement(org_id, entity_id)
+    response = client.post(
+        f"/entities/{entity_id}/upload-source",
+        headers=headers,
+        data={"adapter": adapter, "target_period_start": "2025-04-01", "target_period_end": "2026-03-31"},
+        files={"file": ("journal.csv", b"Journal ID,Date,Account Code,Debit,Credit\nJ-1,2025-04-01,1000,100,\nJ-1,2025-04-01,3000,,100\n", "text/csv")},
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == LOCKED_ENGAGEMENT_MESSAGE
+    assert _batches(entity_id) == []
+
+
+def _periods(entity_id: int) -> list[FinancialPeriod]:
+    with TestingSessionLocal() as db:
+        return list(db.scalars(select(FinancialPeriod).where(FinancialPeriod.entity_id == entity_id)))
 
 
 # =============================================================================

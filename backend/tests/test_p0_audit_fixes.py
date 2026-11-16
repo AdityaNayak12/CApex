@@ -146,6 +146,48 @@ def test_client_sees_only_engagements_they_are_a_member_of():
     assert {row["id"] for row in client.get("/engagements", headers=headers).json()} == {engagement_a, engagement_b}
 
 
+# --- C3 lock bypass on ingestion ---
+
+
+def test_tally_upload_with_mismatched_target_period_into_locked_period_is_refused():
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    contents = _strict_fixture_bytes("sample_tally_export.xml")
+    first = client.post(f"/entities/{entity_id}/upload", files={"file": ("sample.xml", contents, "text/xml")}, headers=headers)
+    assert first.status_code == 200, first.text
+    active_batch = first.json()["import_batch_id"]
+    _locked_engagement(org_id, entity_id)
+
+    # Targets name another year; the file still covers FY25, which is locked.
+    response = client.post(
+        f"/entities/{entity_id}/upload?target_period_start=2027-04-01&target_period_end=2028-03-31",
+        files={"file": ("sample.xml", contents, "text/xml")},
+        headers=headers,
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == LOCKED_ENGAGEMENT_MESSAGE
+    with TestingSessionLocal() as db:
+        batches = db.scalars(select(ImportBatch).where(ImportBatch.entity_id == entity_id)).all()
+        assert [(b.id, b.status) for b in batches] == [(active_batch, "ACTIVE")]
+
+
+def test_connector_upload_into_locked_period_is_refused():
+    ctx = _setup()
+    _locked_engagement(ctx["org_id"], ctx["entity_id"], start=date(2025, 10, 1), end=date(2025, 12, 31))
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"])
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == {"code": "engagement_locked", "message": LOCKED_ENGAGEMENT_MESSAGE}
+    with TestingSessionLocal() as db:
+        assert db.scalars(select(ImportBatch).where(ImportBatch.entity_id == ctx["entity_id"])).all() == []
+        assert db.get(Entity, ctx["entity_id"]).tally_company_guid is None
+
+
+def test_upload_outside_a_locked_period_still_succeeds():
+    ctx = _setup()
+    _locked_engagement(ctx["org_id"], ctx["entity_id"], start=date(2024, 4, 1), end=date(2025, 3, 31))
+    assert _upload(ctx["token"], entity_id=ctx["entity_id"]).status_code == 200
+
+
 # --- C4 scrutiny on the minimal GL workbook ---
 
 
@@ -168,3 +210,19 @@ def test_scrutiny_runs_on_four_column_gl_workbook_with_baseline():
     assert baseline.status_code == 200, baseline.text
     run = client.post(f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31", headers=headers)
     assert run.status_code == 200, run.text
+
+
+def test_upload_to_another_firms_locked_entity_is_404_not_409():
+    owner, owner_org = _register()
+    entity_id = _entity(owner)
+    _locked_engagement(owner_org, entity_id)
+    outsider, _ = _register()
+    period = {"target_period_start": "2025-04-01", "target_period_end": "2026-03-31"}
+    tally = client.post(f"/entities/{entity_id}/upload", params=period, files={"file": ("sample.xml", b"<ENVELOPE/>", "text/xml")}, headers=outsider)
+    assert tally.status_code == 404, tally.text
+    for route in ("upload-xlsx/confirm", "upload-xlsx/baseline"):
+        data = {**period, "column_mapping": "{}"} if route.endswith("confirm") else period
+        response = client.post(f"/entities/{entity_id}/{route}", data=data, files={"file": ("x.xlsx", io.BytesIO(_gl_bytes()), XLSX)}, headers=outsider)
+        assert response.status_code == 404, (route, response.text)
+    source = client.post(f"/entities/{entity_id}/upload-source", data={**period, "adapter": "sap"}, files={"file": ("x.csv", b"a,b\n", "text/csv")}, headers=outsider)
+    assert source.status_code == 404, source.text
