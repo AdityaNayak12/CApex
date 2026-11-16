@@ -76,6 +76,51 @@ def _upload_evidence(headers, engagement_id: int) -> dict:
     return response.json()
 
 
+# --- C1 entity delete ---
+
+
+def test_entity_delete_refused_while_an_engagement_is_locked():
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    _locked_engagement(org_id, entity_id)
+    response = client.delete(f"/entities/{entity_id}", headers=headers)
+    assert response.status_code == 409
+    assert response.json()["detail"] == LOCKED_ENGAGEMENT_MESSAGE
+    with TestingSessionLocal() as db:
+        assert db.get(Entity, entity_id) is not None
+
+
+@pytest.mark.parametrize("role", ["manager", "preparer", "client"])
+def test_entity_delete_requires_admin_or_partner(role):
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    other, _ = _user(org_id, role)
+    assert client.delete(f"/entities/{entity_id}", headers=other).status_code == 403
+    with TestingSessionLocal() as db:
+        assert db.get(Entity, entity_id) is not None
+
+
+def test_entity_delete_by_partner_logs_surviving_activity_and_removes_evidence_files(tmp_path):
+    headers, org_id = _register()
+    entity_id = _entity(headers, name="Gone Ltd")
+    engagement_id = _engagement(headers, entity_id)
+    _upload_evidence(headers, engagement_id)
+    with TestingSessionLocal() as db:
+        key = db.scalar(select(EvidenceVersion.storage_key).where(EvidenceVersion.engagement_id == engagement_id))
+    assert (Path(tmp_path) / key).is_file()
+
+    partner, _ = _user(org_id, "partner")
+    assert client.delete(f"/entities/{entity_id}", headers=partner).status_code == 204
+
+    with TestingSessionLocal() as db:
+        assert db.get(Entity, entity_id) is None
+        activity = db.scalar(select(AuditActivity).where(AuditActivity.action == "entity.deleted", AuditActivity.organization_id == org_id))
+        assert activity is not None
+        assert activity.object_id == entity_id
+        assert activity.metadata_json == {"entity_id": entity_id, "name": "Gone Ltd"}
+    assert not (Path(tmp_path) / key).exists()
+
+
 # --- C4 scrutiny on the minimal GL workbook ---
 
 

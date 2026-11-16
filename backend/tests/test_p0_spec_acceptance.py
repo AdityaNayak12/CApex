@@ -128,6 +128,139 @@ def _gl_confirm(headers, entity_id: int, start="2025-04-01", end="2026-03-31"):
 
 
 # =============================================================================
+# C1 - DELETE /entities/{id}
+# =============================================================================
+
+
+@pytest.mark.parametrize("role", ["manager", "preparer", "client"])
+def test_c1_delete_is_403_for_manager_preparer_and_client(role):
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    other_headers, _ = _user(org_id, role)
+    response = client.delete(f"/entities/{entity_id}", headers=other_headers)
+    assert response.status_code == 403
+    with TestingSessionLocal() as db:
+        assert db.get(Entity, entity_id) is not None
+    assert _activities(org_id, "entity.deleted") == []
+
+
+@pytest.mark.parametrize("role", ["admin", "partner"])
+def test_c1_delete_is_allowed_for_admin_and_partner(role):
+    headers, org_id = _register()
+    entity_id = _entity(headers) if role == "admin" else _entity(headers, name="Partner Delete")
+    if role == "partner":
+        headers, _ = _user(org_id, "partner")
+    assert client.delete(f"/entities/{entity_id}", headers=headers).status_code == 204
+    with TestingSessionLocal() as db:
+        assert db.get(Entity, entity_id) is None
+
+
+def test_c1_delete_of_unknown_or_other_org_entity_is_404_and_deletes_nothing():
+    headers, _ = _register()
+    entity_id = _entity(headers)
+    other_headers, _ = _register()
+    assert client.delete(f"/entities/{entity_id}", headers=other_headers).status_code == 404
+    assert client.delete("/entities/999999", headers=headers).status_code == 404
+    with TestingSessionLocal() as db:
+        assert db.get(Entity, entity_id) is not None
+
+
+def test_c1_delete_refused_when_any_engagement_is_locked_and_nothing_is_removed(tmp_path):
+    headers, org_id = _register()
+    entity_id = _entity(headers)
+    open_engagement = _engagement(headers, entity_id, name="Open")
+    _evidence(headers, open_engagement)
+    keys = _storage_keys(open_engagement)
+    assert keys and (tmp_path / keys[0]).is_file()
+    _insert_engagement(org_id, entity_id, name="Locked FY25", status="locked")
+
+    response = client.delete(f"/entities/{entity_id}", headers=headers)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == LOCKED_ENGAGEMENT_MESSAGE
+    with TestingSessionLocal() as db:
+        assert db.get(Entity, entity_id) is not None
+        assert db.get(Engagement, open_engagement) is not None
+    assert (tmp_path / keys[0]).is_file()
+    assert _activities(org_id, "entity.deleted") == []
+
+
+def test_c1_successful_delete_logs_surviving_activity_and_removes_only_this_entitys_files(tmp_path):
+    headers, org_id = _register()
+    doomed = _entity(headers, name="Doomed Ltd")
+    survivor = _entity(headers, name="Survivor Ltd")
+    doomed_engagement = _engagement(headers, doomed)
+    survivor_engagement = _engagement(headers, survivor)
+    _evidence(headers, doomed_engagement, name="doomed.pdf")
+    _evidence(headers, survivor_engagement, body=b"%PDF-1.7 keep me", name="keep.pdf")
+    doomed_keys = _storage_keys(doomed_engagement)
+    survivor_keys = _storage_keys(survivor_engagement)
+    assert (tmp_path / doomed_keys[0]).is_file() and (tmp_path / survivor_keys[0]).is_file()
+
+    partner_headers, _ = _user(org_id, "partner")
+    assert client.delete(f"/entities/{doomed}", headers=partner_headers).status_code == 204
+
+    with TestingSessionLocal() as db:
+        assert db.get(Entity, doomed) is None
+        assert db.get(Engagement, doomed_engagement) is None
+    activities = _activities(org_id, "entity.deleted")
+    assert len(activities) == 1
+    assert activities[0].object_type == "entity"
+    assert activities[0].object_id == doomed
+    assert activities[0].metadata_json == {"entity_id": doomed, "name": "Doomed Ltd"}
+    assert not (tmp_path / doomed_keys[0]).exists()
+    assert (tmp_path / survivor_keys[0]).is_file()
+    # The survivor entity is untouched.
+    assert client.get(f"/entities/{survivor}/periods", headers=headers).status_code == 200
+
+
+def test_c1_delete_of_entity_with_no_engagements_succeeds_and_logs():
+    headers, org_id = _register()
+    entity_id = _entity(headers, name="Bare")
+    assert client.delete(f"/entities/{entity_id}", headers=headers).status_code == 204
+    assert [row.object_id for row in _activities(org_id, "entity.deleted")] == [entity_id]
+
+
+def test_c1_evidence_files_stay_on_disk_when_the_delete_does_not_commit(tmp_path, monkeypatch):
+    headers, _ = _register()
+    entity_id = _entity(headers)
+    engagement_id = _engagement(headers, entity_id)
+    _evidence(headers, engagement_id)
+    keys = _storage_keys(engagement_id)
+    assert (tmp_path / keys[0]).is_file()
+
+    def _commit_fails(self):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(Session, "commit", _commit_fails)
+    response = TestClient(app, raise_server_exceptions=False).delete(f"/entities/{entity_id}", headers=headers)
+    monkeypatch.undo()
+
+    assert response.status_code == 500
+    assert (tmp_path / keys[0]).is_file()
+
+
+@pytest.mark.parametrize("error", [OSError("device busy"), ValueError("Invalid evidence storage key")])
+def test_c1_cleanup_failure_does_not_fail_the_delete(monkeypatch, caplog, error):
+    headers, _ = _register()
+    entity_id = _entity(headers)
+    _evidence(headers, _engagement(headers, entity_id))
+
+    class _Unremovable:
+        def unlink(self, missing_ok=False):
+            raise error
+
+    monkeypatch.setattr("app.routers.entities._storage_path", lambda key: _Unremovable())
+    with caplog.at_level(logging.WARNING):
+        response = client.delete(f"/entities/{entity_id}", headers=headers)
+
+    assert response.status_code == 204
+    with TestingSessionLocal() as db:
+        assert db.get(Entity, entity_id) is None
+    assert "Could not remove evidence file" in caplog.text
+
+
+# =============================================================================
 # C4 - normal balance with null normal_balance
 # =============================================================================
 
