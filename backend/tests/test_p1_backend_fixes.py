@@ -284,3 +284,28 @@ def test_h8_email_backstop_locks_distributed_guessing():
     for i in range(50):
         assert _login_from(f"10.0.{i}.1", email, "wrong").status_code == 401
     assert _login_from("10.9.9.9", email, "wrong").status_code == 429
+
+
+def test_h4_lock_is_refused_while_a_blocking_review_point_is_unresolved():
+    headers, org_id = _register()
+    partner, _ = _user(org_id, "partner")
+    engagement_id = _engagement(headers, _entity(headers))
+    _to_under_review(headers, engagement_id)
+    assert client.post(f"/engagements/{engagement_id}/planning/approve", headers=partner).status_code == 200
+    point = client.post(f"/engagements/{engagement_id}/review-queue", headers=headers, json={"title": "Raised after approval", "blocking": True})
+    assert point.status_code == 201, point.text
+
+    for path in ("planning/lock", "lock"):
+        blocked = client.post(f"/engagements/{engagement_id}/{path}", headers=partner)
+        assert blocked.status_code == 409, f"{path}: {blocked.text}"
+        assert blocked.json()["detail"] == "Blocking review points must be resolved before lock"
+
+    resolved = client.patch(
+        f"/engagements/{engagement_id}/review-queue/{point.json()['id']}",
+        headers=headers,
+        json={"status": "resolved", "resolution": "Cleared"},
+    )
+    assert resolved.status_code == 200, resolved.text
+    locked = client.post(f"/engagements/{engagement_id}/lock", headers=partner)
+    assert locked.status_code == 200, locked.text
+    assert locked.json()["status"] == "locked"

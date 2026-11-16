@@ -438,6 +438,9 @@ class ControlService:
         require_role(actor, "admin", "partner")
         if engagement.status != "approved":
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Engagement must be approved before lock")
+        # Review points can still be raised on an approved engagement, so the approval gate is checked again here.
+        if unresolved_blocking_review_points(self.db, engagement.id):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Blocking review points must be resolved before lock")
         engagement._allow_lock_transition = True
         engagement.status = "locked"
         engagement.locked_by_user_id = actor.id
