@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app import settings
 from app.clock import utcnow
+from app.db.base import lock_row
 from app.db.models import Entity, User
 from app.jobs.models import BackgroundJob
 
@@ -58,6 +59,7 @@ def enqueue_job(
     except Exception:
         logger.exception("Could not sweep stuck background jobs before enqueueing")
         db.rollback()
+    lock_row(db, User, user.id)  # serialise this user's check-then-insert so concurrent requests cannot exceed the cap
     outstanding = db.scalar(select(func.count()).select_from(BackgroundJob).where(
         BackgroundJob.user_id == user.id,
         BackgroundJob.status.in_(("queued", "running")),

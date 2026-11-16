@@ -413,3 +413,27 @@ def test_stale_running_jobs_do_not_count_toward_the_cap(own_db, use_queue):
         stale = db.scalars(select(BackgroundJob).where(BackgroundJob.id != job_id)).all()
         assert len(stale) == jobs.MAX_OUTSTANDING_JOBS_PER_USER
         assert {(row.status, row.error_status, row.payload) for row in stale} == {("failed", 500, None)}
+
+
+def test_enqueue_locks_the_users_row_before_counting_outstanding_jobs(own_db, use_queue):
+    """SQLite ignores FOR UPDATE, so check the SQL the Postgres dialect would send."""
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.orm import Session
+
+    use_queue(is_async=True)
+    headers = _register()
+    entity_id = _entity(headers)
+    locked_user_reads: list[str] = []
+
+    def capture(state):
+        if "FROM users" in str(state.statement):
+            sql = str(state.statement.compile(dialect=postgresql.dialect()))
+            if "FOR UPDATE" in sql:
+                locked_user_reads.append(sql)
+
+    event.listen(Session, "do_orm_execute", capture)
+    try:
+        _accepted(client.post(f"/entities/{entity_id}/scrutiny-run", params=FY25, headers=headers))
+    finally:
+        event.remove(Session, "do_orm_execute", capture)
+    assert locked_user_reads, "the per-user cap must be checked while holding the user's row lock"
