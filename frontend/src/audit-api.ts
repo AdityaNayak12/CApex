@@ -44,6 +44,7 @@ import type {
   IssuedLink,
 } from "./types";
 import type { ControlInput, ControlTestInput, DeficiencyInput } from "./lib/live/controls";
+import { formatErrorDetail } from "./lib/error-detail.ts";
 import type { ReviewPointInput } from "./lib/live/review";
 import type { WorkpaperReadiness } from "./lib/live/workpapers";
 import { settleJob } from "./lib/live/jobs.ts";
@@ -124,8 +125,8 @@ const endpoint = (baseUrl: string, path: string) => `${baseUrl.replace(/\/$/, ""
 
 async function failure(response: Response): Promise<Error> {
   const body = await response.json().catch(() => null) as { detail?: unknown } | null;
-  const detail = body?.detail;
-  return new Error(typeof detail === "string" ? detail : `Request failed (HTTP ${response.status})`);
+  // Validation errors arrive as a list and ingestion failures as an object; both used to collapse to "Request failed".
+  return new Error(formatErrorDetail(body?.detail, "Request failed", response.status));
 }
 
 async function requestJson<T>(authFetch: AuthFetch, url: string, options?: RequestInit): Promise<T> {
@@ -338,8 +339,7 @@ export type AuditPackExportKind = "pdf" | "xlsx" | "zip";
 export async function exportAuditPackFile(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number, kind: AuditPackExportKind): Promise<{ blob: Blob; contentDisposition: string | null }> {
   const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/export/${kind}`));
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
-    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+    throw await failure(response);
   }
   return { blob: await response.blob(), contentDisposition: response.headers.get("Content-Disposition") };
 }
@@ -608,8 +608,7 @@ export function commentOnEvidenceRequest(baseUrl: string, authFetch: AuthFetch, 
 export async function downloadEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, fileId: number): Promise<Blob> {
   const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/files/${fileId}/download`));
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
-    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+    throw await failure(response);
   }
   return response.blob();
 }
@@ -617,8 +616,7 @@ export async function downloadEvidence(baseUrl: string, authFetch: AuthFetch, en
 export async function downloadEvidenceVersion(baseUrl: string, authFetch: AuthFetch, engagementId: number, versionId: number): Promise<Blob> {
   const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/versions/${versionId}/download`));
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
-    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+    throw await failure(response);
   }
   return response.blob();
 }
@@ -648,8 +646,7 @@ export function createTeamInvite(baseUrl: string, authFetch: AuthFetch, email: s
 export async function revokeTeamInvite(baseUrl: string, authFetch: AuthFetch, inviteId: number): Promise<void> {
   const response = await authFetch(endpoint(baseUrl, `/org/invites/${inviteId}`), { method: "DELETE" });
   if (response.ok) return;
-  const body = await response.json().catch(() => null) as { detail?: unknown } | null;
-  throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+  throw await failure(response);
 }
 
 /** Revokes every token this user holds, the caller's included. */
@@ -691,8 +688,7 @@ export function createConnectorToken(baseUrl: string, authFetch: AuthFetch, name
 export async function revokeConnectorToken(baseUrl: string, authFetch: AuthFetch, tokenId: number): Promise<void> {
   const response = await authFetch(endpoint(baseUrl, `/connector/tokens/${tokenId}`), { method: "DELETE" });
   if (response.ok) return;
-  const body = await response.json().catch(() => null) as { detail?: unknown } | null;
-  throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+  throw await failure(response);
 }
 
 export function tallyBindingLabel(entity: { tally_company_guid?: string | null; tally_company_name?: string | null }): string {
