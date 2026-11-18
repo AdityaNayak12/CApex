@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ACTIVITY_WINDOW_MS, planRenewal, tokenExpiryMs, tokenLifetimeMs, wasRecentlyActive } from "./src/lib/live/session.ts";
+import { ACTIVITY_WINDOW_MS, planRenewal, tokenExpiryMs, tokenLifetimeMs, tokenUserId, wasRecentlyActive } from "./src/lib/live/session.ts";
 
 const b64url = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const token = (claims) => `${b64url({ alg: "HS256", typ: "JWT" })}.${b64url(claims)}.signature`;
@@ -58,4 +58,18 @@ test("only a recently used tab keeps its session alive", () => {
   assert.equal(wasRecentlyActive(NOW - MIN, NOW), true);
   assert.equal(wasRecentlyActive(NOW - ACTIVITY_WINDOW_MS, NOW), true);
   assert.equal(wasRecentlyActive(NOW - ACTIVITY_WINDOW_MS - 1, NOW), false);
+});
+
+test("tokenUserId tells accounts apart and is null for anything unreadable", () => {
+  assert.equal(tokenUserId(token({ user_id: 7, exp: 1 })), 7);
+  assert.notEqual(tokenUserId(token({ user_id: 7 })), tokenUserId(token({ user_id: 8 })));
+  for (const bad of [null, undefined, "", "garbage", token({ user_id: "7" }), token({ exp: 1 })]) {
+    assert.equal(tokenUserId(bad), null, String(bad));
+  }
+});
+
+test("a tab nobody has touched is not 'recently active', so it cannot renew its token", () => {
+  // The provider starts its activity clock at 0 (no activity yet), not at page load.
+  assert.equal(wasRecentlyActive(0, NOW), false);
+  assert.equal(wasRecentlyActive(NOW, NOW), true);
 });

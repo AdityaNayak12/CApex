@@ -68,11 +68,11 @@ export const ACTIVITY_WINDOW_MS = 45 * 60_000;
 /** Wait before trying again after a network error, or while the user is idle but the token is still valid. */
 export const REFRESH_RETRY_MS = 60_000;
 
-function claims(token: string | null | undefined): { exp?: unknown; iat?: unknown } | null {
+function claims(token: string | null | undefined): { exp?: unknown; iat?: unknown; user_id?: unknown } | null {
   const payload = token?.split(".")[1];
   if (!payload) return null;
   try {
-    return JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/"))) as { exp?: unknown; iat?: unknown };
+    return JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/"))) as { exp?: unknown; iat?: unknown; user_id?: unknown };
   } catch {
     return null;
   }
@@ -82,6 +82,12 @@ function claims(token: string | null | undefined): { exp?: unknown; iat?: unknow
 export function tokenExpiryMs(token: string | null | undefined): number | null {
   const exp = claims(token)?.exp;
   return typeof exp === "number" ? exp * 1000 : null;
+}
+
+/** Whose token it is (the user_id claim), to tell a renewal of the same account from a different account signing in. */
+export function tokenUserId(token: string | null | undefined): number | null {
+  const id = claims(token)?.user_id;
+  return typeof id === "number" ? id : null;
 }
 
 /** How long the token was issued for (exp - iat), which does not depend on this machine's clock. */

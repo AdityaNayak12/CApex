@@ -3,7 +3,7 @@ import { getDatasetReadiness, listEngagements, listEntities, listPeriods, type A
 import type { AuthUser, Engagement, Entity, IngestionResult, Period } from "../types";
 import { BASE_URL, requestErrorMessage, responseError } from "../utils";
 import { SessionContext, type SessionCtx } from "./session";
-import { REFRESH_RETRY_MS, canLoadEntities, parseStoredEngagementId, planRenewal, resolveActiveEngagementId, wasRecentlyActive } from "../lib/live/session";
+import { REFRESH_RETRY_MS, canLoadEntities, parseStoredEngagementId, planRenewal, resolveActiveEngagementId, tokenUserId, wasRecentlyActive } from "../lib/live/session";
 import { ingestionMatchesPeriod, parseStoredPeriodId, periodKey, resolveActivePeriodId, sortPeriodsRecent } from "../lib/live/dataset";
 
 const TOKEN_KEY = "ledger_scrutiny_token";
@@ -57,7 +57,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const periodSeq = useRef(0);
   // The token requests use. A silent renewal swaps it here without touching React state, so it does not re-run every data load.
   const tokenRef = useRef<string | null>(token);
-  const lastActivity = useRef(Date.now());
+  // 0 = no activity yet: a restored or background tab that nobody has touched must not count as in use, or it would renew once and outlive the hour.
+  const lastActivity = useRef(0);
 
   const logout = useCallback(() => {
     requestSeq.current += 1;
@@ -156,7 +157,20 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         if (!next) throw new Error("No token in the refresh response");
         const stored = readStorage(TOKEN_KEY);
         if (stored === null) return; // another tab signed out: do not bring the session back
-        if (stored === current) writeStorage(TOKEN_KEY, next); // otherwise another tab already renewed; keep its token
+        if (stored !== current) {
+          // Another tab changed the stored token while this one waited, and storage is the truth. The same account
+          // renewed it: carry on with that token. A different account signed in: reload so this tab matches, rather
+          // than keep acting as the previous account.
+          const owner = tokenUserId(stored);
+          if (owner !== null && owner === tokenUserId(current)) {
+            tokenRef.current = stored;
+            adopt(stored, false);
+          } else {
+            window.location.reload();
+          }
+          return;
+        }
+        writeStorage(TOKEN_KEY, next);
         tokenRef.current = next;
         adopt(next, true);
       } catch {
