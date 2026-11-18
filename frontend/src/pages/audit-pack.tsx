@@ -305,7 +305,7 @@ export default function AuditPackPage() {
                     <span className="flex size-8 items-center justify-center rounded-full bg-teal/20 font-semibold text-teal">{displayNameFromEmail(user?.email).slice(0, 2).toUpperCase()}</span>
                     <div>
                       <div className="font-semibold">{displayNameFromEmail(user?.email)}</div>
-                      <div className="text-muted-foreground">Signed in as {role ?? "—"}{isPartner ? "" : " · only a partner can approve, issue and lock"}</div>
+                      <div className="text-muted-foreground">Signed in as {role ?? "—"}{isPartner ? "" : " · only a partner or admin can approve, issue and lock"}</div>
                     </div>
                   </div>
                   {(approvedAt || issuedAt || lockedAt) && (

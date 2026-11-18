@@ -23,6 +23,7 @@ from app.audit.workpapers import (
     WorkpaperService,
     WorkpaperVersion,
     generate_workpaper,
+    missing_workpaper_inputs,
 )
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
@@ -80,8 +81,13 @@ def _workpaper(db: Session, engagement: Engagement, workpaper_id: int) -> Workpa
     return row
 
 
-def _source_data(db: Session, engagement: Engagement, workpaper_type: str) -> dict[str, Any] | None:
-    """Collect only source rows that exist; no source means missing_inputs."""
+# No import produces the fields these schedules need (asset register, bank statement, related-party dimension,
+# counterparty and due dates, contingency register). shortcut: static list, drop an entry when a path supplies its inputs.
+NO_SOURCE_YET = frozenset({"fixed_assets", "bank_reconciliation", "related_party", "loans_advances", "contingent_liabilities"})
+
+
+def _source_data(db: Session, engagement: Engagement, workpaper_type: str, cache: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Collect only source rows that exist; no source means missing_inputs. `cache` shares the analytics build across types."""
     source: dict[str, Any] = {"engagement": {"id": engagement.id, "entity_id": engagement.entity_id}}
     if workpaper_type == "engagement_planning":
         source["planning"] = {"status": engagement.status, "scope": engagement.scope or {}}
@@ -142,16 +148,24 @@ def _source_data(db: Session, engagement: Engagement, workpaper_type: str) -> di
         if workpaper_type == "financial_statements_notes":
             return None
     try:
-        dataset = _dataset_for_engagement(db, engagement)
-        if not dataset.get("snapshots") and not dataset.get("journal_entries"):
+        if cache is not None and "schedule_iii" in cache:
+            built = cache["schedule_iii"]
+        else:
+            dataset = _dataset_for_engagement(db, engagement)
+            built = None if not dataset.get("snapshots") and not dataset.get("journal_entries") else (dataset, build_schedule_iii(dataset, entity_id=engagement.entity_id))
+            if cache is not None:
+                cache["schedule_iii"] = built
+        if built is None:
             return None
-        report = build_schedule_iii(dataset, entity_id=engagement.entity_id)
+        dataset, report = built
         source["analytics"] = report
         source["dataset_fingerprint"] = dataset.get("dataset_fingerprint")
         source["source_batch_ids"] = dataset.get("source_batch_ids", [])
         return source
     except Exception:
         logger.warning("Could not resolve workpaper source dataset", exc_info=True)
+        if cache is not None:
+            cache["schedule_iii"] = None
         return None
 
 
@@ -234,6 +248,24 @@ def list_workpapers(engagement_id: int, current_user: User = Depends(get_current
     engagement = get_engagement(db, engagement_id, current_user)
     rows = db.scalars(select(Workpaper).options(joinedload(Workpaper.versions)).where(Workpaper.engagement_id == engagement.id, Workpaper.organization_id == current_user.organization_id).order_by(Workpaper.id)).unique().all()
     return [_serialize(row) for row in rows]
+
+
+@router.get("/engagements/{engagement_id}/workpaper-readiness", dependencies=[Depends(limit_heavy)])
+def workpaper_readiness(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Which workpaper types could be generated right now, and what each missing one still needs. Saves nothing."""
+    engagement = get_engagement(db, engagement_id, current_user)
+    cache: dict[str, Any] = {}
+    rows = []
+    for key, spec in WORKPAPER_REGISTRY.items():
+        missing = missing_workpaper_inputs(key, _source_data(db, engagement, key, cache))
+        rows.append({
+            "workpaper_type": key,
+            "title": spec.title,
+            "status": "missing_inputs" if missing else "ready",
+            "missing_inputs": list(missing),
+            "obtainable": not missing or key not in NO_SOURCE_YET,
+        })
+    return rows
 
 
 @router.post("/engagements/{engagement_id}/workpapers", status_code=status.HTTP_201_CREATED)

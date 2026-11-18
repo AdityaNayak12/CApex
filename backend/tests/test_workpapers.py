@@ -430,3 +430,28 @@ def test_sa_220_segregation_of_duties_preparer_cannot_review(session, engagement
     
     service.transition(workpaper.id, "manager_review", actor_id=reviewer.id)
     assert workpaper.status == "manager_review"
+
+
+def test_workpaper_readiness_lists_every_type_and_saves_nothing():
+    owner = _headers()
+    engagement_id = _api_engagement(owner)
+    rows = client.get(f"/engagements/{engagement_id}/workpaper-readiness", headers=owner).json()
+    assert [row["workpaper_type"] for row in rows] == list(WORKPAPER_REGISTRY)
+    by_type = {row["workpaper_type"]: row for row in rows}
+
+    assert by_type["engagement_planning"]["status"] == "ready"
+    assert by_type["risk_assessment"]["status"] == "missing_inputs"
+    assert by_type["risk_assessment"]["missing_inputs"] == ["planning.risks"]
+    assert by_type["risk_assessment"]["obtainable"] is True
+    # Five types need fields no import produces: they must be reported as not obtainable, not as "run something".
+    no_source = {key for key, row in by_type.items() if not row["obtainable"]}
+    assert no_source == {"fixed_assets", "bank_reconciliation", "related_party", "loans_advances", "contingent_liabilities"}
+    assert client.get(f"/engagements/{engagement_id}/workpapers", headers=owner).json() == []
+
+    # Readiness follows the data: with one workpaper saved, the summary schedule becomes ready.
+    assert by_type["workpaper_summary"]["status"] == "missing_inputs"
+    assert client.post(f"/engagements/{engagement_id}/workpapers", headers=owner, json={"workpaper_type": "engagement_planning"}).status_code == 201
+    after = {row["workpaper_type"]: row for row in client.get(f"/engagements/{engagement_id}/workpaper-readiness", headers=owner).json()}
+    assert after["workpaper_summary"]["status"] == "ready"
+
+    assert client.get(f"/engagements/{engagement_id}/workpaper-readiness", headers=_headers()).status_code == 404

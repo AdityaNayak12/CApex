@@ -44,7 +44,9 @@ import type {
   IssuedLink,
 } from "./types";
 import type { ControlInput, ControlTestInput, DeficiencyInput } from "./lib/live/controls";
+import { formatErrorDetail } from "./lib/error-detail.ts";
 import type { ReviewPointInput } from "./lib/live/review";
+import type { WorkpaperReadiness } from "./lib/live/workpapers";
 import { settleJob } from "./lib/live/jobs.ts";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
 import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
@@ -123,8 +125,8 @@ const endpoint = (baseUrl: string, path: string) => `${baseUrl.replace(/\/$/, ""
 
 async function failure(response: Response): Promise<Error> {
   const body = await response.json().catch(() => null) as { detail?: unknown } | null;
-  const detail = body?.detail;
-  return new Error(typeof detail === "string" ? detail : `Request failed (HTTP ${response.status})`);
+  // Validation errors arrive as a list and ingestion failures as an object; both used to collapse to "Request failed".
+  return new Error(formatErrorDetail(body?.detail, "Request failed", response.status));
 }
 
 async function requestJson<T>(authFetch: AuthFetch, url: string, options?: RequestInit): Promise<T> {
@@ -150,14 +152,8 @@ const json = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-type EntityRecord = Omit<Entity, "has_uploaded" | "scrutinized">;
-
-// The backend does not report upload/scrutiny state on /entities; the UI treats listed entities as ready (same as the previous client).
-const withEntityDefaults = (entity: EntityRecord): Entity => ({ ...entity, has_uploaded: true, scrutinized: true });
-
-export async function listEntities(baseUrl: string, authFetch: AuthFetch) {
-  const entities = await requestJson<EntityRecord[]>(authFetch, endpoint(baseUrl, "/entities"));
-  return entities.map(withEntityDefaults);
+export function listEntities(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<Entity[]>(authFetch, endpoint(baseUrl, "/entities"));
 }
 
 export function parseGstin(baseUrl: string, authFetch: AuthFetch, gstin: string) {
@@ -168,22 +164,22 @@ export function listSectors(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<{ id: string; label: string }[]>(authFetch, endpoint(baseUrl, "/sectors"));
 }
 
-export async function createEntity(
+export function createEntity(
   baseUrl: string,
   authFetch: AuthFetch,
   payload: { name: string; materiality_threshold: number; gstin?: string; sector?: string; rule_pack?: string },
 ) {
-  return withEntityDefaults(await requestJson<EntityRecord>(authFetch, endpoint(baseUrl, "/entities"), json(payload)));
+  return requestJson<Entity>(authFetch, endpoint(baseUrl, "/entities"), json(payload));
 }
 
 // Only the fields sent change; null clears gstin, sector, rule_pack or constitution.
-export async function updateEntity(
+export function updateEntity(
   baseUrl: string,
   authFetch: AuthFetch,
   entityId: number,
   payload: { name?: string; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null },
 ) {
-  return withEntityDefaults(await requestJson<EntityRecord>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json(payload), method: "PATCH" }));
+  return requestJson<Entity>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json(payload), method: "PATCH" });
 }
 
 export function listEngagements(baseUrl: string, authFetch: AuthFetch) {
@@ -231,6 +227,10 @@ export function listReconciliations(baseUrl: string, authFetch: AuthFetch, engag
 
 export function listWorkpapers(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
   return requestJson<Workpaper[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpapers`));
+}
+
+export function getWorkpaperReadiness(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<WorkpaperReadiness[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpaper-readiness`));
 }
 
 export function listReviewPoints(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
@@ -333,8 +333,7 @@ export type AuditPackExportKind = "pdf" | "xlsx" | "zip";
 export async function exportAuditPackFile(baseUrl: string, authFetch: AuthFetch, engagementId: number, packId: number, kind: AuditPackExportKind): Promise<{ blob: Blob; contentDisposition: string | null }> {
   const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/audit-packs/${packId}/export/${kind}`));
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
-    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+    throw await failure(response);
   }
   return { blob: await response.blob(), contentDisposition: response.headers.get("Content-Disposition") };
 }
@@ -603,8 +602,7 @@ export function commentOnEvidenceRequest(baseUrl: string, authFetch: AuthFetch, 
 export async function downloadEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, fileId: number): Promise<Blob> {
   const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/files/${fileId}/download`));
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
-    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+    throw await failure(response);
   }
   return response.blob();
 }
@@ -612,8 +610,7 @@ export async function downloadEvidence(baseUrl: string, authFetch: AuthFetch, en
 export async function downloadEvidenceVersion(baseUrl: string, authFetch: AuthFetch, engagementId: number, versionId: number): Promise<Blob> {
   const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/versions/${versionId}/download`));
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
-    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+    throw await failure(response);
   }
   return response.blob();
 }
@@ -643,8 +640,7 @@ export function createTeamInvite(baseUrl: string, authFetch: AuthFetch, email: s
 export async function revokeTeamInvite(baseUrl: string, authFetch: AuthFetch, inviteId: number): Promise<void> {
   const response = await authFetch(endpoint(baseUrl, `/org/invites/${inviteId}`), { method: "DELETE" });
   if (response.ok) return;
-  const body = await response.json().catch(() => null) as { detail?: unknown } | null;
-  throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+  throw await failure(response);
 }
 
 /** Revokes every token this user holds, the caller's included. */
@@ -686,8 +682,7 @@ export function createConnectorToken(baseUrl: string, authFetch: AuthFetch, name
 export async function revokeConnectorToken(baseUrl: string, authFetch: AuthFetch, tokenId: number): Promise<void> {
   const response = await authFetch(endpoint(baseUrl, `/connector/tokens/${tokenId}`), { method: "DELETE" });
   if (response.ok) return;
-  const body = await response.json().catch(() => null) as { detail?: unknown } | null;
-  throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status})`);
+  throw await failure(response);
 }
 
 export function tallyBindingLabel(entity: { tally_company_guid?: string | null; tally_company_name?: string | null }): string {

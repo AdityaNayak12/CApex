@@ -286,15 +286,13 @@ def test_complete_audit_journey_is_scoped_and_partner_issued(tmp_path, monkeypat
 
     pack = _assert_ok(client.post(f"/engagements/{engagement_id}/audit-packs", headers=partner_headers), 201)
     assert pack["status"] == "draft"
-    assert client.patch(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/opinion", headers=admin_headers, json={"opinion_type": "qualified"}).status_code == 403
     assert client.patch(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/opinion", headers=manager_headers, json={"opinion_type": "qualified"}).status_code == 403
     _assert_ok(client.patch(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/opinion", headers=partner_headers, json={"opinion_type": "qualified", "metadata": {"basis": "Partner-authored"}}))
-    assert client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/approve", headers=admin_headers).status_code == 403
     assert client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/approve", headers=manager_headers).status_code == 403
     approved = _assert_ok(client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/approve", headers=partner_headers))
-    assert client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/issue", headers=admin_headers).status_code == 403
+    assert client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/issue", headers=manager_headers).status_code == 403
     issued = _assert_ok(client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/issue", headers=partner_headers))
-    assert client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/lock", headers=admin_headers).status_code == 403
+    assert client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/lock", headers=manager_headers).status_code == 403
     locked_pack = _assert_ok(client.post(f"/engagements/{engagement_id}/audit-packs/{pack['id']}/lock", headers=partner_headers))
     assert approved["partner_approved_by_user_id"] == partner_id
     assert issued["status"] == "issued"

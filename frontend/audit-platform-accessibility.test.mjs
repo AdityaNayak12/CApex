@@ -12,7 +12,8 @@ test("frontend capabilities mirror the backend role matrix", () => {
   assert.equal(canWriteAudit("client"), false);
   assert.equal(canWriteEvidence("client"), true);
   assert.equal(canApproveFinalPack("partner"), true);
-  assert.equal(canApproveFinalPack("admin"), false);
+  assert.equal(canApproveFinalPack("admin"), true);
+  assert.equal(canApproveFinalPack("manager"), false);
   assert.equal(canApproveFinalPack("client"), false);
 });
 

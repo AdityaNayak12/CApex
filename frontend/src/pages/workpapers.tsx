@@ -4,7 +4,7 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat, Th, Td } from "../components/ui/bits";
-import { addWorkpaperReviewNote, createWorkpaper, exportWorkpaper, listWorkpapers, updateWorkpaper, type WorkpaperExportKind } from "../audit-api";
+import { addWorkpaperReviewNote, createWorkpaper, exportWorkpaper, getWorkpaperReadiness, listWorkpapers, updateWorkpaper, type WorkpaperExportKind } from "../audit-api";
 import { saveBlob } from "../lib/download";
 import { stateLabel } from "../lib/live/planning";
 import { canWriteAudit } from "../permissions";
@@ -14,14 +14,19 @@ import {
   WORKPAPER_FLOW,
   WORKPAPER_RETURN_STATE,
   WORKPAPER_TYPES,
+  availability,
   canMoveWorkpaperTo,
   coveredTypes,
+  defaultGenerateType,
   filterWorkpapers,
+  missingInputHints,
   nextWorkpaperStates,
+  readinessByType,
   workpaperContents,
   workpaperCounts,
   workpaperRow,
   type WorkpaperFilter,
+  type WorkpaperReadiness,
 } from "../lib/live/workpapers";
 import type { Workpaper } from "../types";
 import { cn } from "@/lib/utils";
@@ -44,11 +49,15 @@ export default function WorkpapersPage() {
   const [newType, setNewType] = useState(DEFAULT_WORKPAPER_TYPE);
   const [saving, setSaving] = useState(false);
   const [missing, setMissing] = useState<string[]>([]);
+  const [readiness, setReadiness] = useState<WorkpaperReadiness[]>([]);
+  const [readinessLoading, setReadinessLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [returning, setReturning] = useState(false);
   const [note, setNote] = useState("");
   const currentEngagement = useRef<number | null>(engagementId);
   currentEngagement.current = engagementId;
+  // True once the user chose a type themselves; a late readiness answer must not overrule that choice.
+  const userPicked = useRef(false);
 
   const load = useCallback(async (id: number) => {
     setLoading(true);
@@ -63,15 +72,39 @@ export default function WorkpapersPage() {
     }
   }, [authFetch, toast]);
 
+  // Which types could be generated now. A failure leaves the list empty, which never blocks generation: the server still decides.
+  const loadReadiness = useCallback(async (id: number) => {
+    setReadinessLoading(true);
+    try {
+      const rows = await getWorkpaperReadiness(BASE_URL, authFetch, id);
+      if (currentEngagement.current === id) setReadiness(rows);
+    } catch {
+      if (currentEngagement.current === id) setReadiness([]);
+    } finally {
+      if (currentEngagement.current === id) setReadinessLoading(false);
+    }
+  }, [authFetch]);
+
+  // The answer can arrive after the panel is open (seconds on a large ledger): move off a preselected type that cannot be generated.
+  // A type the user picked is left alone; the disabled Generate button and the hint explain it.
   useEffect(() => {
+    if (!userPicked.current && readiness.length > 0 && availability(readinessByType(readiness).get(newType)) !== "ready") setNewType(defaultGenerateType(readiness));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readiness]);
+
+  useEffect(() => {
+    userPicked.current = false;
     setList([]);
     setSelId(null);
     setMissing([]);
+    setReadiness([]);
     setReturning(false);
     setNote("");
-    if (engagementId !== null) void load(engagementId);
-    else setLoading(false);
-  }, [engagementId, load]);
+    if (engagementId !== null) {
+      void load(engagementId);
+      void loadReadiness(engagementId);
+    } else setLoading(false);
+  }, [engagementId, load, loadReadiness]);
 
   const rows = useMemo(() => list.map(workpaperRow), [list]);
   const counts = workpaperCounts(rows);
@@ -99,6 +132,8 @@ export default function WorkpapersPage() {
         setSelId(result.id);
         setShowNew(false);
         toast("Workpaper generated", result.name);
+        // The summary schedule is the only type that depends on saved workpapers, so no need to repeat the slow readiness check.
+        setReadiness((cur) => cur.map((r) => (r.workpaper_type === "workpaper_summary" ? { ...r, status: "ready", missing_inputs: [] } : r)));
       }
     } catch (err) {
       if (currentEngagement.current === startedFor) toast("Could not generate workpaper", requestErrorMessage(err), "info");
@@ -144,10 +179,15 @@ export default function WorkpapersPage() {
   };
 
   const openNew = (type?: string) => {
-    if (type) setNewType(type);
+    userPicked.current = type !== undefined;
+    setNewType(type ?? defaultGenerateType(readiness));
     setShowNew(true);
   };
-  const firstUncovered = WORKPAPER_TYPES.find((t) => !covered.has(t.key))?.key;
+  const byType = readinessByType(readiness);
+  const newState = availability(byType.get(newType));
+  const options = WORKPAPER_TYPES.map((t) => ({ ...t, state: availability(byType.get(t.key)) }));
+  const noSource = options.filter((o) => o.state === "no_source");
+  const firstUncovered = options.find((o) => !covered.has(o.key) && o.state === "ready")?.key;
 
   if (engagementId === null) {
     return (
@@ -198,21 +238,66 @@ export default function WorkpapersPage() {
           <div className="flex flex-wrap items-end gap-2">
             <label className="min-w-[16rem] flex-1 text-[12px] font-medium">
               Type
-              <select aria-label="Workpaper type" value={newType} onChange={(e) => setNewType(e.target.value)} className={cn(inputCls, "mt-1")}>
-                {WORKPAPER_TYPES.map((t) => (
-                  <option key={t.key} value={t.key}>
-                    {t.title}
-                  </option>
-                ))}
+              <select aria-label="Workpaper type" value={newType} onChange={(e) => {
+                  userPicked.current = true;
+                  setNewType(e.target.value);
+                }} className={cn(inputCls, "mt-1")}>
+                {readiness.length === 0 ? (
+                  options.map((o) => (
+                    <option key={o.key} value={o.key}>
+                      {o.title}
+                    </option>
+                  ))
+                ) : (
+                  (
+                    [
+                      ["ready", "Ready to generate"],
+                      ["needs_data", "Needs data first"],
+                      ["no_source", "No data source yet"],
+                    ] as const
+                  ).map(([state, label]) => (
+                    <optgroup key={state} label={label}>
+                      {options.filter((o) => o.state === state).map((o) => (
+                        <option key={o.key} value={o.key} disabled={state === "no_source"}>
+                          {o.title}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))
+                )}
               </select>
             </label>
-            <button disabled={saving} onClick={() => void generate()} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">
+            <button
+              disabled={saving || newState !== "ready"}
+              onClick={() => void generate()}
+              className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50"
+            >
               {saving ? "Generating…" : "Generate"}
             </button>
             <button onClick={() => setShowNew(false)} className="rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated">
               Cancel
             </button>
           </div>
+          {readinessLoading && readiness.length === 0 && (
+            <p role="status" className="mt-3 text-[12px] text-muted-foreground">
+              Checking which workpapers have data… this can take a few seconds on a large ledger.
+            </p>
+          )}
+          {newState === "needs_data" && (
+            <div role="status" className="mt-3 rounded-md border border-high/40 bg-high/5 p-3 text-[12px]">
+              <div className="font-semibold">Not ready to generate</div>
+              <ul className="mt-1 list-disc pl-5 text-muted-foreground">
+                {missingInputHints(byType.get(newType)?.missing_inputs ?? []).map((hint) => (
+                  <li key={hint}>{hint}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {noSource.length > 0 && (
+            <p className="mt-3 text-[12px] text-muted-foreground">
+              No import supplies the data for {noSource.map((o) => o.title).join(", ")} yet, so they cannot be generated.
+            </p>
+          )}
           {missing.length > 0 && (
             <div role="status" className="mt-3 rounded-md border border-high/40 bg-high/5 p-3 text-[12px]">
               <div className="font-semibold">Missing source inputs</div>
