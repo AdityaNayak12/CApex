@@ -196,3 +196,72 @@ def test_ordinary_xml_that_merely_looks_like_a_handler_is_accepted(xml):
 def test_encoded_and_animated_script_in_svg_is_refused(svg):
     with pytest.raises(ValueError, match="Active"):
         validate_evidence_bytes(svg, "image/svg+xml")
+
+
+# --- review follow-ups on #74: a workbook is a package, and malformed HTML gets its URLs checked ---
+
+CONTENT_TYPES = (
+    '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>'
+)
+WORKBOOK = '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets/></workbook>'
+
+
+def _package(**parts) -> bytes:
+    """A zip holding the named parts; `content_types` and `workbook` default to valid ones, None leaves one out."""
+    parts = {"content_types": CONTENT_TYPES, "workbook": WORKBOOK, **parts}
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        if parts.pop("content_types") is not None:
+            archive.writestr("[Content_Types].xml", CONTENT_TYPES if parts.get("ct") is None else parts["ct"])
+        if parts["workbook"] is not None:
+            archive.writestr("xl/workbook.xml", parts["workbook"])
+        for name, content in parts.get("extra", {}).items():
+            archive.writestr(name, content)
+    return out.getvalue()
+
+
+def test_a_minimal_but_genuine_workbook_package_is_xlsx():
+    assert sniff_media_type(_package()) == XLSX_MEDIA_TYPE
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        _package(workbook="this is not xml"),                                              # right names, garbage inside
+        _package(workbook="<notaworkbook/>"),                                              # well-formed but not a workbook
+        _package(ct="<Types><Default Extension='xml' ContentType='text/xml'/></Types>"),   # never declares the workbook part
+        _package(ct=CONTENT_TYPES.replace("sheet.main+xml", "sheet.macroEnabled.main+xml")),  # an .xlsm
+        _package(extra={"xl/vbaProject.bin": b"\x00macro"}),                              # carries a macro project
+        _package(workbook='<!DOCTYPE w [<!ENTITY a "b">]><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>'),
+        _package(workbook=None),
+        _package(content_types=None),
+    ],
+)
+def test_a_zip_with_the_right_file_names_but_not_a_workbook_is_refused(data):
+    assert sniff_media_type(data) is None
+    with pytest.raises(ValueError, match="does not match"):
+        validate_evidence_bytes(data, XLSX_MEDIA_TYPE)
+
+
+def test_a_workbook_saved_by_openpyxl_is_still_accepted():
+    validate_evidence_bytes(_xlsx(), XLSX_MEDIA_TYPE)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        b'<html><body><a href="data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==">x</a><br></body></html>',
+        b"<html><body><a href='data:text/html,<b>x</b>'>x</a><br></body></html>",
+        b"<html><body><iframe-free src=data:text/html;base64,AAAA>x<br></body></html>",
+        b'<html><body><a href="&#100;ata:text/html,x">x</a><br></body></html>',
+        b'<html><body><form action = "javascript:x()"><br></form></body></html>',
+    ],
+)
+def test_malformed_html_with_a_script_carrying_url_is_refused(html):
+    with pytest.raises(ValueError, match="Active"):
+        validate_evidence_bytes(html, "application/vnd.ms-excel")
+
+
+def test_malformed_html_with_an_image_data_url_or_a_plain_link_is_accepted():
+    validate_evidence_bytes(b'<html><body><img src="data:image/png;base64,AAAA"><a href="https://bank.example/stmt">x</a><br></body></html>', "application/vnd.ms-excel")

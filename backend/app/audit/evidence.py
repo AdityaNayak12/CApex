@@ -121,6 +121,9 @@ _SCRIPT_URL = re.compile(r"(?:javascript|vbscript):")
 _SAFE_DATA_URL = re.compile(r"data:image/(?:png|jpe?g|gif|webp)[;,]")
 _LOOSE_EVENT_ATTRIBUTE = re.compile(r"<[^<>]*[\s\"'/]on(?:" + "|".join(sorted(_EVENT_NAMES)) + r")\s*=")
 _LOOSE_ACTIVE_TAG = re.compile(r"<\s*(?:script|iframe|embed|object|applet|foreignobject)\b")
+_LOOSE_URL_ATTRIBUTE = re.compile(r"""\b(?:href|src|action|formaction|data|poster|background|to|from|by|values)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
+_XLSX_WORKBOOK_PART_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+_PACKAGE_PART_LIMIT = 8 * 1024 * 1024  # the two XML parts read below are small; a huge one is not a workbook
 
 
 def _as_utf8(data: bytes) -> bytes:
@@ -131,6 +134,31 @@ def _as_utf8(data: bytes) -> bytes:
         except UnicodeError:
             return data
     return data
+
+
+def _is_xlsx_package(archive: zipfile.ZipFile) -> bool:
+    """A real workbook: well-formed content types declaring the workbook part, a well-formed workbook.xml, no macro project."""
+    names = set(archive.namelist())
+    if not {"[Content_Types].xml", "xl/workbook.xml"} <= names or "xl/vbaProject.bin" in names:
+        return False
+    parts = {}
+    try:
+        for name in ("[Content_Types].xml", "xl/workbook.xml"):
+            if archive.getinfo(name).file_size > _PACKAGE_PART_LIMIT:
+                return False
+            raw = archive.read(name)
+            if b"<!entity" in raw.lower():
+                return False
+            parts[name] = ElementTree.fromstring(raw)
+    except Exception:  # noqa: BLE001 - malformed XML, bad CRC, corrupt or encrypted entries: all mean "not a workbook"
+        return False
+    local = lambda element: str(element.tag).rsplit("}", 1)[-1]  # noqa: E731
+    if local(parts["xl/workbook.xml"]) != "workbook":
+        return False
+    return any(
+        local(element) == "Override" and element.get("PartName") == "/xl/workbook.xml" and element.get("ContentType") == _XLSX_WORKBOOK_PART_TYPE
+        for element in parts["[Content_Types].xml"].iter()
+    )
 
 
 def sniff_media_type(data: bytes) -> str | None:
@@ -149,10 +177,9 @@ def sniff_media_type(data: bytes) -> str | None:
     if head.startswith(b"PK\x03\x04"):
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                names = set(archive.namelist())
+                return XLSX_MEDIA_TYPE if _is_xlsx_package(archive) else None
         except zipfile.BadZipFile:
             return None
-        return XLSX_MEDIA_TYPE if {"[Content_Types].xml", "xl/workbook.xml"} <= names else None
     text = data.lstrip(b"\xef\xbb\xbf \t\r\n")
     if text.startswith(b"<"):
         return "image/svg+xml" if b"<svg" in text[:4096].lower() else "application/xml"
@@ -176,7 +203,12 @@ def _has_active_markup(data: bytes) -> bool:
     except ElementTree.ParseError:
         # Not well-formed (HTML exports usually are not): fall back to looking at the text itself.
         text = html.unescape(lowered.decode("utf-8", "ignore"))
-        return bool(_SCRIPT_URL.search(re.sub(r"\s+", "", text)) or _LOOSE_ACTIVE_TAG.search(text) or _LOOSE_EVENT_ATTRIBUTE.search(text))
+        return bool(
+            _SCRIPT_URL.search(re.sub(r"\s+", "", text))
+            or _LOOSE_ACTIVE_TAG.search(text)
+            or _LOOSE_EVENT_ATTRIBUTE.search(text)
+            or any(_url_is_active(next(group for group in match.groups() if group is not None)) for match in _LOOSE_URL_ATTRIBUTE.finditer(text))
+        )
     for element in root.iter():
         tag = str(element.tag).rsplit("}", 1)[-1].lower()
         if tag in _ACTIVE_TAGS:
