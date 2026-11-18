@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import html
+import io
 import mimetypes
 import re
+import zipfile
 import uuid
+from xml.etree import ElementTree
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -76,20 +80,127 @@ def _media_type(upload: UploadFile, filename: str) -> str:
     return content_type
 
 
-def validate_evidence_bytes(data: bytes, media_type: str, *, filename: str = "") -> None:
-    """Reject active content while retaining legacy text/PDF fixtures.
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_BINARY_SIGNATURES = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+    (b"II*\x00", "image/tiff"),
+    (b"MM\x00*", "image/tiff"),
+    (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "application/vnd.ms-excel"),
+)
+# Which sniffed types satisfy each declared type. A type absent here must match exactly.
+_COMPATIBLE = {
+    "application/xml": {"application/xml", "image/svg+xml"},
+    "text/xml": {"application/xml", "image/svg+xml"},
+    "application/csv": {"text/csv"},
+    # Chrome, Edge and Firefox on Windows with Excel installed declare a .csv as ms-excel, and "XLS" downloads from
+    # banks are often HTML, SpreadsheetML XML or tab-separated text rather than an OLE workbook.
+    "application/vnd.ms-excel": {"application/vnd.ms-excel", "text/csv", "application/xml"},
+}
+_UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
 
-    PDF and spreadsheet uploads require their expected signatures. SVG/XML are
-    never served inline and active documents are rejected.
+# Handlers in SVG/HTML, by the part after "on". Matching known names keeps ordinary attributes such as online="1" valid.
+_EVENT_NAMES = frozenset(
+    "abort activate animationend animationiteration animationstart begin beforeunload blur change click contextmenu copy cut "
+    "dblclick drag dragend dragenter dragleave dragover dragstart drop end error focus focusin focusout hashchange input "
+    "invalid keydown keypress keyup load message mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup "
+    "mousewheel pagehide pageshow paste pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup "
+    "popstate readystatechange repeat reset resize scroll select show storage submit toggle touchcancel touchend touchmove "
+    "touchstart transitionend unload wheel zoom".split()
+)
+_ACTIVE_TAGS = frozenset({"script", "iframe", "embed", "object", "applet", "foreignobject", "handler", "listener"})
+_ANIMATION_TAGS = frozenset({"set", "animate", "animatetransform", "animatemotion"})
+_URL_ATTRIBUTES = frozenset({"href", "src", "to", "from", "by", "values", "action", "formaction", "data", "poster", "background"})
+_SCRIPT_URL = re.compile(r"(?:javascript|vbscript):")
+_SAFE_DATA_URL = re.compile(r"data:image/(?:png|jpe?g|gif|webp)[;,]")
+_LOOSE_EVENT_ATTRIBUTE = re.compile(r"<[^<>]*[\s\"'/]on(?:" + "|".join(sorted(_EVENT_NAMES)) + r")\s*=")
+_LOOSE_ACTIVE_TAG = re.compile(r"<\s*(?:script|iframe|embed|object|applet|foreignobject)\b")
+
+
+def _as_utf8(data: bytes) -> bytes:
+    """Excel's "Unicode Text" export is UTF-16 with a BOM; look at it as text like any other CSV or XML."""
+    if data[:2] in _UTF16_BOMS:
+        try:
+            return data.decode("utf-16").encode("utf-8")
+        except UnicodeError:
+            return data
+    return data
+
+
+def sniff_media_type(data: bytes) -> str | None:
+    """What the bytes actually are, from their signature; None when nothing recognisable."""
+    data = _as_utf8(data)
+    head = data[:16]
+    for signature, media_type in _BINARY_SIGNATURES:
+        if head.startswith(signature):
+            return media_type
+    if head[:2] == b"BM" and len(data) >= 26 and data[6:10] == b"\x00\x00\x00\x00":  # reserved BMP fields; plain text starting "BM" is not an image
+        return "image/bmp"
+    if head[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.lstrip()[:5] == b"%PDF-":
+        return "application/pdf"
+    if head.startswith(b"PK\x03\x04"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                names = set(archive.namelist())
+        except zipfile.BadZipFile:
+            return None
+        return XLSX_MEDIA_TYPE if {"[Content_Types].xml", "xl/workbook.xml"} <= names else None
+    text = data.lstrip(b"\xef\xbb\xbf \t\r\n")
+    if text.startswith(b"<"):
+        return "image/svg+xml" if b"<svg" in text[:4096].lower() else "application/xml"
+    if b"\x00" not in data[:8192]:
+        return "text/csv"  # plain text is the only thing left a CSV can be
+    return None
+
+
+def _url_is_active(value: str) -> bool:
+    cleaned = re.sub(r"[\s\x00-\x20]+", "", html.unescape(value)).lower()  # "jav&#x61;script:", "java\tscript:"
+    return bool(_SCRIPT_URL.match(cleaned)) or (cleaned.startswith("data:") and not _SAFE_DATA_URL.match(cleaned))
+
+
+def _has_active_markup(data: bytes) -> bool:
+    """Whether SVG, XML or HTML-like content could run script if someone opened it in a browser."""
+    lowered = data.lower()
+    if b"<!entity" in lowered or re.search(rb"<!doctype[^>]*\[", lowered):  # entity expansion and internal DTD subsets
+        return True
+    try:
+        root = ElementTree.fromstring(data)
+    except ElementTree.ParseError:
+        # Not well-formed (HTML exports usually are not): fall back to looking at the text itself.
+        text = html.unescape(lowered.decode("utf-8", "ignore"))
+        return bool(_SCRIPT_URL.search(re.sub(r"\s+", "", text)) or _LOOSE_ACTIVE_TAG.search(text) or _LOOSE_EVENT_ATTRIBUTE.search(text))
+    for element in root.iter():
+        tag = str(element.tag).rsplit("}", 1)[-1].lower()
+        if tag in _ACTIVE_TAGS:
+            return True
+        attributes = {str(name).rsplit("}", 1)[-1].lower(): str(value) for name, value in element.attrib.items()}
+        if tag in _ANIMATION_TAGS:  # <set attributeName="onmouseover" to="..."/> assigns a handler
+            target = attributes.get("attributename", "").strip().lower()
+            if target.startswith("on") or target == "href":
+                return True
+        for name, value in attributes.items():
+            if name.startswith("on") and name[2:] in _EVENT_NAMES:
+                return True
+            if name in _URL_ATTRIBUTES and _url_is_active(value):
+                return True
+    return False
+
+
+def validate_evidence_bytes(data: bytes, media_type: str, *, filename: str = "") -> None:
+    """Reject files whose content is not what they claim to be, and SVG/XML that could run script.
+
+    The declared type comes from the client, so it is checked against the bytes: an executable sent as image/png,
+    or a zip that is not a workbook, is refused. Downloads are attachments, so the markup check is defence in depth.
     """
-    if media_type in {"image/svg+xml", "application/xml", "text/xml"}:
-        lowered = data.lower()
-        if b"<!doctype" in lowered or b"<!entity" in lowered or b"<script" in lowered or b"javascript:" in lowered:
-            raise ValueError("Active SVG/XML evidence is not permitted")
-    if media_type == "application/pdf" and not data.lstrip().startswith(b"%PDF-"):
-        raise ValueError("PDF evidence has an invalid file signature")
-    if media_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" and not data.startswith(b"PK"):
-            raise ValueError("XLSX evidence has an invalid file signature")
+    sniffed = sniff_media_type(data)
+    if sniffed not in _COMPATIBLE.get(media_type, {media_type}):
+        raise ValueError("The file content does not match its declared type (invalid file signature)")
+    if sniffed in {"image/svg+xml", "application/xml"} and _has_active_markup(_as_utf8(data)):
+        raise ValueError("Active SVG/XML evidence is not permitted")
 
 
 def cleanup_evidence_version(version: "EvidenceVersion | None") -> None:
@@ -282,7 +393,7 @@ def store_evidence_version(
     engagement_id: int,
     uploader_id: int,
     evidence_file_id: int | None = None,
-    validate_magic: bool = False,
+    validate_magic: bool = True,
 ) -> EvidenceVersion:
     """Materialize one immutable evidence version using a generated key."""
     filename = _safe_filename(upload.filename)
