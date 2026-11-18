@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
@@ -12,6 +12,8 @@ import { ArrowRight, Download, Filter, Search } from "lucide-react";
 const severities = ["All", "Critical", "High", "Medium", "Low"];
 const statuses = ["All", "open", "assigned", "investigating", "client_query", "resolved", "accepted_risk", "false_positive"];
 const packs = ["All", "Core", "Compliance", "Manufacturing", "Forensic"];
+// Rows rendered at once; the rest are behind "Show more" so the table DOM stays small.
+const PAGE_ROWS = 100;
 
 export default function FindingsPage() {
   const { activeEngagement, loading: sessionLoading } = useSession();
@@ -19,12 +21,24 @@ export default function FindingsPage() {
   const [sev, setSev] = useState("All");
   const [st, setSt] = useState("All");
   const [pack, setPack] = useState("All");
+  const [qDraft, setQDraft] = useState("");
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<string[]>([]);
+  const [shown, setShown] = useState(PAGE_ROWS);
+
+  // Filter only after typing pauses, so each keystroke does not re-filter every finding.
+  useEffect(() => {
+    const t = setTimeout(() => setQ(qDraft), 200);
+    return () => clearTimeout(t);
+  }, [qDraft]);
+
+  useEffect(() => setShown(PAGE_ROWS), [sev, st, pack, q]);
 
   const rows = useMemo(() => filterFindings(findings, { sev, st, pack, q }), [findings, sev, st, pack, q]);
+  const visible = useMemo(() => rows.slice(0, shown), [rows, shown]);
 
-  const { open, closed } = summarizeFindings(findings);
+  const summary = useMemo(() => summarizeFindings(findings), [findings]);
+  const { open, closed } = summary;
 
   const toggle = (id: string) => setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
 
@@ -70,15 +84,15 @@ export default function FindingsPage() {
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <Stat label="Open findings" value={open} tone="critical" sub={`${closed} closed (resolved / accepted / false positive)`} />
         <Stat label="Open exposure" value="—" sub="Sum of amounts on unresolved findings" />
-        <Stat label="Awaiting client" value={summarizeFindings(findings).awaitingClient} tone="high" sub="client_query state" />
-        <Stat label="Unassigned" value={summarizeFindings(findings).unassigned} sub="Assign to a preparer to start" />
+        <Stat label="Awaiting client" value={summary.awaitingClient} tone="high" sub="client_query state" />
+        <Stat label="Unassigned" value={summary.unassigned} sub="Assign to a preparer to start" />
       </div>
 
       <Card className="mt-4" pad={false}>
         <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
           <div className="flex items-center gap-2 rounded-md border bg-elevated px-2 py-1.5 text-sm">
             <Search className="size-4 text-muted-foreground" />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search id, rule, account…" className="w-48 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground" />
+            <input value={qDraft} onChange={(e) => setQDraft(e.target.value)} placeholder="Search id, rule, account…" className="w-48 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground" />
           </div>
           <Filter className="ml-2 size-4 text-muted-foreground" />
           <Seg value={sev} set={setSev} opts={severities} />
@@ -136,7 +150,7 @@ export default function FindingsPage() {
                   </td>
                 </tr>
               )}
-              {rows.map((f) => (
+              {visible.map((f) => (
                 <tr key={f.id} className={cn("border-b transition-colors last:border-0 hover:bg-elevated/60", sel.includes(f.id) && "bg-teal/5")}>
                   <Td>
                     <input type="checkbox" checked={sel.includes(f.id)} onChange={() => toggle(f.id)} className="accent-teal" />
@@ -187,6 +201,13 @@ export default function FindingsPage() {
             </tbody>
           </table>
         </div>
+        {rows.length > visible.length && (
+          <div className="flex items-center justify-center border-t px-4 py-3">
+            <button onClick={() => setShown((n) => n + PAGE_ROWS)} className="rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated">
+              Show more ({rows.length - visible.length} remaining)
+            </button>
+          </div>
+        )}
       </Card>
     </Shell>
   );

@@ -50,6 +50,7 @@ class FindingResponse(BaseModel):
     professional_reference: str | None
     entity_id: int
     ledger_account_id: int | None
+    ledger_account_name: str | None = None
     journal_entry_id: int | None
     account_refs: list[Any]
     journal_refs: list[Any]
