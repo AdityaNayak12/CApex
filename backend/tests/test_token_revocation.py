@@ -24,10 +24,10 @@ def _user_id(admin: dict[str, str], email: str) -> int:
     return next(u["id"] for u in client.get("/org/users", headers=admin).json() if u["email"] == email)
 
 
-def test_token_lives_eight_hours_and_carries_version():
+def test_token_lives_an_hour_and_carries_version():
     _, body = _register()
     claims = jwt.decode(body["access_token"], get_secret_key(), algorithms=[ALGORITHM])
-    assert claims["exp"] - claims["iat"] == 8 * 3600
+    assert claims["exp"] - claims["iat"] == 3600  # renewed through /auth/refresh, see test_token_refresh.py
     assert claims["tv"] == 0
 
 

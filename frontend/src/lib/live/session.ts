@@ -57,3 +57,63 @@ export function resolveLandingRoute(state: { loading: boolean; error: string | n
 
 // Client-role users are refused /entities (and so periods/readiness); the session must not request them.
 export const canLoadEntities = (role: string | null | undefined): boolean => role !== "client";
+
+// --- Silent token renewal. Access tokens live an hour; an active tab swaps its token through POST /auth/refresh. ---
+
+const REFRESH_LEAD_MS = 15 * 60_000;
+const MIN_REFRESH_DELAY_MS = 30_000;
+const CLOCK_SLACK_MS = 5 * 60_000;
+/** A tab with no pointer, key or scroll activity for this long stops renewing, so an abandoned tab really expires. */
+export const ACTIVITY_WINDOW_MS = 45 * 60_000;
+/** Wait before trying again after a network error, or while the user is idle but the token is still valid. */
+export const REFRESH_RETRY_MS = 60_000;
+
+function claims(token: string | null | undefined): { exp?: unknown; iat?: unknown } | null {
+  const payload = token?.split(".")[1];
+  if (!payload) return null;
+  try {
+    return JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/"))) as { exp?: unknown; iat?: unknown };
+  } catch {
+    return null;
+  }
+}
+
+/** The token's exp claim in ms, or null for anything that is not a JWT with a numeric exp. Not verified: the server decides. */
+export function tokenExpiryMs(token: string | null | undefined): number | null {
+  const exp = claims(token)?.exp;
+  return typeof exp === "number" ? exp * 1000 : null;
+}
+
+/** How long the token was issued for (exp - iat), which does not depend on this machine's clock. */
+export function tokenLifetimeMs(token: string | null | undefined): number | null {
+  const c = claims(token);
+  return typeof c?.exp === "number" && typeof c.iat === "number" && c.exp > c.iat ? (c.exp - c.iat) * 1000 : null;
+}
+
+export interface RenewalPlan {
+  /** Wait this long, then try to renew. */
+  delayMs: number;
+  /** Stop trying at this local time: the token is expired by then. */
+  deadlineMs: number;
+}
+
+/**
+ * When to renew, measured on the local clock.
+ *
+ * A token that has just arrived lasts its own lifetime from now, so a wrong clock cannot matter. One read back from
+ * storage on page load can only be judged against its exp; if that disagrees with its lifetime (clock skew, or already
+ * expired) renew straight away and let the server decide. A fresh token with under 15 minutes left was cut short by the
+ * session cap, so renewing it would gain nothing: null.
+ */
+export function planRenewal(token: string | null | undefined, nowMs: number, fresh: boolean): RenewalPlan | null {
+  const expiry = tokenExpiryMs(token);
+  const lifetime = tokenLifetimeMs(token);
+  if (expiry === null || lifetime === null) return null;
+  const remaining = fresh ? lifetime : expiry - nowMs;
+  if (!fresh && (remaining <= 0 || remaining > lifetime + CLOCK_SLACK_MS)) return { delayMs: MIN_REFRESH_DELAY_MS, deadlineMs: nowMs + lifetime };
+  const left = Math.min(remaining, lifetime);
+  if (fresh && left <= REFRESH_LEAD_MS) return null;
+  return { delayMs: Math.max(MIN_REFRESH_DELAY_MS, left - REFRESH_LEAD_MS), deadlineMs: nowMs + left };
+}
+
+export const wasRecentlyActive = (lastActivityMs: number, nowMs: number): boolean => nowMs - lastActivityMs <= ACTIVITY_WINDOW_MS;

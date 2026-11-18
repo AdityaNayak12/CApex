@@ -1,6 +1,9 @@
 import secrets
+import time
 from typing import Annotated, Optional
+import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import AfterValidator, BaseModel, EmailStr
 from sqlalchemy.orm import Session
 
@@ -11,7 +14,10 @@ from app.db.session import get_db
 from app.db.models import Organization, User
 from app.auth import invites
 from app.auth.rate_limit import LOGIN_EMAIL_MAX_FAILURES, LOGIN_LOCKOUT_SECONDS, LOGIN_MAX_FAILURES, client_ip, limiter
-from app.auth.security import hash_password, verify_password, create_access_token, get_current_user, get_google_client_id, revoke_sessions
+from app.auth.security import (
+    ALGORITHM, MAX_SESSION_HOURS, create_access_token, get_current_user, get_google_client_id, get_secret_key,
+    hash_password, revoke_sessions, security_bearer, verify_password,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -80,10 +86,10 @@ class TokenResponse(BaseModel):
     role: str
 
 
-def _token_response(db: Session, user: User) -> TokenResponse:
+def _token_response(db: Session, user: User, auth_time: int | None = None) -> TokenResponse:
     org = db.get(Organization, user.organization_id)
     return TokenResponse(
-        access_token=create_access_token(user_id=user.id, organization_id=user.organization_id, token_version=user.token_version),
+        access_token=create_access_token(user_id=user.id, organization_id=user.organization_id, token_version=user.token_version, auth_time=auth_time),
         user_id=user.id,
         organization_id=user.organization_id,
         email=user.email,
@@ -146,6 +152,26 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
     for failures_key in failure_limits:
         limiter.clear(failures_key)
     return _token_response(db, user)
+
+
+@router.post("/refresh", response_model=TokenResponse)
+def refresh_token(
+    credentials: HTTPAuthorizationCredentials = Depends(security_bearer),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Swap a still-valid token for a fresh one. get_current_user has already checked the signature, expiry,
+    that the user is active and that the token was not revoked; this adds the cap on total session length."""
+    limiter.hit(f"refresh:user:{user.id}", limit=30, window_seconds=3600)
+    # Expiry was just checked by get_current_user; checking again could fail on a token that expired in between (a 500).
+    claims = jwt.decode(credentials.credentials, get_secret_key(), algorithms=[ALGORITHM], options={"verify_exp": False})
+    auth_time = claims.get("auth_time")
+    if type(auth_time) is not int or auth_time <= 0:
+        auth_time = claims.get("iat")  # tokens from before auth_time count from when they were issued
+    auth_time = auth_time if type(auth_time) is int and auth_time > 0 else 0  # anything else is treated as ancient
+    if time.time() - auth_time > MAX_SESSION_HOURS * 3600:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your session has reached its maximum length. Please sign in again.")
+    return _token_response(db, user, auth_time=auth_time)
 
 
 @router.post("/google", response_model=TokenResponse)
