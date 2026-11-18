@@ -434,9 +434,9 @@ class AuditPackService:
         pack, user = self._pack(pack_id, actor)
         require_role(user, *PACK_SIGN_ROLES)
         if pack.status != "approved" or pack.partner_approved_at is None:
-            raise ValueError("Partner approval is required before issuance")
+            raise ValueError("Partner or admin approval is required before issuance")
         if pack.opinion_type is None:
-            raise ValueError("Partner-authored opinion is required before issuance")
+            raise ValueError("An authored opinion is required before issuance")
         activity = append_activity(self.db, actor_id=user.id, organization_id=pack.organization_id, entity_id=pack.entity_id, engagement_id=pack.engagement_id, action="audit_pack.issued", object_type="audit_pack", object_id=pack.id, metadata={"version": pack.version, "opinion_type": pack.opinion_type})
         pack._allow_transition = True
         pack.status = "issued"

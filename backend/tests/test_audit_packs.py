@@ -159,8 +159,14 @@ def test_pack_versions_are_scoped_and_approved_rows_are_immutable(session, engag
         service.build(row.id, actor=foreign_user)
 
 
-def test_partner_can_approve_then_issue_with_explicit_opinion(session, engagement):
+@pytest.mark.parametrize("signer_role", ["partner", "admin"])
+def test_partner_or_admin_can_approve_issue_and_lock_with_explicit_opinion(session, engagement, signer_role):
     row, partner, _ = engagement
+    signer = partner
+    if signer_role == "admin":
+        signer = User(organization_id=row.organization_id, email="pack-admin-signer@example.com", role="admin")
+        session.add(signer)
+        session.flush()
     workpaper = Workpaper(organization_id=row.organization_id, engagement_id=row.id, entity_id=row.entity_id, workpaper_type="engagement_planning", name="Planning", status="approved", version=1, prepared_by_user_id=partner.id)
     evidence_file = EvidenceFile(organization_id=row.organization_id, engagement_id=row.id, name="support.pdf", created_by_user_id=partner.id)
     session.add_all([workpaper, evidence_file])
@@ -172,16 +178,19 @@ def test_partner_can_approve_then_issue_with_explicit_opinion(session, engagemen
     session.flush()
     service = AuditPackService(session)
     pack = service.build(row.id, actor=partner)
-    service.set_opinion(pack.id, actor=partner, opinion_type="qualified", metadata={"basis": "Partner-authored"})
+    service.set_opinion(pack.id, actor=signer, opinion_type="qualified", metadata={"basis": "Partner-authored"})
     assert pack.completeness_status == "complete"
     assert pack.sections_json["opinion"] == {"type": "qualified", "metadata": {"basis": "Partner-authored"}}
-    approved = service.approve(pack.id, actor=partner)
+    approved = service.approve(pack.id, actor=signer)
     assert approved.partner_approved_at is not None
-    issued = service.issue(pack.id, actor=partner)
+    assert approved.partner_approved_by_user_id == signer.id
+    issued = service.issue(pack.id, actor=signer)
     assert issued.status == "issued"
+    assert issued.issued_by_user_id == signer.id
     assert issued.opinion_type == "qualified"
-    service.lock(pack.id, actor=partner)
+    service.lock(pack.id, actor=signer)
     assert issued.status == "locked"
+    assert issued.locked_by_user_id == signer.id
     issued.opinion_type = "unmodified"
     with pytest.raises(ValueError, match="immutable"):
         session.commit()
@@ -516,3 +525,14 @@ def test_admin_can_sign_a_pack_and_non_senior_roles_cannot(session, engagement):
         service.issue(pack.id, actor=admin)
     with pytest.raises(ValueError):
         service.lock(pack.id, actor=admin)
+
+
+def test_issue_before_approval_does_not_name_a_role_only_one_of_the_signers_has(session, engagement):
+    row, _, _ = engagement
+    admin = User(organization_id=row.organization_id, email="pack-admin-msg@example.com", role="admin")
+    session.add(admin)
+    session.flush()
+    service = AuditPackService(session)
+    pack = service.build(row.id, actor=admin)
+    with pytest.raises(ValueError, match="Partner or admin approval is required before issuance"):
+        service.issue(pack.id, actor=admin)
