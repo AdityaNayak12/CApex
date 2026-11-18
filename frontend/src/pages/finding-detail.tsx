@@ -9,10 +9,11 @@ import { inr } from "../lib/format";
 import { getFinding, updateException, updateFinding } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, formatSeverity, requestErrorMessage, ruleLabel } from "../utils";
-import { allowedTransitions, appendNote, parseNotes, toFindingView } from "../lib/live/findings";
+import { allowedTransitions, appendNote, parseNotes, toFindingView, type FindingView } from "../lib/live/findings";
 import { cn } from "@/lib/utils";
 import { ArrowLeft, Check, FileText, Fingerprint, Link2, MessageSquare, Paperclip, Send, ShieldAlert, UserPlus } from "lucide-react";
 
+const labels = { ruleLabel, formatSeverity };
 type Status = string;
 const mainFlow: Status[] = ["open", "assigned", "investigating", "client_query", "resolved"];
 const branches: Status[] = ["accepted_risk", "false_positive"];
@@ -29,32 +30,31 @@ export default function FindingDetailPage() {
   const [tab, setTab] = useState<"explain" | "journal" | "notes" | "evidence" | "provenance">("explain");
   const canWrite = canWriteAudit(user?.role ?? null);
   const row = findings.find((x) => x.id === params.id);
-  // The queue list omits explanation, suggested action and all journal refs; load them for this one finding.
-  const [full, setFull] = useState<{ id: string; explanation: string; action: string; voucher: string } | null>(null);
-  const rowSource = row?.source;
   const engagementId = activeEngagement?.id ?? null;
+  // Load the finding by route id. It fills in what the list omits (explanation, action, journal refs) and, when the list
+  // does not hold this finding (it is capped at the server's page size), supplies the finding itself.
+  const [fetched, setFetched] = useState<{ id: string; view: FindingView | null } | null>(null);
+  const wantFetch = engagementId !== null && (row ? row.source === "finding" : loaded);
   useEffect(() => {
-    if (engagementId === null || rowSource !== "finding") return;
+    if (engagementId === null || !wantFetch) return;
     let live = true;
     getFinding(BASE_URL, authFetch, engagementId, Number(params.id))
-      .then((res) => {
-        if (!live) return;
-        const v = toFindingView(res, "finding", { ruleLabel, formatSeverity });
-        setFull({ id: params.id, explanation: v.explanation, action: v.action, voucher: v.voucher });
-      })
-      .catch(() => {}); // the queue row's message is still shown
+      .then((res) => live && setFetched({ id: params.id, view: toFindingView(res, "finding", labels) }))
+      .catch(() => live && setFetched({ id: params.id, view: null })); // the queue row's message is still shown
     return () => {
       live = false;
     };
-  }, [authFetch, engagementId, rowSource, params.id]);
-  const f = row && full && full.id === row.id ? { ...row, explanation: full.explanation, action: full.action, voucher: full.voucher } : row;
+  }, [authFetch, engagementId, wantFetch, params.id]);
+  const got = fetched?.id === params.id ? fetched.view : null;
+  const f = row ? (got ? { ...row, explanation: got.explanation, action: got.action, voucher: got.voucher } : row) : (got ?? undefined);
+  const fetchPending = wantFetch && fetched?.id !== params.id;
 
   if (!activeEngagement || !f) {
     return (
       <Shell>
         <FlowRail active="findings" />
         <PageHeader eyebrow="Finding" title="Finding detail" />
-        {sessionLoading || loading || (activeEngagement && !loaded) ? (
+        {sessionLoading || loading || (activeEngagement && !loaded) || fetchPending ? (
           <div className="text-sm text-muted-foreground">Loading finding…</div>
         ) : !activeEngagement ? (
           <>
@@ -81,8 +81,8 @@ export default function FindingDetailPage() {
   // The API reports evidence links by file id only; no file metadata is attached to a finding.
   const ev = f.evidenceFileIds;
   const idx = findings.findIndex((x) => x.id === f.id);
-  const prev = findings[idx - 1];
-  const nxt = findings[idx + 1];
+  const prev = idx > 0 ? findings[idx - 1] : undefined;
+  const nxt = idx >= 0 ? findings[idx + 1] : undefined; // a finding past the list's row cap has no neighbours here
 
   // Engagement findings go through PATCH /engagements/{id}/findings/{id}; rows outside that scope use the
   // legacy entity exception PATCH, exactly as the old ExceptionDrawer did.
@@ -94,7 +94,10 @@ export default function FindingDetailPage() {
       const id = Number(f.id);
       if (f.source === "finding") {
         const updated = await updateFinding(BASE_URL, authFetch, engagementAtStart, id, { status: apiStatus, auditor_notes: notesText });
-        if (engagementRef.current === engagementAtStart) applyUpdate(updated, "finding");
+        if (engagementRef.current === engagementAtStart) {
+          applyUpdate(updated, "finding");
+          setFetched({ id: String(id), view: toFindingView(updated, "finding", labels) }); // keeps a finding that is not in the list current
+        }
       } else {
         if (!activeEntity) throw new Error("No entity selected.");
         const updated = await updateException(BASE_URL, authFetch, activeEntity.id, id, { status: apiStatus, auditor_notes: notesText });
