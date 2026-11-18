@@ -5,8 +5,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
-from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, defer, joinedload
 
 from app.audit.activity import get_engagement
 from app.audit.findings import FINDING_STATES, LEGACY_FINDING_STATES, engagement_finding_scope, finding_payload, linked_evidence, update_finding
@@ -39,54 +39,65 @@ class FindingUpdate(BaseModel):
     resolution_metadata: dict[str, Any] | None = None
 
 
-class FindingResponse(BaseModel):
+class FindingListItem(BaseModel):
+    """What the queue table needs; the prose and JSON blobs come from GET /findings/{id}."""
     id: int
     rule_name: str
     rule_id: str
     severity: str
     message: str
-    explanation: str
-    suggested_action: str | None
-    professional_reference: str | None
     entity_id: int
     ledger_account_id: int | None
     ledger_account_name: str | None = None
     journal_entry_id: int | None
-    account_refs: list[Any]
     journal_refs: list[Any]
-    source_reference: dict[str, Any]
-    evidence_reference: dict[str, Any]
+    journal_ref_count: int
     evidence_refs: list[dict[str, Any]]
     fingerprint: str | None
     status: str
     assignee_id: int | None
     auditor_notes: str | None
-    materiality_behavior: dict[str, Any]
     apply_materiality: bool
-    resolution_metadata: dict[str, Any]
     period_start: date
     period_end: date
     created_at: datetime
 
 
-def _rows(db: Session, engagement_id: int, current_user: User, *, finding_id: int | None = None):
-    engagement = get_engagement(db, engagement_id, current_user)
-    query = select(AuditException).options(joinedload(AuditException.ledger_account)).where(AuditException.entity_id == engagement.entity_id, engagement_finding_scope(db, engagement))
+class FindingResponse(FindingListItem):
+    explanation: str
+    suggested_action: str | None
+    professional_reference: str | None
+    account_refs: list[Any]
+    source_reference: dict[str, Any]
+    evidence_reference: dict[str, Any]
+    materiality_behavior: dict[str, Any]
+    resolution_metadata: dict[str, Any]
+
+
+class FindingSummary(BaseModel):
+    total: int
+    by_status: dict[str, int]
+    by_severity: dict[str, int]
+
+
+def _scoped_query(db: Session, engagement: Any):
+    """Every finding row in this engagement's scope: its period and the latest completed run (plus lineaged analytics / TDS rows)."""
+    query = select(AuditException).where(AuditException.entity_id == engagement.entity_id, engagement_finding_scope(db, engagement))
     if engagement.period_start is not None:
         query = query.where(AuditException.period_start == engagement.period_start)
     if engagement.period_end is not None:
         query = query.where(AuditException.period_end == engagement.period_end)
-    latest_run_id = _latest_run_id(db, engagement)
-    scope = _finding_scope(latest_run_id)
-    if scope is not None:
-        # Analytics findings are source-backed shared-workflow rows and do not
-        # belong to a ScrutinyRun. Keep only their stable rule IDs and
-        # analytics rule version; stale/manual null-run rows stay hidden.
-        query = query.where(scope)
-    if finding_id is not None:
-        query = query.where(AuditException.id == finding_id)
-    row = db.scalars(query.order_by(AuditException.id.desc())).first() if finding_id is not None else db.scalars(query.order_by(AuditException.id.desc())).all()
-    if finding_id is not None and row is None:
+    # Analytics findings are source-backed shared-workflow rows and do not
+    # belong to a ScrutinyRun. Keep only their stable rule IDs and
+    # analytics rule version; stale/manual null-run rows stay hidden.
+    return query.where(_finding_scope(_latest_run_id(db, engagement)))
+
+
+def _rows(db: Session, engagement_id: int, current_user: User, *, finding_id: int):
+    engagement = get_engagement(db, engagement_id, current_user)
+    query = _scoped_query(db, engagement).options(joinedload(AuditException.ledger_account)).where(AuditException.id == finding_id)
+    row = db.scalars(query).first()
+    if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found")
     return engagement, row
 
@@ -108,7 +119,20 @@ def _latest_run_id(db: Session, engagement: Any) -> int | None:
     )
 
 
-@router.get("/engagements/{engagement_id}/findings", response_model=list[FindingResponse])
+def _filtered(query, finding_status: str | None, severity: str | None, rule_name: str | None):
+    if finding_status:
+        if finding_status not in FINDING_STATES:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"Unknown finding state: {finding_status}")
+        legacy = [old for old, new in LEGACY_FINDING_STATES.items() if new == finding_status]
+        query = query.where(AuditException.status.in_([finding_status, *legacy]))
+    if severity:
+        query = query.where(AuditException.severity == severity)
+    if rule_name:
+        query = query.where(AuditException.rule_name == rule_name)
+    return query
+
+
+@router.get("/engagements/{engagement_id}/findings", response_model=list[FindingListItem])
 def list_findings(
     engagement_id: int,
     response: Response,
@@ -120,27 +144,33 @@ def list_findings(
     db: Session = Depends(get_db),
 ):
     engagement = get_engagement(db, engagement_id, current_user)
-    query = select(AuditException).options(joinedload(AuditException.ledger_account)).where(AuditException.entity_id == engagement.entity_id, engagement_finding_scope(db, engagement))
-    if engagement.period_start is not None:
-        query = query.where(AuditException.period_start == engagement.period_start)
-    if engagement.period_end is not None:
-        query = query.where(AuditException.period_end == engagement.period_end)
-    latest_run_id = _latest_run_id(db, engagement)
-    scope = _finding_scope(latest_run_id)
-    if scope is not None:
-        query = query.where(scope)
-    if finding_status:
-        if finding_status not in FINDING_STATES:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"Unknown finding state: {finding_status}")
-        legacy = [old for old, new in LEGACY_FINDING_STATES.items() if new == finding_status]
-        query = query.where(AuditException.status.in_([finding_status, *legacy]))
-    if severity:
-        query = query.where(AuditException.severity == severity)
-    if rule_name:
-        query = query.where(AuditException.rule_name == rule_name)
-    rows = paginate(db, query.order_by(AuditException.id.desc()), page, response)
+    query = _scoped_query(db, engagement).options(
+        joinedload(AuditException.ledger_account),
+        # Prose and JSON blobs are not in the slim payload, so do not read them.
+        defer(AuditException.explanation),
+        defer(AuditException.suggested_action),
+        defer(AuditException.account_refs),
+        defer(AuditException.source_reference),
+        defer(AuditException.evidence_reference),
+        defer(AuditException.materiality_behavior),
+        defer(AuditException.resolution_metadata),
+    )
+    rows = paginate(db, _filtered(query, finding_status, severity, rule_name).order_by(AuditException.id.desc()), page, response)
     evidence = linked_evidence(db, engagement_id, [row.id for row in rows])
-    return [finding_payload(row, evidence.get(row.id, [])) for row in rows]
+    return [finding_payload(row, evidence.get(row.id, []), slim=True) for row in rows]
+
+
+@router.get("/engagements/{engagement_id}/findings/summary", response_model=FindingSummary)
+def findings_summary(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Counts over every finding in scope, so the queue's totals stay right when the list is capped."""
+    engagement = get_engagement(db, engagement_id, current_user)
+    scoped = _scoped_query(db, engagement).order_by(None).subquery()
+    by_status: dict[str, int] = {}
+    for state, count in db.execute(select(scoped.c.status, func.count()).group_by(scoped.c.status)):
+        normalized = LEGACY_FINDING_STATES.get(state, state)
+        by_status[normalized] = by_status.get(normalized, 0) + count
+    by_severity = {sev: count for sev, count in db.execute(select(scoped.c.severity, func.count()).group_by(scoped.c.severity))}
+    return FindingSummary(total=sum(by_status.values()), by_status=by_status, by_severity=by_severity)
 
 
 @router.get("/engagements/{engagement_id}/findings/{finding_id}", response_model=FindingResponse)

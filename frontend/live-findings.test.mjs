@@ -15,7 +15,9 @@ import {
   severityBucket,
   stageFor,
   summarizeFindings,
+  summaryFromCounts,
   toFindingView,
+  voucherLabel,
 } from "./src/lib/live/findings.ts";
 
 const labels = {
@@ -169,5 +171,17 @@ test("scrutinyBlocked only for unusable readiness", () => {
 test("truncationNotice speaks only when the server cut a list", async () => {
   const { truncationNotice } = await import("./src/lib/live/findings.ts");
   assert.equal(truncationNotice([{ rows: [1, 2], total: 2 }, { rows: [], total: 0 }]), null);
-  assert.equal(truncationNotice([{ rows: new Array(5000), total: 7342 }, { rows: [1], total: 1 }]), "Showing 5,001 of 7,343 findings. Counts and filters cover only the rows shown.");
+  assert.equal(truncationNotice([{ rows: new Array(5000), total: 7342 }, { rows: [1], total: 1 }]), "Showing 5,001 of 7,343 findings. Filters and search cover only the rows shown.");
+});
+
+test("summaryFromCounts matches summarizeFindings on the same counts", () => {
+  assert.deepEqual(summaryFromCounts({ open: 3, assigned: 1, client_query: 2, resolved: 4, false_positive: 1 }), { open: 6, closed: 5, awaitingClient: 2, unassigned: 3 });
+  assert.deepEqual(summaryFromCounts({}), { open: 0, closed: 0, awaitingClient: 0, unassigned: 0 });
+});
+
+test("voucherLabel says how many refs the slim list left out", () => {
+  assert.equal(voucherLabel([1, 2]), "JE #1, JE #2");
+  assert.equal(voucherLabel([1, 2], 2), "JE #1, JE #2");
+  assert.equal(voucherLabel([1, 2], 9), "JE #1, JE #2 +7 more");
+  assert.equal(voucherLabel([], 0), "—");
 });

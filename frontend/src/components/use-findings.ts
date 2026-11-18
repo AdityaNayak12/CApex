@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { listExceptions, listFindings } from "../audit-api";
-import type { Exception, Finding } from "../types";
+import { getFindingsSummary, listExceptions, listFindings } from "../audit-api";
+import type { Exception, Finding, FindingsSummary } from "../types";
 import { BASE_URL, formatSeverity, requestErrorMessage, ruleLabel } from "../utils";
 import { datasetPillState, ingestionMatchesPeriod, periodKey } from "../lib/live/dataset";
 import { mergeFindings, scrutinyBlocked, truncationNotice, type FindingSource } from "../lib/live/findings";
@@ -16,6 +16,7 @@ export function useFindingsData() {
   const [findings, setFindings] = useState<Finding[]>([]);
   const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const [summary, setSummary] = useState<FindingsSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const seq = useRef(0);
@@ -33,6 +34,7 @@ export function useFindingsData() {
       setFindings([]);
       setExceptions([]);
       setNotice(null);
+      setSummary(null);
       setLoading(false);
       setLoaded(false);
       return;
@@ -53,7 +55,12 @@ export function useFindingsData() {
       setExceptions([]);
       toast("Could not load exceptions", requestErrorMessage(eRes.reason), "info");
     }
-    setNotice(truncationNotice([fRes, eRes].flatMap((r) => (r.status === "fulfilled" ? [r.value] : []))));
+    const truncated = truncationNotice([fRes, eRes].flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])));
+    setNotice(truncated);
+    // Only a capped list needs the server's totals; otherwise the rows themselves are complete.
+    const totals = truncated ? await getFindingsSummary(BASE_URL, authFetch, engagementId).catch(() => null) : null;
+    if (mine !== seq.current) return;
+    setSummary(totals);
     setLoading(false);
     setLoaded(true);
     // activeKey keys the period; pStart / pEnd are derived from it.
@@ -72,5 +79,5 @@ export function useFindingsData() {
     else setExceptions((cur) => cur.map((e) => (e.id === updated.id ? { ...e, ...updated } : e)));
   }, []);
 
-  return { views, loading, loaded, reload, applyUpdate, notice };
+  return { views, loading, loaded, reload, applyUpdate, notice, summary };
 }

@@ -27,7 +27,7 @@ def _seed(db, count):
         finding = AuditException(
             entity_id=entity.id, engagement_id=None, period_start=PERIOD[0], period_end=PERIOD[1],
             rule_name="analytics_mapping", rule_id="ANALYTICS-MAPPING", rule_version="analytics-v1", severity="warning",
-            message=f"mapping {i}", status="open", ledger_account_id=account.id if i == 0 else None,
+            message=f"mapping {i}", status="PENDING" if i == 1 else "open", explanation="Why it matters", journal_refs=list(range(8)), ledger_account_id=account.id if i == 0 else None,
         )
         evidence = EvidenceFile(organization_id=org.id, engagement_id=engagement.id, name=f"f{i}.pdf", created_by_user_id=user.id)
         db.add_all([finding, evidence])
@@ -36,6 +36,15 @@ def _seed(db, count):
                             target_type="exception", target_id=finding.id, created_by_user_id=user.id))
     db.commit()
     return engagement, {"Authorization": f"Bearer {create_access_token(user.id, org.id)}"}
+
+
+def _client(count):
+    from conftest import TestingSessionLocal
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    engagement, headers = _seed(TestingSessionLocal(), count)
+    return TestClient(app), engagement.id, headers
 
 
 def _list_with_query_count(count):
@@ -64,3 +73,19 @@ def test_findings_list_query_count_with_many_rows():
     assert len(rows) == 40 and all(row["evidence_refs"] for row in rows)
     assert queries < 15  # legacy rows (no engagement_id) cost one lookup each before; now one per period
     assert {row["ledger_account_name"] for row in rows} == {"Cash", None}
+
+
+def test_list_is_slim_and_detail_is_full():
+    client, engagement_id, headers = _client(3)
+    rows = client.get(f"/engagements/{engagement_id}/findings", headers=headers).json()
+    assert not {"explanation", "suggested_action", "source_reference", "resolution_metadata", "account_refs"} & rows[0].keys()
+    assert rows[0]["journal_refs"] == [0, 1, 2, 3, 4] and rows[0]["journal_ref_count"] == 8
+    full = client.get(f"/engagements/{engagement_id}/findings/{rows[0]['id']}", headers=headers).json()
+    assert full["explanation"] == "Why it matters" and full["journal_refs"] == list(range(8))
+
+
+def test_summary_counts_every_finding_and_maps_legacy_status():
+    client, engagement_id, headers = _client(5)
+    summary = client.get(f"/engagements/{engagement_id}/findings/summary", headers=headers)
+    assert summary.status_code == 200
+    assert summary.json() == {"total": 5, "by_status": {"open": 5}, "by_severity": {"warning": 5}}

@@ -12,6 +12,7 @@ import type {
   EvidenceTargetType,
   Exception,
   Finding,
+  FindingsSummary,
   Engagement,
   Entity,
   EngagementCreateInput,
@@ -192,6 +193,14 @@ export function listEngagements(baseUrl: string, authFetch: AuthFetch) {
 export function listFindings(baseUrl: string, authFetch: AuthFetch, engagementId: number, status?: string) {
   const query = status ? `?status=${encodeURIComponent(status)}` : "";
   return requestPage<Finding>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings${query}`));
+}
+
+export function getFinding(baseUrl: string, authFetch: AuthFetch, engagementId: number, findingId: number) {
+  return requestJson<Finding>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings/${findingId}`));
+}
+
+export function getFindingsSummary(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<FindingsSummary>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings/summary`));
 }
 
 export function getAnalytics(baseUrl: string, authFetch: AuthFetch, engagementId: number) {

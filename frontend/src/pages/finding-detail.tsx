@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
@@ -6,10 +6,10 @@ import { useToast } from "../components/toast";
 import { useFindingsData } from "../components/use-findings";
 import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, StateFlow, Th, Td, SegTabs } from "../components/ui/bits";
 import { inr } from "../lib/format";
-import { updateException, updateFinding } from "../audit-api";
+import { getFinding, updateException, updateFinding } from "../audit-api";
 import { canWriteAudit } from "../permissions";
-import { BASE_URL, requestErrorMessage } from "../utils";
-import { allowedTransitions, appendNote, parseNotes } from "../lib/live/findings";
+import { BASE_URL, formatSeverity, requestErrorMessage, ruleLabel } from "../utils";
+import { allowedTransitions, appendNote, parseNotes, toFindingView } from "../lib/live/findings";
 import { cn } from "@/lib/utils";
 import { ArrowLeft, Check, FileText, Fingerprint, Link2, MessageSquare, Paperclip, Send, ShieldAlert, UserPlus } from "lucide-react";
 
@@ -28,7 +28,26 @@ export default function FindingDetailPage() {
   const [saving, setSaving] = useState(false);
   const [tab, setTab] = useState<"explain" | "journal" | "notes" | "evidence" | "provenance">("explain");
   const canWrite = canWriteAudit(user?.role ?? null);
-  const f = findings.find((x) => x.id === params.id);
+  const row = findings.find((x) => x.id === params.id);
+  // The queue list omits explanation, suggested action and all journal refs; load them for this one finding.
+  const [full, setFull] = useState<{ id: string; explanation: string; action: string; voucher: string } | null>(null);
+  const rowSource = row?.source;
+  const engagementId = activeEngagement?.id ?? null;
+  useEffect(() => {
+    if (engagementId === null || rowSource !== "finding") return;
+    let live = true;
+    getFinding(BASE_URL, authFetch, engagementId, Number(params.id))
+      .then((res) => {
+        if (!live) return;
+        const v = toFindingView(res, "finding", { ruleLabel, formatSeverity });
+        setFull({ id: params.id, explanation: v.explanation, action: v.action, voucher: v.voucher });
+      })
+      .catch(() => {}); // the queue row's message is still shown
+    return () => {
+      live = false;
+    };
+  }, [authFetch, engagementId, rowSource, params.id]);
+  const f = row && full && full.id === row.id ? { ...row, explanation: full.explanation, action: full.action, voucher: full.voucher } : row;
 
   if (!activeEngagement || !f) {
     return (

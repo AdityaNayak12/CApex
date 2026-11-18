@@ -5,7 +5,7 @@ import { useSession } from "../components/session";
 import { useFindingsData } from "../components/use-findings";
 import { Avatar, Card, Chip, Empty, FlowRail, Notice, PageHeader, Pill, SeverityDot, Stat, Th, Td } from "../components/ui/bits";
 import { inr } from "../lib/format";
-import { filterFindings, summarizeFindings } from "../lib/live/findings";
+import { filterFindings, summarizeFindings, summaryFromCounts } from "../lib/live/findings";
 import { cn } from "@/lib/utils";
 import { ArrowRight, Download, Filter, Search } from "lucide-react";
 
@@ -17,7 +17,7 @@ const PAGE_ROWS = 100;
 
 export default function FindingsPage() {
   const { activeEngagement, loading: sessionLoading } = useSession();
-  const { views: findings, loading, loaded, notice } = useFindingsData();
+  const { views: findings, loading, loaded, notice, summary: serverSummary } = useFindingsData();
   const [sev, setSev] = useState("All");
   const [st, setSt] = useState("All");
   const [pack, setPack] = useState("All");
@@ -37,7 +37,7 @@ export default function FindingsPage() {
   const rows = useMemo(() => filterFindings(findings, { sev, st, pack, q }), [findings, sev, st, pack, q]);
   const visible = useMemo(() => rows.slice(0, shown), [rows, shown]);
 
-  const summary = useMemo(() => summarizeFindings(findings), [findings]);
+  const summary = useMemo(() => (serverSummary ? summaryFromCounts(serverSummary.by_status) : summarizeFindings(findings)), [findings, serverSummary]);
   const { open, closed } = summary;
 
   const toggle = (id: string) => setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));

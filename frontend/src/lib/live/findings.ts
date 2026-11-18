@@ -86,6 +86,7 @@ export interface FindingLike {
   fingerprint?: string | null;
   assignee_id?: number | null;
   journal_refs?: unknown[];
+  journal_ref_count?: number;
   evidence_refs?: unknown[];
   ledger_account_name?: string | null;
   professional_reference?: string | null;
@@ -151,9 +152,11 @@ export function shortFingerprint(fp: string | null | undefined): string {
   return fp.length > 12 ? `fp:${fp.slice(0, 4)}…${fp.slice(-4)}` : `fp:${fp}`;
 }
 
-export function voucherLabel(refs: unknown[] | undefined): string {
+// The list sends only the first few refs plus the total, so say how many are not shown.
+export function voucherLabel(refs: unknown[] | undefined, total?: number): string {
   if (!refs || refs.length === 0) return "—";
-  return refs.map((r) => (typeof r === "number" || typeof r === "string" ? `JE #${r}` : "—")).join(", ");
+  const label = refs.map((r) => (typeof r === "number" || typeof r === "string" ? `JE #${r}` : "—")).join(", ");
+  return total !== undefined && total > refs.length ? `${label} +${total - refs.length} more` : label;
 }
 
 function evidenceFileIds(refs: unknown[] | undefined): number[] {
@@ -176,7 +179,7 @@ export function toFindingView(f: FindingLike, source: FindingSource, labels: Lab
     severity: severityBucket(labels.formatSeverity(f.severity)),
     amount: null,
     account: f.ledger_account_name || "Entity-wide",
-    voucher: voucherLabel(f.journal_refs),
+    voucher: voucherLabel(f.journal_refs, f.journal_ref_count),
     date: formatDay(f.created_at),
     status,
     assignee: f.assignee_id ? `User #${f.assignee_id}` : undefined,
@@ -233,6 +236,14 @@ export function summarizeFindings(rows: FindingView[]) {
   };
 }
 
+// Same four counts as summarizeFindings, from the server's totals when the list was capped.
+export function summaryFromCounts(byStatus: Record<string, number>) {
+  const count = (state: string) => byStatus[state] ?? 0;
+  const total = Object.values(byStatus).reduce((n, c) => n + c, 0);
+  const open = OPEN_STATES.reduce((n, state) => n + count(state), 0);
+  return { open, closed: total - open, awaitingClient: count("client_query"), unassigned: count("open") };
+}
+
 // The backend keeps one auditor_notes string per finding; separate notes are blank-line separated entries.
 export function parseNotes(text: string | null | undefined): string[] {
   if (!text) return [];
@@ -266,5 +277,5 @@ export function truncationNotice(lists: ReadonlyArray<{ rows: readonly unknown[]
   const total = lists.reduce((n, l) => n + l.total, 0);
   if (total <= shown) return null;
   const fmt = (n: number) => n.toLocaleString("en-IN");
-  return `Showing ${fmt(shown)} of ${fmt(total)} findings. Counts and filters cover only the rows shown.`;
+  return `Showing ${fmt(shown)} of ${fmt(total)} findings. Filters and search cover only the rows shown.`;
 }
