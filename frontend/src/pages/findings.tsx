@@ -1,30 +1,41 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
-import { useFindingsData } from "../components/use-findings";
-import { Avatar, Card, Chip, Empty, FlowRail, Notice, PageHeader, Pill, SeverityDot, Stat, Th, Td } from "../components/ui/bits";
+import { useFindingsPage } from "../components/use-findings-page";
+import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, Stat, Th, Td } from "../components/ui/bits";
 import { inr } from "../lib/format";
-import { filterFindings, summarizeFindings } from "../lib/live/findings";
+import { summaryFromCounts } from "../lib/live/findings";
 import { cn } from "@/lib/utils";
 import { ArrowRight, Download, Filter, Search } from "lucide-react";
 
 const severities = ["All", "Critical", "High", "Medium", "Low"];
 const statuses = ["All", "open", "assigned", "investigating", "client_query", "resolved", "accepted_risk", "false_positive"];
 const packs = ["All", "Core", "Compliance", "Manufacturing", "Forensic"];
+// Rows per page; the server filters, sorts and pages, so the browser only ever holds one page.
+const PAGE_ROWS = 100;
 
 export default function FindingsPage() {
   const { activeEngagement, loading: sessionLoading } = useSession();
-  const { views: findings, loading, loaded, notice } = useFindingsData();
   const [sev, setSev] = useState("All");
   const [st, setSt] = useState("All");
   const [pack, setPack] = useState("All");
+  const [qDraft, setQDraft] = useState("");
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<string[]>([]);
+  const [page, setPage] = useState(0);
+  const { rows, total, summary: serverSummary, loading, loaded } = useFindingsPage({ sev, st, pack, q }, page, PAGE_ROWS);
 
-  const rows = useMemo(() => filterFindings(findings, { sev, st, pack, q }), [findings, sev, st, pack, q]);
+  // Query the server only after typing pauses, so each keystroke does not fire a request.
+  useEffect(() => {
+    const t = setTimeout(() => setQ(qDraft), 200);
+    return () => clearTimeout(t);
+  }, [qDraft]);
 
-  const { open, closed } = summarizeFindings(findings);
+  useEffect(() => setPage(0), [sev, st, pack, q]);
+
+  const summary = useMemo(() => summaryFromCounts(serverSummary?.by_status ?? {}), [serverSummary]);
+  const { open, closed } = summary;
 
   const toggle = (id: string) => setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
 
@@ -65,20 +76,18 @@ export default function FindingsPage() {
           </>
         }
       />
-      <Notice text={notice} />
-
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <Stat label="Open findings" value={open} tone="critical" sub={`${closed} closed (resolved / accepted / false positive)`} />
+        <Stat label="Open findings" value={serverSummary ? open : "—"} tone="critical" sub={`${closed} closed (resolved / accepted / false positive)`} />
         <Stat label="Open exposure" value="—" sub="Sum of amounts on unresolved findings" />
-        <Stat label="Awaiting client" value={summarizeFindings(findings).awaitingClient} tone="high" sub="client_query state" />
-        <Stat label="Unassigned" value={summarizeFindings(findings).unassigned} sub="Assign to a preparer to start" />
+        <Stat label="Awaiting client" value={serverSummary ? summary.awaitingClient : "—"} tone="high" sub="client_query state" />
+        <Stat label="Unassigned" value={serverSummary ? summary.unassigned : "—"} sub="Assign to a preparer to start" />
       </div>
 
       <Card className="mt-4" pad={false}>
         <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
           <div className="flex items-center gap-2 rounded-md border bg-elevated px-2 py-1.5 text-sm">
             <Search className="size-4 text-muted-foreground" />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search id, rule, account…" className="w-48 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground" />
+            <input value={qDraft} onChange={(e) => setQDraft(e.target.value)} placeholder="Search id, rule, account…" className="w-48 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground" />
           </div>
           <Filter className="ml-2 size-4 text-muted-foreground" />
           <Seg value={sev} set={setSev} opts={severities} />
@@ -91,7 +100,7 @@ export default function FindingsPage() {
             ))}
           </select>
           <span className="ml-auto text-[12px] text-muted-foreground">
-            {rows.length} of {findings.length}
+            {total === 0 ? 0 : page * PAGE_ROWS + 1}–{page * PAGE_ROWS + rows.length} of {total}
           </span>
         </div>
 
@@ -132,7 +141,7 @@ export default function FindingsPage() {
               {rows.length === 0 && (
                 <tr>
                   <td colSpan={9} className="p-4">
-                    {loading || !loaded ? <div className="text-sm text-muted-foreground">Loading findings…</div> : <Empty text={findings.length === 0 ? "No findings for this engagement. Run scrutiny to generate them." : "No findings match these filters."} />}
+                    {loading || !loaded ? <div className="text-sm text-muted-foreground">Loading findings…</div> : <Empty text={serverSummary?.total === 0 ? "No findings for this engagement. Run scrutiny to generate them." : "No findings match these filters."} />}
                   </td>
                 </tr>
               )}
@@ -187,6 +196,19 @@ export default function FindingsPage() {
             </tbody>
           </table>
         </div>
+        {total > PAGE_ROWS && (
+          <div className="flex items-center justify-center gap-3 border-t px-4 py-3 text-[12px]">
+            <button disabled={page === 0 || loading} onClick={() => setPage((n) => n - 1)} className="rounded-md border px-3 py-1.5 hover:bg-elevated disabled:opacity-50">
+              Previous
+            </button>
+            <span className="text-muted-foreground">
+              Page {page + 1} of {Math.ceil(total / PAGE_ROWS)}
+            </span>
+            <button disabled={(page + 1) * PAGE_ROWS >= total || loading} onClick={() => setPage((n) => n + 1)} className="rounded-md border px-3 py-1.5 hover:bg-elevated disabled:opacity-50">
+              Next
+            </button>
+          </div>
+        )}
       </Card>
     </Shell>
   );

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_role
 from app.audit.immutability import require_mutable_engagement
-from app.audit.lineage import scoped_to_engagement
+from app.audit.lineage import scoped_to_engagement, unambiguous_legacy_engagement
 from app.audit.evidence import EvidenceFile, EvidenceLink
 from app.audit.planning import Engagement
 from app.db.models import AuditException, ReviewAction, User
@@ -77,42 +77,68 @@ def linked_evidence(db: Session, engagement_id: int, exception_ids: list[int]) -
     ).all()
     result: dict[int, list[dict[str, Any]]] = {}
     engagement = db.get(Engagement, engagement_id)
+    if engagement is None or not rows:
+        return result
+    # One query for every target, not one per link.
+    targets = {t.id: t for t in db.scalars(select(AuditException).where(AuditException.id.in_({row.target_id for row in rows})))}
+    legacy_owner: dict[tuple, int | None] = {}  # one lookup per period for rows with no engagement_id
+
+    def in_scope(target: AuditException) -> bool:
+        if target.engagement_id is not None or target.entity_id != engagement.entity_id:
+            return scoped_to_engagement(db, target, engagement)
+        key = (target.period_start, target.period_end)
+        if key not in legacy_owner:
+            legacy_owner[key] = unambiguous_legacy_engagement(db, entity_id=engagement.entity_id, period_start=key[0], period_end=key[1])
+        return legacy_owner[key] == engagement.id
+
     for row in rows:
-        target = db.get(AuditException, row.target_id)
-        if engagement is None or target is None or not scoped_to_engagement(db, target, engagement):
+        target = targets.get(row.target_id)
+        if target is None or not in_scope(target):
             continue
         result.setdefault(row.target_id, []).append({"id": row.id, "evidence_file_id": row.evidence_file_id, "target_type": row.target_type, "target_id": row.target_id})
     return result
 
 
-def finding_payload(exception: AuditException, evidence_refs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    return {
+LIST_JOURNAL_REFS = 5  # the list shows a short voucher label; the full refs come from GET /findings/{id}
+
+
+def finding_payload(exception: AuditException, evidence_refs: list[dict[str, Any]] | None = None, *, slim: bool = False) -> dict[str, Any]:
+    """Full finding row, or with slim=True only what the queue table needs (no prose, JSON blobs or capped journal refs)."""
+    journal_refs = exception.journal_refs or []
+    payload = {
         "id": exception.id,
         "rule_name": exception.rule_id or exception.rule_name,
         "rule_id": exception.rule_id or exception.rule_name,
         "severity": exception.severity,
         "message": exception.message,
-        "explanation": exception.explanation or exception.message,
-        "suggested_action": exception.suggested_action,
-        "professional_reference": exception.professional_reference,
         "entity_id": exception.entity_id,
         "ledger_account_id": exception.ledger_account_id,
+        "ledger_account_name": exception.ledger_account.name if exception.ledger_account else None,
         "journal_entry_id": exception.journal_entry_id,
-        "account_refs": exception.account_refs or [],
-        "journal_refs": exception.journal_refs or [],
-        "source_reference": exception.source_reference or {},
-        "evidence_reference": exception.evidence_reference or {},
+        "journal_refs": journal_refs[:LIST_JOURNAL_REFS] if slim else journal_refs,
+        "journal_ref_count": len(journal_refs),
         "evidence_refs": evidence_refs or [],
         "fingerprint": exception.fingerprint,
         "status": LEGACY_FINDING_STATES.get(exception.status, exception.status),
         "assignee_id": exception.assignee_id,
         "auditor_notes": exception.auditor_notes,
-        "materiality_behavior": exception.materiality_behavior or {},
         "apply_materiality": exception.apply_materiality,
-        "resolution_metadata": exception.resolution_metadata or {},
         "period_start": exception.period_start,
         "period_end": exception.period_end,
         "created_at": exception.created_at,
+    }
+    if slim:
+        return payload
+    return {
+        **payload,
+        "explanation": exception.explanation or exception.message,
+        "suggested_action": exception.suggested_action,
+        "professional_reference": exception.professional_reference,
+        "account_refs": exception.account_refs or [],
+        "source_reference": exception.source_reference or {},
+        "evidence_reference": exception.evidence_reference or {},
+        "materiality_behavior": exception.materiality_behavior or {},
+        "resolution_metadata": exception.resolution_metadata or {},
     }
 
 

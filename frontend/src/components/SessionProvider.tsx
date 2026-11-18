@@ -212,29 +212,33 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     writeStorage(PERIOD_KEY, id === null ? null : String(id));
   }, []);
 
-  const value: SessionCtx = {
-    token,
-    user,
-    isAuthenticated: Boolean(token),
-    authFetch,
-    login,
-    logout,
-    entities,
-    engagements,
-    activeEngagement,
-    activeEntity,
-    setActiveEngagementId,
-    refresh,
-    periods,
-    activePeriod,
-    setActivePeriodId,
-    refreshPeriods,
-    periodsError,
-    periodsLoading,
-    lastIngestion,
-    setLastIngestion: setIngestionResult,
-    loading,
-    error,
-  };
+  // Memoized so a session change does not re-render every context consumer.
+  const value: SessionCtx = useMemo(
+    () => ({
+      token,
+      user,
+      isAuthenticated: Boolean(token),
+      authFetch,
+      login,
+      logout,
+      entities,
+      engagements,
+      activeEngagement,
+      activeEntity,
+      setActiveEngagementId,
+      refresh,
+      periods,
+      activePeriod,
+      setActivePeriodId,
+      refreshPeriods,
+      periodsError,
+      periodsLoading,
+      lastIngestion,
+      setLastIngestion: setIngestionResult,
+      loading,
+      error,
+    }),
+    [token, user, authFetch, login, logout, entities, engagements, activeEngagement, activeEntity, setActiveEngagementId, refresh, periods, activePeriod, setActivePeriodId, refreshPeriods, periodsError, periodsLoading, lastIngestion, setIngestionResult, loading, error],
+  );
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

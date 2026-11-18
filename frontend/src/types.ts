@@ -32,6 +32,7 @@ export interface Exception {
   journal_entry_id?: number | null;
   account_refs?: unknown[];
   journal_refs?: unknown[];
+  journal_ref_count?: number;
   source_reference?: Record<string, unknown>;
   evidence_reference?: Record<string, unknown>;
   evidence_refs?: Array<Record<string, unknown>>;
@@ -44,6 +45,13 @@ export interface Exception {
 }
 
 export type Finding = Exception;
+
+// Counts over every finding in scope; the list itself is capped.
+export interface FindingsSummary {
+  total: number;
+  by_status: Record<string, number>;
+  by_severity: Record<string, number>;
+}
 
 export interface ScrutinyRunSummary {
   status: string;

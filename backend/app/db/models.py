@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Optional
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, JSON, LargeBinary, Numeric, String, Text, UniqueConstraint, event, false, func, true
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, Numeric, String, Text, UniqueConstraint, event, false, func, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.db.base import Base
@@ -504,6 +504,11 @@ class AuditException(Base):
     Represents a scrutiny exception found during audit rules execution.
     """
     __tablename__ = "exceptions"
+    # Findings and exceptions lists filter on entity + period, then on run or engagement.
+    __table_args__ = (
+        Index("ix_exceptions_entity_period_run", "entity_id", "period_start", "period_end", "scrutiny_run_id"),
+        Index("ix_exceptions_engagement_status", "engagement_id", "status"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     scrutiny_run_id: Mapped[Optional[int]] = mapped_column(ForeignKey("scrutiny_runs.id", ondelete="CASCADE"), nullable=True, index=True)

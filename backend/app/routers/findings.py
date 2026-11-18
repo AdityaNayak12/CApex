@@ -1,17 +1,17 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
-from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import case, func, or_, select
+from sqlalchemy.orm import Session, defer, joinedload
 
 from app.audit.activity import get_engagement
 from app.audit.findings import FINDING_STATES, LEGACY_FINDING_STATES, engagement_finding_scope, finding_payload, linked_evidence, update_finding
 from app.auth.security import get_current_user
-from app.db.models import AuditException, FinancialPeriod, ScrutinyRun, User
+from app.db.models import AuditException, FinancialPeriod, LedgerAccount, ScrutinyRun, User
 from app.db.session import get_db
 from app.pagination import Page, page_params, paginate
 
@@ -39,53 +39,65 @@ class FindingUpdate(BaseModel):
     resolution_metadata: dict[str, Any] | None = None
 
 
-class FindingResponse(BaseModel):
+class FindingListItem(BaseModel):
+    """What the queue table needs; the prose and JSON blobs come from GET /findings/{id}."""
     id: int
     rule_name: str
     rule_id: str
     severity: str
     message: str
-    explanation: str
-    suggested_action: str | None
-    professional_reference: str | None
     entity_id: int
     ledger_account_id: int | None
+    ledger_account_name: str | None = None
     journal_entry_id: int | None
-    account_refs: list[Any]
     journal_refs: list[Any]
-    source_reference: dict[str, Any]
-    evidence_reference: dict[str, Any]
+    journal_ref_count: int
     evidence_refs: list[dict[str, Any]]
     fingerprint: str | None
     status: str
     assignee_id: int | None
     auditor_notes: str | None
-    materiality_behavior: dict[str, Any]
     apply_materiality: bool
-    resolution_metadata: dict[str, Any]
     period_start: date
     period_end: date
     created_at: datetime
 
 
-def _rows(db: Session, engagement_id: int, current_user: User, *, finding_id: int | None = None):
-    engagement = get_engagement(db, engagement_id, current_user)
-    query = select(AuditException).options(joinedload(AuditException.ledger_account)).where(AuditException.entity_id == engagement.entity_id, engagement_finding_scope(db, engagement))
+class FindingResponse(FindingListItem):
+    explanation: str
+    suggested_action: str | None
+    professional_reference: str | None
+    account_refs: list[Any]
+    source_reference: dict[str, Any]
+    evidence_reference: dict[str, Any]
+    materiality_behavior: dict[str, Any]
+    resolution_metadata: dict[str, Any]
+
+
+class FindingSummary(BaseModel):
+    total: int
+    by_status: dict[str, int]
+    by_severity: dict[str, int]
+
+
+def _scoped_query(db: Session, engagement: Any):
+    """Every finding row in this engagement's scope: its period and the latest completed run (plus lineaged analytics / TDS rows)."""
+    query = select(AuditException).where(AuditException.entity_id == engagement.entity_id, engagement_finding_scope(db, engagement))
     if engagement.period_start is not None:
         query = query.where(AuditException.period_start == engagement.period_start)
     if engagement.period_end is not None:
         query = query.where(AuditException.period_end == engagement.period_end)
-    latest_run_id = _latest_run_id(db, engagement)
-    scope = _finding_scope(latest_run_id)
-    if scope is not None:
-        # Analytics findings are source-backed shared-workflow rows and do not
-        # belong to a ScrutinyRun. Keep only their stable rule IDs and
-        # analytics rule version; stale/manual null-run rows stay hidden.
-        query = query.where(scope)
-    if finding_id is not None:
-        query = query.where(AuditException.id == finding_id)
-    row = db.scalars(query.order_by(AuditException.id.desc())).first() if finding_id is not None else db.scalars(query.order_by(AuditException.id.desc())).all()
-    if finding_id is not None and row is None:
+    # Analytics findings are source-backed shared-workflow rows and do not
+    # belong to a ScrutinyRun. Keep only their stable rule IDs and
+    # analytics rule version; stale/manual null-run rows stay hidden.
+    return query.where(_finding_scope(_latest_run_id(db, engagement)))
+
+
+def _rows(db: Session, engagement_id: int, current_user: User, *, finding_id: int):
+    engagement = get_engagement(db, engagement_id, current_user)
+    query = _scoped_query(db, engagement).options(joinedload(AuditException.ledger_account)).where(AuditException.id == finding_id)
+    row = db.scalars(query).first()
+    if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found")
     return engagement, row
 
@@ -107,27 +119,40 @@ def _latest_run_id(db: Session, engagement: Any) -> int | None:
     )
 
 
-@router.get("/engagements/{engagement_id}/findings", response_model=list[FindingResponse])
-def list_findings(
-    engagement_id: int,
-    response: Response,
-    finding_status: str | None = Query(None, alias="status"),
-    severity: str | None = None,
-    rule_name: str | None = None,
-    page: Page = Depends(page_params),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    engagement = get_engagement(db, engagement_id, current_user)
-    query = select(AuditException).options(joinedload(AuditException.ledger_account)).where(AuditException.entity_id == engagement.entity_id, engagement_finding_scope(db, engagement))
-    if engagement.period_start is not None:
-        query = query.where(AuditException.period_start == engagement.period_start)
-    if engagement.period_end is not None:
-        query = query.where(AuditException.period_end == engagement.period_end)
-    latest_run_id = _latest_run_id(db, engagement)
-    scope = _finding_scope(latest_run_id)
-    if scope is not None:
-        query = query.where(scope)
+# Same buckets as the UI's severityBucket(formatSeverity(...)): error/critical -> Critical, warning -> High, info -> Medium, rest Low.
+_severity = func.lower(AuditException.severity)
+SEVERITY_RANK = case((_severity.in_(("error", "critical")), 3), (_severity == "warning", 2), (_severity == "info", 1), else_=0)
+SEVERITY_BUCKETS = {"Critical": 3, "High": 2, "Medium": 1, "Low": 0}
+
+# Same packs as the UI's packFor(); the rule code is rule_id, falling back to rule_name like the payload does.
+_rule_code = func.coalesce(AuditException.rule_id, AuditException.rule_name)
+_PACK_FOR = _rule_code.startswith("FOR-", autoescape=True)
+_PACK_MANUFACTURING = _rule_code.startswith("manufacturing_", autoescape=True)
+_PACK_COMPLIANCE = _rule_code.startswith("SA-", autoescape=True) | (_rule_code == "tds_liability_check")
+PACK_FILTERS = {
+    "Forensic": _PACK_FOR,
+    "Manufacturing": _PACK_MANUFACTURING & ~_PACK_FOR,
+    "Compliance": _PACK_COMPLIANCE & ~_PACK_FOR & ~_PACK_MANUFACTURING,
+    "Core": ~(_PACK_FOR | _PACK_MANUFACTURING | _PACK_COMPLIANCE),
+}
+
+
+def _search(query, text: str):
+    """Match the queue's search box: finding code (F-0012 or 12), message, rule code, or ledger account name."""
+    text = text.strip()
+    matches = [
+        AuditException.message.icontains(text, autoescape=True),
+        _rule_code.icontains(text, autoescape=True),
+        func.replace(_rule_code, "_", " ").icontains(text, autoescape=True),
+        AuditException.ledger_account.has(LedgerAccount.name.icontains(text, autoescape=True)),
+    ]
+    code = text.upper().removeprefix("F-")
+    if code.isdigit():
+        matches.append(AuditException.id == int(code))
+    return query.where(or_(*matches))
+
+
+def _filtered(query, finding_status: str | None, severity: str | None, rule_name: str | None, severity_bucket: str | None = None, pack: str | None = None, q: str | None = None):
     if finding_status:
         if finding_status not in FINDING_STATES:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"Unknown finding state: {finding_status}")
@@ -137,9 +162,59 @@ def list_findings(
         query = query.where(AuditException.severity == severity)
     if rule_name:
         query = query.where(AuditException.rule_name == rule_name)
-    rows = paginate(db, query.order_by(AuditException.id.desc()), page, response)
+    if severity_bucket:
+        query = query.where(SEVERITY_RANK == SEVERITY_BUCKETS[severity_bucket])
+    if pack:
+        query = query.where(PACK_FILTERS[pack])
+    if q and q.strip():
+        query = _search(query, q)
+    return query
+
+
+@router.get("/engagements/{engagement_id}/findings", response_model=list[FindingListItem])
+def list_findings(
+    engagement_id: int,
+    response: Response,
+    finding_status: str | None = Query(None, alias="status"),
+    severity: str | None = None,
+    rule_name: str | None = None,
+    severity_bucket: Literal["Critical", "High", "Medium", "Low"] | None = None,
+    pack: Literal["Core", "Compliance", "Manufacturing", "Forensic"] | None = None,
+    q: str | None = Query(None, max_length=200, description="Search code, message, rule code or account name"),
+    sort: Literal["id", "severity"] = Query("id", description="id: newest first; severity: Critical first, newest first within a bucket"),
+    page: Page = Depends(page_params),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    engagement = get_engagement(db, engagement_id, current_user)
+    query = _scoped_query(db, engagement).options(
+        joinedload(AuditException.ledger_account),
+        # Prose and JSON blobs are not in the slim payload, so do not read them.
+        defer(AuditException.explanation),
+        defer(AuditException.suggested_action),
+        defer(AuditException.account_refs),
+        defer(AuditException.source_reference),
+        defer(AuditException.evidence_reference),
+        defer(AuditException.materiality_behavior),
+        defer(AuditException.resolution_metadata),
+    )
+    order = (SEVERITY_RANK.desc(), AuditException.id.desc()) if sort == "severity" else (AuditException.id.desc(),)
+    rows = paginate(db, _filtered(query, finding_status, severity, rule_name, severity_bucket, pack, q).order_by(*order), page, response)
     evidence = linked_evidence(db, engagement_id, [row.id for row in rows])
-    return [finding_payload(row, evidence.get(row.id, [])) for row in rows]
+    return [finding_payload(row, evidence.get(row.id, []), slim=True) for row in rows]
+
+
+@router.get("/engagements/{engagement_id}/findings/summary", response_model=FindingSummary)
+def findings_summary(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Counts over every finding in scope, so the queue's totals stay right when the list is capped."""
+    engagement = get_engagement(db, engagement_id, current_user)
+    scoped = _scoped_query(db, engagement).order_by(None).subquery()
+    by_status: dict[str, int] = {}
+    for state, count in db.execute(select(scoped.c.status, func.count()).group_by(scoped.c.status)):
+        normalized = LEGACY_FINDING_STATES.get(state, state)
+        by_status[normalized] = by_status.get(normalized, 0) + count
+    by_severity = {sev: count for sev, count in db.execute(select(scoped.c.severity, func.count()).group_by(scoped.c.severity))}
+    return FindingSummary(total=sum(by_status.values()), by_status=by_status, by_severity=by_severity)
 
 
 @router.get("/engagements/{engagement_id}/findings/{finding_id}", response_model=FindingResponse)

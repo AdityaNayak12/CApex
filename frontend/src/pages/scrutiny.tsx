@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
@@ -136,7 +136,23 @@ export default function ScrutinyPage() {
     }
   };
 
-  const bySev = (s: string) => findings.filter((f) => f.severity === s).length;
+  // Counted once per findings change; the run progress timer re-renders this page often.
+  const sevCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const f of findings) counts[f.severity] = (counts[f.severity] ?? 0) + 1;
+    return counts;
+  }, [findings]);
+  const bySev = (s: string) => sevCounts[s] ?? 0;
+  const ruleHits = useMemo(() => {
+    const hits = new Set<string>();
+    for (const p of packs) {
+      for (const r of p.rules) {
+        const key = r.split(" ")[0].toLowerCase();
+        if (findings.some((f) => f.pack === p.name && `${f.title} ${f.rule}`.toLowerCase().includes(key))) hits.add(`${p.name}|${r}`);
+      }
+    }
+    return hits;
+  }, [findings]);
   const runLabel = lastRun?.summary.scrutiny_run_id ?? null;
 
   if (!activeEngagement || !activePeriod) {
@@ -227,7 +243,7 @@ export default function ScrutinyPage() {
                 </div>
                 <ul className="mt-2 grid gap-1 text-[12px] text-muted-foreground">
                   {p.rules.map((r) => {
-                    const hit = findings.some((f) => `${f.title} ${f.rule}`.toLowerCase().includes(r.split(" ")[0].toLowerCase()) && f.pack === p.name);
+                    const hit = ruleHits.has(`${p.name}|${r}`);
                     return (
                       <li key={r} className="flex items-center gap-2">
                         <span className={cn("size-1.5 rounded-full", hit ? "bg-high" : "bg-success/60")} />
