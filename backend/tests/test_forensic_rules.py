@@ -181,3 +181,39 @@ def test_near_duplicate_on_date_or_accounts_is_unchanged_when_narration_exists(e
     other_account = [entry(1, date(2025, 5, 1)), entry(2, date(2025, 5, 1), account_id=2)]
     assert len(_near_duplicates(run_case(entity, later))) == 1
     assert len(_near_duplicates(run_case(entity, other_account))) == 1
+
+
+def _missing(findings):
+    return [row for row in findings if row.rule_name == "FOR-MISSING-TEXT"]
+
+
+def test_missing_text_is_one_summary_finding_with_the_full_count(entity):
+    rows = [entry(n, date(2025, 5, 1) + timedelta(days=n), narration=None, amount=str(100 + n)) for n in range(1, 4)]
+    rows.append(entry(4, date(2025, 5, 10), narration="Has text", amount="500"))
+    found = _missing(run_case(entity, rows))
+    assert len(found) == 1
+    assert "3 of 4 entries" in found[0].message
+    assert sorted(found[0].journal_refs) == [1, 2, 3]
+    assert found[0].journal_entry_id == 1
+
+
+def test_missing_text_single_entry_keeps_the_per_entry_message(entity):
+    found = _missing(run_case(entity, [entry(1, date(2025, 5, 1), narration=None)]))
+    assert [row.message for row in found] == ["Entry has no narration, line text, or source reference."]
+
+
+def test_missing_text_summary_caps_linked_entries_and_keeps_a_stable_fingerprint(entity):
+    many = [entry(n, date(2025, 5, 1), narration=None, amount=str(10 + n)) for n in range(1, 31)]
+    few = many[:5]
+    found_many = _missing(run_case(entity, many))
+    found_few = _missing(run_case(entity, few))
+    assert len(found_many) == 1 and "30 of 30" in found_many[0].message
+    assert len(found_many[0].journal_refs) == 20
+    # Same entity and period: the identity does not change with the number of affected entries.
+    assert found_many[0].fingerprint == found_few[0].fingerprint
+    assert found_many[0].fingerprint == _missing(run_case(entity, many))[0].fingerprint
+
+
+def test_missing_text_ignores_entries_with_line_text_or_reference(entity):
+    rows = [entry(1, date(2025, 5, 1), narration=None, text="Rent May"), entry(2, date(2025, 5, 2), narration=None, reference="INV-9")]
+    assert _missing(run_case(entity, rows)) == []

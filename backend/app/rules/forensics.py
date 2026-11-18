@@ -131,6 +131,7 @@ def _amounts_close(left: Decimal, right: Decimal, tolerance: Decimal) -> bool:
     return larger > 0 and abs(left - right) / larger <= tolerance
 
 
+_MISSING_TEXT_SAMPLE = 20  # entries listed on the summary finding; the full count is in its message
 
 
 def _entry_sort_key(entry: Any) -> tuple[str, str]:
@@ -287,6 +288,7 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
                     reversal_seen.add(right_id)
                     findings.append(_finding(entity, "FOR-REVERSAL", right, period_start, period_end, "Entry reverses an equal and opposite entry within the configured reversal window.", action="Confirm the original entry, reversal reason, and authorization.", key=("pair-reversal", _value(left, "id"), right_id), related=(left,)))
 
+    missing_text: list[Any] = []
     round_min = _decimal(_setting(configured, "round_value_min"))
     divisor = _decimal(_setting(configured, "round_value_divisor"), Decimal("1"))
     for row in rows:
@@ -319,12 +321,24 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
         if not _tokens(_value(row, "narration")) and not any(
             str(_value(line, "text") or _value(line, "reference") or "").strip() for line in _lines(row)
         ):
-            findings.append(_finding(entity, "FOR-MISSING-TEXT", row, period_start, period_end, "Entry has no narration, line text, or source reference.", action="Obtain a business purpose and source reference before concluding review."))
+            missing_text.append(row)
 
         for line in _lines(row):
             name = f"{_account_name(line)} {_account_group(line)}".lower()
             if "suspense" in name:
                 findings.append(_finding(entity, "FOR-SUSPENSE", row, period_start, period_end, "Entry moves an amount through a suspense account.", action="Clear suspense promptly and document the final account classification.", account_id=_account_id(line)))
+
+    if missing_text:
+        # One finding per run: a ledger without narrations would otherwise raise one finding per entry.
+        count = len(missing_text)
+        sample = missing_text[:_MISSING_TEXT_SAMPLE]
+        message = "Entry has no narration, line text, or source reference." if count == 1 else (
+            f"{count} of {len(rows)} entries have no narration, line text, or source reference "
+            f"(first {len(sample)} are linked to this finding)."
+        )
+        summary = _finding(entity, "FOR-MISSING-TEXT", sample[0], period_start, period_end, message, action="Obtain a business purpose and source reference before concluding review.", related=sample[1:])
+        summary.fingerprint = _fingerprint("FOR-MISSING-TEXT", _value(entity, "id"), (), ("summary", period_start.isoformat(), period_end.isoformat()))
+        findings.append(summary)
 
     for row in rows:
         for line in _lines(row):
