@@ -149,3 +149,35 @@ def test_account_concentration_uses_total_line_movement(entity):
         rows.append(row)
     rules = {finding.rule_name for finding in run_case(entity, rows, {"account_concentration_share": "0.75"})}
     assert "FOR-ACCOUNT-CONCENTRATION" not in rules
+
+
+def _near_duplicates(findings):
+    return [row for row in findings if row.rule_name == "FOR-NEAR-DUPLICATE"]
+
+
+def test_near_duplicate_ignores_entries_that_only_share_a_blank_narration(entity):
+    # Same day and accounts, no narration, very different amounts: nothing matches except emptiness.
+    rows = [entry(1, date(2025, 5, 1), amount="1200", narration=None),
+            entry(2, date(2025, 5, 1), amount="78000", narration=None)]
+    assert _near_duplicates(run_case(entity, rows)) == []
+
+
+def test_near_duplicate_on_amount_needs_the_amounts_to_be_close(entity):
+    close = [entry(1, date(2025, 5, 1), amount="1000.00"), entry(2, date(2025, 5, 1), amount="1005.00")]
+    far = [entry(1, date(2025, 5, 1), amount="1000.00"), entry(2, date(2025, 5, 1), amount="1200.00")]
+    assert len(_near_duplicates(run_case(entity, close))) == 1
+    assert _near_duplicates(run_case(entity, far)) == []
+    # The tolerance is a setting: 25% makes the 1000 / 1200 pair a near duplicate.
+    assert len(_near_duplicates(run_case(entity, far, {"near_duplicate_amount_tolerance": "0.25"}))) == 1
+
+
+def test_near_duplicate_blank_narration_against_text_still_counts(entity):
+    rows = [entry(1, date(2025, 5, 1), narration=None), entry(2, date(2025, 5, 1), narration="Office supplies")]
+    assert len(_near_duplicates(run_case(entity, rows))) == 1
+
+
+def test_near_duplicate_on_date_or_accounts_is_unchanged_when_narration_exists(entity):
+    later = [entry(1, date(2025, 5, 1)), entry(2, date(2025, 5, 2))]
+    other_account = [entry(1, date(2025, 5, 1)), entry(2, date(2025, 5, 1), account_id=2)]
+    assert len(_near_duplicates(run_case(entity, later))) == 1
+    assert len(_near_duplicates(run_case(entity, other_account))) == 1

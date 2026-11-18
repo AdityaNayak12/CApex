@@ -24,6 +24,7 @@ DEFAULT_FORENSIC_SETTINGS = {
     "account_concentration_share": Decimal("0.50"),
     "concentration_min_entries": 3,
     "account_movement_threshold": Decimal("100000"),
+    "near_duplicate_amount_tolerance": Decimal("0.01"),
     "holidays": (),
     "manual_voucher_types": ("manual", "journal", "general journal", "adjustment", "je"),
     "allowed_voucher_types": (
@@ -123,6 +124,13 @@ def _field_key(entry: Any) -> tuple[Any, ...]:
         _account_set(entry),
         _tokens(_value(entry, "narration")),
     )
+
+
+def _amounts_close(left: Decimal, right: Decimal, tolerance: Decimal) -> bool:
+    larger = max(left, right)
+    return larger > 0 and abs(left - right) / larger <= tolerance
+
+
 
 
 def _entry_sort_key(entry: Any) -> tuple[str, str]:
@@ -237,13 +245,18 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
             partial_keys[partial].append((key, row))
         line_multisets[_line_multiset(row)].append(row)
 
-    # Near duplicates
+    # Near duplicates: exactly one of date, amount, accounts, narration differs. A blank narration is not a
+    # matching field, and an amount difference only counts when the amounts are within the tolerance.
+    amount_tolerance = _decimal(_setting(configured, "near_duplicate_amount_tolerance"))
     seen_near_dupes = set()
     for partial, group in partial_keys.items():
         if len(group) > 1:
             for i, (left_key, left) in enumerate(group):
                 for right_key, right in group[i + 1:]:
-                    if sum(a != b for a, b in zip(left_key, right_key)) == 1:
+                    differing = [n for n in range(4) if left_key[n] != right_key[n]]
+                    if len(differing) == 1 and (differing[0] == 3 or left_key[3]) and (
+                        differing[0] != 1 or _amounts_close(left_key[1], right_key[1], amount_tolerance)
+                    ):
                         pair_key = frozenset([_value(left, "id", id(left)), _value(right, "id", id(right))])
                         if pair_key not in seen_near_dupes:
                             seen_near_dupes.add(pair_key)
