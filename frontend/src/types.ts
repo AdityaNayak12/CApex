@@ -10,8 +10,6 @@ export interface Entity {
   constitution?: string | null;
   tally_company_guid?: string | null;
   tally_company_name?: string | null;
-  has_uploaded: boolean;
-  scrutinized: boolean;
 }
 
 export interface Exception {

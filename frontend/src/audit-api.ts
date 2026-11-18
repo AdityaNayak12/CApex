@@ -152,14 +152,8 @@ const json = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-type EntityRecord = Omit<Entity, "has_uploaded" | "scrutinized">;
-
-// The backend does not report upload/scrutiny state on /entities; the UI treats listed entities as ready (same as the previous client).
-const withEntityDefaults = (entity: EntityRecord): Entity => ({ ...entity, has_uploaded: true, scrutinized: true });
-
-export async function listEntities(baseUrl: string, authFetch: AuthFetch) {
-  const entities = await requestJson<EntityRecord[]>(authFetch, endpoint(baseUrl, "/entities"));
-  return entities.map(withEntityDefaults);
+export function listEntities(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<Entity[]>(authFetch, endpoint(baseUrl, "/entities"));
 }
 
 export function parseGstin(baseUrl: string, authFetch: AuthFetch, gstin: string) {
@@ -170,22 +164,22 @@ export function listSectors(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<{ id: string; label: string }[]>(authFetch, endpoint(baseUrl, "/sectors"));
 }
 
-export async function createEntity(
+export function createEntity(
   baseUrl: string,
   authFetch: AuthFetch,
   payload: { name: string; materiality_threshold: number; gstin?: string; sector?: string; rule_pack?: string },
 ) {
-  return withEntityDefaults(await requestJson<EntityRecord>(authFetch, endpoint(baseUrl, "/entities"), json(payload)));
+  return requestJson<Entity>(authFetch, endpoint(baseUrl, "/entities"), json(payload));
 }
 
 // Only the fields sent change; null clears gstin, sector, rule_pack or constitution.
-export async function updateEntity(
+export function updateEntity(
   baseUrl: string,
   authFetch: AuthFetch,
   entityId: number,
   payload: { name?: string; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null },
 ) {
-  return withEntityDefaults(await requestJson<EntityRecord>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json(payload), method: "PATCH" }));
+  return requestJson<Entity>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json(payload), method: "PATCH" });
 }
 
 export function listEngagements(baseUrl: string, authFetch: AuthFetch) {
