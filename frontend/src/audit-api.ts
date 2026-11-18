@@ -190,9 +190,27 @@ export function listEngagements(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<Engagement[]>(authFetch, endpoint(baseUrl, "/engagements"));
 }
 
-export function listFindings(baseUrl: string, authFetch: AuthFetch, engagementId: number, status?: string) {
-  const query = status ? `?status=${encodeURIComponent(status)}` : "";
-  return requestPage<Finding>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings${query}`));
+export interface FindingsQuery {
+  status?: string;
+  severityBucket?: string;
+  pack?: string;
+  q?: string;
+  sort?: "id" | "severity";
+  limit?: number;
+  offset?: number;
+}
+
+export function listFindings(baseUrl: string, authFetch: AuthFetch, engagementId: number, query: FindingsQuery = {}) {
+  const params = new URLSearchParams();
+  if (query.status) params.set("status", query.status);
+  if (query.severityBucket) params.set("severity_bucket", query.severityBucket);
+  if (query.pack) params.set("pack", query.pack);
+  if (query.q) params.set("q", query.q);
+  if (query.sort) params.set("sort", query.sort);
+  if (query.limit !== undefined) params.set("limit", String(query.limit));
+  if (query.offset) params.set("offset", String(query.offset));
+  const qs = params.toString();
+  return requestPage<Finding>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings${qs ? `?${qs}` : ""}`));
 }
 
 export function getFinding(baseUrl: string, authFetch: AuthFetch, engagementId: number, findingId: number) {

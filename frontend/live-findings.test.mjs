@@ -185,3 +185,16 @@ test("voucherLabel says how many refs the slim list left out", () => {
   assert.equal(voucherLabel([1, 2], 9), "JE #1, JE #2 +7 more");
   assert.equal(voucherLabel([], 0), "—");
 });
+
+test("listFindings sends only the filters that are set", async () => {
+  const { listFindings } = await import("./src/audit-api.ts");
+  const urls = [];
+  const authFetch = async (url) => {
+    urls.push(url);
+    return new Response("[]", { headers: { "X-Total-Count": "0" } });
+  };
+  await listFindings("http://api", authFetch, 7);
+  await listFindings("http://api", authFetch, 7, { severityBucket: "High", pack: "Forensic", q: "100%", sort: "severity", limit: 100, offset: 200 });
+  assert.equal(urls[0], "http://api/engagements/7/findings");
+  assert.equal(urls[1], "http://api/engagements/7/findings?severity_bucket=High&pack=Forensic&q=100%25&sort=severity&limit=100&offset=200");
+});

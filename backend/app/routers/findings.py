@@ -1,17 +1,17 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, defer, joinedload
 
 from app.audit.activity import get_engagement
 from app.audit.findings import FINDING_STATES, LEGACY_FINDING_STATES, engagement_finding_scope, finding_payload, linked_evidence, update_finding
 from app.auth.security import get_current_user
-from app.db.models import AuditException, FinancialPeriod, ScrutinyRun, User
+from app.db.models import AuditException, FinancialPeriod, LedgerAccount, ScrutinyRun, User
 from app.db.session import get_db
 from app.pagination import Page, page_params, paginate
 
@@ -119,7 +119,40 @@ def _latest_run_id(db: Session, engagement: Any) -> int | None:
     )
 
 
-def _filtered(query, finding_status: str | None, severity: str | None, rule_name: str | None):
+# Same buckets as the UI's severityBucket(formatSeverity(...)): error/critical -> Critical, warning -> High, info -> Medium, rest Low.
+_severity = func.lower(AuditException.severity)
+SEVERITY_RANK = case((_severity.in_(("error", "critical")), 3), (_severity == "warning", 2), (_severity == "info", 1), else_=0)
+SEVERITY_BUCKETS = {"Critical": 3, "High": 2, "Medium": 1, "Low": 0}
+
+# Same packs as the UI's packFor(); the rule code is rule_id, falling back to rule_name like the payload does.
+_rule_code = func.coalesce(AuditException.rule_id, AuditException.rule_name)
+_PACK_FOR = _rule_code.startswith("FOR-", autoescape=True)
+_PACK_MANUFACTURING = _rule_code.startswith("manufacturing_", autoescape=True)
+_PACK_COMPLIANCE = _rule_code.startswith("SA-", autoescape=True) | (_rule_code == "tds_liability_check")
+PACK_FILTERS = {
+    "Forensic": _PACK_FOR,
+    "Manufacturing": _PACK_MANUFACTURING & ~_PACK_FOR,
+    "Compliance": _PACK_COMPLIANCE & ~_PACK_FOR & ~_PACK_MANUFACTURING,
+    "Core": ~(_PACK_FOR | _PACK_MANUFACTURING | _PACK_COMPLIANCE),
+}
+
+
+def _search(query, text: str):
+    """Match the queue's search box: finding code (F-0012 or 12), message, rule code, or ledger account name."""
+    text = text.strip()
+    matches = [
+        AuditException.message.icontains(text, autoescape=True),
+        _rule_code.icontains(text, autoescape=True),
+        func.replace(_rule_code, "_", " ").icontains(text, autoescape=True),
+        AuditException.ledger_account.has(LedgerAccount.name.icontains(text, autoescape=True)),
+    ]
+    code = text.upper().removeprefix("F-")
+    if code.isdigit():
+        matches.append(AuditException.id == int(code))
+    return query.where(or_(*matches))
+
+
+def _filtered(query, finding_status: str | None, severity: str | None, rule_name: str | None, severity_bucket: str | None = None, pack: str | None = None, q: str | None = None):
     if finding_status:
         if finding_status not in FINDING_STATES:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"Unknown finding state: {finding_status}")
@@ -129,6 +162,12 @@ def _filtered(query, finding_status: str | None, severity: str | None, rule_name
         query = query.where(AuditException.severity == severity)
     if rule_name:
         query = query.where(AuditException.rule_name == rule_name)
+    if severity_bucket:
+        query = query.where(SEVERITY_RANK == SEVERITY_BUCKETS[severity_bucket])
+    if pack:
+        query = query.where(PACK_FILTERS[pack])
+    if q and q.strip():
+        query = _search(query, q)
     return query
 
 
@@ -139,6 +178,10 @@ def list_findings(
     finding_status: str | None = Query(None, alias="status"),
     severity: str | None = None,
     rule_name: str | None = None,
+    severity_bucket: Literal["Critical", "High", "Medium", "Low"] | None = None,
+    pack: Literal["Core", "Compliance", "Manufacturing", "Forensic"] | None = None,
+    q: str | None = Query(None, max_length=200, description="Search code, message, rule code or account name"),
+    sort: Literal["id", "severity"] = Query("id", description="id: newest first; severity: Critical first, newest first within a bucket"),
     page: Page = Depends(page_params),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -155,7 +198,8 @@ def list_findings(
         defer(AuditException.materiality_behavior),
         defer(AuditException.resolution_metadata),
     )
-    rows = paginate(db, _filtered(query, finding_status, severity, rule_name).order_by(AuditException.id.desc()), page, response)
+    order = (SEVERITY_RANK.desc(), AuditException.id.desc()) if sort == "severity" else (AuditException.id.desc(),)
+    rows = paginate(db, _filtered(query, finding_status, severity, rule_name, severity_bucket, pack, q).order_by(*order), page, response)
     evidence = linked_evidence(db, engagement_id, [row.id for row in rows])
     return [finding_payload(row, evidence.get(row.id, []), slim=True) for row in rows]
 

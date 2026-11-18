@@ -89,3 +89,66 @@ def test_summary_counts_every_finding_and_maps_legacy_status():
     summary = client.get(f"/engagements/{engagement_id}/findings/summary", headers=headers)
     assert summary.status_code == 200
     assert summary.json() == {"total": 5, "by_status": {"open": 5}, "by_severity": {"warning": 5}}
+
+
+def _mixed_findings():
+    """Findings across severities, packs and accounts; returns client, engagement id, headers and the rows by message."""
+    from conftest import TestingSessionLocal
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    db = TestingSessionLocal()
+    engagement, headers = _seed(db, 0)
+    account = LedgerAccount(entity_id=engagement.entity_id, name="Petty Cash")
+    db.add(account)
+    db.flush()
+    specs = [  # (message, rule_id, severity, account)
+        ("dup entries", "FOR-NEAR-DUPLICATE", "error", None),
+        ("abnormal balance", "normal_balance_check", "warning", account),
+        ("gst mismatch", "SA-GST-1", "info", None),
+        ("tds short", "tds_liability_check", "error", None),
+        ("idle line", "manufacturing_wip_check", "debug", None),
+        ("100% round amount", "FOR-ROUND", "warning", None),
+    ]
+    for message, rule, severity, acct in specs:  # tds-v1 rows are in scope without a scrutiny run
+        db.add(AuditException(entity_id=engagement.entity_id, engagement_id=engagement.id, period_start=PERIOD[0], period_end=PERIOD[1],
+                              rule_name=rule, rule_id=rule, rule_version="tds-v1", severity=severity, message=message, status="open",
+                              ledger_account_id=acct.id if acct else None))
+    db.commit()
+    return TestClient(app), engagement.id, headers
+
+
+def _messages(client, engagement_id, headers, **params):
+    response = client.get(f"/engagements/{engagement_id}/findings", headers=headers, params=params)
+    assert response.status_code == 200
+    return [row["message"] for row in response.json()], response
+
+
+def test_findings_filter_by_pack_and_severity_bucket():
+    client, eid, headers = _mixed_findings()
+    assert set(_messages(client, eid, headers, pack="Forensic")[0]) == {"dup entries", "100% round amount"}
+    assert set(_messages(client, eid, headers, pack="Compliance")[0]) == {"gst mismatch", "tds short"}
+    assert _messages(client, eid, headers, pack="Manufacturing")[0] == ["idle line"]
+    assert _messages(client, eid, headers, pack="Core")[0] == ["abnormal balance"]
+    assert set(_messages(client, eid, headers, severity_bucket="Critical")[0]) == {"dup entries", "tds short"}
+    assert set(_messages(client, eid, headers, severity_bucket="High")[0]) == {"abnormal balance", "100% round amount"}
+    assert _messages(client, eid, headers, severity_bucket="Medium")[0] == ["gst mismatch"]
+    assert _messages(client, eid, headers, severity_bucket="Low")[0] == ["idle line"]
+
+
+def test_findings_search_matches_message_rule_account_and_code():
+    client, eid, headers = _mixed_findings()
+    assert _messages(client, eid, headers, q="petty")[0] == ["abnormal balance"]  # ledger account name
+    assert _messages(client, eid, headers, q="normal balance")[0] == ["abnormal balance"]  # rule code with underscores spaced
+    assert _messages(client, eid, headers, q="sa-gst")[0] == ["gst mismatch"]
+    assert _messages(client, eid, headers, q="100%")[0] == ["100% round amount"]  # % is literal, not a wildcard
+    first_id = client.get(f"/engagements/{eid}/findings", headers=headers).json()[-1]["id"]
+    assert _messages(client, eid, headers, q=f"F-{first_id:04d}")[0] == ["dup entries"]
+
+
+def test_findings_sort_by_severity_then_newest_and_total_header():
+    client, eid, headers = _mixed_findings()
+    messages, response = _messages(client, eid, headers, sort="severity", limit=4)
+    assert messages == ["tds short", "dup entries", "100% round amount", "abnormal balance"]
+    assert response.headers["X-Total-Count"] == "6"
+    assert _messages(client, eid, headers, sort="severity", limit=4, offset=4)[0] == ["gst mismatch", "idle line"]
