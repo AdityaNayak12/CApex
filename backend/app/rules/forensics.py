@@ -24,6 +24,7 @@ DEFAULT_FORENSIC_SETTINGS = {
     "account_concentration_share": Decimal("0.50"),
     "concentration_min_entries": 3,
     "account_movement_threshold": Decimal("100000"),
+    "near_duplicate_amount_tolerance": Decimal("0.01"),
     "holidays": (),
     "manual_voucher_types": ("manual", "journal", "general journal", "adjustment", "je"),
     "allowed_voucher_types": (
@@ -123,6 +124,14 @@ def _field_key(entry: Any) -> tuple[Any, ...]:
         _account_set(entry),
         _tokens(_value(entry, "narration")),
     )
+
+
+def _amounts_close(left: Decimal, right: Decimal, tolerance: Decimal) -> bool:
+    larger = max(left, right)
+    return larger > 0 and abs(left - right) / larger <= tolerance
+
+
+_MISSING_TEXT_SAMPLE = 20  # entries listed on the summary finding; the full count is in its message
 
 
 def _entry_sort_key(entry: Any) -> tuple[str, str]:
@@ -237,13 +246,18 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
             partial_keys[partial].append((key, row))
         line_multisets[_line_multiset(row)].append(row)
 
-    # Near duplicates
+    # Near duplicates: exactly one of date, amount, accounts, narration differs. A blank narration is not a
+    # matching field, and an amount difference only counts when the amounts are within the tolerance.
+    amount_tolerance = _decimal(_setting(configured, "near_duplicate_amount_tolerance"))
     seen_near_dupes = set()
     for partial, group in partial_keys.items():
         if len(group) > 1:
             for i, (left_key, left) in enumerate(group):
                 for right_key, right in group[i + 1:]:
-                    if sum(a != b for a, b in zip(left_key, right_key)) == 1:
+                    differing = [n for n in range(4) if left_key[n] != right_key[n]]
+                    if len(differing) == 1 and (differing[0] == 3 or left_key[3]) and (
+                        differing[0] != 1 or _amounts_close(left_key[1], right_key[1], amount_tolerance)
+                    ):
                         pair_key = frozenset([_value(left, "id", id(left)), _value(right, "id", id(right))])
                         if pair_key not in seen_near_dupes:
                             seen_near_dupes.add(pair_key)
@@ -274,6 +288,7 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
                     reversal_seen.add(right_id)
                     findings.append(_finding(entity, "FOR-REVERSAL", right, period_start, period_end, "Entry reverses an equal and opposite entry within the configured reversal window.", action="Confirm the original entry, reversal reason, and authorization.", key=("pair-reversal", _value(left, "id"), right_id), related=(left,)))
 
+    missing_text: list[Any] = []
     round_min = _decimal(_setting(configured, "round_value_min"))
     divisor = _decimal(_setting(configured, "round_value_divisor"), Decimal("1"))
     for row in rows:
@@ -306,12 +321,24 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
         if not _tokens(_value(row, "narration")) and not any(
             str(_value(line, "text") or _value(line, "reference") or "").strip() for line in _lines(row)
         ):
-            findings.append(_finding(entity, "FOR-MISSING-TEXT", row, period_start, period_end, "Entry has no narration, line text, or source reference.", action="Obtain a business purpose and source reference before concluding review."))
+            missing_text.append(row)
 
         for line in _lines(row):
             name = f"{_account_name(line)} {_account_group(line)}".lower()
             if "suspense" in name:
                 findings.append(_finding(entity, "FOR-SUSPENSE", row, period_start, period_end, "Entry moves an amount through a suspense account.", action="Clear suspense promptly and document the final account classification.", account_id=_account_id(line)))
+
+    if missing_text:
+        # One finding per run: a ledger without narrations would otherwise raise one finding per entry.
+        count = len(missing_text)
+        sample = missing_text[:_MISSING_TEXT_SAMPLE]
+        message = "Entry has no narration, line text, or source reference." if count == 1 else (
+            f"{count} of {len(rows)} entries have no narration, line text, or source reference "
+            f"(first {len(sample)} are linked to this finding)."
+        )
+        summary = _finding(entity, "FOR-MISSING-TEXT", sample[0], period_start, period_end, message, action="Obtain a business purpose and source reference before concluding review.", related=sample[1:])
+        summary.fingerprint = _fingerprint("FOR-MISSING-TEXT", _value(entity, "id"), (), ("summary", period_start.isoformat(), period_end.isoformat()))
+        findings.append(summary)
 
     for row in rows:
         for line in _lines(row):
