@@ -489,3 +489,30 @@ def test_udin_persists_through_exports(session, engagement, monkeypatch, tmp_pat
         assert "udin" in manifest.get("audit_pack_manifest", {}).get("udin_metadata", {})
         assert manifest["audit_pack_manifest"]["udin_metadata"]["udin"] == valid_udin
 
+
+
+def test_admin_can_sign_a_pack_and_non_senior_roles_cannot(session, engagement):
+    row, partner, manager = engagement
+    admin = User(organization_id=row.organization_id, email="pack-admin@example.com", role="admin")
+    session.add(admin)
+    session.flush()
+    service = AuditPackService(session)
+    pack = service.build(row.id, actor=partner)
+
+    for step in (
+        lambda: service.set_opinion(pack.id, actor=manager, opinion_type="unmodified"),
+        lambda: service.approve(pack.id, actor=manager),
+        lambda: service.issue(pack.id, actor=manager),
+        lambda: service.lock(pack.id, actor=manager),
+    ):
+        with pytest.raises(HTTPException) as refused:
+            step()
+        assert refused.value.status_code == 403
+
+    authored = service.set_opinion(pack.id, actor=admin, opinion_type="unmodified")
+    assert authored.opinion_type == "unmodified"
+    # Past the role check the admin meets the normal workflow rules, not a 403.
+    with pytest.raises(ValueError):
+        service.issue(pack.id, actor=admin)
+    with pytest.raises(ValueError):
+        service.lock(pack.id, actor=admin)

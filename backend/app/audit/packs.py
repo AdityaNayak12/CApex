@@ -28,6 +28,8 @@ from app.clock import utcnow
 PACK_STATES = ("draft", "approved", "issued", "locked")
 PACK_PROTECTED_STATES = {"approved", "issued", "locked"}
 PACK_WRITE_ROLES = ("admin", "partner", "manager", "preparer")
+# Same roles that approve and lock an engagement, so a firm whose only senior user is its admin can still issue a pack.
+PACK_SIGN_ROLES = ("admin", "partner")
 
 
 def _json_safe(value: Any) -> Any:
@@ -388,7 +390,7 @@ class AuditPackService:
 
     def set_opinion(self, pack_id: int, *, actor: User | int | None = None, opinion_type: str, metadata: Mapping[str, Any] | None = None, sa700: Mapping[str, Any] | None = None, sa705: Mapping[str, Any] | None = None, sa706: Mapping[str, Any] | None = None, udin: Mapping[str, Any] | None = None) -> AuditPack:
         pack, user = self._pack(pack_id, actor)
-        require_role(user, "partner")
+        require_role(user, *PACK_SIGN_ROLES)
         if pack.status != "draft":
             raise ValueError("Approved or issued audit packs are immutable")
         if not opinion_type.strip():
@@ -410,7 +412,7 @@ class AuditPackService:
 
     def approve(self, pack_id: int, *, actor: User | int | None = None) -> AuditPack:
         pack, user = self._pack(pack_id, actor)
-        require_role(user, "partner")
+        require_role(user, *PACK_SIGN_ROLES)
         if pack.status != "draft":
             raise ValueError("Audit pack is not in draft")
         if pack.completeness_status != "complete":
@@ -430,7 +432,7 @@ class AuditPackService:
 
     def issue(self, pack_id: int, *, actor: User | int | None = None) -> AuditPack:
         pack, user = self._pack(pack_id, actor)
-        require_role(user, "partner")
+        require_role(user, *PACK_SIGN_ROLES)
         if pack.status != "approved" or pack.partner_approved_at is None:
             raise ValueError("Partner approval is required before issuance")
         if pack.opinion_type is None:
@@ -450,7 +452,7 @@ class AuditPackService:
 
     def lock(self, pack_id: int, *, actor: User | int | None = None) -> AuditPack:
         pack, user = self._pack(pack_id, actor)
-        require_role(user, "partner")
+        require_role(user, *PACK_SIGN_ROLES)
         if pack.status != "issued":
             raise ValueError("Issued audit pack is required before lock")
         activity = append_activity(self.db, actor_id=user.id, organization_id=pack.organization_id, entity_id=pack.entity_id, engagement_id=pack.engagement_id, action="audit_pack.locked", object_type="audit_pack", object_id=pack.id, metadata={"version": pack.version})

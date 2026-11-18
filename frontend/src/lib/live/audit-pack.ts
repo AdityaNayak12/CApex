@@ -69,7 +69,7 @@ export function sectionRows(sections: Record<string, unknown> | null | undefined
   }));
 }
 
-/** UI affordances only; the backend stays authoritative (partner-only final steps). */
+/** UI affordances only; the backend stays authoritative (partner or admin for the final steps). */
 export function packActions(pack: Pick<AuditPack, "status" | "completeness_status"> | null, role: PlanningRole | null) {
   const writer = canWriteAudit(role);
   const partner = canApproveFinalPack(role);

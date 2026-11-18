@@ -56,13 +56,15 @@ test("sectionRows counts items", () => {
   ]);
 });
 
-test("packActions are partner-only for final steps", () => {
+test("packActions: partner and admin take the final steps, other roles do not", () => {
   const draftComplete = pack({ completeness_status: "complete" });
   assert.deepEqual(packActions(draftComplete, "partner"), { build: true, saveOpinion: true, approve: true, issue: false, lock: false });
   assert.deepEqual(packActions(pack(), "partner"), { build: true, saveOpinion: true, approve: false, issue: false, lock: false });
   assert.deepEqual(packActions(pack({ status: "approved" }), "partner"), { build: true, saveOpinion: false, approve: false, issue: true, lock: false });
   assert.deepEqual(packActions(pack({ status: "issued" }), "partner"), { build: true, saveOpinion: false, approve: false, issue: false, lock: true });
-  assert.deepEqual(packActions(draftComplete, "admin"), { build: true, saveOpinion: false, approve: false, issue: false, lock: false });
+  assert.deepEqual(packActions(draftComplete, "admin"), packActions(draftComplete, "partner"));
+  assert.deepEqual(packActions(pack({ status: "approved" }), "admin"), packActions(pack({ status: "approved" }), "partner"));
+  assert.deepEqual(packActions(draftComplete, "manager"), { build: true, saveOpinion: false, approve: false, issue: false, lock: false });
   assert.deepEqual(packActions(draftComplete, "client"), { build: false, saveOpinion: false, approve: false, issue: false, lock: false });
   assert.deepEqual(packActions(null, "manager"), { build: true, saveOpinion: false, approve: false, issue: false, lock: false });
 });
