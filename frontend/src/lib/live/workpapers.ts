@@ -76,6 +76,52 @@ export const WORKPAPER_TYPES: ReadonlyArray<{ key: string; title: string }> = [
 
 export const DEFAULT_WORKPAPER_TYPE = "schedule_iii_balance_sheet";
 
+/** One row of GET /engagements/{id}/workpaper-readiness. */
+export interface WorkpaperReadiness {
+  workpaper_type: string;
+  title: string;
+  status: "ready" | "missing_inputs";
+  missing_inputs: string[];
+  /** False when no import in the product can supply the data this type needs. */
+  obtainable: boolean;
+}
+
+export type TypeAvailability = "ready" | "needs_data" | "no_source";
+
+/** An unknown row (readiness not loaded or failed) never blocks generation: the server still decides. */
+export function availability(row: WorkpaperReadiness | undefined): TypeAvailability {
+  if (!row || row.status === "ready") return "ready";
+  return row.obtainable ? "needs_data" : "no_source";
+}
+
+export const readinessByType = (rows: ReadonlyArray<WorkpaperReadiness>): Map<string, WorkpaperReadiness> => new Map(rows.map((r) => [r.workpaper_type, r]));
+
+/** First type that can be generated now, in registry order; the old default while readiness is unknown. */
+export function defaultGenerateType(rows: ReadonlyArray<WorkpaperReadiness>): string {
+  if (rows.length === 0) return DEFAULT_WORKPAPER_TYPE;
+  return rows.find((r) => r.status === "ready")?.workpaper_type ?? WORKPAPER_TYPES[0].key;
+}
+
+/** What to do about one missing source named by the backend (e.g. "planning.risks"). */
+export function missingInputHint(source: string): string {
+  if (source.startsWith("planning.risks")) return "Add risks on the Planning page.";
+  if (source.startsWith("planning.materiality")) return "Record materiality on the Planning page.";
+  if (source.startsWith("planning.sampling")) return "Record a sampling plan on the Planning page.";
+  if (source.startsWith("analytics.")) return "Import a ledger and baseline for this period first.";
+  if (source.startsWith("financial_statements")) return "Release a financial statement draft with notes.";
+  if (source === "findings") return "Run scrutiny for this period.";
+  if (source === "journal_entries") return "Import a ledger with journal entries.";
+  if (source.startsWith("reconciliations.")) return "Run the matching reconciliation.";
+  if (source.startsWith("tds.")) return "Run a TDS reconciliation.";
+  if (source === "evidence") return "Upload evidence to the evidence room.";
+  if (source === "audit_activity") return "Record some activity on this engagement first.";
+  if (source === "workpapers") return "Create at least one workpaper first.";
+  return `Needs ${source}.`;
+}
+
+/** Distinct hints for a list of missing sources, in order. */
+export const missingInputHints = (sources: ReadonlyArray<string>): string[] => [...new Set(sources.map(missingInputHint))];
+
 export type WorkpaperFilter = "all" | "draft" | "review";
 
 export interface WorkpaperRow {

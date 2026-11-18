@@ -376,17 +376,27 @@ def generate_workpaper(
     except KeyError as exc:
         raise ValueError(f"Unsupported workpaper type: {workpaper_type}") from exc
     data = _mapping(source_data)
-    if not data:
-        return WorkpaperGenerationResult(workpaper_type, "missing_inputs", {}, {}, spec.required_sources)
-    extracted = spec.extractor(data)
-    missing = tuple(source for source in spec.required_sources if not _has_source_content(extracted))
+    extracted, missing = _inspect_inputs(spec, data)
     if missing:
         return WorkpaperGenerationResult(workpaper_type, "missing_inputs", {}, {}, missing)
     payload = extracted if isinstance(extracted, Mapping) else {"rows": extracted}
-    refs = _source_references(data)
-    if not refs:
-        return WorkpaperGenerationResult(workpaper_type, "missing_inputs", {}, {}, spec.required_sources)
-    return WorkpaperGenerationResult(workpaper_type, "ready", _json_ready(payload), _json_ready(refs))
+    return WorkpaperGenerationResult(workpaper_type, "ready", _json_ready(payload), _json_ready(_source_references(data)))
+
+
+def _inspect_inputs(spec: WorkpaperSpec, data: Mapping[str, Any]) -> tuple[Any, tuple[str, ...]]:
+    """(extracted rows, missing sources); an empty `missing` means the type can be generated."""
+    if not data:
+        return None, spec.required_sources
+    extracted = spec.extractor(data)
+    missing = tuple(source for source in spec.required_sources if not _has_source_content(extracted))
+    if not missing and not _source_references(data):
+        return extracted, spec.required_sources
+    return extracted, missing
+
+
+def missing_workpaper_inputs(workpaper_type: str, source_data: Mapping[str, Any] | None = None) -> tuple[str, ...]:
+    """What generate_workpaper would report as missing, without building the (possibly large) payload."""
+    return _inspect_inputs(WORKPAPER_REGISTRY[workpaper_type], _mapping(source_data))[1]
 
 
 def _payload_from_workpaper(workpaper: Workpaper) -> dict[str, Any]:
@@ -623,6 +633,7 @@ class WorkpaperService:
 
 
 __all__ = [
+    "missing_workpaper_inputs",
     "WORKPAPER_REGISTRY",
     "WORKPAPER_TYPES",
     "WORKPAPER_STATES",

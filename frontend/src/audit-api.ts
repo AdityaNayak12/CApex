@@ -45,6 +45,7 @@ import type {
 } from "./types";
 import type { ControlInput, ControlTestInput, DeficiencyInput } from "./lib/live/controls";
 import type { ReviewPointInput } from "./lib/live/review";
+import type { WorkpaperReadiness } from "./lib/live/workpapers";
 import { settleJob } from "./lib/live/jobs.ts";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
 import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
@@ -231,6 +232,10 @@ export function listReconciliations(baseUrl: string, authFetch: AuthFetch, engag
 
 export function listWorkpapers(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
   return requestJson<Workpaper[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpapers`));
+}
+
+export function getWorkpaperReadiness(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<WorkpaperReadiness[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpaper-readiness`));
 }
 
 export function listReviewPoints(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
