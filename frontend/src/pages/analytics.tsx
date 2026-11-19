@@ -4,7 +4,7 @@ import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Stat, Th, Td } from "../components/ui/bits";
+import { Alert, Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Stat, Th, Td } from "../components/ui/bits";
 import { createAccountMapping, getAnalytics, getFsStatements, listAccountMappings, updateAccountMapping } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
@@ -13,11 +13,14 @@ import {
   analyticsStats,
   asAtLabel,
   deltaPct,
+  inputLabels,
   mappingExceptionRows,
   monthlyTrendRows,
   movementVsPriorYear,
   profitLossRows,
   ratioCards,
+  reviewInputsDetails,
+  reviewInputsText,
   rollforwardRows,
   scheduleIII,
   varianceItems,
@@ -234,12 +237,21 @@ export default function AnalyticsPage() {
       </div>
 
       {report && (report.missing_inputs.length > 0 || report.mapping_exceptions.length > 0) && (
-        <div className="mt-4 rounded-md border border-high/40 bg-high/5 p-2 text-[12px]">
-          <div className="font-medium">Review inputs before relying on this workpaper</div>
-          <div className="text-muted-foreground">
-            {report.mapping_exceptions.length} mapping exception(s); {report.missing_inputs.length} missing input(s){report.missing_inputs.length ? `: ${report.missing_inputs.join(", ")}` : ""}.
-          </div>
-        </div>
+        <Alert
+          className="mt-4"
+          title="Review inputs before relying on this workpaper"
+          summary={reviewInputsText(report.missing_inputs, report.mapping_exceptions.length)}
+          detailsTitle="What needs your attention"
+        >
+          <ul className="space-y-3">
+            {reviewInputsDetails(report.missing_inputs, report.mapping_exceptions.length).map((r) => (
+              <li key={r.title}>
+                <div className="font-medium">{r.title}</div>
+                <div className="text-muted-foreground">{r.hint}</div>
+              </li>
+            ))}
+          </ul>
+        </Alert>
       )}
 
       <div className="mt-4 flex gap-1 rounded-[10px] border bg-card p-1 w-fit">
@@ -432,7 +444,7 @@ export default function AnalyticsPage() {
         <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_380px]">
           <Card title={`Trade receivables ageing${asAt ? ` · ${asAt}` : ""}`} action={view.receivables.ready ? <span className="mono text-[12px] text-muted-foreground">Total {money(view.receivables.total)}</span> : undefined}>
             {!view.receivables.ready ? (
-              <Empty text={`Receivables ageing is not available${view.receivables.missing.length ? `: needs ${view.receivables.missing.join(", ").replace(/_/g, " ")}` : ""}.`} />
+              <Empty text={`Receivables ageing is not available${view.receivables.missing.length ? `: needs ${inputLabels(view.receivables.missing)}` : ""}.`} />
             ) : (
               <ReceivablesAgeing view={view.receivables} />
             )}
@@ -440,7 +452,7 @@ export default function AnalyticsPage() {
           <div className="space-y-4">
             <Card title="Top overdue parties">
               {view.receivables.parties.length === 0 ? (
-                <div className="text-[12px] text-muted-foreground">{view.receivables.ready ? "No overdue receivable parties." : "Not available from API."}</div>
+                <div className="text-[12px] text-muted-foreground">{view.receivables.ready ? "No overdue receivable parties." : "Not available yet."}</div>
               ) : (
                 view.receivables.parties.map((p) => (
                   <div key={p.name} className="flex items-center justify-between border-b py-2 text-[12px] last:border-0">
@@ -455,7 +467,7 @@ export default function AnalyticsPage() {
             </Card>
             <Card title="Payables ageing">
               {!view.payables.ready ? (
-                <div className="text-[12px] text-muted-foreground">Not available from API{view.payables.missing.length ? `: needs ${view.payables.missing.join(", ").replace(/_/g, " ")}` : ""}.</div>
+                <div className="text-[12px] text-muted-foreground">Not available yet{view.payables.missing.length ? `: needs ${inputLabels(view.payables.missing)}` : ""}.</div>
               ) : (
                 <>
                   <div className="text-[12px] text-muted-foreground">Trade payables {money(view.payables.total)}</div>

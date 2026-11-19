@@ -24,17 +24,17 @@ test("FastAPI validation errors show their messages instead of a bare status", a
 
 test("object details show their message and the useful parts", async () => {
   const detail = { message: "Dataset is not ready for scrutiny.", readiness: "PARTIAL", baseline_requirement: { reason: "Upload an opening baseline." } };
-  assert.equal(await message(409, { detail }), "Dataset is not ready for scrutiny. Readiness: PARTIAL Upload an opening baseline.");
+  assert.equal(await message(409, { detail }), "Dataset is not ready for scrutiny. Data status: partial. Upload an opening baseline.");
 });
 
 test("an unreadable or empty body falls back to the status", async () => {
-  assert.equal(await message(500, undefined), "Request failed (HTTP 500)");
-  assert.equal(await message(502, {}), "Request failed (HTTP 502)");
-  assert.equal(await message(422, { detail: [] }), "Request failed (HTTP 422)");
+  assert.equal(await message(500, undefined), "Request failed. Something went wrong on our side; please try again shortly.");
+  assert.equal(await message(502, {}), "Request failed. Something went wrong on our side; please try again shortly.");
+  assert.equal(await message(422, { detail: [] }), "Request failed. Please check the details and try again.");
 });
 
 test("download and export helpers use the same error formatting", async () => {
   const detail = { message: "Audit pack is incomplete.", readiness: "PARTIAL" };
-  await assert.rejects(exportAuditPackFile("http://api.test", reply(409, { detail }), 1, 2, "pdf"), /Audit pack is incomplete\. Readiness: PARTIAL/);
+  await assert.rejects(exportAuditPackFile("http://api.test", reply(409, { detail }), 1, 2, "pdf"), /Audit pack is incomplete\. Data status: partial/);
   await assert.rejects(downloadEvidence("http://api.test", reply(422, { detail: [{ msg: "Field required" }] }), 1, 2), /Field required/);
 });

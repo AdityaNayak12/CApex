@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils";
-import { Check, ChevronRight } from "lucide-react";
+import { Check, ChevronRight, X } from "lucide-react";
+import { useRef } from "react";
 import { Link } from "wouter";
 
 type Tone = "teal" | "critical" | "high" | "success" | "low" | "neutral" | "ink";
@@ -238,6 +239,35 @@ export function Notice({ text }: { text: string | null }) {
     <p role="status" className="mb-4 rounded-md border border-amber-600/60 bg-amber-500/10 px-3 py-2 text-[13px]">
       {text}
     </p>
+  );
+}
+
+/** Short alert with an optional "Learn more" button (bottom right) that opens the full explanation in a dialog. */
+export function Alert({ title, summary, tone = "high", detailsTitle, children, className }: { title: string; summary?: React.ReactNode; tone?: "high" | "critical"; detailsTitle?: string; children?: React.ReactNode; className?: string }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  return (
+    <div role={tone === "critical" ? "alert" : "status"} className={cn("rounded-md border p-3 text-[12px]", tone === "critical" ? "border-critical/40 bg-critical/5" : "border-high/40 bg-high/5", className)}>
+      <div className="font-medium">{title}</div>
+      {summary && <div className="text-muted-foreground">{summary}</div>}
+      {children && (
+        <>
+          <div className="mt-2 flex justify-end">
+            <button type="button" onClick={() => ref.current?.showModal()} className="text-[12px] font-medium text-teal hover:underline">
+              Learn more
+            </button>
+          </div>
+          <dialog ref={ref} onClick={(e) => e.target === ref.current && ref.current.close()} className="m-auto w-[min(480px,92vw)] rounded-lg border bg-card p-0 text-foreground backdrop:bg-black/50">
+            <div className="flex items-start justify-between gap-3 border-b px-4 py-3">
+              <h2 className="text-[14px] font-semibold">{detailsTitle ?? title}</h2>
+              <button type="button" aria-label="Close" onClick={() => ref.current?.close()} className="text-muted-foreground hover:text-foreground">
+                <X className="size-4" />
+              </button>
+            </div>
+            <div className="max-h-[60vh] overflow-auto px-4 py-3 text-[13px]">{children}</div>
+          </dialog>
+        </>
+      )}
+    </div>
   );
 }
 

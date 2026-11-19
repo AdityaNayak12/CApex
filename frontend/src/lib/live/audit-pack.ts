@@ -20,8 +20,8 @@ export function packState(pack: Pick<AuditPack, "status" | "completeness_status"
 
 const READINESS: Record<string, { label: string; to: string | null }> = {
   engagement_not_approved: { label: "Engagement not approved", to: "/app/review" },
-  "missing_input:workpapers": { label: "Missing input: workpapers", to: "/app/workpapers" },
-  "missing_input:evidence_index": { label: "Missing input: evidence index", to: "/app/evidence" },
+  "missing_input:workpapers": { label: "No workpapers prepared yet", to: "/app/workpapers" },
+  "missing_input:evidence_index": { label: "No evidence uploaded yet", to: "/app/evidence" },
   blocking_review_point: { label: "Blocking review points", to: "/app/review" },
   unresolved_finding: { label: "Unresolved findings", to: "/app/findings" },
   reconciliation_not_approved: { label: "Reconciliations not approved", to: "/app/reconciliations" },
@@ -48,7 +48,7 @@ export function readinessRows(pack: Pick<AuditPack, "blocking_reasons"> | null):
     if (!counts.has(key)) order.push(key);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  return order.map((key) => ({ key, label: READINESS[key]?.label ?? key.replace(/_/g, " "), n: counts.get(key) ?? 0, to: READINESS[key]?.to ?? null }));
+  return order.map((key) => ({ key, label: READINESS[key]?.label ?? key.replace(/^missing_input:/, "Missing: ").replace(/_/g, " "), n: counts.get(key) ?? 0, to: READINESS[key]?.to ?? null }));
 }
 
 export function packStats(pack: Pick<AuditPack, "blocking_reasons" | "unresolved_items" | "evidence_index" | "source_dataset_fingerprint"> | null) {
