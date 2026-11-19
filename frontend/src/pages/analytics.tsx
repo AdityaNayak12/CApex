@@ -5,7 +5,7 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Stat, Th, Td } from "../components/ui/bits";
-import { createAccountMapping, getAnalytics, getFsStatements, listAccountMappings, updateAccountMapping } from "../audit-api";
+import { acceptFsSuggestions, createAccountMapping, getAnalytics, getFsMapping, getFsStatements, listAccountMappings, listFsFormatPacks, setFsMapping, updateAccountMapping } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import {
@@ -23,7 +23,8 @@ import {
   varianceItems,
 } from "../lib/live/analytics";
 import type { ScheduleRow } from "../lib/live/analytics";
-import type { FsRatio } from "../lib/live/financials";
+import { mappingCounts, packForConstitution } from "../lib/live/financials";
+import type { FsMappingRow, FsRatio } from "../lib/live/financials";
 import type { AccountMapping, AnalyticsReport } from "../types";
 import { crore, inr } from "../lib/format";
 import { cn } from "@/lib/utils";
@@ -51,6 +52,9 @@ export default function AnalyticsPage() {
   const [tab, setTab] = useState<(typeof tabs)[number]>("Schedule III");
   const [report, setReport] = useState<AnalyticsReport | null>(null);
   const [mappings, setMappings] = useState<AccountMapping[]>([]);
+  // Engine suggestions (same ones the Financials mapping tab shows) and the pack's line labels; empty until a constitution picks a pack.
+  const [fsRows, setFsRows] = useState<FsMappingRow[]>([]);
+  const [lineLabel, setLineLabel] = useState<Record<string, string>>({});
   const [ratios, setRatios] = useState<FsRatio[] | null>(null);
   const [ratiosFailed, setRatiosFailed] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -66,13 +70,15 @@ export default function AnalyticsPage() {
     if (engagementId === null) {
       setReport(null);
       setMappings([]);
+      setFsRows([]);
+      setLineLabel({});
       setRatios(null);
       setRatiosFailed(false);
       setLoading(false);
       return;
     }
     setLoading(true);
-    const [analytics, maps, statements] = await Promise.allSettled([getAnalytics(BASE_URL, authFetch, engagementId), listAccountMappings(BASE_URL, authFetch, engagementId), constitution ? getFsStatements(BASE_URL, authFetch, engagementId) : Promise.resolve(null)]);
+    const [analytics, maps, statements, suggestions, packs] = await Promise.allSettled([getAnalytics(BASE_URL, authFetch, engagementId), listAccountMappings(BASE_URL, authFetch, engagementId), constitution ? getFsStatements(BASE_URL, authFetch, engagementId) : Promise.resolve(null), constitution ? getFsMapping(BASE_URL, authFetch, engagementId) : Promise.resolve(null), constitution ? listFsFormatPacks(BASE_URL, authFetch) : Promise.resolve(null)]);
     if (requestId !== requestSequence.current) return;
     if (analytics.status === "fulfilled") setReport(analytics.value);
     else {
@@ -83,6 +89,15 @@ export default function AnalyticsPage() {
     else {
       setMappings([]);
       toast("Could not load account mappings", requestErrorMessage(maps.reason), "info");
+    }
+    if (suggestions.status === "fulfilled" && packs.status === "fulfilled") {
+      setFsRows(suggestions.value?.rows ?? []);
+      setLineLabel(Object.fromEntries((packForConstitution(packs.value ?? [], constitution)?.line_items ?? []).map((l) => [l.code, l.label])));
+    } else {
+      setFsRows([]);
+      setLineLabel({});
+      const failed = suggestions.status === "rejected" ? suggestions.reason : packs.status === "rejected" ? packs.reason : null;
+      if (failed) toast("Could not load mapping suggestions", requestErrorMessage(failed), "info");
     }
     if (statements.status === "fulfilled") {
       setRatios(statements.value?.notes.find((n) => n.ratios)?.ratios ?? null);
@@ -155,6 +170,20 @@ export default function AnalyticsPage() {
       setCreating(null);
       setDraftLine("");
     }
+  };
+
+  const suggestionFor = useMemo(() => new Map(fsRows.filter((r) => !r.line_code && r.suggested_code).map((r) => [r.ledger_account_id, r])), [fsRows]);
+  const bulkReady = mappingCounts(fsRows).bulkReady;
+
+  // Accepting a suggestion approves it, exactly as on the Financials mapping tab; the click is the review.
+  const acceptSuggestion = (r: FsMappingRow) => {
+    if (engagementId === null || !r.suggested_code) return;
+    void run(r.ledger_account_id, () => setFsMapping(BASE_URL, authFetch, engagementId, { ledger_account_id: r.ledger_account_id, line_code: r.suggested_code! }), "Suggestion accepted");
+  };
+
+  const acceptAll = () => {
+    if (engagementId === null) return;
+    void run(-1, () => acceptFsSuggestions(BASE_URL, authFetch, engagementId, ["carry_forward", "reserved_group"]), "Suggestions accepted");
   };
 
   const setReview = (m: AccountMapping, state: string) => {
@@ -304,19 +333,30 @@ export default function AnalyticsPage() {
             )}
           </Card>
 
-          <Card className="xl:col-span-2" title="Mapping exceptions" action={<Pill state={view.exceptions.length ? "warn" : "pass"}>{view.exceptions.length} account{view.exceptions.length === 1 ? "" : "s"}</Pill>}>
+          <Card className="xl:col-span-2" title="Mapping exceptions" action={<div className="flex items-center gap-2">{canWrite && bulkReady > 0 && <button onClick={acceptAll} disabled={saving !== null} className={btnCls}>{saving === -1 ? "Accepting…" : `Accept ${bulkReady} carry-forward / Tally-group suggestion${bulkReady === 1 ? "" : "s"}`}</button>}<Pill state={view.exceptions.length ? "warn" : "pass"}>{view.exceptions.length} account{view.exceptions.length === 1 ? "" : "s"}</Pill></div>}>
             {view.exceptions.length === 0 ? (
               <div className="text-[12px] text-muted-foreground">Every account has a reviewed Schedule III mapping.</div>
             ) : (
               <ul className="grid gap-2 text-[12px] md:grid-cols-2">
                 {view.exceptions.map((x, i) => {
                   const open = x.accountId !== null && creating === x.accountId;
+                  const suggestion = x.accountId !== null ? suggestionFor.get(x.accountId) : undefined;
                   return (
                     <li key={`${x.accountId}-${i}`} className="flex items-start gap-2 rounded-md border p-3">
                       <Info className="mt-0.5 size-4 text-high" />
                       <div className="min-w-0 flex-1">
                         <div className="font-medium">{x.name}</div>
                         <div className="text-muted-foreground">No reviewed Schedule III mapping. Map to a Schedule III note or split.</div>
+                        {suggestion && (
+                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                            <span>Suggested: <span className="font-medium">{lineLabel[suggestion.suggested_code!] ?? suggestion.suggested_code}</span> <span className="text-muted-foreground">({suggestion.suggestion_source.replace("_", " ")})</span></span>
+                            {canWrite && (
+                              <button onClick={() => acceptSuggestion(suggestion)} disabled={saving !== null} className={btnCls}>
+                                {saving === suggestion.ledger_account_id ? "Saving…" : "Accept"}
+                              </button>
+                            )}
+                          </div>
+                        )}
                         {canWrite && x.accountId !== null ? (
                           <button
                             onClick={() => {
