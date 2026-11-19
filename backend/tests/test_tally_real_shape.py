@@ -261,13 +261,19 @@ def test_tds_check_counts_creditors_and_tds_under_custom_groups():
     assert tds_liability_check(_entity(), [creditor, tds], snapshots + [_snapshot(2, "-100")], START, END) == []
 
 
-def test_empty_closing_balance_element_is_a_zero_balance_but_a_missing_one_still_fails():
-    raw = _raw()
-    ledger = b'<CLOSINGBALANCE TYPE="Amount">'
-    assert ledger in raw
-    empty = raw.replace(ledger + raw.split(ledger)[1].split(b"</CLOSINGBALANCE>")[0] + b"</CLOSINGBALANCE>",
-                        ledger + b"</CLOSINGBALANCE>", 1)
-    zeroed = [item for item in _parse(empty)["ledgers"] if item["closing_balance"] == 0]
-    assert zeroed
-    omitted = raw.replace(ledger, b"<NOTCLOSING>", 1).replace(b"</CLOSINGBALANCE>", b"</NOTCLOSING>", 1)
-    assert [item["closing_balance"] for item in _parse(omitted)["ledgers"]].count(None) == 1
+def _one_ledger(closing: bytes, report: bytes) -> bytes:
+    return (b"<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><BODY><DATA>" + report
+            + b'<LEDGER NAME="Cash"><PARENT>Cash-in-Hand</PARENT><OPENINGBALANCE>0.00</OPENINGBALANCE>'
+            + closing + b"</LEDGER></DATA></BODY></ENVELOPE>")
+
+
+@pytest.mark.parametrize("report", [b"", b"<REPORTNAME>Trial Balance</REPORTNAME>"])
+def test_empty_closing_balance_element_is_a_zero_balance(report):
+    (ledger,) = _parse(_one_ledger(b'<CLOSINGBALANCE TYPE="Amount"></CLOSINGBALANCE>', report))["ledgers"]
+    assert ledger["closing_balance"] == 0
+
+
+def test_missing_closing_balance_element_is_still_rejected_in_a_trial_balance_report():
+    with pytest.raises(TallyConnectorError, match="missing CLOSINGBALANCE"):
+        _parse(_one_ledger(b"", b"<REPORTNAME>Trial Balance</REPORTNAME>"))
+    assert _parse(_one_ledger(b"", b""))["ledgers"][0]["closing_balance"] is None

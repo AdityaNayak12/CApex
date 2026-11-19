@@ -139,3 +139,10 @@ def test_trial_balance_ignores_tallys_computed_profit_and_loss_closing():
     # a real imbalance is still caught, and so is an opening on the P&L ledger that the others do not offset
     assert len(_tb([cash, sales, pnl], [("0", "100"), ("0", "-90"), ("0", "-100")])) == 1
     assert len(_tb([cash, sales, pnl], [("0", "100"), ("0", "-100"), ("-50", "-150")])) == 1
+
+
+def test_trial_balance_counts_other_accounts_in_a_group_named_primary_in_full():
+    cash = LedgerAccount(id=1, entity_id=1, name="Cash", group_name="Cash-in-Hand")
+    other = LedgerAccount(id=2, entity_id=1, name="Suspense Reserve", group_name="Primary")
+    assert _tb([cash, other], [("0", "100"), ("0", "-100")]) == []  # balanced: the old Primary-only check saw 100 here
+    assert len(_tb([cash, other], [("0", "100"), ("0", "-90")])) == 1
