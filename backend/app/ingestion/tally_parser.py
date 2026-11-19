@@ -312,6 +312,8 @@ def _parse_ledgers(
             raise TallyConnectorError(f"Ledger '{name}' is missing opening balance.")
         opening = _ledger_balance(opening_text, balance_sign)
         closing_text = _text(ledger, "CLOSINGBALANCE")
+        if closing_text is None and _children(ledger, "CLOSINGBALANCE"):
+            closing_text = "0"  # Tally writes an empty <CLOSINGBALANCE> for a zero balance
         if require_closing and closing_text is None:
             raise TallyConnectorError(f"Ledger account '{name}' is missing CLOSINGBALANCE.")
         closing = _ledger_balance(closing_text, balance_sign) if closing_text is not None else None
