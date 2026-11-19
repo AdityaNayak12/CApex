@@ -41,6 +41,7 @@ TALLY_GROUPS_NORMAL_BALANCES = {
 
 # Tally's root pseudo-group. Only reserved ledgers such as "Profit & Loss A/c" sit here.
 TALLY_ROOT_GROUP = "Primary"
+TALLY_PNL_LEDGER = "Profit & Loss A/c"
 
 
 def get_normal_balance(group_name: str) -> str:
