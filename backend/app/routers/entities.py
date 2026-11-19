@@ -17,7 +17,7 @@ from app.audit.planning import Engagement
 from app.db.models import Entity, FinancialPeriod, ImportBatch, TrialBalanceSnapshot, User
 from app.auth.security import get_current_user
 from app.errors import public_detail
-from app.gstin import GstinError, parse_gstin
+from app.gstin import GstinError, parse_gstin, suggest_constitution
 from app.rules.rulepack import SECTOR_IDS, SECTORS, get_pack
 
 logger = logging.getLogger(__name__)
@@ -79,6 +79,17 @@ def parse_gstin_route(body: GstinParseRequest, current_user: User = Depends(get_
         return parse_gstin(body.gstin)
     except GstinError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_detail(exc)) from exc
+
+
+@router.get("/entities/{entity_id}/constitution-suggestion")
+def get_constitution_suggestion(entity_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """A suggested constitution from the entity's GSTIN and name, or null when they settle nothing."""
+    entity = db.execute(
+        select(Entity).where(Entity.id == entity_id, Entity.organization_id == current_user.organization_id)
+    ).scalar_one_or_none()
+    if not entity:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Entity with ID {entity_id} not found.")
+    return suggest_constitution(entity.name, entity.gstin)
 
 
 @router.get("/sectors")

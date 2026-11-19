@@ -1,6 +1,6 @@
 import pytest
 
-from app.gstin import GstinError, check_char, parse_gstin
+from app.gstin import GstinError, check_char, parse_gstin, suggest_constitution
 
 
 @pytest.mark.parametrize("gstin", ["27AAPFU0939F1ZV", "29AAGCB7383J1Z4", "33AAACH7409R1Z8"])
@@ -28,3 +28,21 @@ def test_parse_reads_state_and_pan_holder():
 def test_parse_rejects(gstin, error):
     with pytest.raises(GstinError, match=error):
         parse_gstin(gstin)
+
+
+@pytest.mark.parametrize("name, gstin, expected", [
+    ("Acme Pvt Ltd", "29AAGCB7383J1Z4", "company"),                 # PAN C
+    ("Acme Pvt Ltd", None, "company"),                              # name only
+    ("Acme Foods Limited", None, "company"),
+    ("Cognisense Trade Labs LLP", None, "llp"),
+    ("Cognisense Trade Labs LLP", "27AAPFU0939F1ZV", "llp"),        # PAN F and LLP in name
+    ("Shah & Sons", "27AAPFU0939F1ZV", "partnership"),              # PAN F, no LLP in name
+    ("Acme Pvt Ltd", "27AAPFU0939F1ZV", None),                      # PAN F contradicts a company name
+    ("Shah & Sons", None, None),                                    # nothing settles it
+    ("Acme Pvt Ltd", "27AAPFU0939F1ZW", "company"),                 # bad GSTIN is ignored, name still counts
+])
+def test_suggest_constitution(name, gstin, expected):
+    result = suggest_constitution(name, gstin)
+    assert (result["constitution"] if result else None) == expected
+    if result:
+        assert result["reason"]

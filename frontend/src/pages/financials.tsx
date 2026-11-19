@@ -18,6 +18,7 @@ import {
   listFsDisclosures,
   listFsReclassOverrides,
   listFsDrafts,
+  getConstitutionSuggestion,
   listFsFormatPacks,
   releaseFsDraft,
   saveFsDisclosure,
@@ -140,6 +141,19 @@ export default function FinancialsPage() {
     void load();
   }, [load]);
 
+  // Offered only while the constitution is unset; the GSTIN and name rarely settle it, so null is normal.
+  const [suggestion, setSuggestion] = useState<{ constitution: string; reason: string } | null>(null);
+  const entityId = activeEntity?.id ?? null;
+  useEffect(() => {
+    setSuggestion(null);
+    if (entityId === null || constitution) return;
+    let current = true;
+    getConstitutionSuggestion(BASE_URL, authFetch, entityId).then((s) => current && setSuggestion(s), () => undefined);
+    return () => {
+      current = false;
+    };
+  }, [authFetch, entityId, constitution]);
+
   const act = async (label: string, fn: () => Promise<unknown>) => {
     setBusy(true);
     try {
@@ -254,6 +268,16 @@ export default function FinancialsPage() {
           <p className="text-[12px] text-muted-foreground">
             Set the entity's constitution. Companies use Schedule III Division I; firms, proprietorships, trusts and AOPs use the ICAI format for non-corporate entities; LLPs use the LLP format.
           </p>
+          {suggestion && !constitution && (
+            <p className="mt-3 flex flex-wrap items-center gap-2 text-[12px]">
+              <span>Suggested: <span className="font-medium">{CONSTITUTION_LABELS[suggestion.constitution] ?? suggestion.constitution}</span>. <span className="text-muted-foreground">{suggestion.reason}</span></span>
+              {canWrite && (
+                <button onClick={() => setConstitution(suggestion.constitution)} disabled={busy} className="rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated disabled:opacity-50">
+                  Use {CONSTITUTION_LABELS[suggestion.constitution] ?? suggestion.constitution}
+                </button>
+              )}
+            </p>
+          )}
         </Card>
       </Shell>
     );

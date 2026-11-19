@@ -334,6 +334,12 @@ def test_gstin_parse_and_entity_validation():
     created = client.post("/entities", headers=headers, json={**payload, "gstin": " 29aagcb7383j1z4 "})
     assert created.status_code == 201, created.text
     assert created.json()["gstin"] == "29AAGCB7383J1Z4"
+
+    suggestion = client.get(f"/entities/{created.json()['id']}/constitution-suggestion", headers=headers)
+    assert suggestion.status_code == 200
+    assert suggestion.json()["constitution"] == "company"
+    assert client.get("/entities/999999/constitution-suggestion", headers=headers).status_code == 404
+    assert client.get(f"/entities/{created.json()['id']}/constitution-suggestion").status_code == 401
     assert client.post("/entities", headers=headers, json={**payload, "gstin": "  "}).json()["gstin"] is None
 
 

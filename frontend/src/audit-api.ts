@@ -800,6 +800,10 @@ export function updateEntityConstitution(baseUrl: string, authFetch: AuthFetch, 
   return requestJson<{ id: number; constitution: string }>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json({ constitution }), method: "PATCH" });
 }
 
+export function getConstitutionSuggestion(baseUrl: string, authFetch: AuthFetch, entityId: number) {
+  return requestJson<{ constitution: string; reason: string } | null>(authFetch, endpoint(baseUrl, `/entities/${entityId}/constitution-suggestion`));
+}
+
 export function listFsDisclosures(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
   return requestJson<FsDisclosure[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/disclosures`));
 }

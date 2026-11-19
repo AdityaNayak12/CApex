@@ -7,6 +7,7 @@ A regular GSTIN is 2-digit state code + 10-character PAN + entity number +
 from __future__ import annotations
 
 import re
+from typing import Optional
 
 _CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 # shortcut: regular taxpayer format only; UN bodies, NRTP and TDS/TCS registrations use other layouts. Widen if a client needs one.
@@ -65,3 +66,43 @@ def parse_gstin(value: str) -> dict[str, str | None]:
         "pan_holder": holder,
         "constitution_hint": constitution,
     }
+
+
+# An LLP's name must carry "LLP" (LLP Act, s.15), so a firm PAN without it is a partnership.
+_LLP = re.compile(r"\b(llp|limited liability partnership)\b")
+# shortcut: only the legal-form suffixes that settle the question; names like "& Co" or "Traders" say nothing.
+_COMPANY = re.compile(r"\b(pvt|private|public)\s+(ltd|limited)\b|\b(ltd|limited|opc|one person company)\b")
+
+
+def _name_hint(name: str) -> Optional[str]:
+    text = re.sub(r"[^a-z0-9]+", " ", (name or "").lower())
+    if _LLP.search(text):
+        return "llp"
+    return "company" if _COMPANY.search(text) else None
+
+
+def suggest_constitution(name: str, gstin: Optional[str]) -> Optional[dict[str, str]]:
+    """Best guess at an entity's constitution from its GSTIN's PAN holder type and its name, with the reason.
+
+    A suggestion only: the constitution picks the statement format, so a person confirms it.
+    """
+    letter = None
+    if gstin:
+        try:
+            parsed = parse_gstin(gstin)
+        except GstinError:
+            parsed = None
+        if parsed:
+            letter = parsed["gstin"][5]
+            if parsed["constitution_hint"]:
+                return {"constitution": parsed["constitution_hint"], "reason": f"The GSTIN's PAN is a {parsed['pan_holder'].lower()} PAN."}
+    hint = _name_hint(name)
+    if letter == "F":
+        if hint == "llp":
+            return {"constitution": "llp", "reason": "The GSTIN's PAN is a firm or LLP PAN and the name says LLP."}
+        if hint is None:
+            return {"constitution": "partnership", "reason": "The GSTIN's PAN is a firm or LLP PAN and the name does not say LLP, which an LLP's name must."}
+        return None
+    if letter is None and hint:
+        return {"constitution": hint, "reason": "The name ends in " + ("LLP." if hint == "llp" else "a company suffix (Ltd, Limited, Pvt Ltd).")}
+    return None
