@@ -3,7 +3,7 @@ import { getDatasetReadiness, listEngagements, listEntities, listPeriods, type A
 import type { AuthUser, Engagement, Entity, IngestionResult, Period } from "../types";
 import { BASE_URL, requestErrorMessage, responseError } from "../utils";
 import { SessionContext, type SessionCtx } from "./session";
-import { canLoadEntities, parseStoredEngagementId, resolveActiveEngagementId } from "../lib/live/session";
+import { REFRESH_RETRY_MS, canLoadEntities, parseStoredEngagementId, planRenewal, resolveActiveEngagementId, tokenUserId, wasRecentlyActive } from "../lib/live/session";
 import { ingestionMatchesPeriod, parseStoredPeriodId, periodKey, resolveActivePeriodId, sortPeriodsRecent } from "../lib/live/dataset";
 
 const TOKEN_KEY = "ledger_scrutiny_token";
@@ -55,9 +55,14 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const requestSeq = useRef(0);
   const periodSeq = useRef(0);
+  // The token requests use. A silent renewal swaps it here without touching React state, so it does not re-run every data load.
+  const tokenRef = useRef<string | null>(token);
+  // 0 = no activity yet: a restored or background tab that nobody has touched must not count as in use, or it would renew once and outlive the hour.
+  const lastActivity = useRef(0);
 
   const logout = useCallback(() => {
     requestSeq.current += 1;
+    tokenRef.current = null;
     writeStorage(TOKEN_KEY, null);
     writeStorage(USER_KEY, null);
     writeStorage(ENGAGEMENT_KEY, null);
@@ -78,6 +83,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const login = useCallback((newToken: string, newUser: AuthUser) => {
+    tokenRef.current = newToken;
     writeStorage(TOKEN_KEY, newToken);
     writeStorage(USER_KEY, JSON.stringify(newUser));
     setLoading(true);
@@ -88,7 +94,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const authFetch = useCallback<AuthFetch>(
     async (url, options = {}) => {
       const headers = new Headers(options.headers || {});
-      if (token) headers.set("Authorization", "Bearer " + token);
+      if (tokenRef.current) headers.set("Authorization", "Bearer " + tokenRef.current);
       const res = await fetch(url, { ...options, headers });
       if (res.status === 401) {
         logout();
@@ -96,8 +102,88 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       }
       return res;
     },
-    [token, logout],
+    [logout],
   );
+
+  // Only a tab someone is using renews its token, so an abandoned one expires after the token's hour.
+  useEffect(() => {
+    const mark = () => {
+      lastActivity.current = Date.now();
+    };
+    const events = ["pointerdown", "keydown", "wheel"] as const;
+    events.forEach((name) => window.addEventListener(name, mark, { passive: true }));
+    return () => events.forEach((name) => window.removeEventListener(name, mark));
+  }, []);
+
+  // Signing out in one tab signs out the others: they share the stored token.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === TOKEN_KEY && event.newValue === null) logout();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [logout]);
+
+  useEffect(() => {
+    if (!token) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let deadline = 0; // local time after which the token is expired and there is nothing left to renew
+
+    const wait = (ms: number) => {
+      if (!stopped && Date.now() + ms < deadline) timer = setTimeout(run, ms);
+    };
+
+    // `fresh`: the token just arrived from the server, so its lifetime counts from now whatever this machine's clock says.
+    const adopt = (current: string | null, fresh: boolean) => {
+      const plan = planRenewal(current, Date.now(), fresh);
+      if (!plan) return;
+      deadline = plan.deadlineMs;
+      wait(plan.delayMs);
+    };
+
+    const run = async () => {
+      const current = tokenRef.current;
+      if (stopped || !current) return;
+      if (!wasRecentlyActive(lastActivity.current, Date.now())) return wait(REFRESH_RETRY_MS); // idle: look again shortly
+      try {
+        const res = await fetch(`${BASE_URL}/auth/refresh`, { method: "POST", headers: { Authorization: "Bearer " + current } });
+        // Past the session cap, revoked or deactivated: stop renewing and let the token run out. The next request then
+        // signs the user out, which is soon enough, and does not throw away unsaved work while the token still works.
+        if (stopped || res.status === 401) return;
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const next = ((await res.json()) as { access_token?: string }).access_token;
+        if (stopped) return; // signed out while the response was in flight
+        if (!next) throw new Error("No token in the refresh response");
+        const stored = readStorage(TOKEN_KEY);
+        if (stored === null) return; // another tab signed out: do not bring the session back
+        if (stored !== current) {
+          // Another tab changed the stored token while this one waited, and storage is the truth. The same account
+          // renewed it: carry on with that token. A different account signed in: reload so this tab matches, rather
+          // than keep acting as the previous account.
+          const owner = tokenUserId(stored);
+          if (owner !== null && owner === tokenUserId(current)) {
+            tokenRef.current = stored;
+            adopt(stored, false);
+          } else {
+            window.location.reload();
+          }
+          return;
+        }
+        writeStorage(TOKEN_KEY, next);
+        tokenRef.current = next;
+        adopt(next, true);
+      } catch {
+        wait(REFRESH_RETRY_MS); // a network error: the old token is still valid for a while
+      }
+    };
+
+    adopt(tokenRef.current, false);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [token]);
 
   const loadEntities = canLoadEntities(user?.role);
   const refresh = useCallback(async () => {

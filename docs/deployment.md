@@ -46,6 +46,7 @@ All of these except `FORWARDED_ALLOW_IPS` (read by uvicorn) are read in `backend
 | `LOG_LEVEL` | no | Default `INFO`. Each line carries the request ID, also returned as `X-Request-ID` |
 | `EVIDENCE_MAX_UPLOAD_BYTES` | no | One evidence upload; default 32 MiB |
 | `EVIDENCE_MAX_FILE_BYTES`, `EVIDENCE_MAX_ORG_BYTES` | no | Retained evidence per file and per firm; default 128 MiB and 512 MiB |
+| `EVIDENCE_GC_ON_START` | no | Default on. When the API starts it removes evidence files no version points to, but only ones older than 24 hours that are named like a storage key, and never when more than half of the stored files would go (that points at the wrong database: it logs a warning instead). `0` turns it off; `python -m app.audit.evidence_gc [--dry-run] [--force]` runs it by hand or from cron. After restoring a database backup, restore it before starting the API: files uploaded after the backup are orphans to it |
 | `MAX_CONNECTOR_XML_BYTES` | no | Decompressed Tally connector upload; default 32 MiB |
 | `REDIS_URL` | no | e.g. `redis://redis:6379/0`. Set: slow work goes to the worker (see below). Unset: it runs inside the request |
 

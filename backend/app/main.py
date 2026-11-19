@@ -1,4 +1,5 @@
 import logging
+import threading
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
@@ -22,6 +23,7 @@ from app.routers.findings import router as findings_router
 from app.routers.analytics import router as analytics_router
 from app.routers.reconciliations import router as reconciliations_router
 from app import settings
+from app.audit.evidence import collect_orphaned_evidence
 from app.errors import public_detail
 from app.observability import configure_logging, request_context
 from app.db import registry  # noqa: F401 - every table, before the routers use them
@@ -48,6 +50,9 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     on_startup()
+    if settings.evidence_gc_on_start():
+        # Off the event loop and off the startup path: it lists the evidence directory and reads every version key.
+        threading.Thread(target=collect_orphaned_evidence, name="evidence-gc", daemon=True).start()
     yield
 
 

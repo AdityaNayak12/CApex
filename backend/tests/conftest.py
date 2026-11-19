@@ -6,6 +6,8 @@ os.environ.setdefault("ALLOWED_HOSTS", "testserver")
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 # Cheap password hashing; cost 12 makes every register/login take ~0.25 s.
 os.environ.setdefault("BCRYPT_ROUNDS", "4")
+# The startup cleanup of orphaned evidence files has its own test; elsewhere it would only race the fixtures.
+os.environ.setdefault("EVIDENCE_GC_ON_START", "0")
 
 import pytest
 from sqlalchemy import create_engine, text

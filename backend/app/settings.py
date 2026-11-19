@@ -117,6 +117,11 @@ def evidence_storage_root() -> Path:
     return Path(os.getenv("EVIDENCE_STORAGE_ROOT", ".evidence-storage")).expanduser().resolve()
 
 
+def evidence_gc_on_start() -> bool:
+    """Remove orphaned evidence files (older than a day) once when the API starts. Set EVIDENCE_GC_ON_START=0 to turn it off."""
+    return os.getenv("EVIDENCE_GC_ON_START", "1") != "0"
+
+
 def evidence_max_upload_bytes() -> int:
     if os.getenv("EVIDENCE_MAX_UPLOAD_BYTES"):
         return _int("EVIDENCE_MAX_UPLOAD_BYTES", EVIDENCE_MAX_BYTES_DEFAULT)
