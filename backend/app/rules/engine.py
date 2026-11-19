@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import List
 
 from app.db.models import AuditException, Entity, LedgerAccount, TrialBalanceSnapshot
-from app.rules.account_groups import account_in_group
+from app.rules.account_groups import TALLY_ROOT_GROUP, account_in_group
 from app.rules.compliance import tds_liability_check
 from app.rules.rulepack import MECHANISMS, RulePack, get_pack
 
@@ -75,7 +75,10 @@ def check_opening_balance_continuity(entity: Entity, accounts: List[LedgerAccoun
 
 def trial_balance_balances(entity: Entity, accounts: List[LedgerAccount], snapshots: List[TrialBalanceSnapshot], period_start: date, period_end: date) -> List[AuditException]:
     current = [s for s in snapshots if s.entity_id == entity.id and s.period_start == period_start]
-    variance = abs(sum((s.closing_balance for s in current), Decimal("0.00")))
+    # Tally computes the closing of its reserved "Profit & Loss A/c" (the only ledger under Primary) from
+    # current-year profit and no voucher posts it, so only its opening belongs in the sum.
+    root_ids = {a.id for a in accounts if a.group_name == TALLY_ROOT_GROUP}
+    variance = abs(sum((s.opening_balance if s.ledger_account_id in root_ids else s.closing_balance for s in current), Decimal("0.00")))
     if not current or not variance:
         return []
     exception = AuditException(entity_id=entity.id, period_start=period_start, period_end=period_end, rule_name="trial_balance_balances", severity="error", message=f"Trial balance does not balance: net variance of {variance:.2f} across {len(current)} accounts.")

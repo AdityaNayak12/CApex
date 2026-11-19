@@ -119,3 +119,23 @@ def test_opening_balance_continuity_mismatch():
     assert len(exceptions) == 1
     assert exceptions[0].rule_name == "opening_balance_continuity"
     assert "opening balance (90) does not match prior period closing balance (100)" in exceptions[0].message
+
+
+def _tb(accounts, balances):
+    start, end = date(2025, 4, 1), date(2026, 3, 31)
+    entity = Entity(id=1, name="Example", materiality_threshold=Decimal("100"))
+    snaps = [TrialBalanceSnapshot(entity_id=1, ledger_account_id=a.id, period_start=start, period_end=end,
+                                  opening_balance=Decimal(o), closing_balance=Decimal(c))
+             for a, (o, c) in zip(accounts, balances)]
+    return engine.trial_balance_balances(entity, accounts, snaps, start, end)
+
+
+def test_trial_balance_ignores_tallys_computed_profit_and_loss_closing():
+    cash = LedgerAccount(id=1, entity_id=1, name="Cash", group_name="Cash-in-Hand")
+    sales = LedgerAccount(id=2, entity_id=1, name="Sales", group_name="Sales Accounts")
+    pnl = LedgerAccount(id=3, entity_id=1, name="Profit & Loss A/c", group_name="Primary")
+    # books balance; the P&L ledger closing is just the year's profit
+    assert _tb([cash, sales, pnl], [("0", "100"), ("0", "-100"), ("0", "-100")]) == []
+    # a real imbalance is still caught, and so is an opening on the P&L ledger that the others do not offset
+    assert len(_tb([cash, sales, pnl], [("0", "100"), ("0", "-90"), ("0", "-100")])) == 1
+    assert len(_tb([cash, sales, pnl], [("0", "100"), ("0", "-100"), ("-50", "-150")])) == 1
