@@ -39,7 +39,7 @@ test("updateWorkpaper surfaces the server's transition refusal", async () => {
 
 test("updateWorkpaper reports a generic message when the error body is not JSON", async () => {
   const { authFetch } = recorder(() => new Response("<html>bad gateway</html>", { status: 502 }));
-  await assert.rejects(() => updateWorkpaper(BASE, authFetch, 5, 9, { status: "prepared" }), /Request failed \(HTTP 502\)/);
+  await assert.rejects(() => updateWorkpaper(BASE, authFetch, 5, 9, { status: "prepared" }), /Request failed\. Something went wrong on our side/);
 });
 
 test("addWorkpaperReviewNote posts the body and sends a null version when none is given", async () => {

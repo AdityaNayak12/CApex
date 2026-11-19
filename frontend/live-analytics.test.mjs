@@ -158,3 +158,14 @@ test("ratioCards tones: needs_reason is attention, note is monitor, else ok", ()
   assert.equal(b.current, "Input needed");
   assert.equal(c.tone, "ok");
 });
+
+test("review banner is short and uses plain words; details carry the advice", async () => {
+  const { reviewInputsText, reviewInputsDetails, inputLabels } = await import("./src/lib/live/analytics.ts");
+  assert.equal(reviewInputsText(["account_mappings", "due_date", "prior_snapshots"], 79), "79 accounts not mapped to Schedule III · 2 inputs missing");
+  assert.equal(reviewInputsText(["account_mappings"], 1), "1 account not mapped to Schedule III");
+  assert.equal(reviewInputsText([], 0), "");
+  const d = reviewInputsDetails(["account_mappings", "due_date"], 2);
+  assert.deepEqual(d.map((r) => r.title), ["2 accounts not mapped to Schedule III", "due dates on invoices or balances"]);
+  assert.ok(d.every((r) => r.hint && !r.hint.includes("_")));
+  assert.equal(inputLabels(["ageing_rows", "due_date"]), "outstanding party balances, due dates on invoices or balances");
+});

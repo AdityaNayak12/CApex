@@ -254,3 +254,65 @@ export function ratioCards(rows: FsRatio[]): RatioCard[] {
   }
   return cards;
 }
+
+// Plain-language names for the input codes the backend reports as missing, so a CA never sees field names.
+const INPUT_LABELS: Record<string, string> = {
+  account_mappings: "Schedule III mapping for some accounts",
+  accumulated_depreciation: "accumulated depreciation",
+  active_source_batches: "an imported ledger for this period",
+  ageing_rows: "outstanding party balances",
+  asset_class: "fixed asset class",
+  bank_statement: "bank statement",
+  book_balance: "book balance per ledger",
+  contingency_register: "contingent liabilities register",
+  counterparty: "counterparty on loans and advances",
+  due_date: "due dates on invoices or balances",
+  gross_cost: "gross cost of fixed assets",
+  journal_entries: "journal entries",
+  posting_date: "posting dates on entries",
+  prior_snapshots: "prior year balances",
+  related_party_dimension: "related party tagging",
+};
+
+export const inputLabel = (code: string): string => INPUT_LABELS[code] ?? code.replace(/_/g, " ");
+
+const INPUT_HINTS: Record<string, string> = {
+  account_mappings: "Map each account to a Schedule III line on the Schedule III tab.",
+  accumulated_depreciation: "Import the fixed asset register with accumulated depreciation.",
+  active_source_batches: "Import a ledger for this period.",
+  ageing_rows: "Import party-wise outstanding balances.",
+  asset_class: "Tag each fixed asset with its class.",
+  bank_statement: "Import the bank statement for the period.",
+  book_balance: "Import the bank ledger balance from your books.",
+  contingency_register: "Upload the contingent liabilities register.",
+  counterparty: "Add the counterparty name on loans and advances.",
+  due_date: "Import invoices or balances with due dates.",
+  gross_cost: "Import the fixed asset register with gross cost.",
+  journal_entries: "Import a ledger that includes journal entries.",
+  posting_date: "Make sure each entry carries a posting date.",
+  prior_snapshots: "Import last year's closing balances.",
+  related_party_dimension: "Tag related parties in your ledger.",
+};
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const neededInputs = (missing: ReadonlyArray<string>, mappingExceptions: number) => [...new Set(missing.filter((m) => !(m === "account_mappings" && mappingExceptions > 0)))];
+
+/** Short one-line note for the "review before relying" banner. */
+export function reviewInputsText(missing: ReadonlyArray<string>, mappingExceptions: number): string {
+  const parts: string[] = [];
+  if (mappingExceptions > 0) parts.push(plural(mappingExceptions, "account", "accounts") + " not mapped to Schedule III");
+  const n = neededInputs(missing, mappingExceptions).length;
+  if (n > 0) parts.push(plural(n, "input", "inputs") + " missing");
+  return parts.join(" · ");
+}
+
+/** Detail rows for the "Learn more" dialog: what is wrong and what to do about it. */
+export function reviewInputsDetails(missing: ReadonlyArray<string>, mappingExceptions: number): Array<{ title: string; hint: string }> {
+  const rows: Array<{ title: string; hint: string }> = [];
+  if (mappingExceptions > 0) rows.push({ title: `${plural(mappingExceptions, "account", "accounts")} not mapped to Schedule III`, hint: INPUT_HINTS.account_mappings });
+  for (const code of neededInputs(missing, mappingExceptions)) rows.push({ title: inputLabel(code), hint: INPUT_HINTS[code] ?? "Import the missing data and refresh." });
+  return rows;
+}
+
+/** "Needs due dates on invoices or balances and prior year balances" style list. */
+export const inputLabels = (codes: ReadonlyArray<string>): string => [...new Set(codes.map(inputLabel))].join(", ");

@@ -3,7 +3,7 @@ import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat, Th, Td } from "../components/ui/bits";
+import { Alert, Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat, Th, Td } from "../components/ui/bits";
 import { addWorkpaperReviewNote, createWorkpaper, exportWorkpaper, getWorkpaperReadiness, listWorkpapers, updateWorkpaper, type WorkpaperExportKind } from "../audit-api";
 import { saveBlob } from "../lib/download";
 import { stateLabel } from "../lib/live/planning";
@@ -284,14 +284,13 @@ export default function WorkpapersPage() {
             </p>
           )}
           {newState === "needs_data" && (
-            <div role="status" className="mt-3 rounded-md border border-high/40 bg-high/5 p-3 text-[12px]">
-              <div className="font-semibold">Not ready to generate</div>
-              <ul className="mt-1 list-disc pl-5 text-muted-foreground">
-                {missingInputHints(byType.get(newType)?.missing_inputs ?? []).map((hint) => (
+            <Alert className="mt-3" title="Workpaper not generated" summary={`${missing.length} source${missing.length === 1 ? "" : "s"} missing`} detailsTitle="What is missing">
+              <ul className="list-disc space-y-1 pl-5">
+                {missingInputHints(missing).map((hint) => (
                   <li key={hint}>{hint}</li>
                 ))}
               </ul>
-            </div>
+            </Alert>
           )}
           {noSource.length > 0 && (
             <p className="mt-3 text-[12px] text-muted-foreground">
@@ -302,8 +301,8 @@ export default function WorkpapersPage() {
             <div role="status" className="mt-3 rounded-md border border-high/40 bg-high/5 p-3 text-[12px]">
               <div className="font-semibold">Missing source inputs</div>
               <ul className="mt-1 list-disc pl-5 text-muted-foreground">
-                {missing.map((m) => (
-                  <li key={m}>{m}</li>
+                {missingInputHints(missing).map((hint) => (
+                  <li key={hint}>{hint}</li>
                 ))}
               </ul>
             </div>

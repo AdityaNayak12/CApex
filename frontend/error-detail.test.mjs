@@ -11,8 +11,8 @@ test("list-shaped FastAPI validation detail joins msg values", () => {
 });
 
 test("list detail without usable msg falls back", () => {
-  assert.equal(formatErrorDetail([{ loc: [] }], "Registration failed", 422), "Registration failed (HTTP 422)");
-  assert.equal(formatErrorDetail([], "Registration failed", 422), "Registration failed (HTTP 422)");
+  assert.equal(formatErrorDetail([{ loc: [] }], "Registration failed", 422), "Registration failed. Please check the details and try again.");
+  assert.equal(formatErrorDetail([], "Registration failed", 422), "Registration failed. Please check the details and try again.");
 });
 
 test("string detail is returned as is", () => {
@@ -21,10 +21,10 @@ test("string detail is returned as is", () => {
 
 test("object detail keeps structured readiness formatting", () => {
   const msg = formatErrorDetail({ message: "Blocked.", readiness: "INVALID", errors: ["a", "b", "c"], gaps: [{ start: "2024-04-01", end: "2024-04-30" }] }, "Failed", 409);
-  assert.equal(msg, "Blocked. Readiness: INVALID Coverage gaps: 2024-04-01–2024-04-30 Validation errors: a; b");
+  assert.equal(msg, "Blocked. Data status: invalid. Periods with no data: 2024-04-01 to 2024-04-30. Problems found: a; b.");
 });
 
 test("missing detail falls back", () => {
-  assert.equal(formatErrorDetail(undefined, "Failed", 500), "Failed (HTTP 500)");
-  assert.equal(formatErrorDetail({}, "Failed", 500), "Failed (HTTP 500)");
+  assert.equal(formatErrorDetail(undefined, "Failed", 500), "Failed. Something went wrong on our side; please try again shortly.");
+  assert.equal(formatErrorDetail({}, "Failed", 500), "Failed. Something went wrong on our side; please try again shortly.");
 });
