@@ -4,6 +4,7 @@ from decimal import Decimal
 import pytest
 
 from app.audit.analytics import (
+    AnalyticsRow,
     build_account_rollforward,
     build_ageing,
     build_lead_schedule,
@@ -392,3 +393,73 @@ def test_opening_balance_continuity_mismatch_in_analytics(dataset):
     assert "continuity_findings" in report
     assert len(report["continuity_findings"]) == 1
     assert report["continuity_findings"][0]["rule_name"] == "opening_balance_continuity"
+
+
+AS_OF = date(2026, 3, 31)
+
+
+def _party(account_id, line_item, closing, name="Customer A"):
+    return AnalyticsRow(account_id=account_id, account_name=name, line_item=line_item, closing_balance=Decimal(closing), source_refs=[{"kind": "trial_balance_snapshot", "id": 9}])
+
+
+def _journal(*postings, **extra):
+    return {
+        "period_start": date(2025, 4, 1),
+        "journal_entries": [{"posting_date": when, "lines": [{"ledger_account_id": account, "side": side, "amount": amount}]} for when, account, side, amount in postings],
+        **extra,
+    }
+
+
+def test_ageing_falls_back_to_voucher_dates_for_mapped_trade_receivables():
+    source = _journal((date(2026, 3, 20), 1, "debit", "100"), (date(2025, 6, 1), 1, "debit", "150"))
+
+    result = build_ageing(source, as_of=AS_OF, kind="receivables", rollforward=[_party(1, "Trade receivables", "300")])
+
+    assert result["status"] == "ready"
+    assert result["basis"] == "voucher_date_fifo"
+    # Newest 100 is 11 days old; 150 from 1 Jun is 303 days; the 50 brought forward is aged from 31 Mar 2025.
+    assert result["buckets"]["0-30"] == Decimal("100.00")
+    assert result["buckets"]["151-365"] == Decimal("200.00")
+    assert result["total"] == Decimal("300.00")
+    assert [row["from_opening"] for row in result["rows"]] == [False, False, True]
+    assert all(row["due_date"] is None for row in result["rows"])
+
+
+def test_voucher_date_ageing_of_payables_uses_credit_postings_and_balances():
+    source = _journal((date(2026, 3, 1), 2, "credit", "80"), (date(2026, 3, 5), 2, "debit", "500"))
+
+    result = build_ageing(source, as_of=AS_OF, kind="payables", rollforward=[_party(2, "Trade payables", "-80", "Supplier B")])
+
+    assert result["status"] == "ready"
+    assert result["rows"][0]["age_days"] == 30
+    assert result["buckets"]["0-30"] == Decimal("80.00")
+    assert result["total"] == Decimal("80.00")
+
+
+def test_voucher_date_ageing_leaves_balances_on_the_wrong_side_out():
+    source = _journal((date(2026, 3, 20), 1, "debit", "100"))
+
+    result = build_ageing(source, as_of=AS_OF, kind="receivables", rollforward=[_party(1, "Trade receivables", "-40")])
+
+    assert result["status"] == "ready"
+    assert result["total"] == Decimal("0.00")
+    assert result["opposite_side_balances"] == Decimal("40.00")
+
+
+def test_voucher_date_ageing_needs_a_reviewed_trade_mapping_and_active_batches():
+    source = _journal((date(2026, 3, 20), 1, "debit", "100"))
+
+    unmapped = build_ageing(source, as_of=AS_OF, kind="receivables", rollforward=[_party(1, None, "100")])
+    no_batches = build_ageing({**source, "active_batch_ids": []}, as_of=AS_OF, kind="receivables", rollforward=[_party(1, "Trade receivables", "100")])
+
+    assert unmapped["status"] == "unsupported"
+    assert no_batches["status"] == "unsupported"
+
+
+def test_explicit_due_dates_win_over_the_voucher_date_fallback():
+    source = {"receivables_ageing_rows": [{"account": "Customer A", "amount": "100", "due_date": date(2026, 3, 1)}], **_journal((date(2025, 6, 1), 1, "debit", "100"))}
+
+    result = build_ageing(source, as_of=AS_OF, kind="receivables", rollforward=[_party(1, "Trade receivables", "100")])
+
+    assert "basis" not in result
+    assert result["buckets"]["0-30"] == Decimal("100.00")

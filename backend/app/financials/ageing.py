@@ -43,6 +43,24 @@ def _bucket(buckets: list[dict[str, Any]], as_of: date, when: date) -> int:
     return len(buckets) - 1
 
 
+def fifo_parts(balance: Decimal, postings: Iterable[tuple[date, Decimal]], opening_date: date) -> list[tuple[date, Decimal, bool]]:
+    """Make a closing balance up of the newest postings first; any rest is brought forward from `opening_date`.
+
+    Returns (date, amount, from_opening) parts that sum to `balance`.
+    """
+    parts: list[tuple[date, Decimal, bool]] = []
+    left = balance
+    for when, amount in sorted(postings, key=lambda item: item[0], reverse=True):
+        if left <= 0:
+            break
+        take = min(amount, left)
+        parts.append((when, take, False))
+        left -= take
+    if left > 0:
+        parts.append((opening_date, left, True))
+    return parts
+
+
 def age(
     kind: str,
     buckets: list[dict[str, Any]],
@@ -80,16 +98,8 @@ def age(
             unaged.append({"name": ledger["name"], "amount": balance})
             continue
         else:
-            parts, left = [], balance
-            for when, amount in sorted(invoices.get(ledger_id, ()), key=lambda item: item[0], reverse=True):
-                if left <= 0:
-                    break
-                take = min(amount, left)
-                parts.append((when, take, False))
-                left -= take
-            if left > 0:
-                parts.append((opening_date, left, True))
-                brought_forward = True
+            parts = fifo_parts(balance, invoices.get(ledger_id, ()), opening_date)
+            brought_forward = brought_forward or any(part[2] for part in parts)
         amounts = [ZERO] * len(buckets)
         for when, amount, _ in parts:
             amounts[_bucket(buckets, as_of, when)] += amount
