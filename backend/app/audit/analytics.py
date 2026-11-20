@@ -8,9 +8,11 @@ FastAPI without introducing a second accounting model.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable, Mapping
+
+from app.financials.ageing import fifo_parts
 
 
 class AnalyticsRow(dict[str, Any]):
@@ -381,10 +383,81 @@ def _ageing_rows(source: Any, kind: str = "receivables") -> list[Any]:
     return result
 
 
-def build_ageing(source: Any, *, as_of: date | datetime | str | None = None, kind: str = "receivables") -> dict[str, Any]:
-    """Build ageing only when canonical rows carry an explicit due-date dimension."""
+_TRADE_LINE = {"receivables": "trade receivables", "payables": "trade payables"}
+
+
+def _voucher_date_ageing(source: Any, kind: str, as_of: date, rollforward: Iterable[Any]) -> AnalyticsResult | None:
+    """Age the balances of ledgers reviewed as trade receivables or payables from their voucher dates.
+
+    Tally lines carry no party or due date, so each ledger's closing balance is made up of its newest
+    invoice-side postings (see app.financials.ageing). Returns None when this basis cannot apply.
+    """
+    if not isinstance(source, Mapping):
+        return None
+    if "active_batch_ids" in source and not _as_rows(_field(source, "active_batch_ids")):
+        return None
+    entries = _as_rows(_field(source, "journal_entries", ()))
+    start = _date(_field(source, "period_start"))
+    parties = {row.account_id: row for row in rollforward if str(row.line_item or "").strip().lower() == _TRADE_LINE[kind]}
+    if not entries or start is None or not parties:
+        return None
+    side = "debit" if kind == "receivables" else "credit"
+    postings: dict[Any, list[tuple[date, Decimal]]] = defaultdict(list)
+    for entry in entries:
+        when = _date(_field(entry, "posting_date"))
+        if when is None:
+            continue
+        for line in _as_rows(_field(entry, "lines", ())):
+            account_id = _field(line, "ledger_account_id")
+            if account_id in parties and str(_field(line, "side", "")).lower() == side:
+                postings[account_id].append((when, abs(_decimal(_field(line, "amount")))))
+    bucket_totals = {bucket: Decimal("0") for bucket in AGE_BUCKETS}
+    output_rows: list[dict[str, Any]] = []
+    opposite_side = Decimal("0")
+    for account_id, row in parties.items():
+        closing = _decimal(row.closing_balance)
+        balance = closing if kind == "receivables" else -closing
+        if balance <= 0:
+            opposite_side += -balance
+            continue
+        for when, amount, from_opening in fifo_parts(balance, postings[account_id], start - timedelta(days=1)):
+            age_days = max(0, (as_of - when).days)
+            bucket = _age_bucket(age_days)
+            bucket_totals[bucket] += amount
+            output_rows.append({
+                "account": row.account_name, "amount": _money(amount), "due_date": None, "voucher_date": when,
+                "age_days": age_days, "bucket": bucket, "from_opening": from_opening,
+                "source_ref": (row.source_refs or [None])[0],
+            })
+    return AnalyticsResult({
+        "status": "ready",
+        "kind": kind,
+        "as_of": as_of,
+        "basis": "voucher_date_fifo",
+        "basis_note": "Aged from voucher dates, newest postings first, because the source has no due dates. Balances brought forward are aged from the opening date.",
+        "missing_inputs": [],
+        "unsupported": [],
+        "buckets": {key: _money(value) for key, value in bucket_totals.items()},
+        "rows": output_rows,
+        "opposite_side_balances": _money(opposite_side),
+        "total": _money(sum(bucket_totals.values(), Decimal("0"))),
+    })
+
+
+def build_ageing(
+    source: Any,
+    *,
+    as_of: date | datetime | str | None = None,
+    kind: str = "receivables",
+    rollforward: Iterable[Any] | None = None,
+) -> dict[str, Any]:
+    """Build ageing from explicit due dates; with a reviewed `rollforward`, fall back to voucher dates."""
     rows = _ageing_rows(source, kind)
     as_of_date = _date(as_of) or date.today()
+    if not rows and rollforward is not None:
+        fallback = _voucher_date_ageing(source, kind, as_of_date, rollforward)
+        if fallback is not None:
+            return fallback
     missing = ["due_date"] if rows and any(row["due_date"] is None for row in rows) else []
     if not rows:
         missing = ["ageing_rows", "due_date"]
@@ -567,8 +640,8 @@ def build_schedule_iii(
     related_party = _special_schedule(dataset, "related_party", ("related_party_dimension",))
     loans_advances = _special_schedule(dataset, "loans_advances", ("counterparty", "due_date"))
     contingent_liabilities = _special_schedule(dataset, "contingent_liabilities", ("contingency_register",))
-    receivables_ageing = build_ageing(dataset, kind="receivables", as_of=_field(dataset, "period_end"))
-    payables_ageing = build_ageing(dataset, kind="payables", as_of=_field(dataset, "period_end"))
+    receivables_ageing = build_ageing(dataset, kind="receivables", as_of=_field(dataset, "period_end"), rollforward=rollforward)
+    payables_ageing = build_ageing(dataset, kind="payables", as_of=_field(dataset, "period_end"), rollforward=rollforward)
     monthly_trends = _trends(dataset, "monthly")
     quarterly_trends = _trends(dataset, "quarterly")
     unsupported = list(comparison.get("unsupported", []))

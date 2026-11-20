@@ -169,3 +169,13 @@ test("review banner is short and uses plain words; details carry the advice", as
   assert.ok(d.every((r) => r.hint && !r.hint.includes("_")));
   assert.equal(inputLabels(["ageing_rows", "due_date"]), "outstanding party balances, due dates on invoices or balances");
 });
+
+test("ageingView carries the voucher-date basis note and nothing when due dates were used", () => {
+  const note = "Aged from voucher dates.";
+  const base = { status: "ready", buckets: { "0-30": 10 }, rows: [{ account: "A", amount: 10, age_days: 5, bucket: "0-30" }] };
+  assert.equal(ageingView({ ...base, basis_note: note }).basisNote, note);
+  assert.equal(ageingView(base).basisNote, null);
+  assert.equal(ageingView(undefined).basisNote, null);
+  assert.equal(ageingView({ ...base, opposite_side_balances: 12 }).oppositeSide, 12);
+  assert.equal(ageingView(base).oppositeSide, 0);
+});

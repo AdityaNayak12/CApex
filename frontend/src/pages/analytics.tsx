@@ -486,7 +486,11 @@ export default function AnalyticsPage() {
             {!view.receivables.ready ? (
               <Empty text={`Receivables ageing is not available${view.receivables.missing.length ? `: needs ${inputLabels(view.receivables.missing)}` : ""}.`} />
             ) : (
-              <ReceivablesAgeing view={view.receivables} />
+              <>
+                {view.receivables.basisNote && <div className="mb-3 text-[11px] text-muted-foreground">{view.receivables.basisNote}</div>}
+                {view.receivables.oppositeSide > 0 && <div className="mb-3 text-[11px] text-high">{money(view.receivables.oppositeSide)} sits on credit balances of debtors and is not aged.</div>}
+                <ReceivablesAgeing view={view.receivables} />
+              </>
             )}
           </Card>
           <div className="space-y-4">
@@ -511,6 +515,8 @@ export default function AnalyticsPage() {
               ) : (
                 <>
                   <div className="text-[12px] text-muted-foreground">Trade payables {money(view.payables.total)}</div>
+                  {view.payables.basisNote && <div className="mt-1 text-[11px] text-muted-foreground">{view.payables.basisNote}</div>}
+                  {view.payables.oppositeSide > 0 && <div className="mt-1 text-[11px] text-high">{money(view.payables.oppositeSide)} sits on debit balances of creditors and is not aged.</div>}
                   <div className="mt-2 flex h-3 overflow-hidden rounded-full">
                     {view.payables.buckets.map((b, i) => (
                       <div key={b.bucket} className={cn(i < 2 ? "bg-teal" : i < 4 ? "bg-teal/60" : i === 4 ? "bg-high" : "bg-critical")} style={{ width: `${view.payables.total ? (b.amount / view.payables.total) * 100 : 0}%` }} />
@@ -621,7 +627,7 @@ function ReceivablesAgeing({ view }: { view: ReturnType<typeof ageingView> }) {
           const h = (b.amount / max) * 100;
           const risky = i >= 3;
           return (
-            <div key={b.bucket} className="group flex flex-1 flex-col items-center justify-end gap-1">
+            <div key={b.bucket} className="group flex h-full flex-1 flex-col items-center justify-end gap-1">
               <div className="mono text-[11px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100">{money(b.amount)}</div>
               <div className={cn("w-full rounded-t-md transition-all", risky ? "bg-high" : "bg-teal")} style={{ height: `${h}%` }} />
             </div>
