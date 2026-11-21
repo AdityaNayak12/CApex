@@ -3,13 +3,14 @@ import { Link, useLocation } from "wouter";
 import { cn } from "@/lib/utils";
 import { useTheme } from "./theme";
 import { useSession } from "./session";
-import { displayNameFromEmail, engagementCode, fiscalYearLabel, initialsFromUser } from "../lib/live/session";
-import { Avatar, Pill } from "./ui/bits";
+import { engagementCode, fiscalYearLabel } from "../lib/live/session";
+import { Pill } from "./ui/bits";
 import { NotificationBell } from "./NotificationBell";
 import { datasetPillState } from "../lib/live/dataset";
-import { ChevronDown, FileCheck2, LogOut, Moon, Search, Sun, UserRound } from "lucide-react";
+import { ChevronDown, FileCheck2, Moon, Search, Sun, UserRound } from "lucide-react";
 import { navGroups as groups } from "./nav";
 import { CommandPalette } from "./CommandPalette";
+import { UserMenu } from "./UserMenu";
 import { isMacPlatform } from "../lib/platform";
 import { isPaletteShortcut, shortcutLabel } from "../lib/live/search";
 
@@ -81,7 +82,7 @@ function EngagementSwitcher() {
 export function Shell({ children }: { children: React.ReactNode }) {
   const [loc] = useLocation();
   const { theme, toggle } = useTheme();
-  const { user: authUser, logout, activeEngagement, activeEntity, activePeriod, lastIngestion, periodsLoading, periodsError } = useSession();
+  const { user: authUser, activeEngagement, activeEntity, activePeriod, lastIngestion, periodsLoading, periodsError } = useSession();
   const firmName = authUser?.organization_name ?? "";
   const fy = fiscalYearLabel(activeEngagement?.period_start, activeEngagement?.period_end);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -132,20 +133,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           ))}
         </nav>
 
-        <div className="border-t px-3 py-3">
-          <div className="flex items-center gap-2.5">
-            <Avatar initials={initialsFromUser(authUser?.email)} />
-            <div className="min-w-0 flex-1 leading-tight">
-              <div className="truncate text-[13px] font-semibold">{displayNameFromEmail(authUser?.email)}</div>
-              <div className="truncate text-[11px] text-muted-foreground">
-                {roleLabel(authUser?.role)} · {firmName}
-              </div>
-            </div>
-            <button onClick={logout} className="shrink-0 rounded-md p-2 hover:bg-elevated" aria-label="Sign out" title="Sign out">
-              <LogOut className="size-4" />
-            </button>
-          </div>
-        </div>
+        <UserMenu />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">

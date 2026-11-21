@@ -80,6 +80,14 @@ export interface AuthUser {
   role: PlanningRole;
 }
 
+export interface AccountDetails {
+  email: string;
+  role: PlanningRole;
+  organization_name: string;
+  sign_in_methods: string[];
+  created_at: string | null;
+}
+
 export interface Period {
   period_start: string;
   period_end: string;

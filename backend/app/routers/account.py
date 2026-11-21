@@ -23,6 +23,22 @@ def _sign_in_methods(user: User) -> list[str]:
     return [m for m, on in (("password", user.hashed_password is not None), ("google", user.google_sub is not None)) if on]
 
 
+class AccountDetails(BaseModel):
+    email: str
+    role: str
+    organization_name: str
+    sign_in_methods: list[str]
+    created_at: datetime | None
+
+
+@router.get("", response_model=AccountDetails)
+def my_account(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The signed-in person's own account details, for the Account page."""
+    org = db.get(Organization, user.organization_id)
+    return AccountDetails(email=user.email, role=user.role, organization_name=org.name if org else "",
+                          sign_in_methods=_sign_in_methods(user), created_at=user.created_at)
+
+
 @router.get("/export")
 def export_my_data(response: Response, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Everything the app holds about this person, as a downloadable JSON file."""

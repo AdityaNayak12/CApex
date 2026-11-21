@@ -1,4 +1,5 @@
 import type {
+  AccountDetails,
   AuditTask,
   AccountMapping,
   AnalyticsReport,
@@ -661,6 +662,13 @@ export async function revokeTeamInvite(baseUrl: string, authFetch: AuthFetch, in
 export async function logoutEverywhere(baseUrl: string, authFetch: AuthFetch): Promise<void> {
   const response = await authFetch(endpoint(baseUrl, "/auth/logout-all"), { method: "POST" });
   if (!response.ok) throw new Error(`Request failed (HTTP ${response.status})`);
+}
+
+/** The signed-in user's own account details. */
+export async function getMyAccount(baseUrl: string, authFetch: AuthFetch): Promise<AccountDetails> {
+  const response = await authFetch(endpoint(baseUrl, "/account"));
+  if (!response.ok) throw await failure(response);
+  return response.json();
 }
 
 /** The signed-in user's own personal data, as a JSON file. */

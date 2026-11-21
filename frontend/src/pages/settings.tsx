@@ -7,17 +7,16 @@ import { cn } from "@/lib/utils";
 import { Moon, Sun } from "lucide-react";
 import ConnectorSettings from "../components/ConnectorSettings";
 import TeamSettings from "../components/TeamSettings";
-import YourData from "../components/YourData";
 import { canManageTeam } from "../lib/live/team";
 import { canManageConnector, canWriteAudit } from "../permissions";
-import { logoutEverywhere, updateEntity } from "../audit-api";
+import { updateEntity } from "../audit-api";
 import { RULE_PACKS, rulePackError } from "../lib/live/setup";
 import { useToast } from "../components/toast";
 import { BASE_URL, requestErrorMessage } from "../utils";
 
 export default function SettingsPage() {
   const { theme, toggle } = useTheme();
-  const { authFetch, user, logout, activeEntity, refresh } = useSession();
+  const { authFetch, user, activeEntity, refresh } = useSession();
   const { toast } = useToast();
   const [savingPack, setSavingPack] = useState(false);
   const setRulePack = async (value: string) => {
@@ -31,15 +30,6 @@ export default function SettingsPage() {
       toast("Could not change the rule pack", requestErrorMessage(err), "info");
     } finally {
       setSavingPack(false);
-    }
-  };
-  const signOutEverywhere = async () => {
-    if (!window.confirm("Sign out on every device, including this one?")) return;
-    try {
-      await logoutEverywhere(BASE_URL, authFetch);
-      logout();
-    } catch (err: unknown) {
-      toast("Could not sign out everywhere", requestErrorMessage(err), "info");
     }
   };
   const role = user?.role ?? null;
@@ -56,25 +46,6 @@ export default function SettingsPage() {
             ))}
           </div>
           <p className="mt-3 text-[12px] text-muted-foreground">Palette: #222831 · #31363F · #76ABAE · #EEEEEE</p>
-        </Card>
-        <Card title="Profile">
-          <dl className="space-y-2 text-[13px]">
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">Email</dt>
-              <dd>{user?.email ?? "—"}</dd>
-            </div>
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">Role</dt>
-              <dd className="capitalize">{user?.role ?? "—"}</dd>
-            </div>
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">Firm</dt>
-              <dd>{user?.organization_name ?? "—"}</dd>
-            </div>
-          </dl>
-          <button type="button" onClick={() => void signOutEverywhere()} className="mt-4 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated">
-            Sign out everywhere
-          </button>
         </Card>
         {activeEntity && (
           <Card title="Scrutiny rule pack">
@@ -95,7 +66,6 @@ export default function SettingsPage() {
             <p className="mt-2 text-[12px] text-muted-foreground">An engagement keeps the pack pinned when it was created; new engagements use this one. Manufacturing needs the Manufacturing sector.</p>
           </Card>
         )}
-        {user?.email && <YourData baseUrl={BASE_URL} authFetch={authFetch} email={user.email} onClosed={logout} />}
       </div>
       {canManageTeam(role) && (
         <div className="mt-4">

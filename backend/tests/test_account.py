@@ -26,6 +26,17 @@ def test_export_contains_my_account_and_my_actions_only():
     assert client.get("/account/export").status_code in (401, 403)
 
 
+def test_account_details_are_my_own():
+    admin, owner = _register()
+    body = client.get("/account", headers=admin).json()
+    assert body["email"] == owner["email"]
+    assert body["role"] == "admin"
+    assert body["organization_name"] == owner["organization_name"]
+    assert body["sign_in_methods"] == ["password"]
+    assert body["created_at"]
+    assert client.get("/account").status_code in (401, 403)
+
+
 def test_closing_needs_my_own_email_and_another_admin():
     admin, owner = _register()
     assert client.post("/account/close", headers=admin, json={"confirm_email": "someone@else.com"}).status_code == 400
