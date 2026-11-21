@@ -37,6 +37,7 @@ from app.routers.financials import router as financials_router
 from app.routers.users import router as users_router
 from app.routers.account import router as account_router
 from app.routers.jobs import router as jobs_router
+from app.routers.notifications import router as notifications_router
 
 def api_docs_urls() -> dict:
     if settings.api_docs_enabled():
@@ -152,3 +153,4 @@ app.include_router(financials_router)
 app.include_router(users_router)
 app.include_router(account_router)
 app.include_router(jobs_router)
+app.include_router(notifications_router)

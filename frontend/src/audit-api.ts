@@ -50,6 +50,7 @@ import type { WorkpaperReadiness } from "./lib/live/workpapers";
 import { settleJob } from "./lib/live/jobs.ts";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
 import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
+import type { AppNotification } from "./lib/live/notifications";
 
 export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response>;
 
@@ -302,6 +303,14 @@ export async function exportWorkpaper(baseUrl: string, authFetch: AuthFetch, eng
   const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/workpapers/${workpaperId}/export/${kind}`));
   if (!response.ok) throw await failure(response);
   return response.blob();
+}
+
+export function listNotifications(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<{ unread: number; items: AppNotification[] }>(authFetch, endpoint(baseUrl, "/notifications"));
+}
+
+export function markNotificationsRead(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<{ unread: number }>(authFetch, endpoint(baseUrl, "/notifications/read"), json({}));
 }
 
 export function listAuditPacks(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
