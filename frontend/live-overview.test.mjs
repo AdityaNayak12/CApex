@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   displayCount,
+  engagementProgress,
   isOpenFinding,
   overviewDescription,
   settledValue,
   severityLabel,
+  summarizeAuditPacks,
   summarizeEvidence,
   summarizeFindings,
   summarizeReconciliations,
@@ -75,4 +77,31 @@ test("summarizeReviewPoints keeps open and in-progress points as real rows", () 
   assert.equal(out.total, 2);
   assert.deepEqual(out.rows.map((r) => r.ref), ["RP-01", "RP-03"]);
   assert.equal(out.rows[0].text, "A");
+});
+
+test("engagementProgress counts finished stages and names what is left", () => {
+  const all = { planningStatus: "approved", evidence: { pending: 0, total: 3 }, reconciliations: [{ status: "approved" }, { status: "reviewed" }], workpapers: { approved: 2, total: 2 }, auditPack: { signedOff: true } };
+  assert.deepEqual(engagementProgress(all), { done: 5, total: 5, pct: 100, left: [] });
+  assert.deepEqual(engagementProgress({ ...all, planningStatus: "draft", workpapers: { approved: 1, total: 2 } }), { done: 3, total: 5, pct: 60, left: ["Planning", "Workpapers"] });
+});
+
+test("engagementProgress treats a stage with no items as unfinished and an unloaded one as unknown", () => {
+  const empty = engagementProgress({ planningStatus: "locked", evidence: { pending: 0, total: 0 }, reconciliations: [], workpapers: { approved: 0, total: 0 }, auditPack: { signedOff: false } });
+  assert.equal(empty.done, 1);
+  assert.equal(empty.pct, 20);
+  const unknown = engagementProgress({ planningStatus: "locked", evidence: null, reconciliations: [], workpapers: { approved: 0, total: 0 }, auditPack: { signedOff: false } });
+  assert.equal(unknown.pct, null);
+  assert.equal(unknown.done, 1);
+});
+
+test("summarizeAuditPacks goes by the newest version and counts approved, issued and locked as signed off", () => {
+  assert.deepEqual(summarizeAuditPacks([]), { status: "none", version: null, signedOff: false });
+  assert.deepEqual(summarizeAuditPacks([{ version: 1, status: "issued" }, { version: 2, status: "draft" }]), { status: "draft", version: 2, signedOff: false });
+  assert.equal(summarizeAuditPacks([{ version: 1, status: "draft" }, { version: 3, status: "locked" }]).signedOff, true);
+});
+
+test("engagementProgress is unknown while the audit pack list is unavailable", () => {
+  const p = engagementProgress({ planningStatus: "approved", evidence: { pending: 0, total: 1 }, reconciliations: [{ status: "approved" }], workpapers: { approved: 1, total: 1 }, auditPack: null });
+  assert.equal(p.pct, null);
+  assert.equal(p.done, 4);
 });

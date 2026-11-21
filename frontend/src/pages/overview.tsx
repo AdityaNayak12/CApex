@@ -4,12 +4,12 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, Notice, PageHeader, Pill, SeverityDot, Stat } from "../components/ui/bits";
-import { getEvidence, listFindings, listReconciliations, listReviewPoints, listWorkpapers } from "../audit-api";
-import { displayCount, overviewDescription, settledValue, severityLabel, summarizeEvidence, summarizeFindings, summarizeReconciliations, summarizeReviewPoints, summarizeWorkpapers } from "../lib/live/overview";
+import { getEvidence, listAuditPacks, listFindings, listReconciliations, listReviewPoints, listWorkpapers } from "../audit-api";
+import { displayCount, engagementProgress, overviewDescription, settledValue, severityLabel, summarizeAuditPacks, summarizeEvidence, summarizeFindings, summarizeReconciliations, summarizeReviewPoints, summarizeWorkpapers } from "../lib/live/overview";
 import { engagementCode } from "../lib/live/session";
 import { truncationNotice } from "../lib/live/findings";
 import { BASE_URL } from "../utils";
-import type { EvidenceRoom, Finding, Reconciliation, ReviewPoint, Workpaper } from "../types";
+import type { AuditPack, EvidenceRoom, Finding, Reconciliation, ReviewPoint, Workpaper } from "../types";
 import { ArrowRight, Play } from "lucide-react";
 
 // null = that list endpoint failed (shown as the reference placeholder).
@@ -20,6 +20,7 @@ interface OverviewData {
   recons: Reconciliation[] | null;
   workpapers: Workpaper[] | null;
   reviewPoints: ReviewPoint[] | null;
+  auditPacks: AuditPack[] | null;
 }
 
 export default function OverviewPage() {
@@ -39,12 +40,13 @@ export default function OverviewPage() {
       listReconciliations(BASE_URL, authFetch, engagementId),
       listWorkpapers(BASE_URL, authFetch, engagementId),
       listReviewPoints(BASE_URL, authFetch, engagementId),
-    ]).then(([f, e, r, w, rv]) => {
+      listAuditPacks(BASE_URL, authFetch, engagementId),
+    ]).then(([f, e, r, w, rv, ap]) => {
       if (requestId !== requestSeq.current) return;
       const page = settledValue(f);
-      const next = { findings: page?.rows ?? null, findingsNotice: page ? truncationNotice([page]) : null, evidence: settledValue(e), recons: settledValue(r), workpapers: settledValue(w), reviewPoints: settledValue(rv) };
+      const next = { findings: page?.rows ?? null, findingsNotice: page ? truncationNotice([page]) : null, evidence: settledValue(e), recons: settledValue(r), workpapers: settledValue(w), reviewPoints: settledValue(rv), auditPacks: settledValue(ap) };
       setData(next);
-      if ([next.findings, next.evidence, next.recons, next.workpapers, next.reviewPoints].some((v) => v === null)) toast("Some counts could not load", "Unavailable figures are shown as —.", "info");
+      if ([next.findings, next.evidence, next.recons, next.workpapers, next.reviewPoints, next.auditPacks].some((v) => v === null)) toast("Some counts could not load", "Unavailable figures are shown as —.", "info");
     });
   }, [engagementId, authFetch, toast]);
 
@@ -68,7 +70,9 @@ export default function OverviewPage() {
   const ev = data?.evidence ? summarizeEvidence(data.evidence) : null;
   const rc = data?.recons ? summarizeReconciliations(data.recons) : null;
   const wp = data?.workpapers ? summarizeWorkpapers(data.workpapers) : null;
+  const pack = data?.auditPacks ? summarizeAuditPacks(data.auditPacks) : null;
   const open = fs?.open ?? [];
+  const progress = data ? engagementProgress({ planningStatus: activeEngagement.status, evidence: ev, reconciliations: data.recons, workpapers: wp, auditPack: pack }) : null;
   const rv = data?.reviewPoints ? summarizeReviewPoints(data.reviewPoints) : null;
   const openPoints = rv?.rows ?? [];
 
@@ -99,7 +103,12 @@ export default function OverviewPage() {
 
       {data === null && <div className="mb-3 text-xs text-muted-foreground">Loading engagement figures…</div>}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        <Stat label="Engagement progress" value="—" sub="Not available from API" tone="teal" />
+        <Stat
+          label="Engagement progress"
+          value={progress?.pct != null ? `${progress.pct}%` : "—"}
+          sub={progress ? (progress.pct != null ? `${progress.done} of ${progress.total} stages complete` : "Some figures could not load") : "Loading…"}
+          tone="teal"
+        />
         <Stat label="Open findings" value={displayCount(fs ? open.length : null)} sub={`${fs ? fs.critical : "—"} critical`} tone="critical" />
         <Stat label="Evidence pending" value={displayCount(ev ? ev.pending : null)} sub={`${ev ? ev.awaitingClient : "—"} awaiting client`} tone="high" />
       </div>
@@ -144,7 +153,7 @@ export default function OverviewPage() {
               ["Evidence", `${displayCount(ev ? ev.pending : null)} pending`, "/app/evidence"],
               ["Recons", `${displayCount(rc ? rc.withExceptions : null)} with exceptions`, "/app/reconciliations"],
               ["Workpapers", `${wp ? wp.approved : "—"}/${wp ? wp.total : "—"} approved`, "/app/workpapers"],
-              ["Audit pack", "—", "/app/audit-pack"],
+              ["Audit pack", pack ? (pack.version === null ? "not built" : `v${pack.version} ${pack.status}`) : "—", "/app/audit-pack"],
             ].map(([k, v, to]) => (
               <Link key={k} to={to} className="rounded-md border p-3 hover:border-teal/50">
                 <div className="caps">{k}</div>
