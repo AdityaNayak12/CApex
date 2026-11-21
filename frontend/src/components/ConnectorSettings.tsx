@@ -11,13 +11,15 @@ interface ConnectorSettingsProps {
   baseUrl: string;
   authFetch: AuthFetch;
   role: PlanningRole | null;
+  /** Inside another card (the Import page): no card chrome and no setup steps, which that page already shows. */
+  embedded?: boolean;
 }
 
 const fieldCls = "mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal/50";
 const primaryBtn = "rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50";
 const quietBtn = "rounded-md border px-2.5 py-1 text-[12px] hover:bg-elevated disabled:opacity-50";
 
-export default function ConnectorSettings({ baseUrl, authFetch, role }: ConnectorSettingsProps) {
+export default function ConnectorSettings({ baseUrl, authFetch, role, embedded = false }: ConnectorSettingsProps) {
   const [tokens, setTokens] = useState<ConnectorToken[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -92,12 +94,12 @@ export default function ConnectorSettings({ baseUrl, authFetch, role }: Connecto
     }
   };
 
-  return <Card title="Tally connector">
-    <p className="text-[12px] text-muted-foreground">Tokens let the TallyConnector desktop app upload data from TallyPrime to this workspace. Each token acts on behalf of the user who created it.</p>
+  const body = <>
+    <p className="text-[12px] text-muted-foreground">Tokens let the TallyConnector desktop app upload data from TallyPrime to this workspace. Each token acts on behalf of the user who created it and works for every client in your firm.</p>
 
-    <ol aria-label="Connector setup steps" className="mt-3 list-decimal space-y-1 rounded-md border p-3 pl-8 text-[13px]">
+    {!embedded && <ol aria-label="Connector setup steps" className="mt-3 list-decimal space-y-1 rounded-md border p-3 pl-8 text-[13px]">
       {setupSteps.map((step) => <li key={step}>{step}</li>)}
-    </ol>
+    </ol>}
 
     <form onSubmit={submit} className="mt-3 grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
       <label className="text-[12px]">
@@ -171,5 +173,6 @@ export default function ConnectorSettings({ baseUrl, authFetch, role }: Connecto
         </table>
       </div>}
     </div>
-  </Card>;
+  </>;
+  return embedded ? <div className="border-t pt-3"><div className="caps mb-1">Connector tokens</div>{body}</div> : <Card title="Tally connector">{body}</Card>;
 }
