@@ -208,7 +208,7 @@ export default function AnalyticsPage() {
     return (
       <Shell>
         <FlowRail active="analytics" />
-        <PageHeader eyebrow="Step 8 of the flow" title="Analytics" />
+        <PageHeader title="Analytics" />
         {sessionLoading ? (
           <div className="text-sm text-muted-foreground">Loading engagement…</div>
         ) : (
@@ -233,7 +233,6 @@ export default function AnalyticsPage() {
     <Shell>
       <FlowRail active="analytics" />
       <PageHeader
-        eyebrow="Step 8 of the flow"
         title="Analytics"
         desc="Deterministic computations over the canonical journal: Schedule III mapping, ageing, monthly trends and ratios. Every number links back to ledger lines."
         actions={

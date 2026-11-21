@@ -164,7 +164,6 @@ export default function ImportPage() {
     <Shell>
       <FlowRail active="import" />
       <PageHeader
-        eyebrow="Steps 1 → 3 of the flow"
         title="Import accounting data"
         desc="Every upload becomes an ImportBatch with a SHA-256 hash, parser version, coverage window and validation report. Files are normalised into canonical journal records so rules never need to know the source."
         actions={

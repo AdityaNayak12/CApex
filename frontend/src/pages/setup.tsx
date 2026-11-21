@@ -111,7 +111,7 @@ export default function SetupPage() {
 
   return (
     <Shell>
-      <PageHeader eyebrow="Step 1 of the flow" title="Client entity & financial period" desc="Add the client entity, set the financial period and review. Records are scoped to your organisation and invisible to any other firm." />
+      <PageHeader title="Client entity & financial period" desc="Add the client entity, set the financial period and review. Records are scoped to your organisation and invisible to any other firm." />
 
       <div className="grid gap-5 lg:grid-cols-[220px_1fr]">
         <ol className="card rise self-start p-2">

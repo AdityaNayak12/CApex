@@ -4,8 +4,7 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { useFindingsData } from "../components/use-findings";
-import { Card, Chip, Empty, FlowRail, Notice, PageHeader, Pill, Progress, Stat } from "../components/ui/bits";
-import { inr } from "../lib/format";
+import { Card, Empty, FlowRail, Notice, PageHeader, Pill, Progress, Stat } from "../components/ui/bits";
 import { runScrutiny } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import EntityTallyBinding from "../components/EntityTallyBinding";
@@ -15,49 +14,6 @@ import { nextProgress, scrutinyBlocked, stageFor } from "../lib/live/findings";
 import type { ScrutinyRunSummary } from "../types";
 import { cn } from "@/lib/utils";
 import { ArrowRight, Check, Play, RotateCcw } from "lucide-react";
-
-const packs = [
-  {
-    name: "Core",
-    version: "v2.4.1",
-    rules: [
-      "Normal balance violations",
-      "Opening vs prior-period closing",
-      "Trial-balance imbalance",
-      "Negative cash balances",
-      "Suspense-account balances",
-      "Debtors with credit balances",
-      "Creditors with debit balances",
-      "Bank accounts with credit balances",
-      "TDS-liability indicators",
-      "Materiality filtering",
-    ],
-  },
-  { name: "Compliance", version: "v1.2.0", rules: ["SA 550 related-party indicators", "SA 570 negative working capital", "SA 570 recurring losses", "SA 550 undisclosed director interest"] },
-  { name: "Manufacturing", version: "v1.0.4", rules: ["Yield variance", "Scrap sale ratio", "Power & fuel per unit", "WIP movement", "Excise / GST on captive use", "Stores consumption trend"] },
-  {
-    name: "Forensic",
-    version: "v1.3.0",
-    rules: [
-      "Exact duplicates",
-      "Near duplicates",
-      "Reversals",
-      "Round-value entries",
-      "Manual vouchers",
-      "Period-end postings",
-      "Backdated entries",
-      "Weekend / holiday postings",
-      "Unsupported voucher types",
-      "Missing narration",
-      "Suspense movements",
-      "High-value transactions",
-      "User concentration",
-      "Account concentration",
-      "Unusual account movement",
-      "Abnormal balances",
-    ],
-  },
-];
 
 // The backend exposes no run-history endpoint, so history lists only runs triggered from this browser session.
 type RunRecord = { run: number; at: string; by: string; findings: number };
@@ -72,7 +28,6 @@ export default function ScrutinyPage() {
   const [pct, setPct] = useState(0);
   const [lastRun, setLastRun] = useState<{ summary: ScrutinyRunSummary; at: string } | null>(null);
   const [history, setHistory] = useState<RunRecord[]>([]);
-  const total = packs.reduce((a, p) => a + p.rules.length, 0);
   const stage = stageFor(pct);
   const mounted = useRef(true);
   const navTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -143,23 +98,13 @@ export default function ScrutinyPage() {
     return counts;
   }, [findings]);
   const bySev = (s: string) => sevCounts[s] ?? 0;
-  const ruleHits = useMemo(() => {
-    const hits = new Set<string>();
-    for (const p of packs) {
-      for (const r of p.rules) {
-        const key = r.split(" ")[0].toLowerCase();
-        if (findings.some((f) => f.pack === p.name && `${f.title} ${f.rule}`.toLowerCase().includes(key))) hits.add(`${p.name}|${r}`);
-      }
-    }
-    return hits;
-  }, [findings]);
   const runLabel = lastRun?.summary.scrutiny_run_id ?? null;
 
   if (!activeEngagement || !activePeriod) {
     return (
       <Shell>
         <FlowRail active="scrutiny" />
-        <PageHeader eyebrow="Step 5 of the flow" title="Pre-audit scrutiny" />
+        <PageHeader title="Pre-audit scrutiny" />
         {sessionLoading ? (
           <div className="text-sm text-muted-foreground">Loading engagement…</div>
         ) : !activeEngagement ? (
@@ -185,7 +130,6 @@ export default function ScrutinyPage() {
     <Shell>
       <FlowRail active="scrutiny" />
       <PageHeader
-        eyebrow="Step 5 of the flow"
         title="Pre-audit scrutiny"
         desc="Deterministic rules only. No LLM or ML decision is used. The same dataset fingerprint and configuration always produce the same findings, and previously reviewed findings keep their status through stable fingerprints."
         actions={
@@ -224,67 +168,40 @@ export default function ScrutinyPage() {
         </div>
       )}
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
-        <Stat label="Rules in scope" value={total} sub={`${packs.length} packs`} />
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <Stat label="Last run" value={runLabel !== null ? `#${runLabel}` : "—"} sub={lastRun ? `${lastRun.at} · ${lastRun.summary.exceptions_count} findings` : findingsLoading ? "Loading findings…" : "Not run in this session"} tone="teal" />
         <Stat label="Critical" value={bySev("Critical")} tone="critical" sub="Error / critical severity" />
         <Stat label="High" value={bySev("High")} tone="high" sub="Warning severity" />
         <Stat label="Medium / Low" value={`${bySev("Medium")} / ${bySev("Low")}`} sub="Informational severity" />
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_360px]">
-        <Card title="Rule packs" action={<span className="text-[12px] text-muted-foreground">Materiality {activeEntity ? inr(activeEntity.materiality_threshold) : "—"}</span>}>
-          <div className="grid gap-4 md:grid-cols-2">
-            {packs.map((p) => (
-              <div key={p.name} className="rounded-lg border p-3">
+      <div className="mt-4 grid gap-4 xl:grid-cols-2">
+        <Card title="Run history" pad={false}>
+          {history.length === 0 && <div className="px-4 py-4 text-[12px] text-muted-foreground">No runs in this session.</div>}
+          <ul>
+            {history.map((h) => (
+              <li key={h.run} className="border-b px-4 py-3 text-[12px] last:border-0">
                 <div className="flex items-center justify-between">
-                  <div className="text-[13px] font-semibold">{p.name}</div>
-                  <Chip>—</Chip>
+                  <span className="font-semibold">Run #{h.run}</span>
+                  <span className="mono text-muted-foreground">{h.at}</span>
                 </div>
-                <ul className="mt-2 grid gap-1 text-[12px] text-muted-foreground">
-                  {p.rules.map((r) => {
-                    const hit = ruleHits.has(`${p.name}|${r}`);
-                    return (
-                      <li key={r} className="flex items-center gap-2">
-                        <span className={cn("size-1.5 rounded-full", hit ? "bg-high" : "bg-success/60")} />
-                        {r}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
+                <div className="text-muted-foreground">{h.by}</div>
+                <div className="mt-1 flex items-center gap-2">
+                  <Pill state="teal">{h.findings} findings</Pill>
+                </div>
+              </li>
             ))}
-          </div>
+          </ul>
         </Card>
-
-        <div className="space-y-4">
-          <Card title="Run history" pad={false}>
-            {history.length === 0 && <div className="px-4 py-4 text-[12px] text-muted-foreground">No runs in this session.</div>}
-            <ul>
-              {history.map((h) => (
-                <li key={h.run} className="border-b px-4 py-3 text-[12px] last:border-0">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold">Run #{h.run}</span>
-                    <span className="mono text-muted-foreground">{h.at}</span>
-                  </div>
-                  <div className="text-muted-foreground">{h.by}</div>
-                  <div className="mt-1 flex items-center gap-2">
-                    <Pill state="teal">{h.findings} findings</Pill>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </Card>
-          <Card title="What a finding stores">
-            <ul className="grid grid-cols-2 gap-1 text-[12px] text-muted-foreground">
-              {["Rule ID", "Severity", "Explanation", "Suggested action", "Source doc refs", "Account refs", "Journal refs", "Dataset fingerprint", "Stable fingerprint", "Notes & resolution"].map((x) => (
-                <li key={x} className="flex items-center gap-1.5">
-                  <Check className="size-3 text-teal" /> {x}
-                </li>
-              ))}
-            </ul>
-          </Card>
-        </div>
+        <Card title="What a finding stores">
+          <ul className="grid grid-cols-2 gap-1 text-[12px] text-muted-foreground">
+            {["Rule ID", "Severity", "Explanation", "Suggested action", "Source doc refs", "Account refs", "Journal refs", "Dataset fingerprint", "Stable fingerprint", "Notes & resolution"].map((x) => (
+              <li key={x} className="flex items-center gap-1.5">
+                <Check className="size-3 text-teal" /> {x}
+              </li>
+            ))}
+          </ul>
+        </Card>
       </div>
     </Shell>
   );

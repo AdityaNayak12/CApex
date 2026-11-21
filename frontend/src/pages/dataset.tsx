@@ -37,7 +37,6 @@ export default function DatasetPage() {
     <Shell>
       <FlowRail active="readiness" />
       <PageHeader
-        eyebrow="Steps 3 → 4 of the flow"
         title="Dataset readiness & lineage"
         desc="Scrutiny is blocked unless the dataset is READY or READY_WITH_WARNINGS. Every check is deterministic and re-evaluated on each import."
         actions={

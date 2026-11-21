@@ -151,7 +151,7 @@ export default function ReconciliationsPage() {
     return (
       <Shell>
         <FlowRail active="analytics" />
-        <PageHeader eyebrow="Step 8 of the flow" title="Reconciliations" />
+        <PageHeader title="Reconciliations" />
         {sessionLoading ? (
           <div className="text-sm text-muted-foreground">Loading engagement…</div>
         ) : (
@@ -170,7 +170,6 @@ export default function ReconciliationsPage() {
     <Shell>
       <FlowRail active="analytics" />
       <PageHeader
-        eyebrow="Step 8 of the flow"
         title="Reconciliations"
         desc="File-based only. Upload GSTR-2B / 2A / 1 / 3B exports, Form 26Q, challans and bank statements; CAPEX matches them against canonical journal records with configurable tolerances. No live GST or bank connection."
         actions={
