@@ -6,7 +6,6 @@ import { resolveLandingRoute } from "./lib/live/session";
 import { Empty } from "./components/ui/bits";
 import LoginPage from "./pages/login";
 import SetupPage from "./pages/setup";
-import FlowPage from "./pages/flow";
 import OverviewPage from "./pages/overview";
 import PlanningPage from "./pages/planning";
 import ImportPage from "./pages/import";
@@ -26,12 +25,12 @@ import AuditPackPage from "./pages/audit-pack";
 import SettingsPage from "./pages/settings";
 import InvitePage from "./pages/invite";
 
-// Guest-only: "/" and "/login". Public: also "/flow" and "/invite". Everything else needs a session.
+// Guest-only: "/" and "/login". Public: also "/invite". Everything else needs a session.
 function Routes() {
   const [loc] = useLocation();
   const { isAuthenticated, loading, error, engagements, refresh } = useSession();
   const isGuestOnly = loc === "/" || loc === "/login";
-  const isPublic = isGuestOnly || loc === "/flow" || loc === "/invite";
+  const isPublic = isGuestOnly || loc === "/invite";
 
   if (!isAuthenticated && !isPublic) return <Redirect to="/" />;
   if (isAuthenticated && isGuestOnly) {
@@ -54,7 +53,6 @@ function Routes() {
       <Route path="/" component={LoginPage} />
       <Route path="/login" component={LoginPage} />
       <Route path="/setup" component={SetupPage} />
-      <Route path="/flow" component={FlowPage} />
       <Route path="/invite" component={InvitePage} />
       <Route path="/app" component={OverviewPage} />
       <Route path="/app/planning" component={PlanningPage} />

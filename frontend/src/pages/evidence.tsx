@@ -237,7 +237,7 @@ export default function EvidencePage() {
     return (
       <Shell>
         <FlowRail active="evidence" />
-        <PageHeader eyebrow="Step 7 of the flow" title="Evidence room" />
+        <PageHeader title="Evidence room" />
         {sessionLoading ? (
           <div className="text-sm text-muted-foreground">Loading engagement…</div>
         ) : (
@@ -265,7 +265,6 @@ export default function EvidencePage() {
     <Shell>
       <FlowRail active="evidence" />
       <PageHeader
-        eyebrow="Step 7 of the flow"
         title="Evidence room"
         desc="Client uploads land here through the portal. Every file is hashed (SHA-256), versioned and linked to a finding, reconciliation or workpaper. Only staff can accept or reject."
         actions={

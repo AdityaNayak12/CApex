@@ -193,7 +193,7 @@ export default function WorkpapersPage() {
     return (
       <Shell>
         <FlowRail active="workpapers" />
-        <PageHeader eyebrow="Step 9 of the flow" title="Workpapers" />
+        <PageHeader title="Workpapers" />
         {sessionLoading ? (
           <div className="text-sm text-muted-foreground">Loading engagement…</div>
         ) : (
@@ -212,7 +212,6 @@ export default function WorkpapersPage() {
     <Shell>
       <FlowRail active="workpapers" />
       <PageHeader
-        eyebrow="Step 9 of the flow"
         title="Workpapers"
         desc={`Structured registry across ${WORKPAPER_TYPES.length} categories. Each workpaper moves draft → prepared → manager review → partner review → approved → issued → locked. Locked papers are immutable; changes create a successor version.`}
         actions={

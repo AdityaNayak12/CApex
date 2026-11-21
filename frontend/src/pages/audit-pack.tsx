@@ -131,7 +131,7 @@ export default function AuditPackPage() {
     return (
       <Shell>
         <FlowRail active="pack" />
-        <PageHeader eyebrow="Step 10 of the flow · partner only" title="Final audit pack" />
+        <PageHeader eyebrow="Partner only" title="Final audit pack" />
         {sessionLoading ? (
           <div className="text-sm text-muted-foreground">Loading engagement…</div>
         ) : (
@@ -154,7 +154,7 @@ export default function AuditPackPage() {
     <Shell>
       <FlowRail active="pack" />
       <PageHeader
-        eyebrow="Step 10 of the flow · partner only"
+        eyebrow="Partner only"
         title="Final audit pack"
         desc="The partner owns the opinion. CAPEX assembles, blocks on unresolved items, and records a SHA-256 manifest. Approve → issue → lock; locking freezes every artefact in the engagement."
         actions={

@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { ArrowRight, Lock, Moon, Sun } from "lucide-react";
-import { Link } from "wouter";
 import type { AuthUser } from "../types";
 import { requestErrorMessage, responseError } from "../utils";
 import { useTheme } from "./theme";
@@ -53,9 +52,6 @@ export function AuthLayout({ children }: { children: React.ReactNode }) {
         <button onClick={toggle} className="mt-6 flex items-center gap-2 rounded-md border px-3 py-1.5 text-[12px] text-muted-foreground hover:bg-elevated">
           {theme === "dark" ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />} Switch to {theme === "dark" ? "light" : "dark"} theme
         </button>
-        <Link to="/flow" className="mt-3 text-[12px] text-muted-foreground hover:text-teal">
-          View the end-to-end product flow map →
-        </Link>
       </div>
     </div>
   );
