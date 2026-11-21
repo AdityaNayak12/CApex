@@ -80,3 +80,54 @@ def test_findings_api_lists_and_transitions_with_evidence_scope(db_session_fixtu
         json={"status": "investigating"},
     )
     assert stale_update.status_code == 404
+
+
+def test_correction_request_lists_only_unresolved_and_exports_xlsx(db_session_fixture):
+    import io
+    import openpyxl
+    from conftest import TestingSessionLocal
+    from fastapi.testclient import TestClient
+    from app.auth.security import create_access_token
+    from app.main import app
+    db = TestingSessionLocal()
+    org = Organization(name="Firm CR")
+    db.add(org)
+    db.flush()
+    user = _user(db, "cr-auditor@example.com", org, "preparer")
+    client_user = _user(db, "cr-client@example.com", org, "client")
+    entity = Entity(organization_id=org.id, name="Client CR", materiality_threshold=Decimal("100"))
+    db.add(entity)
+    db.flush()
+    engagement = Engagement(organization_id=org.id, entity_id=entity.id, name="FY25", period_start=date(2025, 4, 1), period_end=date(2026, 3, 31))
+    db.add(engagement)
+    db.flush()
+
+    def finding(code, state, action):
+        row = AuditException(entity_id=entity.id, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31), rule_name=code, rule_id=code,
+                             rule_version="analytics-v1", severity="warning", message=f"{code} issue", suggested_action=action, status=state,
+                             journal_refs=[41, 42], fingerprint=code.ljust(64, "0"))
+        db.add(row)
+        db.flush()
+        return row
+
+    open_row = finding("ANALYTICS-MAPPING", "open", "Map the ledger")
+    finding("ANALYTICS-VARIANCE", "resolved", "Already done")
+    db.commit()
+
+    http = TestClient(app)
+    auth = {"Authorization": f"Bearer {create_access_token(user.id, org.id)}"}
+    listed = http.get(f"/engagements/{engagement.id}/findings/correction-request?format=json", headers=auth)
+    assert listed.status_code == 200
+    assert [item["finding_id"] for item in listed.json()] == [open_row.id]
+    assert listed.json()[0]["correction"] == "Map the ledger" and listed.json()[0]["vouchers"] == "41, 42"
+
+    none = http.get(f"/engagements/{engagement.id}/findings/correction-request?format=json&ids=999999", headers=auth)
+    assert none.json() == []
+
+    exported = http.get(f"/engagements/{engagement.id}/findings/correction-request", headers=auth)
+    assert exported.status_code == 200 and "spreadsheetml" in exported.headers["content-type"]
+    sheet = openpyxl.load_workbook(io.BytesIO(exported.content)).active
+    assert "Client CR" in sheet["A1"].value and sheet["B5"].value == f"F-{open_row.id}" and sheet.max_row == 5
+
+    denied = http.get(f"/engagements/{engagement.id}/findings/correction-request", headers={"Authorization": f"Bearer {create_access_token(client_user.id, org.id)}"})
+    assert denied.status_code == 403
