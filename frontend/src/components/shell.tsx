@@ -5,9 +5,9 @@ import { useTheme } from "./theme";
 import { useSession } from "./session";
 import { displayNameFromEmail, engagementCode, fiscalYearLabel, initialsFromUser } from "../lib/live/session";
 import { Avatar, Pill } from "./ui/bits";
+import { NotificationBell } from "./NotificationBell";
 import { datasetPillState } from "../lib/live/dataset";
 import {
-  Bell,
   Building2,
   ChevronDown,
   ClipboardList,
@@ -215,10 +215,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
             <kbd className="mono ml-4 rounded border px-1 text-[10px]">⌘K</kbd>
           </div>
           <RoleSwitcher />
-          <button className="relative rounded-md p-2 hover:bg-elevated" aria-label="Notifications">
-            <Bell className="size-4" />
-            <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-critical" />
-          </button>
+          <NotificationBell />
           <button
             onClick={toggle}
             className="flex shrink-0 items-center gap-2 rounded-md border px-2.5 py-1.5 text-[12px] hover:bg-elevated"
