@@ -198,7 +198,7 @@ export default function SetupPage() {
           )}
 
           <div className="flex items-center justify-between">
-            <button onClick={() => setStep(Math.max(0, step - 1))} disabled={step === 0} className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated disabled:opacity-40">
+            <button onClick={() => (step === 0 ? nav("/app") : setStep(step - 1))} className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated">
               <ArrowLeft className="size-4" /> Back
             </button>
             {step < steps.length - 1 ? (
