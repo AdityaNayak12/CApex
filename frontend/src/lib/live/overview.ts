@@ -54,22 +54,30 @@ export function summarizeWorkpapers(rows: ReadonlyArray<{ status: string }>) {
   return { approved, total: rows.length };
 }
 
+// The newest audit pack version decides: a pack not built yet is "none", an older version is superseded.
+export function summarizeAuditPacks(packs: ReadonlyArray<{ version: number; status: string }>) {
+  const latest = packs.reduce<{ version: number; status: string } | null>((best, p) => (best === null || p.version > best.version ? p : best), null);
+  return { status: latest?.status ?? "none", version: latest?.version ?? null, signedOff: latest !== null && ["approved", "issued", "locked"].includes(latest.status) };
+}
+
 // Progress is stages finished, not a weighted score: planning approved, every evidence request accepted,
-// every reconciliation reviewed, every workpaper approved. A stage with no items is not finished, and
-// one whose figures failed to load makes the whole figure unknown rather than a guess.
-export const PROGRESS_STAGES = ["Planning", "Evidence", "Reconciliations", "Workpapers"] as const;
+// every reconciliation reviewed, every workpaper approved, the audit pack signed off. A stage with no items
+// is not finished, and one whose figures failed to load makes the whole figure unknown rather than a guess.
+export const PROGRESS_STAGES = ["Planning", "Evidence", "Reconciliations", "Workpapers", "Audit pack"] as const;
 
 export function engagementProgress(input: {
   planningStatus: string;
   evidence: { pending: number; total: number } | null;
   reconciliations: ReadonlyArray<{ status: string }> | null;
   workpapers: { approved: number; total: number } | null;
+  auditPack: { signedOff: boolean } | null;
 }): { done: number; total: number; pct: number | null; left: string[] } {
   const finished: Array<boolean | null> = [
     ["approved", "locked"].includes(input.planningStatus),
     input.evidence ? input.evidence.total > 0 && input.evidence.pending === 0 : null,
     input.reconciliations ? input.reconciliations.length > 0 && input.reconciliations.every((r) => ["reviewed", "approved"].includes(r.status)) : null,
     input.workpapers ? input.workpapers.total > 0 && input.workpapers.approved === input.workpapers.total : null,
+    input.auditPack ? input.auditPack.signedOff : null,
   ];
   const done = finished.filter((f) => f === true).length;
   const known = finished.every((f) => f !== null);
