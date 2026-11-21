@@ -5,10 +5,9 @@ import { useSession } from "../components/session";
 import { Card, PageHeader } from "../components/ui/bits";
 import { cn } from "@/lib/utils";
 import { Moon, Sun } from "lucide-react";
-import ConnectorSettings from "../components/ConnectorSettings";
 import TeamSettings from "../components/TeamSettings";
 import { canManageTeam } from "../lib/live/team";
-import { canManageConnector, canWriteAudit } from "../permissions";
+import { canWriteAudit } from "../permissions";
 import { updateEntity } from "../audit-api";
 import { RULE_PACKS, rulePackError } from "../lib/live/setup";
 import { useToast } from "../components/toast";
@@ -70,11 +69,6 @@ export default function SettingsPage() {
       {canManageTeam(role) && (
         <div className="mt-4">
           <TeamSettings baseUrl={BASE_URL} authFetch={authFetch} currentEmail={user?.email ?? null} />
-        </div>
-      )}
-      {canManageConnector(role) && (
-        <div className="mt-4">
-          <ConnectorSettings baseUrl={BASE_URL} authFetch={authFetch} role={role} />
         </div>
       )}
     </Shell>

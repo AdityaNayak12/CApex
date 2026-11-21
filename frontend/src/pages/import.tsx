@@ -11,6 +11,7 @@ import { BASE_URL, requestErrorMessage, responseError } from "../utils";
 import type { IngestionResult } from "../types";
 import { cn } from "@/lib/utils";
 import EntityTallyBinding from "../components/EntityTallyBinding";
+import ConnectorSettings from "../components/ConnectorSettings";
 import { setupSteps } from "../lib/live/connector";
 import { AlertTriangle, ArrowRight, CheckCircle2, FileSpreadsheet, FileText, Landmark, Laptop, RefreshCw, UploadCloud, X } from "lucide-react";
 
@@ -222,12 +223,9 @@ export default function ImportPage() {
                   <div className="caps">Server URL for the connector</div>
                   <div className="mono mt-1 rounded-md border bg-background px-3 py-2 text-[12px] break-all">{BASE_URL}</div>
                 </div>
+                {canManageConnector(user?.role ?? null) && <ConnectorSettings baseUrl={BASE_URL} authFetch={authFetch} role={user?.role ?? null} embedded />}
                 <p className="text-[12px] text-muted-foreground">
-                  {canManageConnector(user?.role ?? null) ? (
-                    <>Create or revoke connector tokens in <Link to="/app/settings" className="font-semibold text-teal hover:underline">Settings</Link>.</>
-                  ) : (
-                    "Ask an admin, partner or manager for a connector token."
-                  )}{" "}
+                  {!canManageConnector(user?.role ?? null) && "Ask an admin, partner or manager for a connector token. "}
                   Each sync appears below as an import batch.
                 </p>
                 <button

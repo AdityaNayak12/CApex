@@ -84,10 +84,11 @@ test("ConnectorSettings never persists or logs the plaintext token", () => {
   assert.match(setupSteps.join(" "), /Connectivity/);
 });
 
-test("Settings shows the connector panel only to roles that can manage it, and the badge renders in the scrutiny header", () => {
+test("Import shows the connector tokens only to roles that can manage them, and the badge renders in the scrutiny header", () => {
+  const importPage = readFileSync(new URL("./src/pages/import.tsx", import.meta.url), "utf8");
+  assert.match(importPage, /canManageConnector\(user\?\.role \?\? null\) && <ConnectorSettings/);
   const settings = readFileSync(new URL("./src/pages/settings.tsx", import.meta.url), "utf8");
-  assert.match(settings, /canManageConnector\(role\)/);
-  assert.match(settings, /<ConnectorSettings/);
+  assert.doesNotMatch(settings, /ConnectorSettings/);
   const scrutiny = readFileSync(new URL("./src/pages/scrutiny.tsx", import.meta.url), "utf8");
   assert.match(scrutiny, /<EntityTallyBinding entity=\{activeEntity\}/);
 });
