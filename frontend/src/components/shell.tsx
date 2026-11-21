@@ -7,67 +7,11 @@ import { displayNameFromEmail, engagementCode, fiscalYearLabel, initialsFromUser
 import { Avatar, Pill } from "./ui/bits";
 import { NotificationBell } from "./NotificationBell";
 import { datasetPillState } from "../lib/live/dataset";
-import {
-  Building2,
-  ChevronDown,
-  ClipboardList,
-  Database,
-  FileCheck2,
-  FileStack,
-  FolderOpen,
-  GitCompareArrows,
-  Landmark,
-  Scale,
-  LayoutDashboard,
-  ListChecks,
-  LineChart,
-  LogOut,
-  Moon,
-  Package,
-  ScanSearch,
-  Search,
-  Settings,
-  ShieldCheck,
-  Sun,
-  Upload,
-  UserRound,
-  Workflow,
-} from "lucide-react";
-
-const groups = [
-  {
-    label: "Engagement",
-    items: [
-      { to: "/app", icon: LayoutDashboard, label: "Overview" },
-      { to: "/app/planning", icon: ClipboardList, label: "Planning" },
-      { to: "/app/import", icon: Upload, label: "Import data" },
-      { to: "/app/dataset", icon: Database, label: "Dataset readiness" },
-    ],
-  },
-  {
-    label: "Audit workspaces",
-    items: [
-      { to: "/app/scrutiny", icon: ScanSearch, label: "Pre-audit scrutiny" },
-      { to: "/app/analytics", icon: LineChart, label: "Analytics" },
-      { to: "/app/evidence", icon: FolderOpen, label: "Evidence room" },
-      { to: "/app/reconciliations", icon: GitCompareArrows, label: "Reconciliations" },
-      { to: "/app/tds", icon: Landmark, label: "TDS reconciliation" },
-      { to: "/app/financials", icon: Scale, label: "Financial statements" },
-      { to: "/app/workpapers", icon: FileStack, label: "Workpapers" },
-      { to: "/app/review", icon: ShieldCheck, label: "Review & controls" },
-      { to: "/app/controls", icon: ListChecks, label: "Internal controls" },
-      { to: "/app/audit-pack", icon: Package, label: "Final audit pack" },
-    ],
-  },
-  {
-    label: "Organisation",
-    items: [
-      { to: "/setup", icon: Building2, label: "Org & entities" },
-      { to: "/flow", icon: Workflow, label: "Product flow map" },
-      { to: "/app/settings", icon: Settings, label: "Settings" },
-    ],
-  },
-];
+import { ChevronDown, FileCheck2, LogOut, Moon, Search, Sun, UserRound } from "lucide-react";
+import { navGroups as groups } from "./nav";
+import { CommandPalette } from "./CommandPalette";
+import { isMacPlatform } from "../lib/platform";
+import { isPaletteShortcut, shortcutLabel } from "../lib/live/search";
 
 const roleLabel = (role?: string) => (role ? role.charAt(0).toUpperCase() + role.slice(1) : "—");
 
@@ -140,6 +84,17 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const { user: authUser, logout, activeEngagement, activeEntity, activePeriod, lastIngestion, periodsLoading, periodsError } = useSession();
   const firmName = authUser?.organization_name ?? "";
   const fy = fiscalYearLabel(activeEngagement?.period_start, activeEngagement?.period_end);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const mac = isMacPlatform();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!isPaletteShortcut(e, mac)) return;
+      e.preventDefault();
+      setPaletteOpen((open) => !open);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mac]);
   return (
     <div className="flex h-screen overflow-hidden">
       <aside className="flex w-[240px] shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
@@ -209,11 +164,18 @@ export function Shell({ children }: { children: React.ReactNode }) {
             </Link>
           </div>
           <div className="flex-1" />
-          <div className="hidden items-center gap-2 rounded-md border bg-background px-3 py-1.5 text-[12px] text-muted-foreground 2xl:flex">
+          <button
+            onClick={() => setPaletteOpen(true)}
+            className="hidden items-center gap-2 rounded-md border bg-background px-3 py-1.5 text-[12px] text-muted-foreground hover:bg-elevated 2xl:flex"
+            aria-label="Search"
+          >
             <Search className="size-3.5" />
-            Search vouchers, accounts, findings…
-            <kbd className="mono ml-4 rounded border px-1 text-[10px]">⌘K</kbd>
-          </div>
+            Search findings, workpapers, evidence…
+            <kbd className="mono ml-4 rounded border px-1 text-[10px]">{shortcutLabel(mac)}</kbd>
+          </button>
+          <button onClick={() => setPaletteOpen(true)} className="rounded-md p-2 hover:bg-elevated 2xl:hidden" aria-label="Search" title={`Search (${shortcutLabel(mac)})`}>
+            <Search className="size-4" />
+          </button>
           <RoleSwitcher />
           <NotificationBell />
           <button
@@ -230,6 +192,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </header>
         <main className="flex-1 overflow-y-auto p-6">{children}</main>
       </div>
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </div>
   );
 }
