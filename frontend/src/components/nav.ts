@@ -15,7 +15,6 @@ import {
   Settings,
   ShieldCheck,
   Upload,
-  Workflow,
 } from "lucide-react";
 
 // The sidebar, and the pages the search palette can jump to.
@@ -48,7 +47,6 @@ export const navGroups = [
     label: "Organisation",
     items: [
       { to: "/setup", icon: Building2, label: "Org & entities" },
-      { to: "/flow", icon: Workflow, label: "Product flow map" },
       { to: "/app/settings", icon: Settings, label: "Settings" },
     ],
   },
