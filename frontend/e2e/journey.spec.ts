@@ -43,7 +43,9 @@ test("a new firm registers, creates its first engagement, signs out and signs ba
   await registerFirm(page, email);
   await createFirstEngagement(page, "Acme Manufacturing Pvt Ltd");
 
-  await page.getByRole("button", { name: "Sign out" }).click();
+  // Sign-out lives in the sidebar user menu now; "Sign out everywhere" is a different item, hence exact.
+  await page.locator('button[aria-haspopup="menu"]').click();
+  await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
 
   await page.getByLabel("Work email").fill(email);
