@@ -143,6 +143,7 @@ export default function PlanningPage() {
       if (!fresh(requestId)) return;
       setPlanning((current) => (current ? { ...current, checklist: upsertChecklist(current.checklist, saved) } : current));
       setChecklist(initialChecklist);
+      toast("Checklist item saved");
     });
   };
 
@@ -153,6 +154,7 @@ export default function PlanningPage() {
       const saved = await saveChecklist(BASE_URL, authFetch, engagementId, { item_key: item.item_key, title: item.title, is_complete: !item.is_complete, notes: item.notes || undefined });
       if (!fresh(requestId)) return;
       setPlanning((current) => (current ? { ...current, checklist: replaceById(current.checklist, saved) } : current));
+      toast(saved.is_complete ? "Checklist item completed" : "Checklist item reopened");
     });
   };
 
@@ -166,6 +168,7 @@ export default function PlanningPage() {
       if (!fresh(requestId)) return;
       setPlanning((current) => (current ? { ...current, risks: [...current.risks, saved] } : current));
       setRisk(initialRisk);
+      toast("Risk added");
     });
   };
 
@@ -177,6 +180,7 @@ export default function PlanningPage() {
       const saved = await saveMateriality(BASE_URL, authFetch, engagementId, buildMaterialityPayload(materiality));
       if (!fresh(requestId)) return;
       setPlanning((current) => (current ? { ...current, materiality: saved } : current));
+      toast("Materiality saved");
     });
   };
 
@@ -189,6 +193,7 @@ export default function PlanningPage() {
       const saved = await saveSampling(BASE_URL, authFetch, engagementId, payload);
       if (!fresh(requestId)) return;
       setPlanning((current) => (current ? { ...current, sampling: saved } : current));
+      toast("Sampling plan saved");
     });
   };
 
@@ -202,6 +207,7 @@ export default function PlanningPage() {
       if (!fresh(requestId)) return;
       setPlanning((current) => (current ? { ...current, tasks: [...current.tasks, saved] } : current));
       setTask(initialTask);
+      toast("Task created");
     });
   };
 
@@ -213,6 +219,7 @@ export default function PlanningPage() {
       await addMember(BASE_URL, authFetch, engagementId, { user_id: Number(member.user_id), role: member.role });
       if (!fresh(requestId)) return;
       setMember({ user_id: "", role: "preparer" });
+      toast("Team member added");
       await loadPlanning();
     });
   };
@@ -224,6 +231,7 @@ export default function PlanningPage() {
       const saved = await updateTask(BASE_URL, authFetch, engagementId, item.id, { status });
       if (!fresh(requestId)) return;
       setPlanning((current) => (current ? { ...current, tasks: replaceById(current.tasks, saved) } : current));
+      toast("Task status updated");
     });
   };
 
