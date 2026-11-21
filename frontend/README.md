@@ -36,7 +36,6 @@ when the user has no engagement, otherwise `/app`.
 |---|---|---|
 | `/`, `/login` | login (`AuthScreen`) | live (`/auth/*`) |
 | `/setup` | client entity + financial period setup | live |
-| `/flow` | product flow | static map |
 | `/app` | overview | live |
 | `/app/planning` | planning | live |
 | `/app/import` | import / upload | live |
