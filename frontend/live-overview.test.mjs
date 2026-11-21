@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   displayCount,
+  engagementProgress,
   isOpenFinding,
   overviewDescription,
   settledValue,
@@ -75,4 +76,19 @@ test("summarizeReviewPoints keeps open and in-progress points as real rows", () 
   assert.equal(out.total, 2);
   assert.deepEqual(out.rows.map((r) => r.ref), ["RP-01", "RP-03"]);
   assert.equal(out.rows[0].text, "A");
+});
+
+test("engagementProgress counts finished stages and names what is left", () => {
+  const all = { planningStatus: "approved", evidence: { pending: 0, total: 3 }, reconciliations: [{ status: "approved" }, { status: "reviewed" }], workpapers: { approved: 2, total: 2 } };
+  assert.deepEqual(engagementProgress(all), { done: 4, total: 4, pct: 100, left: [] });
+  assert.deepEqual(engagementProgress({ ...all, planningStatus: "draft", workpapers: { approved: 1, total: 2 } }), { done: 2, total: 4, pct: 50, left: ["Planning", "Workpapers"] });
+});
+
+test("engagementProgress treats a stage with no items as unfinished and an unloaded one as unknown", () => {
+  const empty = engagementProgress({ planningStatus: "locked", evidence: { pending: 0, total: 0 }, reconciliations: [], workpapers: { approved: 0, total: 0 } });
+  assert.equal(empty.done, 1);
+  assert.equal(empty.pct, 25);
+  const unknown = engagementProgress({ planningStatus: "locked", evidence: null, reconciliations: [], workpapers: { approved: 0, total: 0 } });
+  assert.equal(unknown.pct, null);
+  assert.equal(unknown.done, 1);
 });

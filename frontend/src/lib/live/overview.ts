@@ -54,6 +54,28 @@ export function summarizeWorkpapers(rows: ReadonlyArray<{ status: string }>) {
   return { approved, total: rows.length };
 }
 
+// Progress is stages finished, not a weighted score: planning approved, every evidence request accepted,
+// every reconciliation reviewed, every workpaper approved. A stage with no items is not finished, and
+// one whose figures failed to load makes the whole figure unknown rather than a guess.
+export const PROGRESS_STAGES = ["Planning", "Evidence", "Reconciliations", "Workpapers"] as const;
+
+export function engagementProgress(input: {
+  planningStatus: string;
+  evidence: { pending: number; total: number } | null;
+  reconciliations: ReadonlyArray<{ status: string }> | null;
+  workpapers: { approved: number; total: number } | null;
+}): { done: number; total: number; pct: number | null; left: string[] } {
+  const finished: Array<boolean | null> = [
+    ["approved", "locked"].includes(input.planningStatus),
+    input.evidence ? input.evidence.total > 0 && input.evidence.pending === 0 : null,
+    input.reconciliations ? input.reconciliations.length > 0 && input.reconciliations.every((r) => ["reviewed", "approved"].includes(r.status)) : null,
+    input.workpapers ? input.workpapers.total > 0 && input.workpapers.approved === input.workpapers.total : null,
+  ];
+  const done = finished.filter((f) => f === true).length;
+  const known = finished.every((f) => f !== null);
+  return { done, total: finished.length, pct: known ? Math.round((done / finished.length) * 100) : null, left: PROGRESS_STAGES.filter((_, i) => finished[i] !== true) };
+}
+
 export function overviewDescription(input: { sector: string | null | undefined; periodStart: string | null | undefined; periodEnd: string | null | undefined; materiality: number | null | undefined }): string {
   const parts: string[] = [];
   if (input.sector) parts.push(input.sector);

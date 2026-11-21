@@ -5,7 +5,7 @@ import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, Notice, PageHeader, Pill, SeverityDot, Stat } from "../components/ui/bits";
 import { getEvidence, listFindings, listReconciliations, listReviewPoints, listWorkpapers } from "../audit-api";
-import { displayCount, overviewDescription, settledValue, severityLabel, summarizeEvidence, summarizeFindings, summarizeReconciliations, summarizeReviewPoints, summarizeWorkpapers } from "../lib/live/overview";
+import { displayCount, engagementProgress, overviewDescription, settledValue, severityLabel, summarizeEvidence, summarizeFindings, summarizeReconciliations, summarizeReviewPoints, summarizeWorkpapers } from "../lib/live/overview";
 import { engagementCode } from "../lib/live/session";
 import { truncationNotice } from "../lib/live/findings";
 import { BASE_URL } from "../utils";
@@ -69,6 +69,7 @@ export default function OverviewPage() {
   const rc = data?.recons ? summarizeReconciliations(data.recons) : null;
   const wp = data?.workpapers ? summarizeWorkpapers(data.workpapers) : null;
   const open = fs?.open ?? [];
+  const progress = data ? engagementProgress({ planningStatus: activeEngagement.status, evidence: ev, reconciliations: data.recons, workpapers: wp }) : null;
   const rv = data?.reviewPoints ? summarizeReviewPoints(data.reviewPoints) : null;
   const openPoints = rv?.rows ?? [];
 
@@ -99,7 +100,12 @@ export default function OverviewPage() {
 
       {data === null && <div className="mb-3 text-xs text-muted-foreground">Loading engagement figures…</div>}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        <Stat label="Engagement progress" value="—" sub="Not available from API" tone="teal" />
+        <Stat
+          label="Engagement progress"
+          value={progress?.pct != null ? `${progress.pct}%` : "—"}
+          sub={progress ? (progress.pct != null ? `${progress.done} of ${progress.total} stages complete` : "Some figures could not load") : "Loading…"}
+          tone="teal"
+        />
         <Stat label="Open findings" value={displayCount(fs ? open.length : null)} sub={`${fs ? fs.critical : "—"} critical`} tone="critical" />
         <Stat label="Evidence pending" value={displayCount(ev ? ev.pending : null)} sub={`${ev ? ev.awaitingClient : "—"} awaiting client`} tone="high" />
       </div>
