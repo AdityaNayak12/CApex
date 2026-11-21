@@ -8,10 +8,11 @@ from pydantic import BaseModel
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, defer, joinedload
 
-from app.audit.activity import get_engagement
+from app.audit.activity import get_engagement, require_auditor
+from app.audit.correction_request import OPEN_STATES, correction_item, to_xlsx
 from app.audit.findings import FINDING_STATES, LEGACY_FINDING_STATES, engagement_finding_scope, finding_payload, linked_evidence, update_finding
 from app.auth.security import get_current_user
-from app.db.models import AuditException, FinancialPeriod, LedgerAccount, ScrutinyRun, User
+from app.db.models import AuditException, Entity, FinancialPeriod, LedgerAccount, ScrutinyRun, User
 from app.db.session import get_db
 from app.pagination import Page, page_params, paginate
 
@@ -215,6 +216,31 @@ def findings_summary(engagement_id: int, current_user: User = Depends(get_curren
         by_status[normalized] = by_status.get(normalized, 0) + count
     by_severity = {sev: count for sev, count in db.execute(select(scoped.c.severity, func.count()).group_by(scoped.c.severity))}
     return FindingSummary(total=sum(by_status.values()), by_status=by_status, by_severity=by_severity)
+
+
+@router.get("/engagements/{engagement_id}/findings/correction-request")
+def correction_request(
+    engagement_id: int,
+    format: Literal["json", "xlsx"] = "xlsx",
+    ids: list[int] | None = Query(None, description="Only these findings; default is every unresolved one"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The unresolved findings with what the client must correct, for sending after the audit."""
+    require_auditor(current_user)
+    engagement = get_engagement(db, engagement_id, current_user)
+    query = _scoped_query(db, engagement).options(joinedload(AuditException.ledger_account)).where(AuditException.status.in_(OPEN_STATES))
+    if ids:
+        query = query.where(AuditException.id.in_(ids))
+    rows = db.scalars(query.order_by(SEVERITY_RANK.desc(), AuditException.id)).all()
+    items = [correction_item(position, row) for position, row in enumerate(rows, start=1)]
+    if format == "json":
+        return items
+    entity = db.get(Entity, engagement.entity_id)
+    period = f"{engagement.period_start:%d %b %Y} to {engagement.period_end:%d %b %Y}" if engagement.period_start and engagement.period_end else "not set"
+    content = to_xlsx(items, entity_name=entity.name if entity else "Client", period=period)
+    return Response(content=content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="corrections-engagement-{engagement.id}.xlsx"'})
 
 
 @router.get("/engagements/{engagement_id}/findings/{finding_id}", response_model=FindingResponse)

@@ -818,6 +818,13 @@ export async function exportFsStatements(baseUrl: string, authFetch: AuthFetch, 
   return response.blob();
 }
 
+export async function exportCorrectionRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, ids: number[] = []): Promise<Blob> {
+  const qs = ids.map((id) => `ids=${id}`).join("&");
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/findings/correction-request${qs ? `?${qs}` : ""}`));
+  if (!response.ok) throw new Error(`Export failed (HTTP ${response.status})`);
+  return response.blob();
+}
+
 export function updateEntityConstitution(baseUrl: string, authFetch: AuthFetch, entityId: number, constitution: string) {
   return requestJson<{ id: number; constitution: string }>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json({ constitution }), method: "PATCH" });
 }
