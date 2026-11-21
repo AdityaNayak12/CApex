@@ -1,4 +1,5 @@
 import type {
+  AccountDetails,
   AuditTask,
   AccountMapping,
   AnalyticsReport,
