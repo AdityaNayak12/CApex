@@ -51,6 +51,7 @@ import { settleJob } from "./lib/live/jobs.ts";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
 import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
 import type { AppNotification } from "./lib/live/notifications";
+import type { SearchResult } from "./lib/live/search";
 
 export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response>;
 
@@ -311,6 +312,10 @@ export function listNotifications(baseUrl: string, authFetch: AuthFetch) {
 
 export function markNotificationsRead(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<{ unread: number }>(authFetch, endpoint(baseUrl, "/notifications/read"), json({}));
+}
+
+export function searchEngagement(baseUrl: string, authFetch: AuthFetch, engagementId: number, query: string) {
+  return requestJson<{ results: SearchResult[] }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/search?q=${encodeURIComponent(query)}`));
 }
 
 export function listAuditPacks(baseUrl: string, authFetch: AuthFetch, engagementId: number) {

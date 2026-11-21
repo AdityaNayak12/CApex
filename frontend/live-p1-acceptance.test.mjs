@@ -104,7 +104,7 @@ test("controlCounts is all zeros for no questionnaires", () => {
 
 test("the Controls page is routed and listed in the navigation", () => {
   assert.match(read("./src/App.tsx"), /path="\/app\/controls" component=\{ControlsPage\}/);
-  assert.match(read("./src/components/shell.tsx"), /to: "\/app\/controls"/);
+  assert.match(read("./src/components/nav.ts"), /to: "\/app\/controls"/);
   assert.match(read("./src/pages/controls.tsx"), /from "\.\.\/lib\/live\/controls"/);
 });
 
