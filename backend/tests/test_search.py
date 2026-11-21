@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from app.audit.controls import ReviewPoint
 from app.audit.evidence import EvidenceFile, EvidenceRequest
-from app.audit.planning import Engagement, EngagementMember
+from app.audit.planning import EngagementMember
 from app.audit.reconciliations import Reconciliation
 from app.audit.workpapers import Workpaper
 from app.auth.security import create_access_token, hash_password
