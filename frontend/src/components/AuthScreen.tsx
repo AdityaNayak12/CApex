@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { ArrowRight, Lock, Moon, Sun } from "lucide-react";
 import type { AuthUser } from "../types";
+import { requestPasswordReset } from "../audit-api";
 import { requestErrorMessage, responseError } from "../utils";
+import PasswordInput from "./ui/PasswordInput";
 import { useTheme } from "./theme";
 
 declare global {
@@ -75,7 +77,8 @@ export default function AuthScreen({
   baseUrl: string;
   onSuccess: (token: string, user: AuthUser) => void;
 }) {
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "register" | "forgot">("login");
+  const [resetSent, setResetSent] = useState(false);
   const [organizationName, setOrganizationName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -258,6 +261,27 @@ export default function AuthScreen({
     }
   };
 
+  const handleForgotSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setIsSubmitting(true);
+    try {
+      const res = await requestPasswordReset(baseUrl, email);
+      if (!res.ok) throw await responseError(res, "Could not send the reset link");
+      setResetSent(true);
+    } catch (err: unknown) {
+      setAuthError(requestErrorMessage(err));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const showMode = (next: "login" | "register" | "forgot") => {
+    setMode(next);
+    setAuthError(null);
+    setResetSent(false);
+  };
+
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
@@ -345,6 +369,53 @@ export default function AuthScreen({
     );
   }
 
+  if (mode === "forgot") {
+    return (
+      <AuthLayout>
+        <div className="caps mb-1">Password reset</div>
+        <h2 className="text-xl font-bold">Forgot your password?</h2>
+        {resetSent ? (
+          <p role="status" className="mt-2 text-sm text-muted-foreground">
+            If {email.trim()} has an account, a reset link is on its way. It works once and expires in 24 hours.
+          </p>
+        ) : (
+          <>
+            <p className="mt-1 text-sm text-muted-foreground">Enter your work email and we will send you a link to choose a new password.</p>
+            <AuthError message={authError} />
+            <form onSubmit={handleForgotSubmit} aria-busy={isSubmitting}>
+              <label htmlFor="forgot-email" className="caps mt-6 block">
+                Work email
+              </label>
+              <input
+                id="forgot-email"
+                name="email"
+                type="email"
+                required
+                autoComplete="email"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="auditor@cafirm.com"
+                className={inputClass}
+              />
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="mt-5 flex w-full items-center justify-center gap-2 rounded-md bg-teal px-4 py-2.5 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-60"
+              >
+                {isSubmitting ? "Sending…" : "Send reset link"}
+              </button>
+            </form>
+          </>
+        )}
+        <button type="button" onClick={() => showMode("login")} className="mt-4 text-[12px] text-teal hover:underline">
+          Back to sign in
+        </button>
+      </AuthLayout>
+    );
+  }
+
   return (
     <AuthLayout>
       <div className="caps mb-1">{mode === "login" ? "Sign in" : "Register"}</div>
@@ -410,13 +481,19 @@ export default function AuthScreen({
           placeholder="auditor@cafirm.com"
           className={inputClass}
         />
-        <label htmlFor="password" className="caps mt-4 block">
-          Password
-        </label>
-        <input
+        <div className="mt-4 flex items-baseline justify-between">
+          <label htmlFor="password" className="caps">
+            Password
+          </label>
+          {mode === "login" && (
+            <button type="button" onClick={() => showMode("forgot")} className="text-[12px] text-teal hover:underline">
+              Forgot password?
+            </button>
+          )}
+        </div>
+        <PasswordInput
           id="password"
           name="password"
-          type="password"
           required
           autoComplete={mode === "login" ? "current-password" : "new-password"}
           minLength={mode === "register" ? 12 : undefined}
@@ -435,10 +512,9 @@ export default function AuthScreen({
             <label htmlFor="confirm-password" className="caps mt-4 block">
               Confirm password
             </label>
-            <input
+            <PasswordInput
               id="confirm-password"
               name="confirm-password"
-              type="password"
               required
               autoComplete="new-password"
               value={confirmPassword}
@@ -462,10 +538,7 @@ export default function AuthScreen({
         </span>
         <button
           type="button"
-          onClick={() => {
-            setMode(mode === "login" ? "register" : "login");
-            setAuthError(null);
-          }}
+          onClick={() => showMode(mode === "login" ? "register" : "login")}
           className="text-teal hover:underline"
         >
           {mode === "login" ? "New firm? Register" : "Already registered? Sign in"}

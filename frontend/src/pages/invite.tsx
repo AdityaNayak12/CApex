@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { AuthLayout } from "../components/AuthScreen";
+import PasswordInput from "../components/ui/PasswordInput";
 import { useSession } from "../components/session";
 import { acceptInvite, inspectInvite } from "../audit-api";
 import { readInviteToken } from "../lib/live/team";
@@ -103,9 +104,8 @@ export default function InvitePage() {
             <label htmlFor="invite-password" className="caps mt-4 block">
               {isReset ? "New password" : "Password"}
             </label>
-            <input
+            <PasswordInput
               id="invite-password"
-              type="password"
               required
               minLength={12}
               autoComplete="new-password"
@@ -120,7 +120,7 @@ export default function InvitePage() {
             <label htmlFor="invite-confirm" className="caps mt-4 block">
               Confirm password
             </label>
-            <input id="invite-confirm" type="password" required autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} className={inputClass} />
+            <PasswordInput id="invite-confirm" required autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} className={inputClass} />
             {formError && (
               <p role="alert" className="mt-3 text-sm text-rose-400">
                 {formError}

@@ -2,7 +2,9 @@ import secrets
 import time
 from typing import Annotated, Optional
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from urllib.parse import quote
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import AfterValidator, BaseModel, EmailStr
 from sqlalchemy.orm import Session
@@ -10,6 +12,8 @@ from sqlalchemy.orm import Session
 from google.oauth2 import id_token as google_id_token
 from google.auth.transport import requests as google_requests
 
+from app import mailer, settings
+from app.audit.activity import append_activity
 from app.db.session import get_db
 from app.db.models import Organization, User
 from app.auth import invites
@@ -58,6 +62,10 @@ class LoginRequest(BaseModel):
 class GoogleAuthRequest(BaseModel):
     id_token: str
     organization_name: Optional[str] = None
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: NormalizedEmail
 
 
 class InviteTokenRequest(BaseModel):
@@ -285,6 +293,24 @@ def accept_invite(req: InviteAcceptRequest, request: Request, db: Session = Depe
     limiter.clear(f"login:failures:{client_ip(request)}:{user.email}")
     limiter.clear(f"login:failures:{user.email}")
     return _token_response(db, user)
+
+
+@router.post("/forgot-password", status_code=status.HTTP_202_ACCEPTED)
+def forgot_password(req: ForgotPasswordRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
+    """Email a one-time reset link. The answer is the same whether or not the address has an account."""
+    if not settings.password_reset_email_enabled():
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="Email reset is not set up. Ask your firm's administrator for a reset link.")
+    limiter.hit(f"forgot:ip:{client_ip(request)}", limit=10, window_seconds=3600)
+    limiter.hit(f"forgot:email:{req.email}", limit=3, window_seconds=3600)  # stops mailbombing one address
+    user = db.query(User).filter(User.email == req.email).first()
+    if user is not None and user.is_active:
+        row, token = invites.issue_password_reset(db, user, user)
+        append_activity(db, actor_id=user.id, organization_id=user.organization_id, action="user.password_reset_requested",
+                        object_type="user", object_id=user.id, metadata={"expires_at": row.expires_at.isoformat()})
+        db.commit()
+        background.add_task(mailer.send_password_reset, user.email, f"{settings.app_base_url()}/invite?token={quote(token)}")
+    return {"detail": "If that address has an account, a reset link is on its way."}
 
 
 @router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)

@@ -693,6 +693,11 @@ export function acceptInvite(baseUrl: string, token: string, password: string) {
   return fetch(endpoint(baseUrl, "/auth/invite/accept"), json({ token, password }));
 }
 
+// Public. Answers 202 whether or not the address has an account; 503 when the server has no email set up.
+export function requestPasswordReset(baseUrl: string, email: string) {
+  return fetch(endpoint(baseUrl, "/auth/forgot-password"), json({ email: email.trim() }));
+}
+
 export function listConnectorTokens(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<ConnectorToken[]>(authFetch, endpoint(baseUrl, "/connector/tokens"));
 }
