@@ -708,14 +708,13 @@ export default function FinancialsPage() {
               <div className="p-4 text-[12px] text-muted-foreground">No draft released yet.</div>
             ) : (
               <table className="w-full">
-                <thead><tr className="border-b"><Th>Version</Th><Th>Format pack</Th><Th>Released</Th><Th>Fingerprint</Th><Th /></tr></thead>
+                <thead><tr className="border-b"><Th>Version</Th><Th>Format pack</Th><Th>Released</Th><Th /></tr></thead>
                 <tbody>
                   {[...drafts].reverse().map((d) => (
                     <tr key={d.id} className="border-b last:border-0">
                       <Td mono>v{d.version}</Td>
                       <Td>{d.pack}</Td>
                       <Td>{d.created_at ? new Date(d.created_at).toLocaleString() : "—"}</Td>
-                      <Td mono className="text-[11px]">{d.result_fingerprint.slice(0, 12)}</Td>
                       <Td right>
                         <button onClick={() => download("xlsx", d)} className="text-[12px] text-teal hover:underline">Excel</button>
                         <button onClick={() => download("pdf", d)} className="ml-3 text-[12px] text-teal hover:underline">PDF</button>

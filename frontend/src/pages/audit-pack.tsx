@@ -14,7 +14,6 @@ import {
   exportFilename,
   isValidUdin,
   latestPack,
-  manifestSummary,
   opinionPayload,
   packActions,
   packState,
@@ -44,7 +43,7 @@ export default function AuditPackPage() {
   const [opinion, setOpinion] = useState<Opinion | null>(null);
   const [note, setNote] = useState("");
   const [udin, setUdin] = useState("");
-  const [tab, setTab] = useState<"gate" | "contents" | "manifest">("gate");
+  const [tab, setTab] = useState<"gate" | "contents">("gate");
   const currentEngagement = useRef<number | null>(engagementId);
   currentEngagement.current = engagementId;
 
@@ -156,7 +155,7 @@ export default function AuditPackPage() {
       <PageHeader
         eyebrow="Partner only"
         title="Final audit pack"
-        desc="The partner owns the opinion. CAPEX assembles, blocks on unresolved items, and records a SHA-256 manifest. Approve → issue → lock; locking freezes every artefact in the engagement."
+        desc="The partner owns the opinion. CAPEX assembles, blocks on unresolved items, and keeps a record of everything included. Approve → issue → lock; locking freezes every artefact in the engagement."
         actions={
           <>
             {actions.build && (
@@ -177,11 +176,10 @@ export default function AuditPackPage() {
         <Empty text={actions.build ? "No audit pack has been built yet. Use Build new version to assemble one." : "No audit pack has been built yet."} />
       ) : (
         <>
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             <Stat label="Blocking items" value={stats.blocking} tone={stats.blocking ? "critical" : "success"} sub="Must be zero before the partner can approve" />
             <Stat label="Unresolved items" value={stats.unresolved} tone={stats.unresolved ? "high" : "success"} sub="Reported inside the pack" />
             <Stat label="Evidence index" value={stats.evidence} sub={`Version ${pack.version} · 3 formats`} />
-            <Stat label="Dataset" value={stats.dataset} sub="Fingerprint frozen at build" />
           </div>
 
           <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_420px]">
@@ -190,7 +188,6 @@ export default function AuditPackPage() {
                 tabs={[
                   { key: "gate", label: "Readiness gate", count: gate.length },
                   { key: "contents", label: "Pack contents", count: sections.length },
-                  { key: "manifest", label: "Manifest" },
                 ]}
                 cur={tab}
                 set={setTab}
@@ -244,11 +241,6 @@ export default function AuditPackPage() {
                     ))}
                     {!actions.build && <span className="self-center text-[11px] text-muted-foreground">Exports are not available for this role</span>}
                   </div>
-                </Card>
-              )}
-              {tab === "manifest" && (
-                <Card title="Manifest preview" action={<Chip>SHA-256</Chip>}>
-                  <pre className="mono overflow-x-auto rounded-md bg-ink-900 p-3 text-[11px] leading-relaxed text-mist">{JSON.stringify(manifestSummary(pack), null, 2)}</pre>
                 </Card>
               )}
             </div>

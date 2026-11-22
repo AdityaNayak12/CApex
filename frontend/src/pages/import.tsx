@@ -28,7 +28,7 @@ type Phase = "idle" | "uploading" | "done";
 
 // Accepted file types and dropzone caption per file-based source.
 const fileRules: Record<string, { accept: string; caption: string; ext: RegExp }> = {
-  "tally-xml": { accept: ".xml", caption: ".xml up to 250 MB · parsed synchronously · SHA-256 computed on receipt", ext: /\.xml$/i },
+  "tally-xml": { accept: ".xml", caption: ".xml up to 250 MB · processed as soon as you upload", ext: /\.xml$/i },
   "gl-xlsx": { accept: ".xlsx", caption: ".xlsx · headers: Document Number, G/L Account, Posting Date, Amount in local currency", ext: /\.xlsx$/i },
   baseline: { accept: ".xlsx", caption: ".xlsx · account-level signed prior-year closing balances", ext: /\.xlsx$/i },
   erp: { accept: ".csv,.xlsx", caption: ".csv or .xlsx · validated file export, no live API", ext: /\.(csv|xlsx)$/i },
@@ -166,7 +166,7 @@ export default function ImportPage() {
       <FlowRail active="import" />
       <PageHeader
         title="Import accounting data"
-        desc="Every upload becomes an ImportBatch with a SHA-256 hash, parser version, coverage window and validation report. Files are normalised into canonical journal records so rules never need to know the source."
+        desc="Every upload is checked, read and tidied into a standard format, so the same review checks work whichever software the data came from. Each import shows the period it covers and a validation report."
         actions={
           <Link to="/app/dataset" className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90">
             Check dataset readiness <ArrowRight className="size-4" />
@@ -308,8 +308,8 @@ export default function ImportPage() {
                 <ol className="mt-3 grid grid-cols-4 gap-2 text-[11px]">
                   {[
                     ["Upload", pct >= 40],
-                    ["Hash & parse", pct >= 70],
-                    ["Normalise", pct >= 90],
+                    ["Read file", pct >= 70],
+                    ["Organise", pct >= 90],
                     ["Validate", pct >= 100],
                   ].map(([l, ok]) => (
                     <li key={l as string} className={cn("flex items-center gap-1.5 rounded-md border px-2 py-1.5", ok ? "border-success/40 text-success" : "text-muted-foreground")}>
@@ -337,19 +337,17 @@ export default function ImportPage() {
             )}
           </Card>
 
-          <Card title="Import batches" pad={false}>
+          <Card title="Imported files" pad={false}>
             {rows.length === 0 && periodsLoading && <div className="p-4 text-[12px] text-muted-foreground">Loading dataset…</div>}
-            {rows.length === 0 && !periodsLoading && <Empty text={entityId === null ? "No client selected. Create an engagement in setup first." : "No imports yet. Upload a file above to create the first batch."} />}
+            {rows.length === 0 && !periodsLoading && <Empty text={entityId === null ? "No client selected. Create an engagement in setup first." : "No imports yet. Upload a file above to get started."} />}
             {rows.length > 0 && <div className="overflow-x-auto">
               <table className="w-full">
                 <thead>
                   <tr className="border-b">
-                    <Th>Batch</Th>
+                    <Th>Import</Th>
                     <Th>Source</Th>
                     <Th>Coverage</Th>
                     <Th right>Docs</Th>
-                    <Th>Hash</Th>
-                    <Th>Parser</Th>
                     <Th>Status</Th>
                     <Th>Uploaded</Th>
                   </tr>
@@ -366,8 +364,6 @@ export default function ImportPage() {
                       </Td>
                       <Td mono className="text-[12px]">{b.coverage}</Td>
                       <Td right mono>{b.entries?.toLocaleString("en-IN") ?? "—"}</Td>
-                      <Td mono className="text-[12px] text-muted-foreground">{b.hash}</Td>
-                      <Td mono className="text-[12px]">{b.parser}</Td>
                       <Td>
                         <Pill state={b.status} />
                       </Td>
@@ -380,13 +376,12 @@ export default function ImportPage() {
           </Card>
 
           {batch && (
-            <Card title={`Validation report · ${batch.id}`} action={<Chip>{batch.parser}</Chip>}>
+            <Card title={`Validation report · ${batch.id}`}>
               <div className="grid gap-4 md:grid-cols-[1fr_1fr]">
                 <dl className="space-y-2 text-[12px]">
                   {[
                     ["File", batch.file],
-                    ["Family", batch.family],
-                    ["SHA-256", batch.fullHash],
+                    ["Source type", batch.family],
                     ["Coverage", batch.coverage],
                     ["Documents / lines", `${batch.entries?.toLocaleString("en-IN") ?? "—"} / ${batch.lines?.toLocaleString("en-IN") ?? "—"}`],
                     ["Uploaded by", `${batch.uploadedBy} · ${batch.at}`],

@@ -35,7 +35,7 @@ export function AuthLayout({ children }: { children: React.ReactNode }) {
             <span className="text-teal">The CA still decides.</span>
           </h1>
           <p className="mt-5 text-[15px] leading-relaxed text-mist/70">
-            Deterministic ledger scrutiny, evidence-linked workpapers, reconciliations and partner-controlled audit packs. From Tally file to signed pack, in one
+            Rule-based ledger scrutiny, evidence-linked workpapers, reconciliations and partner-controlled audit packs. From Tally file to signed pack, in one
             organisation-scoped workspace.
           </p>
         </div>

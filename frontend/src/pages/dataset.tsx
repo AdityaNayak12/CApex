@@ -24,21 +24,20 @@ export default function DatasetPage() {
   const unblocked = state === "READY" || state === "READY_WITH_WARNINGS";
   const counts = summarizeChecks(readinessChecks, ing);
   const family = ing?.source_family ?? sourceFamily(activePeriod?.source);
-  const fingerprint = ing?.dataset_fingerprint ?? "";
   const cells = activePeriod ? monthCoverage(activePeriod, ing?.gaps) : [];
   const superseded = supersededBatchIds(ing);
   const summary = ing ? summarizeIngestion(ing) : null;
   const canonical = [
-    ing?.source_batch_ids ? { model: "ImportBatch", count: ing.source_batch_ids.length, desc: "Source, SHA-256, parser version, coverage, status, validation report" } : null,
-    summary?.documents != null ? { model: "JournalEntry", count: summary.documents, desc: "One accounting document (voucher)" } : null,
-    typeof ing?.baseline_coverage?.account_count === "number" ? { model: "LedgerAccount", count: ing.baseline_coverage.account_count, desc: "Code, name, group, normal balance" } : null,
+    ing?.source_batch_ids ? { model: "Files imported", count: ing.source_batch_ids.length, desc: "Source file, period covered, status and validation results" } : null,
+    summary?.documents != null ? { model: "Vouchers", count: summary.documents, desc: "Individual accounting entries" } : null,
+    typeof ing?.baseline_coverage?.account_count === "number" ? { model: "Ledger accounts", count: ing.baseline_coverage.account_count, desc: "Account code, name and group" } : null,
   ].filter((c) => c !== null);
   return (
     <Shell>
       <FlowRail active="readiness" />
       <PageHeader
         title="Dataset readiness & lineage"
-        desc="Scrutiny is blocked unless the dataset is READY or READY_WITH_WARNINGS. Every check is deterministic and re-evaluated on each import."
+        desc="Scrutiny is blocked unless the dataset is READY or READY_WITH_WARNINGS. Every check re-runs automatically on each import."
         actions={
           <Link to="/app/scrutiny" className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90">
             Run scrutiny <ArrowRight className="size-4" />
@@ -69,11 +68,6 @@ export default function DatasetPage() {
                 <Chip>{family}</Chip>
                 {ing?.baseline_coverage?.present && <span className="text-[12px] text-muted-foreground">+ BASELINE</span>}
               </div>
-            </div>
-            <div className="h-10 w-px bg-border" />
-            <div>
-              <div className="caps">Dataset fingerprint</div>
-              <div className="mono mt-1 text-[12px]">{fingerprint ? `ds:${fingerprint.slice(0, 8)}…${fingerprint.slice(-4)}` : "—"}</div>
             </div>
             {unblocked ? (
               <div className="ml-auto flex items-center gap-2 rounded-md border border-success/30 bg-success/10 px-3 py-2 text-[12px] text-success">
@@ -143,22 +137,22 @@ export default function DatasetPage() {
             )}
           </Card>
 
-          <Card title="Canonical model" pad={false}>
+          <Card title="What was imported" pad={false}>
             {canonical.length === 0 ? (
               <div className="p-4"><Empty text="Record counts appear after an import." /></div>
             ) : (
             <table className="w-full">
               <thead>
                 <tr className="border-b">
-                  <Th>Model</Th>
+                  <Th>Type</Th>
                   <Th right>Records</Th>
-                  <Th>Holds</Th>
+                  <Th>Details</Th>
                 </tr>
               </thead>
               <tbody>
                 {canonical.map((c) => (
                   <tr key={c.model} className="border-b last:border-0">
-                    <Td mono className="font-semibold">{c.model}</Td>
+                    <Td className="font-semibold">{c.model}</Td>
                     <Td right mono>{c.count.toLocaleString("en-IN")}</Td>
                     <Td className="text-muted-foreground">{c.desc}</Td>
                   </tr>
@@ -183,7 +177,6 @@ export default function DatasetPage() {
                       <Chip>{b.family}</Chip>
                     </div>
                     <div className="text-muted-foreground">{b.source} · {b.coverage}</div>
-                    <div className="mono text-[11px] text-muted-foreground">sha256 {b.hash}</div>
                   </li>
                 ))}
                 {superseded.map((id) => (
