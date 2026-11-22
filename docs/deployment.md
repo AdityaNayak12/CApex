@@ -48,6 +48,7 @@ All of these except `FORWARDED_ALLOW_IPS` (read by uvicorn) are read in `backend
 | `EVIDENCE_MAX_FILE_BYTES`, `EVIDENCE_MAX_ORG_BYTES` | no | Retained evidence per file and per firm; default 128 MiB and 512 MiB |
 | `EVIDENCE_GC_ON_START` | no | Default on. When the API starts it removes evidence files no version points to, but only ones older than 24 hours that are named like a storage key, and never when more than half of the stored files would go (that points at the wrong database: it logs a warning instead). `0` turns it off; `python -m app.audit.evidence_gc [--dry-run] [--force]` runs it by hand or from cron. After restoring a database backup, restore it before starting the API: files uploaded after the backup are orphans to it |
 | `MAX_CONNECTOR_XML_BYTES` | no | Decompressed Tally connector upload; default 32 MiB |
+| `SMTP_HOST`, `SMTP_FROM`, `APP_BASE_URL` | no | Together they turn on the "Forgot password" email. `APP_BASE_URL` is the public web app address the link points at (e.g. `https://app.example.com`). Also `SMTP_PORT` (default 587, STARTTLS; 465 uses implicit TLS), `SMTP_USER`, `SMTP_PASSWORD`. Unset: the endpoint answers 503 and users ask an admin for a reset link |
 | `REDIS_URL` | no | e.g. `redis://redis:6379/0`. Set: slow work goes to the worker (see below). Unset: it runs inside the request |
 
 ## Background jobs (Redis + worker)
