@@ -7,12 +7,13 @@ export default function PasswordInput({ className = "", ...props }: Omit<InputHT
   return (
     <div className="relative">
       <input {...props} type={shown ? "text" : "password"} className={`${className} pr-10`} />
+      {/* top-2 = the callers' mt-1 on the input + 4px inset. shortcut: breaks if a caller drops mt-1. */}
       <button
         type="button"
         onClick={() => setShown((value) => !value)}
         aria-label={shown ? "Hide password" : "Show password"}
         aria-pressed={shown}
-        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center text-muted-foreground hover:text-foreground"
+        className="absolute bottom-1 right-1 top-2 flex w-8 items-center justify-center rounded bg-background text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:text-foreground"
       >
         {shown ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
       </button>
