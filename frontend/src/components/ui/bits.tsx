@@ -140,7 +140,7 @@ export function PageHeader({ eyebrow, title, desc, actions }: { eyebrow?: string
 const flowSteps = [
   { key: "import", label: "Accounting file", to: "/app/import" },
   { key: "parse", label: "Parse & validate", to: "/app/import" },
-  { key: "canonical", label: "Canonical records", to: "/app/dataset" },
+  { key: "canonical", label: "Imported records", to: "/app/dataset" },
   { key: "readiness", label: "Dataset readiness", to: "/app/dataset" },
   { key: "scrutiny", label: "Scrutiny rules", to: "/app/scrutiny" },
   { key: "findings", label: "Findings", to: "/app/findings" },

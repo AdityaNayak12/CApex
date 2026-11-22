@@ -234,7 +234,7 @@ export default function AnalyticsPage() {
       <FlowRail active="analytics" />
       <PageHeader
         title="Analytics"
-        desc="Deterministic computations over the canonical journal: Schedule III mapping, ageing, monthly trends and ratios. Every number links back to ledger lines."
+        desc="Calculated directly from your imported ledger: Schedule III mapping, ageing, monthly trends and ratios. Every number links back to ledger lines."
         actions={
           <>
             <button disabled title="Not available from API" className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50">

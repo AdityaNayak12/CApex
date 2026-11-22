@@ -11,7 +11,7 @@ import { canWriteAudit } from "../permissions";
 import { BASE_URL, formatSeverity, requestErrorMessage, ruleLabel } from "../utils";
 import { allowedTransitions, appendNote, parseNotes, toFindingView, type FindingView } from "../lib/live/findings";
 import { cn } from "@/lib/utils";
-import { ArrowLeft, Check, FileText, Fingerprint, Link2, MessageSquare, Paperclip, Send, ShieldAlert, UserPlus } from "lucide-react";
+import { ArrowLeft, Check, FileText, Link2, MessageSquare, Paperclip, Send, ShieldAlert, UserPlus } from "lucide-react";
 
 const labels = { ruleLabel, formatSeverity };
 type Status = string;
@@ -174,7 +174,7 @@ export default function FindingDetailPage() {
             )}
             {canWrite && transitions.length === 0 && (
               <span className="flex items-center gap-1.5 text-[12px] text-success">
-                <Check className="size-4" /> Terminal state · fingerprint keeps it on rerun
+                <Check className="size-4" /> Closed · status is kept when checks are re-run
               </span>
             )}
             {canWrite && transitions.map((n) => (
@@ -336,7 +336,6 @@ export default function FindingDetailPage() {
           {tab === "provenance" && (
           <Card title="Provenance">
             <dl className="space-y-2 text-[12px]">
-              <Row k="Stable fingerprint" v={f.fingerprint} icon={<Fingerprint className="size-3.5" />} />
               <Row k="Dataset" v="—" />
               <Row k="First seen" v="—" />
               <Row k="Last seen" v="—" />

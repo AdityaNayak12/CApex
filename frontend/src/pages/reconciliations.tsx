@@ -30,7 +30,6 @@ import {
   reconRow,
   reconStats,
   reconTransitionAllowed,
-  shortFingerprint,
   sourceFileLabel,
 } from "../lib/live/reconciliations";
 import type { Reconciliation, ReconciliationKind, ReconciliationStatus } from "../types";
@@ -171,7 +170,7 @@ export default function ReconciliationsPage() {
       <FlowRail active="analytics" />
       <PageHeader
         title="Reconciliations"
-        desc="File-based only. Upload GSTR-2B / 2A / 1 / 3B exports, Form 26Q, challans and bank statements; CAPEX matches them against canonical journal records with configurable tolerances. No live GST or bank connection."
+        desc="File-based only. Upload GSTR-2B / 2A / 1 / 3B exports, Form 26Q, challans and bank statements; CAPEX matches them against your books with configurable tolerances. No live GST or bank connection."
         actions={
           <button
             onClick={() => (panel ? setPanel(false) : openPanel())}
@@ -470,7 +469,7 @@ export function ReconDetailPage() {
       <PageHeader
         eyebrow={`${reconCode(recon.id)} · input ${row.input}`}
         title={reconKindLabel(recon.kind)}
-        desc="Books side comes from canonical journal records; source side from the uploaded statutory file. Matching keys: GSTIN + invoice number, then amount within tolerance."
+        desc="Books side comes from your imported ledger; source side from the uploaded statutory file. Matching keys: GSTIN + invoice number, then amount within tolerance."
         actions={
           <>
             <button disabled title="Not available from API" className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50">
@@ -623,10 +622,6 @@ export function ReconDetailPage() {
                     <Chip>{s.original_filename}</Chip>
                   </li>
                 ))}
-                <li className="flex items-center justify-between">
-                  <span>Input fingerprint</span>
-                  <Chip>{shortFingerprint(recon.input_fingerprint)}</Chip>
-                </li>
                 <li className="flex items-center justify-between">
                   <span>Workpaper</span>
                   <Link to="/app/workpapers" className="text-teal hover:underline">

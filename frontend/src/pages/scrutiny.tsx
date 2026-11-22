@@ -131,7 +131,7 @@ export default function ScrutinyPage() {
       <FlowRail active="scrutiny" />
       <PageHeader
         title="Pre-audit scrutiny"
-        desc="Deterministic rules only. No LLM or ML decision is used. The same dataset fingerprint and configuration always produce the same findings, and previously reviewed findings keep their status through stable fingerprints."
+        desc="Fixed accounting and compliance rules only. No AI decides anything. The same data and settings always give the same findings, and findings you have already reviewed keep their status when checks are re-run."
         actions={
           <>
             {activeEntity && <EntityTallyBinding entity={activeEntity} />}
@@ -159,7 +159,7 @@ export default function ScrutinyPage() {
           </div>
           <Progress value={pct} className="mt-3" />
           <ol className="mt-3 grid grid-cols-4 gap-2 text-[12px]">
-            {["Load TrialBalanceSnapshot", "Core + Compliance rules", "Manufacturing + Forensic", "Fingerprint & merge status"].map((s, i) => (
+            {["Load trial balance", "Core + Compliance rules", "Manufacturing + Forensic", "Keep earlier review status"].map((s, i) => (
               <li key={s} className={cn("flex items-center gap-1.5 rounded-md border px-2 py-1.5", i < stage ? "border-success/40 text-success" : i === stage ? "border-teal/50 text-teal" : "text-muted-foreground")}>
                 {i < stage ? <Check className="size-3.5" /> : <span className={cn("size-2 rounded-full", i === stage ? "animate-pulse bg-teal" : "bg-muted")} />} {s}
               </li>
@@ -195,7 +195,7 @@ export default function ScrutinyPage() {
         </Card>
         <Card title="What a finding stores">
           <ul className="grid grid-cols-2 gap-1 text-[12px] text-muted-foreground">
-            {["Rule ID", "Severity", "Explanation", "Suggested action", "Source doc refs", "Account refs", "Journal refs", "Dataset fingerprint", "Stable fingerprint", "Notes & resolution"].map((x) => (
+            {["Rule", "Severity", "Explanation", "Suggested action", "Source document refs", "Account refs", "Voucher refs", "Notes & resolution"].map((x) => (
               <li key={x} className="flex items-center gap-1.5">
                 <Check className="size-3 text-teal" /> {x}
               </li>

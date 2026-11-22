@@ -28,7 +28,7 @@ import { buildEvidenceRows, downloadFilename, evidenceStats, filterEvidenceRows,
 import type { EvidenceTab } from "../lib/live/evidence";
 import type { EvidenceRoom, EvidenceTargetType } from "../types";
 import { cn } from "@/lib/utils";
-import { Check, Download, FileSpreadsheet, FileText, FolderPlus, Hash, History, Send, ShieldCheck, Upload, X } from "lucide-react";
+import { Check, Download, FileSpreadsheet, FileText, FolderPlus, History, Send, ShieldCheck, Upload, X } from "lucide-react";
 
 const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const btnCls = "flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated disabled:opacity-50";
@@ -266,7 +266,7 @@ export default function EvidencePage() {
       <FlowRail active="evidence" />
       <PageHeader
         title="Evidence room"
-        desc="Client uploads land here through the portal. Every file is hashed (SHA-256), versioned and linked to a finding, reconciliation or workpaper. Only staff can accept or reject."
+        desc="Client uploads land here through the portal. Every file is versioned and linked to a finding, reconciliation or workpaper. Only staff can accept or reject."
         actions={
           <>
             {canManage && (
@@ -353,7 +353,6 @@ export default function EvidencePage() {
                       <Th>Status</Th>
                       <Th>Version</Th>
                       <Th>By</Th>
-                      <Th>SHA-256</Th>
                     </tr>
                   </thead>
                   <tbody>
@@ -398,9 +397,6 @@ export default function EvidencePage() {
                             ) : (
                               <span className="text-muted-foreground">—</span>
                             )}
-                          </Td>
-                          <Td mono className="text-muted-foreground">
-                            {e.hash}
                           </Td>
                         </tr>
                       );
@@ -447,7 +443,6 @@ export default function EvidencePage() {
                   </div>
                   <R k="Uploaded by" v={selFile ? `${sel.by} · ${sel.at}` : "—"} />
                   <R k="Version" v={sel.version ? `v${sel.version}` : "—"} />
-                  <R k="SHA-256" v={sel.fullHash ?? "—"} mono />
                   {selRequest && <R k="Due" v={selRequest.due_date ?? "—"} />}
                   {selRequest && <R k="Assigned to" v={uploaderLabel(selRequest.assigned_to_user_id)} />}
                 </dl>
@@ -518,7 +513,7 @@ export default function EvidencePage() {
                             <div className="mono">
                               v{v.version_number} · {formatBytes(v.byte_size)}
                             </div>
-                            <div className="mono truncate text-[11px] text-muted-foreground">{v.content_sha256.slice(0, 8)}…{v.content_sha256.slice(-4)} · {uploaderLabel(v.uploader_id)}</div>
+                            <div className="mono truncate text-[11px] text-muted-foreground">{uploaderLabel(v.uploader_id)}</div>
                           </div>
                           <button onClick={() => void downloadBlob(() => downloadEvidenceVersion(BASE_URL, authFetch, activeEngagement.id, v.id), v.original_filename)} disabled={saving} aria-label={`Download version ${v.version_number}`} className="rounded-md border p-1.5 hover:bg-elevated disabled:opacity-50">
                             <Download className="size-3.5" />
@@ -638,7 +633,7 @@ export default function EvidencePage() {
             <Card title="Integrity">
               <ul className="space-y-1.5 text-[12px] text-muted-foreground">
                 <li className="flex items-center gap-2">
-                  <Hash className="size-3.5 text-teal" /> SHA-256 computed on upload; stored with version.
+                  <Check className="size-3.5 text-teal" /> Every upload is kept as a new version, so earlier files are never overwritten.
                 </li>
                 <li className="flex items-center gap-2">
                   <Check className="size-3.5 text-teal" /> Client can upload and view only their own requests.
