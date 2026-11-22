@@ -81,7 +81,10 @@ export default function AnalyticsPage() {
       return;
     }
     setLoading(true);
-    const [analytics, maps, statements, suggestions, packs] = await Promise.allSettled([getAnalytics(BASE_URL, authFetch, engagementId), listAccountMappings(BASE_URL, authFetch, engagementId), constitution ? getFsStatements(BASE_URL, authFetch, engagementId) : Promise.resolve(null), constitution ? getFsMapping(BASE_URL, authFetch, engagementId) : Promise.resolve(null), constitution ? listFsFormatPacks(BASE_URL, authFetch) : Promise.resolve(null)]);
+    // Start every request now, but paint the report as soon as analytics and mappings are in; ratios and suggestions follow.
+    const core = Promise.allSettled([getAnalytics(BASE_URL, authFetch, engagementId), listAccountMappings(BASE_URL, authFetch, engagementId)]);
+    const extra = Promise.allSettled([constitution ? getFsStatements(BASE_URL, authFetch, engagementId) : Promise.resolve(null), constitution ? getFsMapping(BASE_URL, authFetch, engagementId) : Promise.resolve(null), constitution ? listFsFormatPacks(BASE_URL, authFetch) : Promise.resolve(null)]);
+    const [analytics, maps] = await core;
     if (requestId !== requestSequence.current) return;
     if (analytics.status === "fulfilled") setReport(analytics.value);
     else {
@@ -93,6 +96,8 @@ export default function AnalyticsPage() {
       setMappings([]);
       toast("Could not load account mappings", requestErrorMessage(maps.reason), "info");
     }
+    const [statements, suggestions, packs] = await extra;
+    if (requestId !== requestSequence.current) return;
     if (suggestions.status === "fulfilled" && packs.status === "fulfilled") {
       setFsRows(suggestions.value?.rows ?? []);
       setLineLabel(Object.fromEntries((packForConstitution(packs.value ?? [], constitution)?.line_items ?? []).map((l) => [l.code, l.label])));
