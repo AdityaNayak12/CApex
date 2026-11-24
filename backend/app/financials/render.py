@@ -364,7 +364,6 @@ def _profit_and_loss(book: Workbook, statements: Mapping[str, Any], info: Mappin
         sheet.cell(top, column).font = Font(name=FONT, size=12, bold=True)
         sheet.cell(top, column).alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     nodes = {node["code"]: node for node in statements["profit_and_loss"]}
-    zero = {"code": None, "label": "", "current": Decimal("0"), "prior": Decimal("0") if has_prior else None}
     bold_rows: set[int] = {top}
     edges: list[int] = []
     cols = [get_column_letter(3 + i) for i in range(2 if has_prior else 1)]
