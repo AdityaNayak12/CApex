@@ -50,7 +50,7 @@ import type { ReviewPointInput } from "./lib/live/review";
 import type { WorkpaperReadiness } from "./lib/live/workpapers";
 import { settleJob } from "./lib/live/jobs.ts";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
-import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
+import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsApprovalMeeting, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
 import type { AppNotification } from "./lib/live/notifications";
 import type { SearchResult } from "./lib/live/search";
 
@@ -869,6 +869,15 @@ export function listFsDrafts(baseUrl: string, authFetch: AuthFetch, engagementId
 
 export function compareFsDrafts(baseUrl: string, authFetch: AuthFetch, engagementId: number, fromId: number, toId: number) {
   return requestJson<FsDraftComparison>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/drafts/compare?from=${fromId}&to=${toId}`));
+}
+
+export function recordFsDraftApproval(baseUrl: string, authFetch: AuthFetch, engagementId: number, draftId: number, body: { meeting: FsApprovalMeeting; approved_on: string; approvers: string[]; note?: string }) {
+  return requestJson<FsDraft>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/drafts/${draftId}/approval`), json(body));
+}
+
+export async function withdrawFsDraftApproval(baseUrl: string, authFetch: AuthFetch, engagementId: number, draftId: number) {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/financials/drafts/${draftId}/approval`), { method: "DELETE" });
+  if (!response.ok) throw new Error(`Withdraw failed (HTTP ${response.status})`);
 }
 
 export function releaseFsDraft(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
