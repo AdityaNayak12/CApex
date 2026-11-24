@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -18,11 +18,9 @@ from app.auth.security import get_current_user
 from app.db.models import AccountMapping, AuditException, Entity, LedgerAccount, User
 from app.db.session import get_db
 from app.financials import compare, disclosures, engine, formatpack
-from app.financials.models import Adjustment, Disclosure, DraftApproval, FinancialStatementDraft, ReclassOverride
+from app.financials.models import Adjustment, Disclosure, FinancialStatementDraft, ReclassOverride
 from app.financials.pdf import to_pdf
 from app.financials.render import to_xlsx
-from app.financials import prior_year
-from app.ingestion.limits import MAX_UPLOAD_BYTES, read_upload_limited
 from app.routers.analytics import _dataset_for_engagement, _financial_year
 from app.routers.reconciliations import WRITE_ROLES, _engagement
 from app.errors import public_detail
@@ -34,8 +32,6 @@ APPROVER_ROLES = ("admin", "partner", "manager")
 REVIEWED_STATES = ("APPROVED", "REVIEWED")
 BULK_SOURCES = {"carry_forward", "reserved_group"}
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-# Last year's signed figures live in the engagement's disclosure store under this code; no pack form uses it.
-PRIOR_YEAR_CODE = "prior_year_figures"
 Format = Literal["json", "xlsx", "pdf"]
 
 
@@ -71,13 +67,6 @@ class DisclosureConfirm(BaseModel):
     status: Literal["confirmed", "not_applicable"]
     reason: str | None = Field(default=None, max_length=2000)
     payload: dict[str, Any] | None = None
-
-
-class ApprovalInput(BaseModel):
-    meeting: Literal["board_meeting", "partners_meeting", "proprietor"]
-    approved_on: date
-    approvers: list[str] = Field(min_length=1, max_length=20)
-    note: str | None = Field(default=None, max_length=1000)
 
 
 class ReclassOverrideInput(BaseModel):
@@ -514,75 +503,13 @@ def delete_reclass_override(engagement_id: int, override_id: int, db: Session = 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-def _prior_release(db: Session, engagement: Engagement) -> FinancialStatementDraft | None:
-    prior_engagement = _prior_engagement(db, engagement)
-    return db.scalar(select(FinancialStatementDraft).where(FinancialStatementDraft.engagement_id == prior_engagement.id).order_by(FinancialStatementDraft.version.desc())) if prior_engagement else None
-
-
-@router.get("/engagements/{engagement_id}/financials/prior-year")
-def get_prior_year(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Where the comparatives check takes last year from: a released draft here, or uploaded signed figures."""
-    engagement = _engagement(db, engagement_id, current_user)
-    released = _prior_release(db, engagement)
-    row = _saved_disclosures(db, engagement.id).get(PRIOR_YEAR_CODE)
-    uploaded = {"filename": row.payload.get("filename"), "lines": len(row.payload["figures"]), "uploaded_at": _utc(row.updated_at)} if row else None
-    return {"prior_release_version": released.version if released else None, "uploaded": uploaded, "source": "prior_release" if released else "signed_statements" if row else None}
-
-
-@router.get("/engagements/{engagement_id}/financials/prior-year/template")
-def prior_year_template(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    engagement = _engagement(db, engagement_id, current_user)
-    return Response(content=prior_year.template(_pack(db, engagement)), media_type=XLSX, headers={"Content-Disposition": 'attachment; filename="last-year-figures-template.xlsx"'})
-
-
-@router.post("/engagements/{engagement_id}/financials/prior-year", status_code=status.HTTP_201_CREATED)
-def upload_prior_year(engagement_id: int, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Store last year's signed figures from the filled template; replaces any earlier upload."""
-    engagement = _engagement(db, engagement_id, current_user)
-    require_role(current_user, *WRITE_ROLES)
-    require_mutable_engagement(engagement)
-    pack = _pack(db, engagement)
-    try:
-        figures = prior_year.parse(read_upload_limited(file, MAX_UPLOAD_BYTES), pack)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    row = _disclosure_row(db, engagement, PRIOR_YEAR_CODE)
-    row.payload = {"figures": engine.jsonable(figures), "filename": (file.filename or "")[:255], "pack": pack.pack}
-    row.status, row.updated_by_user_id = "confirmed", current_user.id
-    db.flush()
-    _log(db, current_user, engagement, "financials.prior_year.uploaded", "fs_disclosure", row.id, {"filename": row.payload["filename"], "lines": len(figures)})
-    db.commit()
-    return get_prior_year(engagement_id, db, current_user)
-
-
-@router.delete("/engagements/{engagement_id}/financials/prior-year", status_code=status.HTTP_204_NO_CONTENT)
-def delete_prior_year(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    engagement = _engagement(db, engagement_id, current_user)
-    require_role(current_user, *WRITE_ROLES)
-    require_mutable_engagement(engagement)
-    row = _saved_disclosures(db, engagement.id).get(PRIOR_YEAR_CODE)
-    if row is None:
-        raise HTTPException(status_code=404, detail="No figures uploaded")
-    _log(db, current_user, engagement, "financials.prior_year.removed", "fs_disclosure", row.id, {"filename": row.payload.get("filename")})
-    db.delete(row)
-    db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
 def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[str, Any]:
     year = _year(engagement)
     pack = _pack(db, engagement)
     dataset = _dataset_for_engagement(db, engagement)
     adjustments = db.scalars(select(Adjustment).where(Adjustment.engagement_id == engagement.id).order_by(Adjustment.id)).all()
-    prior_release = _prior_release(db, engagement)
-    saved = _saved_disclosures(db, engagement.id)
-    uploaded = saved.get(PRIOR_YEAR_CODE)
-    if prior_release:
-        release = {**prior_release.statements, "result_fingerprint": prior_release.result_fingerprint}
-    elif uploaded:
-        release = prior_year.as_release(uploaded.payload["figures"], pack, engine.digest(uploaded.payload["figures"]))
-    else:
-        release = None
+    prior_engagement = _prior_engagement(db, engagement)
+    prior_release = db.scalar(select(FinancialStatementDraft).where(FinancialStatementDraft.engagement_id == prior_engagement.id).order_by(FinancialStatementDraft.version.desc())) if prior_engagement else None
     return engine.build(
         accounts=[_account_payload(a) for a in _accounts(db, engagement).values()],
         snapshots=dataset["snapshots"],
@@ -591,24 +518,25 @@ def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[
         adjustments=[{"id": a.id, "kind": a.kind, "narration": a.narration, "lines": a.lines} for a in adjustments],
         pack=pack,
         include_proposed=include_proposed,
-        disclosures={code: {"status": row.status, "payload": row.payload, "reason": row.reason} for code, row in saved.items() if code != PRIOR_YEAR_CODE},
+        disclosures={code: {"status": row.status, "payload": row.payload, "reason": row.reason} for code, row in _saved_disclosures(db, engagement.id).items()},
         reclass_overrides=[{"rule": o.rule, "ledger_account_id": o.ledger_account_id, "reason": o.reason} for o in _overrides(db, engagement)],
         journals=[{"ledger_account_id": line["ledger_account_id"], "posting_date": entry["posting_date"], "side": line["side"], "amount": line["amount"]} for entry in dataset["journal_entries"] for line in entry["lines"]],
         period=(dataset["period_start"], dataset["period_end"]),
-        prior_release=release,
+        prior_release={**prior_release.statements, "result_fingerprint": prior_release.result_fingerprint} if prior_release else None,
     )
 
 
-def _respond(db: Session, engagement: Engagement, statements: dict[str, Any], format: str, filename: str, version: str | None = None, approval: DraftApproval | None = None):
-    if format == "xlsx":
-        return Response(content=to_xlsx(statements), media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"'})
-    if format == "pdf":
+def _respond(db: Session, engagement: Engagement, statements: dict[str, Any], format: str, filename: str, version: str | None = None):
+    if format in ("xlsx", "pdf"):
         entity = db.get(Entity, engagement.entity_id)
+        meta = {"entity": entity.name, "constitution": entity.constitution, "period_end": (statements.get("period") or {}).get("end") or engagement.period_end, "version": version}
+    if format == "xlsx":
+        return Response(content=to_xlsx(statements, meta), media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"'})
+    if format == "pdf":
         try:
             forms = formatpack.load(statements["pack"]["pack"]).forms
         except formatpack.FormatPackError:
             forms = {}
-        meta = {"entity": entity.name, "constitution": entity.constitution, "period_end": (statements.get("period") or {}).get("end") or engagement.period_end, "version": version, "approval": _approval_payload(approval)}
         return Response(content=to_pdf(engine.jsonable(statements), meta, forms), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"'})
     return engine.jsonable(statements)
 
@@ -619,18 +547,8 @@ def get_statements(engagement_id: int, include_proposed: bool = False, format: F
     return _respond(db, engagement, _build(db, engagement, include_proposed), format, f"financial-statements-draft-{engagement.id}")
 
 
-def _approval_payload(row: DraftApproval | None) -> dict[str, Any] | None:
-    if row is None:
-        return None
-    return {"meeting": row.meeting, "approved_on": row.approved_on.isoformat(), "approvers": row.approvers, "note": row.note, "recorded_by_user_id": row.recorded_by_user_id, "recorded_at": _utc(row.created_at)}
-
-
-def _approvals(db: Session, draft_ids: list[int]) -> dict[int, DraftApproval]:
-    return {row.draft_id: row for row in db.scalars(select(DraftApproval).where(DraftApproval.draft_id.in_(draft_ids or [-1]))).all()}
-
-
-def _draft_summary(row: FinancialStatementDraft, approval: DraftApproval | None = None) -> dict[str, Any]:
-    return {"id": row.id, "version": row.version, "pack": f"{row.pack_id} {row.pack_version}", "pack_sha256": row.pack_sha256, "input_fingerprint": row.input_fingerprint, "result_fingerprint": row.result_fingerprint, "released_by_user_id": row.released_by_user_id, "created_at": _utc(row.created_at), "approval": _approval_payload(approval)}
+def _draft_summary(row: FinancialStatementDraft) -> dict[str, Any]:
+    return {"id": row.id, "version": row.version, "pack": f"{row.pack_id} {row.pack_version}", "pack_sha256": row.pack_sha256, "input_fingerprint": row.input_fingerprint, "result_fingerprint": row.result_fingerprint, "released_by_user_id": row.released_by_user_id, "created_at": _utc(row.created_at)}
 
 
 @router.post("/engagements/{engagement_id}/financials/drafts", status_code=status.HTTP_201_CREATED)
@@ -660,8 +578,7 @@ def release_draft(engagement_id: int, response: Response, db: Session = Depends(
 def list_drafts(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     rows = db.scalars(select(FinancialStatementDraft).where(FinancialStatementDraft.engagement_id == engagement.id).order_by(FinancialStatementDraft.version)).all()
-    approvals = _approvals(db, [row.id for row in rows])
-    return [_draft_summary(row, approvals.get(row.id)) for row in rows]
+    return [_draft_summary(row) for row in rows]
 
 
 @router.get("/engagements/{engagement_id}/financials/drafts/compare")
@@ -681,53 +598,6 @@ def get_draft(engagement_id: int, draft_id: int, format: Format = "json", db: Se
     row = db.scalar(select(FinancialStatementDraft).where(FinancialStatementDraft.id == draft_id, FinancialStatementDraft.engagement_id == engagement.id))
     if row is None:
         raise HTTPException(status_code=404, detail="Draft not found")
-    approval = _approvals(db, [row.id]).get(row.id)
     if format != "json":
-        return _respond(db, engagement, row.statements, format, f"financial-statements-v{row.version}-{engagement.id}", f"v{row.version}", approval)
-    return {**_draft_summary(row, approval), "statements": row.statements}
-
-
-def _draft(db: Session, engagement: Engagement, draft_id: int) -> FinancialStatementDraft:
-    row = db.scalar(select(FinancialStatementDraft).where(FinancialStatementDraft.id == draft_id, FinancialStatementDraft.engagement_id == engagement.id))
-    if row is None:
-        raise HTTPException(status_code=404, detail="Draft not found")
-    return row
-
-
-@router.post("/engagements/{engagement_id}/financials/drafts/{draft_id}/approval", status_code=status.HTTP_201_CREATED)
-def record_approval(engagement_id: int, draft_id: int, payload: ApprovalInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Record that management adopted this released draft; its PDF then drops the draft banner."""
-    engagement = _engagement(db, engagement_id, current_user)
-    require_role(current_user, *APPROVER_ROLES)
-    require_mutable_engagement(engagement)
-    draft = _draft(db, engagement, draft_id)
-    if _approvals(db, [draft.id]):
-        raise HTTPException(status_code=409, detail="This draft's approval is already recorded")
-    approvers = [name.strip() for name in payload.approvers if name.strip()]
-    if not approvers or any(len(name) > 200 for name in approvers):
-        raise HTTPException(status_code=422, detail="Name who approved the statements")
-    # A day of slack past UTC today: Indian evenings are already tomorrow in IST.
-    if payload.approved_on < draft.created_at.date() or payload.approved_on > datetime.now(timezone.utc).date() + timedelta(days=1):
-        raise HTTPException(status_code=422, detail="The approval date must fall between the draft's release and today")
-    row = DraftApproval(organization_id=engagement.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, draft_id=draft.id, meeting=payload.meeting, approved_on=payload.approved_on, approvers=approvers, note=(payload.note or "").strip() or None, recorded_by_user_id=current_user.id)
-    db.add(row)
-    db.flush()
-    _log(db, current_user, engagement, "financials.draft.approved", "fs_draft", draft.id, {"version": draft.version, "meeting": row.meeting, "approved_on": row.approved_on, "approvers": approvers})
-    db.commit()
-    return _draft_summary(draft, row)
-
-
-@router.delete("/engagements/{engagement_id}/financials/drafts/{draft_id}/approval", status_code=status.HTTP_204_NO_CONTENT)
-def delete_approval(engagement_id: int, draft_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Withdraw an approval recorded in error; the activity log keeps both entries."""
-    engagement = _engagement(db, engagement_id, current_user)
-    require_role(current_user, *APPROVER_ROLES)
-    require_mutable_engagement(engagement)
-    draft = _draft(db, engagement, draft_id)
-    row = _approvals(db, [draft.id]).get(draft.id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="No approval recorded for this draft")
-    _log(db, current_user, engagement, "financials.draft.approval_withdrawn", "fs_draft", draft.id, {"version": draft.version, "meeting": row.meeting, "approved_on": row.approved_on, "approvers": row.approvers})
-    db.delete(row)
-    db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+        return _respond(db, engagement, row.statements, format, f"financial-statements-v{row.version}-{engagement.id}", f"v{row.version}")
+    return {**_draft_summary(row), "statements": row.statements}

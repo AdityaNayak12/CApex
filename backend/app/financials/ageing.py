@@ -23,13 +23,15 @@ CATEGORIES = {
         "Undisputed trade receivables – considered doubtful",
         "Disputed trade receivables – considered good",
         "Disputed trade receivables – considered doubtful",
+        "Unbilled revenue",
     ],
-    "payables": ["MSME", "Others", "Disputed dues – MSME", "Disputed dues – Others"],
+    "payables": ["MSME", "Others", "Disputed dues – MSME", "Disputed dues – Others", "Unbilled dues"],
 }
+UNBILLED = "Unbilled"  # first column; a party flagged unbilled goes whole to the last row, not into an age band
 
 
 def _category(kind: str, flags: Mapping[str, Any]) -> str:
-    labels = CATEGORIES[kind]
+    labels = CATEGORIES[kind][:4]
     if kind == "receivables":
         return labels[2 * bool(flags.get("disputed")) + bool(flags.get("doubtful"))]
     return labels[2 * bool(flags.get("disputed")) + (0 if flags.get("msme") else 1)]
@@ -81,6 +83,7 @@ def age(
     imported and no oldest-bill date was given) is listed as unaged.
     """
     rows = {label: [ZERO] * len(buckets) for label in CATEGORIES[kind]}
+    unbilled = {label: ZERO for label in CATEGORIES[kind]}
     detail, unaged = [], []
     credit_balances = ZERO
     brought_forward = False
@@ -90,6 +93,11 @@ def age(
         ledger_flags = flags.get(ledger_id, {}) if ledger_id is not None else {}
         if balance <= 0:
             credit_balances += balance
+            continue
+        if ledger_flags.get("unbilled"):
+            category = CATEGORIES[kind][4]
+            unbilled[category] += balance
+            detail.append({"name": ledger["name"], "category": category, "amounts": [balance, *([ZERO] * len(buckets))], "from_opening": False})
             continue
         oldest = ledger_flags.get("oldest_bill_date")
         if oldest:
@@ -105,12 +113,12 @@ def age(
             amounts[_bucket(buckets, as_of, when)] += amount
         category = _category(kind, ledger_flags)
         rows[category] = [a + b for a, b in zip(rows[category], amounts)]
-        detail.append({"name": ledger["name"], "category": category, "amounts": amounts, "from_opening": any(p[2] for p in parts)})
-    table = [{"category": label, "amounts": amounts, "total": sum(amounts, ZERO)} for label, amounts in rows.items()]
+        detail.append({"name": ledger["name"], "category": category, "amounts": [ZERO, *amounts], "from_opening": any(p[2] for p in parts)})
+    table = [{"category": label, "amounts": [unbilled[label], *amounts], "total": unbilled[label] + sum(amounts, ZERO)} for label, amounts in rows.items()]
     return {
         "kind": kind,
         "as_of": as_of,
-        "buckets": [bucket["label"] for bucket in buckets],
+        "buckets": [UNBILLED, *(bucket["label"] for bucket in buckets)],
         "rows": table,
         "credit_balances": credit_balances,
         "total": sum((row["total"] for row in table), ZERO) + credit_balances,

@@ -73,7 +73,7 @@ def _ageing_flags(disclosures: Mapping[str, Mapping[str, Any]]) -> dict[int, dic
     for row in rows("msme_parties", "parties"):
         flags.setdefault(int(row["ledger"]), {})["msme"] = True
     for row in rows("ageing_overrides", "parties"):
-        flags.setdefault(int(row["ledger"]), {}).update({k: row.get(k) for k in ("disputed", "doubtful", "oldest_bill_date")})
+        flags.setdefault(int(row["ledger"]), {}).update({k: row.get(k) for k in ("disputed", "doubtful", "unbilled", "oldest_bill_date")})
     return flags
 
 
@@ -129,6 +129,7 @@ def build_notes(
             "ledger_balances": {i: balances.get(i, ZERO) for i in sorted(_ledger_ids(forms[form_code], payload))} if payload else {},
             "extra_forms": spec.get("extra_forms", []),
             "split": None,
+            "face_split": bool(spec.get("face_split")),
             "allocation": None,
             "ageing": None,
             "ratios": compute_ratios(pack.data["ratios"], statements, payload) if spec.get("ratios") else None,

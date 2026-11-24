@@ -148,9 +148,9 @@ def _fill_disclosures(base, headers, ids):
     assert "N.LTB" not in {note["code"] for note in statements["notes"]}
     receivables = _note(statements, "N.TR")["ageing"]
     disputed = next(row for row in receivables["rows"] if row["category"] == "Disputed trade receivables – considered good")
-    assert disputed["amounts"][0] == "40000.00" and receivables["total"] == "40000.00"
+    assert disputed["amounts"][1] == "40000.00" and receivables["total"] == "40000.00"
     payables = _note(statements, "N.TP")["ageing"]
-    assert next(row for row in payables["rows"] if row["category"] == "MSME")["amounts"] == ["0.00", "0.00", "30000.00", "0.00"]
+    assert next(row for row in payables["rows"] if row["category"] == "MSME")["amounts"] == ["0.00", "0.00", "0.00", "30000.00", "0.00"]
 
 
 def test_draft_statements_end_to_end():
@@ -221,10 +221,14 @@ def test_draft_statements_end_to_end():
     assert xlsx.status_code == 200 and xlsx.content[:2] == b"PK"
     book = load_workbook(io.BytesIO(xlsx.content))
     assert book.sheetnames[:4] == ["Balance Sheet", "Profit and Loss", "Cash Flow", "Note 1"]
-    face = {row[0].strip(): row for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0]}
-    payables_note = face["Trade payables"][1]
-    assert face["Trade payables"][2].startswith(f"='Note {payables_note}'!B")
-    assert face["Total assets"][2].startswith("=")
+    face = {row[0].strip().split(") ", 1)[-1]: row for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0]}
+    # With the MSME form filled the face shows trade payables in two parts, each pointing at the note.
+    parts = [row for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0] and row[0].strip().startswith("Total outstanding dues")]
+    assert len(parts) == 2 and all(str(row[2]).startswith(f"='Note {row[1]}'!B") and str(row[2]).endswith("/$I$1") for row in parts)
+    assert face["Trade payables"][2] is None
+    assert [row[0] for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0] == "TOTAL"] == ["TOTAL", "TOTAL"]
+    assert all(str(row[3]).startswith("=") for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0] == "TOTAL")
+    assert book["Balance Sheet"]["A2"].font.name == "Times New Roman" and "BALANCE SHEET AS AT 31ST MARCH 2026" in {c.value for row in book["Balance Sheet"].iter_rows(max_row=8) for c in row}
     pdf = client.get(f"{base}/drafts/{first.json()['id']}", headers=headers, params={"format": "pdf"})
     assert pdf.status_code == 200 and pdf.content[:5] == b"%PDF-"
     pypdf = pytest.importorskip("pypdf")
@@ -282,38 +286,6 @@ def test_drafts_compare_and_feed_the_workpapers():
     expenses = next(node for node in profit_loss["payload"]["rows"] if node["code"] == "PL.EX")
     assert next(line for line in expenses["lines"] if line["code"] == "PL.EX.OEX")["current"] == "17000.00"
     assert any(note["code"] == "N.STP" for note in workpapers["financial_statements_notes"]["payload"]["rows"])
-
-
-def test_management_approval_replaces_the_draft_banner():
-    pypdf = pytest.importorskip("pypdf")
-    headers = _register("manager")
-    engagement_id, ids = _setup(headers)
-    base = f"/engagements/{engagement_id}/financials"
-    _map_all(base, headers)
-    _fill_disclosures(base, headers, ids)
-    draft = client.post(f"{base}/drafts", headers=headers).json()
-    url = f"{base}/drafts/{draft['id']}/approval"
-    today = date.today().isoformat()
-    body = {"meeting": "board_meeting", "approved_on": today, "approvers": ["Asha Rao", " "], "note": "Board resolution 4/2026"}
-
-    _set_role(headers["X-Test-Email"], "preparer")
-    assert client.post(url, headers=headers, json=body).status_code == 403
-    _set_role(headers["X-Test-Email"], "manager")
-    assert client.post(url, headers=headers, json={**body, "approved_on": "2020-01-01"}).status_code == 422
-    assert client.post(url, headers=headers, json={**body, "approvers": [" "]}).status_code == 422
-    recorded = client.post(url, headers=headers, json=body)
-    assert recorded.status_code == 201 and recorded.json()["approval"]["approvers"] == ["Asha Rao"]
-    assert client.post(url, headers=headers, json=body).status_code == 409
-    assert client.get(f"{base}/drafts", headers=headers).json()[0]["approval"]["meeting"] == "board_meeting"
-
-    text = lambda path: "\n".join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(client.get(path, headers=headers, params={"format": "pdf"}).content)).pages)
-    approved = text(f"{base}/drafts/{draft['id']}")
-    assert "Approved by the Board of Directors on" in approved and "DRAFT: prepared" not in approved and "Version v1" in approved
-    assert "DRAFT: prepared" in text(f"{base}/statements")  # the live preview stays a draft
-
-    assert client.delete(url, headers=headers).status_code == 204
-    assert client.get(f"{base}/drafts", headers=headers).json()[0]["approval"] is None
-    assert client.delete(url, headers=headers).status_code == 404
 
 
 def test_engine_is_deterministic_and_flags_continuity_gaps():
@@ -490,44 +462,6 @@ def test_regulatory_answers_may_be_drafted_partly_but_confirm_needs_them_all():
     assert client.put(f"{base}/disclosures/regulatory_information", headers=headers, json={"payload": {"crypto_held": "maybe"}}).status_code == 422
 
 
-def _filled_template(content, amounts):
-    book = load_workbook(io.BytesIO(content))
-    for row in book["Last year"].iter_rows(min_row=2):
-        if row[0].value in amounts:
-            row[4].value = amounts[row[0].value]
-    buffer = io.BytesIO()
-    book.save(buffer)
-    return buffer.getvalue()
-
-
-def test_signed_prior_year_figures_feed_the_comparatives_check():
-    from app.financials.prior_year import _amount
-    headers = _register("manager")
-    engagement_id, _ = _setup(headers)
-    base = f"/engagements/{engagement_id}/financials"
-    _map_all(base, headers)
-    comparatives = lambda: {c["code"]: c for c in client.get(f"{base}/statements", headers=headers).json()["checks"]}.get("COMPARATIVES")
-    assert comparatives() is None and client.get(f"{base}/prior-year", headers=headers).json()["source"] is None
-
-    template = client.get(f"{base}/prior-year/template", headers=headers)
-    codes = [row[0] for row in load_workbook(io.BytesIO(template.content))["Last year"].iter_rows(min_row=2, values_only=True)]
-    assert codes == list(PACK.line_items)
-    upload = lambda content: client.post(f"{base}/prior-year", headers=headers, files={"file": ("signed-fy25.xlsx", content, "application/octet-stream")})
-    assert "Excel template" in upload(b"not a workbook").json()["detail"]
-    # Last year's signed balance sheet and P&L, as the seeded books show them.
-    signed = {"BS.SF.SC": 100000, "BS.SF.RS": "20,000", "BS.CL.TP": 10000, "BS.NCA.PPE": 20000, "BS.CA.TR": 40000, "BS.CA.CCE": 70000, "PL.IN.REV": 150000, "PL.EX.PUR": 100000, "PL.EX.EMP": 42000}
-    assert "does not balance" in upload(_filled_template(template.content, {**signed, "BS.CA.CCE": 71000})).json()["detail"]
-    stored = upload(_filled_template(template.content, signed))
-    assert stored.status_code == 201 and stored.json()["source"] == "signed_statements" and stored.json()["uploaded"]["lines"] == 9
-    assert comparatives()["status"] == "pass"
-
-    upload(_filled_template(template.content, {**signed, "BS.CL.TP": 12000, "BS.CA.CCE": 72000}))
-    check = comparatives()
-    assert check["status"] == "fail" and {d["code"] for d in check["detail"]["differences"]} == {"BS.CL.TP", "BS.CA.CCE"}
-    assert client.delete(f"{base}/prior-year", headers=headers).status_code == 204 and comparatives() is None
-    assert (_amount("(1,200)"), _amount("₹ 3,400.50"), _amount(" ")) == (Decimal("-1200"), Decimal("3400.50"), None)
-
-
 def test_cwip_ageing_must_add_up_to_the_face():
     accounts = [{"id": 1, "name": "Factory building WIP"}, {"id": 2, "name": "Capital"}]
     snapshots = [{"ledger_account_id": 1, "closing_balance": "900"}, {"ledger_account_id": 2, "closing_balance": "-900"}]
@@ -547,11 +481,26 @@ def test_fifo_ageing_uses_latest_invoices_then_the_opening_balance():
     result = age("receivables", buckets, ledgers, invoices, {}, as_of=date(2026, 3, 31), opening_date=date(2025, 3, 31), has_journals=True)
     good = result["rows"][0]["amounts"]
     # A: 300 (March) + 400 (December) under 6 months, 300 of June's 500 in 6-12 months. C has no invoices: all brought forward.
-    assert good == [Decimal("700"), Decimal("500"), ZERO, ZERO, ZERO]
+    assert good == [ZERO, Decimal("700"), Decimal("500"), ZERO, ZERO, ZERO]
     assert result["credit_balances"] == Decimal("-50") and result["total"] == Decimal("1150")
     assert result["brought_forward_note"] and not result["unaged"]
     tb_only = age("receivables", buckets, ledgers, {}, {}, as_of=date(2026, 3, 31), opening_date=date(2025, 3, 31), has_journals=False)
     assert [u["name"] for u in tb_only["unaged"]] == ["A", "C"]
+
+
+def test_unbilled_parties_go_to_their_own_column_and_row():
+    from datetime import date
+    from app.financials.ageing import age
+    buckets = PACK.data["ageing"]["payables"]["buckets"]
+    ledgers = [{"key": "ledger:1", "name": "Accrued freight", "amount": Decimal("120")}, {"key": "ledger:2", "name": "Supplier", "amount": Decimal("80")}]
+    result = age("payables", buckets, ledgers, {2: [(date(2026, 2, 1), Decimal("80"))]}, {1: {"unbilled": True}}, as_of=date(2026, 3, 31), opening_date=date(2025, 3, 31), has_journals=True)
+    assert result["buckets"][0] == "Unbilled" and len(result["buckets"]) == 5
+    rows = {row["category"]: row for row in result["rows"]}
+    assert rows["Unbilled dues"]["amounts"] == [Decimal("120"), ZERO, ZERO, ZERO, ZERO] and rows["Others"]["amounts"][1] == Decimal("80")
+    assert result["total"] == Decimal("200") and not result["unaged"]
+    # Unbilled needs no voucher history, so it is not listed as un-aged when none was imported.
+    no_journals = age("payables", buckets, ledgers[:1], {}, {1: {"unbilled": True}}, as_of=date(2026, 3, 31), opening_date=date(2025, 3, 31), has_journals=False)
+    assert not no_journals["unaged"] and no_journals["total"] == Decimal("120")
 
 
 def test_current_maturity_moves_to_short_term_and_can_be_switched_off():
@@ -649,6 +598,30 @@ def test_pdf_rounds_notes_to_the_face_and_fills_signatures():
     statements = engine.jsonable(engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.CA.CCE", 3: "BS.SF.SC", 4: "BS.CA.CCE"}, adjustments=[], pack=PACK, disclosures=general))
     text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(statements, {"entity": "Rao Industries Pvt Ltd", "constitution": "company", "period_end": "2026-03-31"}, PACK.forms))).pages)
     assert "Rounding difference\n0.01" in text
+
+
+def test_pdf_face_shows_cin_dated_columns_and_the_trade_payables_split():
+    pypdf = pytest.importorskip("pypdf")
+    from app.financials import pdf
+    accounts = [{"id": 1, "name": "Bank"}, {"id": 2, "name": "Capital"}, {"id": 3, "name": "Micro Supplies"}, {"id": 4, "name": "Big Supplier"}]
+    snapshots = [{"ledger_account_id": 1, "closing_balance": "100000"}, {"ledger_account_id": 2, "closing_balance": "-60000"}, {"ledger_account_id": 3, "closing_balance": "-15000"}, {"ledger_account_id": 4, "closing_balance": "-25000"}]
+    disclosures = {
+        "general": {"status": "draft", "payload": {"cin": "U51909DL2023PTC409599", "registered_office": "A-8, South Extension, Delhi"}, "reason": None},
+        "msme_parties": {"status": "draft", "payload": {"parties": [{"ledger": 3}]}, "reason": None},
+    }
+    statements = engine.jsonable(engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.SF.SC", 3: "BS.CL.TP", 4: "BS.CL.TP"}, adjustments=[], pack=PACK, disclosures=disclosures))
+    text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(statements, {"entity": "Karan Smartex Pvt Ltd", "constitution": "company", "period_end": "2026-03-31"}, PACK.forms))).pages)
+    assert "CIN: U51909DL2023PTC409599" in text and "Regd. office: A-8, South Extension, Delhi" in text and "As at 31 March 2026" in text
+    assert "Total outstanding dues of micro and small enterprises" in text and "15,000.00" in text and "25,000.00" in text
+
+
+def test_net_deferred_tax_sits_on_the_side_its_sign_says():
+    accounts = [{"id": 1, "name": "Deferred tax"}, {"id": 2, "name": "Capital"}]
+    build = lambda code, balance: engine.build(accounts=accounts, snapshots=[{"ledger_account_id": 1, "closing_balance": balance}, {"ledger_account_id": 2, "closing_balance": str(-int(balance))}], prior_snapshots=None, mappings={1: code, 2: "BS.SF.SC"}, adjustments=[], pack=PACK)
+    asset = build("BS.NCL.DTL", "700")
+    assert [r["rule"] for r in asset["reclassifications"]] == ["DTL_DEBIT"] and _line(asset["balance_sheet"], "BS.NCA.DTA")["current"] == Decimal("700")
+    liability = build("BS.NCA.DTA", "-700")
+    assert [r["rule"] for r in liability["reclassifications"]] == ["DTA_CREDIT"] and _line(liability["balance_sheet"], "BS.NCL.DTL")["current"] == Decimal("700")
 
 
 def test_ratios_use_average_balances_and_flag_large_changes():
