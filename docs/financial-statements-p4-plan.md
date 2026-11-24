@@ -59,3 +59,33 @@ code can land before the CA's data arrives.
   cover says "Version" instead of "Draft". The live preview always stays a
   draft.
 - Release tab: a "Management approval" column with an inline form.
+
+## P4.2 as built
+
+- Excel template built from the format pack, one row per line code. The CA
+  fills in last year's signed balance sheet and P&L in rupees.
+- Upload accepts commas, the rupee sign and brackets for negatives. It rejects
+  unknown or duplicate codes and a balance sheet that does not balance. The
+  figures are stored per engagement (in `fs_disclosures` under the reserved
+  code `prior_year_figures`, so no migration) and can be replaced or removed.
+- The comparatives check uses these figures when last year has no released
+  draft here. A released draft still takes precedence.
+- Release tab: a "Last year's signed figures" card.
+
+## P4.3 as built
+
+- `backend/tests/test_golden_set.py` drafts every folder in
+  `backend/tests/golden/` through `engine.build` and compares each face code
+  (top-level, group and line; current and prior year) with `expected.json`,
+  rounded to the rupee. Whole-dict equality, so an added or dropped line fails.
+  It also requires the TB, balance sheet and mapping checks to pass. No
+  folders: the test is skipped.
+- `golden/README.md` describes the folder format for the CA's data.
+  `synthetic_pvt_ltd` is made-up and only shows the format.
+- Not covered: notes, cash flow and ratios (face only for now), and pack
+  `approved_by`, which stays null until real clients pass.
+
+## P4.5 status
+
+`pypdf` was already in `requirements-dev.in` and `.txt`, and CI installs the
+`.txt`, so the PDF text assertions run in CI. No change needed.
