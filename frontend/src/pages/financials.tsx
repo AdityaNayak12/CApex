@@ -36,6 +36,7 @@ import { CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adj
 import type { FsAdjustment, FsAdjustmentKind, FsComparativeDifference, FsDisclosure, FsReclassOverride, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
 import { ApprovalCell } from "./financials-approval";
 import { DraftComparison } from "./financials-compare";
+import { PriorYearFigures } from "./financials-prior-year";
 import { DisclosureEditor, NotesTab } from "./financials-notes";
 import type { DisclosureActions } from "./financials-notes";
 import { AlertTriangle, CheckCheck, Download, Plus, Send } from "lucide-react";
@@ -688,6 +689,7 @@ export default function FinancialsPage() {
               </table>
             </Card>
           )}
+          <PriorYearFigures engagementId={engagementId} authFetch={authFetch} canWrite={canWrite} busy={busy} act={act} />
           <Card className="mt-4" title="Disclosure checklist" pad={false}>
             <table className="w-full">
               <thead><tr className="border-b"><Th>Disclosure</Th><Th>Status</Th></tr></thead>
