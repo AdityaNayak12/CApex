@@ -89,3 +89,16 @@ code can land before the CA's data arrives.
 
 `pypdf` was already in `requirements-dev.in` and `.txt`, and CI installs the
 `.txt`, so the PDF text assertions run in CI. No change needed.
+
+## P4.4 as built
+
+- Migration `20261125_fs_mapping_line_codes`: an account mapping with no
+  `line_code` whose `line_item` equals a line label in its entity's pack
+  (after trimming spaces) gets that line's code. Other rows stay unmapped for
+  review. Existing codes and review states are untouched. No schema change.
+- Analytics page: the free-text "Create mapping" and "Edit" forms are gone. A
+  link sends the CA to the Financial statements mapping tab. Accepting a
+  suggestion and Approve/Reject on existing rows stay.
+- Not done: the `/analytics/mappings` POST and PATCH endpoints still accept
+  free text, and `line_item` is not dropped yet (PRD §7: one release later).
+  The analytics mapping table is not rebuilt under Financial statements.

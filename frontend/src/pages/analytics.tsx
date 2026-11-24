@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Alert, Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Stat, Th, Td } from "../components/ui/bits";
-import { acceptFsSuggestions, createAccountMapping, getAnalytics, getFsMapping, getFsStatements, listAccountMappings, listFsFormatPacks, setFsMapping, updateAccountMapping } from "../audit-api";
+import { acceptFsSuggestions, getAnalytics, getFsMapping, getFsStatements, listAccountMappings, listFsFormatPacks, setFsMapping, updateAccountMapping } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import {
@@ -34,9 +33,7 @@ import { cn } from "@/lib/utils";
 import { ArrowRight, Download, Info } from "lucide-react";
 
 const tabs = ["Schedule III", "Ageing", "Trends", "Ratios"] as const;
-type Statement = "balance_sheet" | "profit_loss";
 
-const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const btnCls = "flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated disabled:opacity-50";
 
 const money = (n: number | null) => (n === null ? "—" : Math.abs(n) >= 10000000 ? crore(n) : inr(n));
@@ -62,10 +59,6 @@ export default function AnalyticsPage() {
   const [ratiosFailed, setRatiosFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState<number | null>(null);
-  const [creating, setCreating] = useState<number | null>(null);
-  const [editing, setEditing] = useState<number | null>(null);
-  const [draftLine, setDraftLine] = useState("");
-  const [draftStatement, setDraftStatement] = useState<Statement>("balance_sheet");
   const requestSequence = useRef(0);
 
   const load = useCallback(async () => {
@@ -119,8 +112,6 @@ export default function AnalyticsPage() {
   }, [authFetch, engagementId, constitution, toast]);
 
   useEffect(() => {
-    setCreating(null);
-    setEditing(null);
     void load();
   }, [load]);
 
@@ -166,20 +157,6 @@ export default function AnalyticsPage() {
     }
   };
 
-  const saveNew = async (e: FormEvent, accountId: number) => {
-    e.preventDefault();
-    if (engagementId === null) return;
-    if (!draftLine.trim()) {
-      toast("Line item required", "Enter a Schedule III line item before saving.", "info");
-      return;
-    }
-    const ok = await run(accountId, () => createAccountMapping(BASE_URL, authFetch, engagementId, { ledger_account_id: accountId, statement_section: draftStatement, line_item: draftLine.trim(), review_state: "PENDING" }), "Mapping saved as pending");
-    if (ok) {
-      setCreating(null);
-      setDraftLine("");
-    }
-  };
-
   const suggestionFor = useMemo(() => new Map(fsRows.filter((r) => !r.line_code && r.suggested_code).map((r) => [r.ledger_account_id, r])), [fsRows]);
   const bulkReady = mappingCounts(fsRows).bulkReady;
 
@@ -197,16 +174,6 @@ export default function AnalyticsPage() {
   const setReview = (m: AccountMapping, state: string) => {
     if (engagementId === null) return;
     void run(m.id, () => updateAccountMapping(BASE_URL, authFetch, engagementId, m.id, { review_state: state }), `Mapping ${state.toLowerCase()}`);
-  };
-
-  const saveEdit = async (m: AccountMapping, lineItem: string, statement: Statement) => {
-    if (engagementId === null) return;
-    if (!lineItem.trim()) {
-      toast("Line item required", "Enter a Schedule III line item before saving.", "info");
-      return;
-    }
-    const ok = await run(m.id, () => updateAccountMapping(BASE_URL, authFetch, engagementId, m.id, { line_item: lineItem.trim(), statement_section: statement }), "Mapping updated");
-    if (ok) setEditing(null);
   };
 
   if (!activeEngagement) {
@@ -355,7 +322,6 @@ export default function AnalyticsPage() {
             ) : (
               <ul className="grid gap-2 text-[12px] md:grid-cols-2">
                 {view.exceptions.map((x, i) => {
-                  const open = x.accountId !== null && creating === x.accountId;
                   const suggestion = x.accountId !== null ? suggestionFor.get(x.accountId) : undefined;
                   return (
                     <li key={`${x.accountId}-${i}`} className="flex items-start gap-2 rounded-md border p-3">
@@ -374,29 +340,11 @@ export default function AnalyticsPage() {
                           </div>
                         )}
                         {canWrite && x.accountId !== null ? (
-                          <button
-                            onClick={() => {
-                              setCreating(open ? null : x.accountId);
-                              setDraftLine("");
-                            }}
-                            className="mt-1 inline-block text-teal hover:underline"
-                          >
-                            {open ? "Cancel" : "Create mapping →"}
-                          </button>
+                          <Link to="/app/financials" className="mt-1 inline-block text-teal hover:underline">
+                            Map in Financial statements →
+                          </Link>
                         ) : (
                           <div className="mt-1 text-muted-foreground">Read-only for this role</div>
-                        )}
-                        {open && canWrite && x.accountId !== null && (
-                          <form className="mt-2 grid gap-2" onSubmit={(e) => void saveNew(e, x.accountId!)}>
-                            <select aria-label="New mapping statement" value={draftStatement} onChange={(e) => setDraftStatement(e.target.value as Statement)} className={inputCls}>
-                              <option value="balance_sheet">Balance sheet</option>
-                              <option value="profit_loss">Profit and loss</option>
-                            </select>
-                            <input aria-label="New mapping line item" value={draftLine} onChange={(e) => setDraftLine(e.target.value)} placeholder="Schedule III line item" className={inputCls} />
-                            <button type="submit" disabled={saving === x.accountId} className="rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">
-                              {saving === x.accountId ? "Saving…" : "Save pending"}
-                            </button>
-                          </form>
                         )}
                       </div>
                     </li>
@@ -406,7 +354,7 @@ export default function AnalyticsPage() {
             )}
           </Card>
 
-          <Card className="xl:col-span-2" title="Account mappings" action={<span className="text-[12px] text-muted-foreground">Only approved mappings classify balances</span>} pad={false}>
+          <Card className="xl:col-span-2" title="Account mappings" action={<span className="text-[12px] text-muted-foreground">Only approved mappings classify balances. Change a head in <Link to="/app/financials" className="text-teal hover:underline">Financial statements</Link></span>} pad={false}>
             {mappings.length === 0 ? (
               <div className="p-4 text-[12px] text-muted-foreground">No account mapping rows are available.</div>
             ) : (
@@ -427,11 +375,7 @@ export default function AnalyticsPage() {
                       mapping={m}
                       accountName={accountNames.get(String(m.ledger_account_id)) ?? `Account #${m.ledger_account_id}`}
                       canWrite={canWrite}
-                      editing={editing === m.id}
                       saving={saving === m.id}
-                      onEdit={() => setEditing(m.id)}
-                      onCancel={() => setEditing(null)}
-                      onSave={saveEdit}
                       onReview={setReview}
                     />
                   ))}
@@ -686,65 +630,27 @@ function MappingRow({
   mapping,
   accountName,
   canWrite,
-  editing,
   saving,
-  onEdit,
-  onCancel,
-  onSave,
   onReview,
 }: {
   mapping: AccountMapping;
   accountName: string;
   canWrite: boolean;
-  editing: boolean;
   saving: boolean;
-  onEdit: () => void;
-  onCancel: () => void;
-  onSave: (mapping: AccountMapping, lineItem: string, statement: Statement) => Promise<void>;
   onReview: (mapping: AccountMapping, reviewState: string) => void;
 }) {
-  const [lineItem, setLineItem] = useState(mapping.line_item || "");
-  const [statement, setStatement] = useState<Statement>(mapping.statement_section || "balance_sheet");
   const isGlobal = mapping.engagement_id === null;
-  useEffect(() => {
-    setLineItem(mapping.line_item || "");
-    setStatement(mapping.statement_section || "balance_sheet");
-  }, [mapping.line_item, mapping.statement_section]);
   return (
     <tr className="border-b align-top last:border-0 hover:bg-elevated/60">
       <Td>{accountName}</Td>
-      <Td className="text-muted-foreground">
-        {editing && canWrite ? (
-          <select aria-label={`Statement for mapping ${mapping.id}`} value={statement} onChange={(e) => setStatement(e.target.value as Statement)} className={inputCls}>
-            <option value="balance_sheet">Balance sheet</option>
-            <option value="profit_loss">Profit and loss</option>
-          </select>
-        ) : (
-          mapping.statement_section || "—"
-        )}
-      </Td>
-      <Td>{editing && canWrite ? <input aria-label={`Line item for mapping ${mapping.id}`} value={lineItem} onChange={(e) => setLineItem(e.target.value)} className={inputCls} /> : mapping.line_item || "—"}</Td>
+      <Td className="text-muted-foreground">{mapping.statement_section || "—"}</Td>
+      <Td>{mapping.line_item || "—"}</Td>
       <Td>
         <Pill state={mapping.review_state.toLowerCase() === "approved" ? "pass" : mapping.review_state.toLowerCase() === "rejected" ? "fail" : "warn"}>{mapping.review_state.toLowerCase()}</Pill>
       </Td>
       <Td>
         <div className="flex flex-wrap gap-1">
-          {isGlobal || !canWrite ? (
-            <span className="text-[11px] text-muted-foreground">{isGlobal ? "Global · read-only" : "Read-only for this role"}</span>
-          ) : editing ? (
-            <>
-              <button type="button" disabled={saving} onClick={() => void onSave(mapping, lineItem, statement)} className={btnCls}>
-                Save
-              </button>
-              <button type="button" onClick={onCancel} className={btnCls}>
-                Cancel
-              </button>
-            </>
-          ) : (
-            <button type="button" onClick={onEdit} className={btnCls}>
-              Edit
-            </button>
-          )}
+          {(isGlobal || !canWrite) && <span className="text-[11px] text-muted-foreground">{isGlobal ? "Global · read-only" : "Read-only for this role"}</span>}
           {!isGlobal && canWrite && mapping.review_state.toUpperCase() !== "APPROVED" && (
             <button type="button" disabled={saving} onClick={() => onReview(mapping, "APPROVED")} className={btnCls}>
               Approve
