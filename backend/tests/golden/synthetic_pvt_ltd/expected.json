@@ -1,0 +1,27 @@
+{
+  "balance_sheet": {
+    "BS.EL":      {"current": "155000", "prior": "130000"},
+    "BS.SF":      {"current": "123000", "prior": "120000"},
+    "BS.SF.SC":   {"current": "100000", "prior": "100000"},
+    "BS.SF.RS":   {"current": "23000",  "prior": "20000"},
+    "BS.CL":      {"current": "32000",  "prior": "10000"},
+    "BS.CL.TP":   {"current": "30000",  "prior": "10000"},
+    "BS.CL.STP":  {"current": "2000",   "prior": "0"},
+    "BS.AS":      {"current": "155000", "prior": "130000"},
+    "BS.NCA":     {"current": "20000",  "prior": "20000"},
+    "BS.NCA.PPE": {"current": "20000",  "prior": "20000"},
+    "BS.CA":      {"current": "135000", "prior": "110000"},
+    "BS.CA.TR":   {"current": "40000",  "prior": "40000"},
+    "BS.CA.CCE":  {"current": "90000",  "prior": "70000"},
+    "BS.CA.STLA": {"current": "5000",   "prior": "0"}
+  },
+  "profit_and_loss": {
+    "PL.IN":      {"current": "200000", "prior": "150000"},
+    "PL.IN.REV":  {"current": "200000", "prior": "150000"},
+    "PL.EX":      {"current": "197000", "prior": "142000"},
+    "PL.EX.PUR":  {"current": "120000", "prior": "100000"},
+    "PL.EX.EMP":  {"current": "60000",  "prior": "42000"},
+    "PL.EX.OEX":  {"current": "17000",  "prior": "0"},
+    "PL.BT":      {"current": "0",      "prior": "0"}
+  }
+}
