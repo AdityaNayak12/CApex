@@ -20,6 +20,13 @@ test("draft comparison defaults to the previous release against the latest", () 
   assert.deepEqual(defaultComparison([{ id: 9, version: 3 }, { id: 4, version: 1 }, { id: 7, version: 2 }]), { from: 7, to: 9 });
 });
 
+import { parseApprovers } from "./src/lib/live/financials.ts";
+
+test("approver names split on commas or lines and drop blanks", () => {
+  assert.deepEqual(parseApprovers("Asha Rao, Ravi Shah\n  ,Meena "), ["Asha Rao", "Ravi Shah", "Meena"]);
+  assert.deepEqual(parseApprovers("  "), []);
+});
+
 test("statement rows flatten sections, groups, lines and totals in order", () => {
   const tree = [{
     code: "BS.AS", label: "ASSETS", lines: [], current: "155000.00", prior: null,

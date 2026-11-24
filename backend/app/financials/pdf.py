@@ -2,7 +2,9 @@
 profit and loss, notes, and signature blocks.
 
 Every page carries the draft banner: the statements are prepared from the
-books for management to approve and adopt (PRD section 8, Section 144). When a
+books for management to approve and adopt (PRD section 8, Section 144). Once
+management's approval of a released draft is recorded, that version's pages
+say who approved it and when instead. When a
 rounding unit is chosen, the face uses the engine's rounded figures and each
 note line rounds its ledgers to the same unit, with any difference shown as a
 rounding row so the note still agrees with the face.
@@ -22,6 +24,12 @@ from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 BANNER = "DRAFT: prepared from the books of account, subject to approval and adoption by management."
+APPROVERS = {"board_meeting": "the Board of Directors", "partners_meeting": "the partners", "proprietor": "the proprietor"}
+
+
+def _long_date(value: Any) -> str:
+    day = value if isinstance(value, date) else date.fromisoformat(str(value))
+    return f"{day.day} {day.strftime('%B %Y')}"
 CENT = Decimal("0.01")
 STYLES = getSampleStyleSheet()
 BODY = ParagraphStyle("body", parent=STYLES["BodyText"], fontSize=8.5, leading=11)
@@ -277,11 +285,14 @@ def to_pdf(statements: Mapping[str, Any], meta: Mapping[str, Any], forms: Mappin
     profit = (rounding or statements)["profit"]
     prior_profit = (rounding or statements).get("prior_profit")
 
+    approval = meta.get("approval")
+    approved = f"Approved by {APPROVERS[approval['meeting']]} on {_long_date(approval['approved_on'])}." if approval else None
+
     def page(canvas: Any, doc: Any) -> None:
         canvas.saveState()
         canvas.setFont("Helvetica-Bold", 8)
-        canvas.setFillColor(colors.HexColor("#b42318"))
-        canvas.drawCentredString(A4[0] / 2, A4[1] - 12 * mm, BANNER)
+        canvas.setFillColor(colors.HexColor("#555555" if approved else "#b42318"))
+        canvas.drawCentredString(A4[0] / 2, A4[1] - 12 * mm, approved or BANNER)
         canvas.setFillColor(colors.HexColor("#555555"))
         canvas.setFont("Helvetica", 7.5)
         canvas.drawString(20 * mm, 10 * mm, f"{meta['entity']}: financial statements for the year ended {year_end}")
@@ -289,7 +300,7 @@ def to_pdf(statements: Mapping[str, Any], meta: Mapping[str, Any], forms: Mappin
         canvas.restoreState()
 
     story: list[Any] = [Spacer(1, 50 * mm), _p(meta["entity"], TITLE), _p(f"Financial statements for the year ended {year_end}", STYLES["Heading2"])]
-    story += [Spacer(1, 6), _p(statements["pack"]["title"], BODY), _p(f"Draft {meta.get('version') or 'preview (not released)'}", BODY), Spacer(1, 12), _p(BANNER, SMALL), PageBreak()]
+    story += [Spacer(1, 6), _p(statements["pack"]["title"], BODY), _p(f"{'Version' if approved else 'Draft'} {meta.get('version') or 'preview (not released)'}", BODY), Spacer(1, 12), _p(approved or BANNER, SMALL), PageBreak()]
 
     for title, tree, extra in (
         (f"Balance Sheet as at {year_end}", bs, []),

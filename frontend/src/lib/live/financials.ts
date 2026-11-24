@@ -163,7 +163,22 @@ export type FsStatements = {
   result_fingerprint: string;
 };
 
-export type FsDraft = { id: number; version: number; pack: string; input_fingerprint: string; result_fingerprint: string; released_by_user_id: number | null; created_at: string | null };
+export type FsApprovalMeeting = "board_meeting" | "partners_meeting" | "proprietor";
+
+export type FsApproval = { meeting: FsApprovalMeeting; approved_on: string; approvers: string[]; note: string | null; recorded_by_user_id: number | null; recorded_at: string | null };
+
+export type FsDraft = { id: number; version: number; pack: string; input_fingerprint: string; result_fingerprint: string; released_by_user_id: number | null; created_at: string | null; approval?: FsApproval | null };
+
+export const MEETING_LABELS: Record<FsApprovalMeeting, string> = {
+  board_meeting: "Board meeting",
+  partners_meeting: "Partners' meeting",
+  proprietor: "Proprietor",
+};
+
+// Names typed one per line or comma-separated; blanks dropped.
+export function parseApprovers(text: string): string[] {
+  return text.split(/[,\n]/).map((name) => name.trim()).filter(Boolean);
+}
 
 export type FsDraftComparison = {
   from: FsDraft;

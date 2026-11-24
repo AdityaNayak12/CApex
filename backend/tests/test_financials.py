@@ -284,6 +284,38 @@ def test_drafts_compare_and_feed_the_workpapers():
     assert any(note["code"] == "N.STP" for note in workpapers["financial_statements_notes"]["payload"]["rows"])
 
 
+def test_management_approval_replaces_the_draft_banner():
+    pypdf = pytest.importorskip("pypdf")
+    headers = _register("manager")
+    engagement_id, ids = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    _map_all(base, headers)
+    _fill_disclosures(base, headers, ids)
+    draft = client.post(f"{base}/drafts", headers=headers).json()
+    url = f"{base}/drafts/{draft['id']}/approval"
+    today = date.today().isoformat()
+    body = {"meeting": "board_meeting", "approved_on": today, "approvers": ["Asha Rao", " "], "note": "Board resolution 4/2026"}
+
+    _set_role(headers["X-Test-Email"], "preparer")
+    assert client.post(url, headers=headers, json=body).status_code == 403
+    _set_role(headers["X-Test-Email"], "manager")
+    assert client.post(url, headers=headers, json={**body, "approved_on": "2020-01-01"}).status_code == 422
+    assert client.post(url, headers=headers, json={**body, "approvers": [" "]}).status_code == 422
+    recorded = client.post(url, headers=headers, json=body)
+    assert recorded.status_code == 201 and recorded.json()["approval"]["approvers"] == ["Asha Rao"]
+    assert client.post(url, headers=headers, json=body).status_code == 409
+    assert client.get(f"{base}/drafts", headers=headers).json()[0]["approval"]["meeting"] == "board_meeting"
+
+    text = lambda path: "\n".join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(client.get(path, headers=headers, params={"format": "pdf"}).content)).pages)
+    approved = text(f"{base}/drafts/{draft['id']}")
+    assert "Approved by the Board of Directors on" in approved and "DRAFT: prepared" not in approved and "Version v1" in approved
+    assert "DRAFT: prepared" in text(f"{base}/statements")  # the live preview stays a draft
+
+    assert client.delete(url, headers=headers).status_code == 204
+    assert client.get(f"{base}/drafts", headers=headers).json()[0]["approval"] is None
+    assert client.delete(url, headers=headers).status_code == 404
+
+
 def test_engine_is_deterministic_and_flags_continuity_gaps():
     accounts = [{"id": 1, "name": "Cash"}, {"id": 2, "name": "Capital"}]
     snapshots = [

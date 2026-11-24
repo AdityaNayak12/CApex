@@ -1,0 +1,61 @@
+# Draft financial statements — what is left after Phase 3
+
+Status: approved 2026-11-24 with the recommended defaults. P4.1 (management approval) built. Builds on P1–P3 (PRs #12–#24).
+
+## Where the feature stands
+
+All PRD phases (P1, P2, P3) are built and merged to `main` (#12–#23). #24
+added bill-wise ageing from Tally, which covers item 6 below.
+
+## Left to build
+
+### Needed before the pilot (P4)
+
+| # | Item | Why | Size |
+| --- | --- | --- | --- |
+| 1 | **Management approval on a released draft.** Record who adopted the statements (board meeting or partners' meeting, date, approver names). The draft banner drops from that version's PDF; the approval is logged and pinned. | PRD §8 (Section 144): the banner stays until management approval is recorded. Today it never goes away. | S |
+| 2 | **Prior-year figures for first-year clients.** Upload last year's signed balance sheet and P&L (Excel template keyed by line code) as the comparatives source when there is no prior release; the comparatives check then runs against it. | PRD check 6 ("or the uploaded signed statements"). Every client is first-year on the platform, so today the check is "not applicable" for all of them. | M |
+| 3 | **Golden-set harness.** A test fixture folder for anonymised client trial balances with their signed statements, and a test that drafts each one and diffs it line by line to the rupee. Packs get `approved_by` only when their golden set passes. | PRD §8 and every phase's exit criterion. The packs are unsigned until this runs on real data. The CA supplies the data. | S code, data from CA |
+| 4 | **One mapping screen.** Move the analytics mapping UI under Financial statements and migrate old free-text `line_item` values to line codes where they match exactly (the rest stay unmapped). | PRD §6.1 and §7. Today two screens map the same ledgers. | M |
+| 5 | **CI runs the PDF checks.** Add `pypdf` to the backend test requirements. | The PDF text assertions are skipped when `pypdf` is missing. | XS |
+
+### Worth doing after the pilot starts (P5)
+
+| # | Item | Notes |
+| --- | --- | --- |
+| 6 | Bill-wise ageing from Tally | Connector change to pull bill allocations; FIFO stays the fallback. |
+| 7 | Carry reclassification switch-offs to next year | Offered as suggestions, like mappings. |
+| 8 | Success metrics | Time from final TB to approved draft, share of suggestions accepted unchanged, release-gate failures by check (PRD §10). Most events are already in the activity log; this is a report. |
+| 9 | Export agreed adjustments as a Tally import file | PRD open question 6; a file, not a write-back. |
+| 10 | Rupee sign in the PDF | Bundle a font with the ₹ glyph; captions say "Rs." today. |
+| 11 | Netting rules | Only when a pack needs them. |
+
+### Not planned (PRD non-goals)
+
+Ind AS (Division II), XBRL, consolidation, auditor's report and CARO.
+
+## Delivery
+
+P4 as five small PRs in the order above, each independent of #18. Item 3's
+code can land before the CA's data arrives.
+
+## Decisions (2026-11-24)
+
+1. Management approval is recorded per released draft version.
+2. Prior-year figures come from an Excel template keyed by line code.
+3. Free-text mappings that do not match a line exactly stay unmapped for
+   review.
+
+## P4.1 as built
+
+- `fs_draft_approvals` (migration `20261124_fs_draft_approvals`): one row per
+  released draft with the meeting (board, partners, proprietor), the date,
+  who approved and an optional reference. Drafts themselves stay immutable.
+- `POST`/`DELETE …/drafts/{id}/approval`: manager, partner or admin only.
+  The date must fall between the draft's release and today. Withdrawing is
+  logged alongside the original entry.
+- An approved version's PDF replaces the red draft banner with "Approved by
+  the Board of Directors on …" (or the partners, or the proprietor), and its
+  cover says "Version" instead of "Draft". The live preview always stays a
+  draft.
+- Release tab: a "Management approval" column with an inline form.
