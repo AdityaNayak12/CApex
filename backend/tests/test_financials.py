@@ -458,6 +458,44 @@ def test_regulatory_answers_may_be_drafted_partly_but_confirm_needs_them_all():
     assert client.put(f"{base}/disclosures/regulatory_information", headers=headers, json={"payload": {"crypto_held": "maybe"}}).status_code == 422
 
 
+def _filled_template(content, amounts):
+    book = load_workbook(io.BytesIO(content))
+    for row in book["Last year"].iter_rows(min_row=2):
+        if row[0].value in amounts:
+            row[4].value = amounts[row[0].value]
+    buffer = io.BytesIO()
+    book.save(buffer)
+    return buffer.getvalue()
+
+
+def test_signed_prior_year_figures_feed_the_comparatives_check():
+    from app.financials.prior_year import _amount
+    headers = _register("manager")
+    engagement_id, _ = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    _map_all(base, headers)
+    comparatives = lambda: {c["code"]: c for c in client.get(f"{base}/statements", headers=headers).json()["checks"]}.get("COMPARATIVES")
+    assert comparatives() is None and client.get(f"{base}/prior-year", headers=headers).json()["source"] is None
+
+    template = client.get(f"{base}/prior-year/template", headers=headers)
+    codes = [row[0] for row in load_workbook(io.BytesIO(template.content))["Last year"].iter_rows(min_row=2, values_only=True)]
+    assert codes == list(PACK.line_items)
+    upload = lambda content: client.post(f"{base}/prior-year", headers=headers, files={"file": ("signed-fy25.xlsx", content, "application/octet-stream")})
+    assert "Excel template" in upload(b"not a workbook").json()["detail"]
+    # Last year's signed balance sheet and P&L, as the seeded books show them.
+    signed = {"BS.SF.SC": 100000, "BS.SF.RS": "20,000", "BS.CL.TP": 10000, "BS.NCA.PPE": 20000, "BS.CA.TR": 40000, "BS.CA.CCE": 70000, "PL.IN.REV": 150000, "PL.EX.PUR": 100000, "PL.EX.EMP": 42000}
+    assert "does not balance" in upload(_filled_template(template.content, {**signed, "BS.CA.CCE": 71000})).json()["detail"]
+    stored = upload(_filled_template(template.content, signed))
+    assert stored.status_code == 201 and stored.json()["source"] == "signed_statements" and stored.json()["uploaded"]["lines"] == 9
+    assert comparatives()["status"] == "pass"
+
+    upload(_filled_template(template.content, {**signed, "BS.CL.TP": 12000, "BS.CA.CCE": 72000}))
+    check = comparatives()
+    assert check["status"] == "fail" and {d["code"] for d in check["detail"]["differences"]} == {"BS.CL.TP", "BS.CA.CCE"}
+    assert client.delete(f"{base}/prior-year", headers=headers).status_code == 204 and comparatives() is None
+    assert (_amount("(1,200)"), _amount("₹ 3,400.50"), _amount(" ")) == (Decimal("-1200"), Decimal("3400.50"), None)
+
+
 def test_cwip_ageing_must_add_up_to_the_face():
     accounts = [{"id": 1, "name": "Factory building WIP"}, {"id": 2, "name": "Capital"}]
     snapshots = [{"ledger_account_id": 1, "closing_balance": "900"}, {"ledger_account_id": 2, "closing_balance": "-900"}]

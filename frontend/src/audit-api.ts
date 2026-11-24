@@ -414,6 +414,29 @@ export function uploadTdsChallans(baseUrl: string, authFetch: AuthFetch, engagem
   return requestJson<TdsChallanSource>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/challans`), { method: "POST", body: form });
 }
 
+export type FsPriorYear = { prior_release_version: number | null; uploaded: { filename: string | null; lines: number; uploaded_at: string | null } | null; source: "prior_release" | "signed_statements" | null };
+
+export function getFsPriorYear(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<FsPriorYear>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/prior-year`));
+}
+
+export async function downloadFsPriorYearTemplate(baseUrl: string, authFetch: AuthFetch, engagementId: number): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/financials/prior-year/template`));
+  if (!response.ok) throw new Error(`Download failed (HTTP ${response.status})`);
+  return response.blob();
+}
+
+export function uploadFsPriorYear(baseUrl: string, authFetch: AuthFetch, engagementId: number, file: File) {
+  const form = new FormData();
+  form.append("file", file);
+  return requestJson<FsPriorYear>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/prior-year`), { method: "POST", body: form });
+}
+
+export async function deleteFsPriorYear(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/financials/prior-year`), { method: "DELETE" });
+  if (!response.ok) throw new Error(`Remove failed (HTTP ${response.status})`);
+}
+
 export function listTdsFiles(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: "statements" | "form26as") {
   return requestJson<TdsSourceFile[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/${kind}`));
 }

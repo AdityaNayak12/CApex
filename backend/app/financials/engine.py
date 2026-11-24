@@ -420,7 +420,7 @@ def build(
     comparatives = _comparatives(balance_sheet, profit_and_loss, prior_release, disclosures)
     if comparatives is not None:
         open_rows = [row for row in comparatives if not row["mark"]]
-        checks.append(_check("COMPARATIVES", "Previous-year figures agree with last year's released draft", "fail" if open_rows else "pass", {"differences": comparatives, "unexplained": len(open_rows)}))
+        checks.append(_check("COMPARATIVES", "Previous-year figures agree with last year's released draft or signed statements", "fail" if open_rows else "pass", {"differences": comparatives, "unexplained": len(open_rows)}))
     bad_maturities = [r for r in current["reclassifications"] if r.get("error")]
     if any(r["rule"] == (pack.current_maturity or {}).get("code") for r in current["reclassifications"]):
         checks.append(_check("CURRENT_MATURITY", "Current maturities do not exceed the loan balance", "fail" if bad_maturities else "pass", {"errors": bad_maturities}))

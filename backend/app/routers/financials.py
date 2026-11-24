@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -21,6 +21,8 @@ from app.financials import compare, disclosures, engine, formatpack
 from app.financials.models import Adjustment, Disclosure, FinancialStatementDraft, ReclassOverride
 from app.financials.pdf import to_pdf
 from app.financials.render import to_xlsx
+from app.financials import prior_year
+from app.ingestion.limits import MAX_UPLOAD_BYTES, read_upload_limited
 from app.routers.analytics import _dataset_for_engagement, _financial_year
 from app.routers.reconciliations import WRITE_ROLES, _engagement
 from app.errors import public_detail
@@ -32,6 +34,8 @@ APPROVER_ROLES = ("admin", "partner", "manager")
 REVIEWED_STATES = ("APPROVED", "REVIEWED")
 BULK_SOURCES = {"carry_forward", "reserved_group"}
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+# Last year's signed figures live in the engagement's disclosure store under this code; no pack form uses it.
+PRIOR_YEAR_CODE = "prior_year_figures"
 Format = Literal["json", "xlsx", "pdf"]
 
 
@@ -503,13 +507,75 @@ def delete_reclass_override(engagement_id: int, override_id: int, db: Session = 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+def _prior_release(db: Session, engagement: Engagement) -> FinancialStatementDraft | None:
+    prior_engagement = _prior_engagement(db, engagement)
+    return db.scalar(select(FinancialStatementDraft).where(FinancialStatementDraft.engagement_id == prior_engagement.id).order_by(FinancialStatementDraft.version.desc())) if prior_engagement else None
+
+
+@router.get("/engagements/{engagement_id}/financials/prior-year")
+def get_prior_year(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Where the comparatives check takes last year from: a released draft here, or uploaded signed figures."""
+    engagement = _engagement(db, engagement_id, current_user)
+    released = _prior_release(db, engagement)
+    row = _saved_disclosures(db, engagement.id).get(PRIOR_YEAR_CODE)
+    uploaded = {"filename": row.payload.get("filename"), "lines": len(row.payload["figures"]), "uploaded_at": _utc(row.updated_at)} if row else None
+    return {"prior_release_version": released.version if released else None, "uploaded": uploaded, "source": "prior_release" if released else "signed_statements" if row else None}
+
+
+@router.get("/engagements/{engagement_id}/financials/prior-year/template")
+def prior_year_template(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    return Response(content=prior_year.template(_pack(db, engagement)), media_type=XLSX, headers={"Content-Disposition": 'attachment; filename="last-year-figures-template.xlsx"'})
+
+
+@router.post("/engagements/{engagement_id}/financials/prior-year", status_code=status.HTTP_201_CREATED)
+def upload_prior_year(engagement_id: int, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Store last year's signed figures from the filled template; replaces any earlier upload."""
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    pack = _pack(db, engagement)
+    try:
+        figures = prior_year.parse(read_upload_limited(file, MAX_UPLOAD_BYTES), pack)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    row = _disclosure_row(db, engagement, PRIOR_YEAR_CODE)
+    row.payload = {"figures": engine.jsonable(figures), "filename": (file.filename or "")[:255], "pack": pack.pack}
+    row.status, row.updated_by_user_id = "confirmed", current_user.id
+    db.flush()
+    _log(db, current_user, engagement, "financials.prior_year.uploaded", "fs_disclosure", row.id, {"filename": row.payload["filename"], "lines": len(figures)})
+    db.commit()
+    return get_prior_year(engagement_id, db, current_user)
+
+
+@router.delete("/engagements/{engagement_id}/financials/prior-year", status_code=status.HTTP_204_NO_CONTENT)
+def delete_prior_year(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    row = _saved_disclosures(db, engagement.id).get(PRIOR_YEAR_CODE)
+    if row is None:
+        raise HTTPException(status_code=404, detail="No figures uploaded")
+    _log(db, current_user, engagement, "financials.prior_year.removed", "fs_disclosure", row.id, {"filename": row.payload.get("filename")})
+    db.delete(row)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[str, Any]:
     year = _year(engagement)
     pack = _pack(db, engagement)
     dataset = _dataset_for_engagement(db, engagement)
     adjustments = db.scalars(select(Adjustment).where(Adjustment.engagement_id == engagement.id).order_by(Adjustment.id)).all()
-    prior_engagement = _prior_engagement(db, engagement)
-    prior_release = db.scalar(select(FinancialStatementDraft).where(FinancialStatementDraft.engagement_id == prior_engagement.id).order_by(FinancialStatementDraft.version.desc())) if prior_engagement else None
+    prior_release = _prior_release(db, engagement)
+    saved = _saved_disclosures(db, engagement.id)
+    uploaded = saved.get(PRIOR_YEAR_CODE)
+    if prior_release:
+        release = {**prior_release.statements, "result_fingerprint": prior_release.result_fingerprint}
+    elif uploaded:
+        release = prior_year.as_release(uploaded.payload["figures"], pack, engine.digest(uploaded.payload["figures"]))
+    else:
+        release = None
     return engine.build(
         accounts=[_account_payload(a) for a in _accounts(db, engagement).values()],
         snapshots=dataset["snapshots"],
@@ -518,11 +584,11 @@ def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[
         adjustments=[{"id": a.id, "kind": a.kind, "narration": a.narration, "lines": a.lines} for a in adjustments],
         pack=pack,
         include_proposed=include_proposed,
-        disclosures={code: {"status": row.status, "payload": row.payload, "reason": row.reason} for code, row in _saved_disclosures(db, engagement.id).items()},
+        disclosures={code: {"status": row.status, "payload": row.payload, "reason": row.reason} for code, row in saved.items() if code != PRIOR_YEAR_CODE},
         reclass_overrides=[{"rule": o.rule, "ledger_account_id": o.ledger_account_id, "reason": o.reason} for o in _overrides(db, engagement)],
         journals=[{"ledger_account_id": line["ledger_account_id"], "posting_date": entry["posting_date"], "side": line["side"], "amount": line["amount"]} for entry in dataset["journal_entries"] for line in entry["lines"]],
         period=(dataset["period_start"], dataset["period_end"]),
-        prior_release={**prior_release.statements, "result_fingerprint": prior_release.result_fingerprint} if prior_release else None,
+        prior_release=release,
     )
 
 
