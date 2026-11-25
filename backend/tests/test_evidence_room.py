@@ -355,3 +355,29 @@ def test_download_quotes_in_filename_cannot_break_the_header():
     message["content-disposition"] = disposition
     assert message.get_filename() == upload.json()["versions"][0]["original_filename"]
     assert [key for key, _ in message.get_params(header="content-disposition")] == ["attachment", "filename"]  # one parameter: the quote cannot inject a second
+
+
+def test_move_request_between_folders_and_delete_folder_keeps_contents():
+    headers = _register()
+    eid = _engagement(headers)
+    base = f"/engagements/{eid}/evidence"
+    a = client.post(f"{base}/folders", headers=headers, json={"name": "A"}).json()["id"]
+    b = client.post(f"{base}/folders", headers=headers, json={"name": "B", "parent_id": a}).json()["id"]
+    req = client.post(f"{base}/requests", headers=headers, json={"title": "Bank letter", "folder_id": a}).json()["id"]
+    up = client.post(f"{base}/requests/{req}/upload", headers=headers, files={"file": ("n.pdf", b"%PDF-1.7 n", "application/pdf")})
+    assert up.status_code == 201, up.text
+    file_id = up.json()["id"]
+
+    moved = client.patch(f"{base}/requests/{req}", headers=headers, json={"folder_id": b})
+    assert moved.status_code == 200 and moved.json()["folder_id"] == b
+    room = client.get(base, headers=headers).json()
+    assert next(f for f in room["files"] if f["id"] == file_id)["folder_id"] == b
+    assert client.patch(f"{base}/requests/{req}", headers=headers, json={"folder_id": 99999}).status_code == 404
+
+    # deleting A removes subfolder B too; the request and its file survive at Root
+    assert client.delete(f"{base}/folders/{a}", headers=headers).status_code == 204
+    room = client.get(base, headers=headers).json()
+    assert room["folders"] == []
+    assert next(r for r in room["requests"] if r["id"] == req)["folder_id"] is None
+    assert next(f for f in room["files"] if f["id"] == file_id)["folder_id"] is None
+    assert client.delete(f"{base}/folders/{a}", headers=headers).status_code == 404

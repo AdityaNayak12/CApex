@@ -17,6 +17,7 @@ import {
   linkEvidence,
   nextEvidenceRequestActions,
   transitionEvidenceRequest,
+  deleteEvidenceFolder,
   updateEvidenceRequest,
   uploadEvidence,
   uploadEvidenceRequest,
@@ -63,6 +64,7 @@ export default function EvidencePage() {
   const [fileDescription, setFileDescription] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editAssignee, setEditAssignee] = useState("");
+  const [editFolder, setEditFolder] = useState("");
   const [commentText, setCommentText] = useState("");
   const [reviewNote, setReviewNote] = useState("");
   const [targetType, setTargetType] = useState<EvidenceTargetType>("exception");
@@ -109,6 +111,7 @@ export default function EvidencePage() {
   useEffect(() => {
     setEditDescription(selRequest?.description ?? "");
     setEditAssignee(selRequest?.assigned_to_user_id ? String(selRequest.assigned_to_user_id) : "");
+    setEditFolder(selRequest?.folder_id ? String(selRequest.folder_id) : "");
     setReviewNote("");
     setShowVersions(false);
     setCommentText("");
@@ -141,6 +144,12 @@ export default function EvidencePage() {
       setFolderName("");
       setFolderParent("");
     }
+  };
+
+  const removeFolder = async () => {
+    if (engagementId === null || !canManage || !selFolder) return;
+    if (!window.confirm(`Delete folder "${selFolder.name}" and its subfolders? Files and requests inside move to Root; nothing else is deleted.`)) return;
+    if (await run(() => deleteEvidenceFolder(BASE_URL, authFetch, engagementId, selFolder.id), "Folder deleted")) setFolderId(null);
   };
 
   const submitRequest = async (e: FormEvent) => {
@@ -199,7 +208,7 @@ export default function EvidencePage() {
     e.preventDefault();
     if (engagementId === null || !canManage || !selRequest) return;
     await run(
-      () => updateEvidenceRequest(BASE_URL, authFetch, engagementId, selRequest.id, { description: editDescription.trim() || null, assigned_to_user_id: editAssignee ? Number(editAssignee) : null }),
+      () => updateEvidenceRequest(BASE_URL, authFetch, engagementId, selRequest.id, { description: editDescription.trim() || null, assigned_to_user_id: editAssignee ? Number(editAssignee) : null, folder_id: editFolder ? Number(editFolder) : null }),
       "Request saved",
     );
   };
@@ -567,6 +576,14 @@ export default function EvidencePage() {
                   <form onSubmit={submitRequestUpdate} className="mt-4 grid gap-2">
                     <div className="caps">Edit request</div>
                     <input inputMode="numeric" value={editAssignee} onChange={(e) => setEditAssignee(e.target.value)} placeholder="Assignee user ID" aria-label="Edit assignee user ID" className={inputCls} />
+                    <select value={editFolder} onChange={(e) => setEditFolder(e.target.value)} aria-label="Move request to folder" className={inputCls}>
+                      <option value="">Root</option>
+                      {room.folders.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </select>
                     <textarea value={editDescription} onChange={(e) => setEditDescription(e.target.value)} placeholder="Description" aria-label="Edit request description" className={cn(inputCls, "min-h-14")} />
                     <button type="submit" disabled={saving} className={btnCls}>
                       Save request details
@@ -612,6 +629,11 @@ export default function EvidencePage() {
                 ))}
                 {room.folders.length === 0 && <div className="px-3 py-1.5 text-muted-foreground">No folders yet.</div>}
               </div>
+              {canManage && selFolder && (
+                <button type="button" onClick={() => void removeFolder()} disabled={saving} className={cn(btnCls, "mt-3 w-full")}>
+                  Delete folder “{selFolder.name}”
+                </button>
+              )}
               {canManage && (
                 <form onSubmit={submitFolder} className="mt-3 grid gap-2">
                   <input value={folderName} onChange={(e) => setFolderName(e.target.value)} placeholder="New folder, e.g. Bank confirmations" aria-label="New folder name" className={inputCls} />

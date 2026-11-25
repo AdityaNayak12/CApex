@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -360,6 +360,31 @@ def create_folder(engagement_id: int, payload: FolderInput, db: Session = Depend
     return row
 
 
+@router.delete("/engagements/{engagement_id}/evidence/folders/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_folder(engagement_id: int, folder_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, "admin", "partner", "manager", "preparer")
+    folder = _folder(db, engagement, folder_id)
+    # Subfolders go with it; files and requests are never deleted, they move to Root.
+    parents = {row.id: row.parent_id for row in db.scalars(select(EvidenceFolder).where(EvidenceFolder.engagement_id == engagement.id))}
+    doomed = {folder.id}
+    grew = True
+    while grew:
+        grew = False
+        for fid, pid in parents.items():
+            if pid in doomed and fid not in doomed:
+                doomed.add(fid)
+                grew = True
+    db.execute(update(EvidenceFile).where(EvidenceFile.folder_id.in_(doomed)).values(folder_id=None))
+    db.execute(update(EvidenceRequest).where(EvidenceRequest.folder_id.in_(doomed)).values(folder_id=None))
+    db.expire_all()
+    name = folder.name
+    db.delete(db.get(EvidenceFolder, folder_id))
+    _activity(db, engagement, current_user, "evidence.folder_deleted", "evidence_folder", folder_id, {"name": name, "subfolders": len(doomed) - 1})
+    db.commit()
+
+
 def _upload_file(
     *,
     db: Session,
@@ -531,6 +556,9 @@ def update_request(engagement_id: int, request_id: int, payload: RequestUpdate, 
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assigned user not found")
     for key, value in payload.model_dump(exclude_unset=True).items():
         setattr(row, key, value)
+    # The UI files a request under its attached file's folder, so the file moves with it.
+    if "folder_id" in payload.model_fields_set and row.evidence_file_id:
+        _file(db, engagement, row.evidence_file_id).folder_id = payload.folder_id
     _activity(db, engagement, current_user, "evidence.request_updated", "evidence_request", row.id, {"fields": sorted(payload.model_dump(exclude_unset=True))})
     db.commit()
     db.refresh(row)
