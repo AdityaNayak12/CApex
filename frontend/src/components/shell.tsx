@@ -13,6 +13,8 @@ import { CommandPalette } from "./CommandPalette";
 import { UserMenu } from "./UserMenu";
 import { isMacPlatform } from "../lib/platform";
 import { isPaletteShortcut, shortcutLabel } from "../lib/live/search";
+import { globalKeyAction, isGoToShortcut } from "../lib/live/shortcuts";
+import { ShortcutsDialog } from "./ShortcutsDialog";
 
 const roleLabel = (role?: string) => (role ? role.charAt(0).toUpperCase() + role.slice(1) : "—");
 
@@ -27,22 +29,29 @@ function RoleSwitcher() {
   );
 }
 
-function EngagementSwitcher() {
+function EngagementSwitcher({ open, setOpen }: { open: boolean; setOpen: (open: boolean) => void }) {
   const { engagements, entities, activeEngagement, activeEntity, setActiveEngagementId } = useSession();
-  const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (!open) return;
     const h = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
     document.addEventListener("mousedown", h);
-    return () => document.removeEventListener("mousedown", h);
-  }, []);
+    document.addEventListener("keydown", esc);
+    // F2/F3 land here: put focus on the current engagement so arrows/Tab and Enter work at once.
+    (ref.current?.querySelector<HTMLElement>("[data-current='true']") ?? ref.current?.querySelector<HTMLElement>("[data-engagement]"))?.focus();
+    return () => {
+      document.removeEventListener("mousedown", h);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open, setOpen]);
   const fy = fiscalYearLabel(activeEngagement?.period_start, activeEngagement?.period_end);
   return (
     <div ref={ref} className="relative mx-3 mb-2 rounded-md border bg-elevated px-3 py-2">
       <div className="caps text-[9px]">Client entity</div>
-      <button onClick={() => setOpen((o) => !o)} className="mt-0.5 flex w-full items-center justify-between text-left text-[13px] font-semibold">
+      <button onClick={() => setOpen(!open)} aria-haspopup="listbox" aria-expanded={open} title="Change company / period (F2, F3)" className="mt-0.5 flex w-full items-center justify-between text-left text-[13px] font-semibold">
         <span className="truncate">{activeEntity?.name ?? "No engagement"}</span>
         <ChevronDown className="size-3.5 text-muted-foreground" />
       </button>
@@ -50,13 +59,17 @@ function EngagementSwitcher() {
         {activeEngagement ? [fy, engagementCode(activeEngagement.id)].filter(Boolean).join(" · ") : "—"}
       </div>
       {open && (
-        <div className="card absolute left-0 right-0 top-full z-40 mt-1 max-h-[300px] overflow-y-auto p-1.5 shadow-xl">
+        <div role="listbox" aria-label="Engagements" className="card absolute left-0 right-0 top-full z-40 mt-1 max-h-[300px] overflow-y-auto p-1.5 shadow-xl">
           {engagements.length === 0 && <div className="px-2 py-2 text-[12px] text-muted-foreground">No engagements yet.</div>}
           {engagements.map((eng) => {
             const ent = entities.find((x) => x.id === eng.entity_id);
             return (
               <button
                 key={eng.id}
+                role="option"
+                aria-selected={eng.id === activeEngagement?.id}
+                data-engagement
+                data-current={eng.id === activeEngagement?.id}
                 onClick={() => {
                   setActiveEngagementId(eng.id);
                   setOpen(false);
@@ -86,6 +99,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const firmName = authUser?.organization_name ?? "";
   const fy = fiscalYearLabel(activeEngagement?.period_start, activeEngagement?.period_end);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const mac = isMacPlatform();
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -94,24 +109,46 @@ export function Shell({ children }: { children: React.ReactNode }) {
       return false;
     }
   });
-  const toggleSidebar = () =>
-    setCollapsed((c) => {
-      try {
-        localStorage.setItem("sidebar-collapsed", c ? "0" : "1");
-      } catch {
-        /* storage blocked: state still works for this session */
-      }
-      return !c;
-    });
+  const setSidebarCollapsed = (next: boolean) => {
+    try {
+      localStorage.setItem("sidebar-collapsed", next ? "1" : "0");
+    } catch {
+      /* storage blocked: state still works for this session */
+    }
+    setCollapsed(next);
+  };
+  const toggleSidebar = () => setSidebarCollapsed(!collapsed);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!isPaletteShortcut(e, mac)) return;
+      if (!isPaletteShortcut(e, mac) && !isGoToShortcut(e)) return;
       e.preventDefault();
       setPaletteOpen((open) => !open);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [mac]);
+  // F2/F3 open the engagement list, Esc goes back, ? shows the cheat sheet. Capture phase, so an open
+  // dialog or menu is still in the DOM and keeps its own Esc before this sees it.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const action = globalKeyAction(e, {
+        editing: !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)),
+        overlayOpen: !!document.querySelector('[role="dialog"],[role="menu"],[role="listbox"]'),
+        canGoBack: loc !== "/app" && window.history.length > 1,
+      });
+      if (!action) return;
+      e.preventDefault();
+      if (action === "back") window.history.back();
+      else if (action === "help") setHelpOpen(true);
+      else {
+        if (collapsed) setSidebarCollapsed(false);
+        setPickerOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
   return (
     <div className="flex h-screen overflow-hidden">
       <aside
@@ -127,7 +164,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </div>
         </Link>
 
-        <EngagementSwitcher />
+        <EngagementSwitcher open={pickerOpen} setOpen={setPickerOpen} />
 
         <nav className="flex-1 overflow-y-auto px-2 pb-4">
           {groups.map((g) => (
@@ -153,7 +190,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           ))}
         </nav>
 
-        <UserMenu />
+        <UserMenu onShortcuts={() => setHelpOpen(true)} />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -188,10 +225,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
             aria-label="Search"
           >
             <Search className="size-3.5" />
-            Search findings, workpapers, evidence…
-            <kbd className="mono ml-4 rounded border px-1 text-[10px]">{shortcutLabel(mac)}</kbd>
+            Go To: pages, findings, workpapers…
+            <kbd className="mono ml-4 rounded border px-1 text-[10px]">Alt G</kbd>
           </button>
-          <button onClick={() => setPaletteOpen(true)} className="rounded-md p-2 hover:bg-elevated 2xl:hidden" aria-label="Search" title={`Search (${shortcutLabel(mac)})`}>
+          <button onClick={() => setPaletteOpen(true)} className="rounded-md p-2 hover:bg-elevated 2xl:hidden" aria-label="Search" title={`Go To (Alt G, ${shortcutLabel(mac)})`}>
             <Search className="size-4" />
           </button>
           <RoleSwitcher />
@@ -211,6 +248,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <main className="flex-1 overflow-y-auto p-6">{children}</main>
       </div>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      {helpOpen && <ShortcutsDialog onClose={() => setHelpOpen(false)} />}
     </div>
   );
 }
