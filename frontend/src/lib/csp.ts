@@ -12,8 +12,9 @@ export function contentSecurityPolicy(apiBaseUrl: string): string {
     "img-src 'self' data: blob:",
     "media-src 'self'",
     `connect-src 'self' ${api} ${GSI}`,
-    `frame-src ${GSI}`,
-    "object-src 'none'",
+    // blob: lets the workpaper preview show a generated PDF in a frame; nothing remote is allowed.
+    `frame-src ${GSI} blob:`,
+    "object-src blob:",
     "base-uri 'self'",
     "form-action 'self'",
   ].join("; ");

@@ -48,6 +48,7 @@ import type { ControlInput, ControlTestInput, DeficiencyInput } from "./lib/live
 import { formatErrorDetail } from "./lib/error-detail.ts";
 import type { ReviewPointInput } from "./lib/live/review";
 import type { WorkpaperReadiness } from "./lib/live/workpapers";
+import type { PreviewSheet } from "./lib/preview";
 import { settleJob } from "./lib/live/jobs.ts";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
 import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsApprovalMeeting, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
@@ -305,6 +306,11 @@ export async function exportWorkpaper(baseUrl: string, authFetch: AuthFetch, eng
   const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/workpapers/${workpaperId}/export/${kind}`));
   if (!response.ok) throw await failure(response);
   return response.blob();
+}
+
+export async function previewWorkpaperSheets(baseUrl: string, authFetch: AuthFetch, engagementId: number, workpaperId: number): Promise<PreviewSheet[]> {
+  const body = await requestJson<{ sheets: PreviewSheet[] }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpapers/${workpaperId}/preview/sheets`));
+  return body.sheets;
 }
 
 export function listNotifications(baseUrl: string, authFetch: AuthFetch) {
