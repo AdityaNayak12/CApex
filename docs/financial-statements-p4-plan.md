@@ -82,13 +82,11 @@ code can land before the CA's data arrives.
   folders: the test is skipped.
 - `golden/README.md` describes the folder format for the CA's data.
   `synthetic_pvt_ltd` is made-up and only shows the format.
-- Not covered: notes, cash flow and ratios (face only for now), and pack
-  `approved_by`, which stays null until real clients pass.
-
-## P4.5 status
-
-`pypdf` was already in `requirements-dev.in` and `.txt`, and CI installs the
-`.txt`, so the PDF text assertions run in CI. No change needed.
+- Later addition: optional `notes`, `cash_flow` and `ratios` sections in
+  `expected.json`, compared only for what is listed, and an optional
+  `disclosures` input. A test also fails if a pack has `approved_by` set but no
+  golden client other than a `synthetic_*` one. Pack `approved_by` stays null
+  until the CA's real clients pass.
 
 ## P4.4 as built
 
@@ -99,6 +97,11 @@ code can land before the CA's data arrives.
 - Analytics page: the free-text "Create mapping" and "Edit" forms are gone. A
   link sends the CA to the Financial statements mapping tab. Accepting a
   suggestion and Approve/Reject on existing rows stay.
-- Not done: the `/analytics/mappings` POST and PATCH endpoints still accept
-  free text, and `line_item` is not dropped yet (PRD §7: one release later).
-  The analytics mapping table is not rebuilt under Financial statements.
+- Later addition: `POST`/`PATCH …/analytics/mappings` resolve the head. When
+  the entity's constitution has a format pack, `line_item` must equal a pack
+  label (spaces trimmed) or the call returns 422 pointing to the Financial
+  statements mapping tab. The code and statement come from the pack. Without a
+  constitution there is no pack, so free text still saves.
+- Not done: `line_item` is not dropped. Lead schedules and the analytics page
+  still read it, and PRD §7 says to drop it one release later. The analytics
+  mapping table stays read-mostly (Approve/Reject on existing rows).
