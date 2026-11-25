@@ -70,12 +70,98 @@ def _lines(workpaper: Any, *, evidence_links: Iterable[Any] | None = None, findi
     return lines
 
 
+# Internal ids and per-row lineage (the dataset fingerprint is printed once under "Source references").
+_HIDDEN_COLUMNS = {"account_id", "account_code", "source_refs"}
+
+
+def _is_scalar(value: Any) -> bool:
+    return not isinstance(value, (Mapping, list, tuple))
+
+
+def _cell_text(value: Any) -> str:
+    if isinstance(value, Mapping):
+        return ", ".join(f"{_label(k)}: {_cell_text(v)}" for k, v in value.items()) or "-"
+    if isinstance(value, (list, tuple)):
+        return "; ".join(_cell_text(v) for v in value) or "-"
+    if value is None or value == "":
+        return "-"
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    if isinstance(value, (float, Decimal)):
+        return f"{value:,.2f}"
+    return str(value)
+
+
+def _label(key: Any) -> str:
+    return str(key).replace("_", " ").capitalize()
+
+
+def _pdf_flowables(value: Any, body: Any, small: Any, width: float) -> list[Any]:
+    """Render a payload value as readable flowables instead of a JSON dump."""
+    from reportlab.lib import colors
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, Spacer, Table, TableStyle
+
+    def para(text: Any, style: Any = body) -> Any:
+        return Paragraph(_html_text(_cell_text(text)), style)
+
+    if isinstance(value, Mapping) and value:
+        scalars = [(k, v) for k, v in value.items() if _is_scalar(v)]
+        out: list[Any] = []
+        if scalars:
+            kv = [[para(_label(k) if i == 0 else "", small), para(chunk, small)] for k, v in scalars for i, chunk in enumerate(_text_chunks(_cell_text(v)))]
+            table = Table(kv, colWidths=[width * 0.3, width * 0.7])
+            table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#e2e8f0")), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+            out.append(table)
+        for key, child in value.items():
+            if not _is_scalar(child):
+                out += [Spacer(1, 4), Paragraph(f"<b>{_html_text(_label(key))}</b>", body), *_pdf_flowables(child, body, small, width)]
+        return out
+    if isinstance(value, (list, tuple)) and value and all(isinstance(row, Mapping) for row in value):
+        columns = [k for k in dict.fromkeys(k for row in value for k in row) if k not in _HIDDEN_COLUMNS and any(row.get(k) not in (None, "") for row in value)]
+        weights = [min(max(len(_label(k)), *(len(_cell_text(row.get(k))) for row in value[:200])), 40) + 4 for k in columns]
+        widths = [width * w / sum(weights) for w in weights]
+        numeric = [all(isinstance(row.get(k), (int, float, Decimal)) and not isinstance(row.get(k), bool) or row.get(k) is None for row in value) for k in columns]
+        data = [[Paragraph(f"<b>{_html_text(_label(k))}</b>", small) for k in columns]]
+        for row in value:
+            # A table cell cannot split across pages, so long text spills into continuation rows.
+            parts = [_text_chunks(_cell_text(row.get(k))) if row.get(k) is not None else [""] for k in columns]
+            for line in range(max(len(chunks) for chunks in parts)):
+                data.append([para(chunks[line] if line < len(chunks) else "", small) for chunks in parts])
+        table = Table(data, colWidths=widths, repeatRows=1)
+        style = [
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#cbd5e1")),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e2e8f0")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+            ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ]
+        table.setStyle(TableStyle(style))
+        for index, is_num in enumerate(numeric):
+            if is_num:
+                for row_index in range(1, len(data)):
+                    data[row_index][index].style = right_style(small)
+        return [table]
+    if isinstance(value, (list, tuple)) and value:
+        return [para(chunk) for chunk in _text_chunks("; ".join(_cell_text(item) for item in value))]
+    if isinstance(value, Mapping) or isinstance(value, (list, tuple)):
+        return [para("None")]
+    return [para(chunk) for chunk in _text_chunks(_cell_text(value))]
+
+
+def right_style(base: Any) -> Any:
+    from reportlab.lib.enums import TA_RIGHT
+    from reportlab.lib.styles import ParagraphStyle
+
+    return ParagraphStyle("num", parent=base, alignment=TA_RIGHT)
+
+
 def export_pdf(workpaper: Any, *, evidence_links: Iterable[Any] | None = None, finding_links: Iterable[Any] | None = None, review_notes: Iterable[Any] | None = None, audit_trail: Iterable[Any] | None = None) -> bytes:
     """Return a readable PDF containing workpaper data and its lineage."""
     try:
         from reportlab.lib import colors
-        from reportlab.lib.pagesizes import A4
-        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.lib.pagesizes import A4, landscape
+        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
         from reportlab.lib.units import mm
         from reportlab.pdfgen.canvas import Canvas
         from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
@@ -83,33 +169,34 @@ def export_pdf(workpaper: Any, *, evidence_links: Iterable[Any] | None = None, f
         raise RuntimeError("PDF export requires reportlab") from exc
 
     stream = io.BytesIO()
-    document = SimpleDocTemplate(stream, pagesize=A4, rightMargin=16 * mm, leftMargin=16 * mm, topMargin=14 * mm, bottomMargin=14 * mm, pageCompression=0)
+    page = landscape(A4)
+    document = SimpleDocTemplate(stream, pagesize=page, rightMargin=14 * mm, leftMargin=14 * mm, topMargin=12 * mm, bottomMargin=12 * mm, pageCompression=0)
+    width = page[0] - 28 * mm
     styles = getSampleStyleSheet()
     body = styles["BodyText"]
     body.leading = 13
-    title = styles["Title"]
-    story = [Paragraph(str(_value(workpaper, "name", "Audit workpaper")), title), Spacer(1, 8)]
-    rows: list[list[Any]] = []
-    for label, value in _lines(workpaper, evidence_links=evidence_links, finding_links=finding_links, review_notes=review_notes, audit_trail=audit_trail):
-        if label == "Canonical manifest":
-            chunks = _manifest_chunks(value)
-            for index, chunk in enumerate(chunks):
-                rows.append([Paragraph(f"<b>{label}</b>" if index == 0 else "", body), Paragraph(_html_text(chunk), body)])
-            continue
-        text = value if isinstance(value, str) else _json(value)
-        for index, chunk in enumerate(_text_chunks(str(text))):
-            rows.append([Paragraph(f"<b>{label}</b>" if index == 0 else "", body), Paragraph(_html_text(chunk), body)])
-    table = Table(rows, colWidths=[36 * mm, 142 * mm], repeatRows=0)
-    table.setStyle(TableStyle([
+    small = ParagraphStyle("small", parent=body, fontSize=7.5, leading=9.5)
+    heading = ParagraphStyle("section", parent=styles["Heading3"], spaceBefore=10, spaceAfter=3)
+    story: list[Any] = [Paragraph(_html_text(str(_value(workpaper, "name", "Audit workpaper"))), styles["Title"]), Spacer(1, 6)]
+    lines = _lines(workpaper, evidence_links=evidence_links, finding_links=finding_links, review_notes=review_notes, audit_trail=audit_trail)
+    header_rows = [[Paragraph(f"<b>{label}</b>", body), Paragraph(_html_text(_cell_text(value)), body)] for label, value in lines[:6]]
+    header = Table(header_rows, colWidths=[36 * mm, width - 36 * mm])
+    header.setStyle(TableStyle([
         ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
         ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#f1f5f9")),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 5),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
     ]))
-    story.append(table)
+    story.append(header)
+    for label, value in lines[6:]:
+        story.append(Paragraph(_html_text(label), heading))
+        if label == "Canonical manifest":
+            # Manifest is a hashed canonical artifact: keep it verbatim.
+            story += [Paragraph(_html_text(chunk), small) for chunk in _manifest_chunks(value)]
+        elif isinstance(value, str):
+            story.append(Paragraph(_html_text(value or "-"), body))
+        else:
+            story += _pdf_flowables(value, body, small, width)
+
     def deterministic_canvas(*args: Any, **kwargs: Any) -> Canvas:
         kwargs["invariant"] = 1
         return Canvas(*args, **kwargs)
