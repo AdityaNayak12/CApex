@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from datetime import date
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -360,6 +361,31 @@ def create_folder(engagement_id: int, payload: FolderInput, db: Session = Depend
     return row
 
 
+@router.delete("/engagements/{engagement_id}/evidence/folders/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_folder(engagement_id: int, folder_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, "admin", "partner", "manager", "preparer")
+    folder = _folder(db, engagement, folder_id)
+    # Subfolders go with it; files and requests are never deleted, they move to Root.
+    parents = {row.id: row.parent_id for row in db.scalars(select(EvidenceFolder).where(EvidenceFolder.engagement_id == engagement.id))}
+    doomed = {folder.id}
+    grew = True
+    while grew:
+        grew = False
+        for fid, pid in parents.items():
+            if pid in doomed and fid not in doomed:
+                doomed.add(fid)
+                grew = True
+    db.execute(update(EvidenceFile).where(EvidenceFile.folder_id.in_(doomed)).values(folder_id=None))
+    db.execute(update(EvidenceRequest).where(EvidenceRequest.folder_id.in_(doomed)).values(folder_id=None))
+    db.expire_all()
+    name = folder.name
+    db.delete(db.get(EvidenceFolder, folder_id))
+    _activity(db, engagement, current_user, "evidence.folder_deleted", "evidence_folder", folder_id, {"name": name, "subfolders": len(doomed) - 1})
+    db.commit()
+
+
 def _upload_file(
     *,
     db: Session,
@@ -531,10 +557,29 @@ def update_request(engagement_id: int, request_id: int, payload: RequestUpdate, 
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assigned user not found")
     for key, value in payload.model_dump(exclude_unset=True).items():
         setattr(row, key, value)
+    # The UI files a request under its attached file's folder, so the file moves with it.
+    if "folder_id" in payload.model_fields_set and row.evidence_file_id:
+        _file(db, engagement, row.evidence_file_id).folder_id = payload.folder_id
     _activity(db, engagement, current_user, "evidence.request_updated", "evidence_request", row.id, {"fields": sorted(payload.model_dump(exclude_unset=True))})
     db.commit()
     db.refresh(row)
     return row
+
+
+@router.delete("/engagements/{engagement_id}/evidence/requests/{request_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_request(engagement_id: int, request_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, "admin", "partner", "manager", "preparer")
+    row = _request(db, engagement, request_id)
+    if row.evidence_file_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This request has an uploaded file. Remove the file first, or keep the request as the record.")
+    db.execute(delete(EvidenceComment).where(EvidenceComment.evidence_request_id == row.id))
+    db.execute(delete(EvidenceLink).where(EvidenceLink.target_type == "evidence_request", EvidenceLink.target_id == row.id))
+    title = row.title
+    db.delete(row)
+    _activity(db, engagement, current_user, "evidence.request_deleted", "evidence_request", request_id, {"title": title})
+    db.commit()
 
 
 @router.post("/engagements/{engagement_id}/evidence/requests/{request_id}/transition", response_model=EvidenceRequestResponse)
@@ -608,6 +653,30 @@ def upload_request_evidence(
         raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=public_detail(error))
     db.refresh(row)
     return _file_response(db, row)
+
+
+@router.delete("/engagements/{engagement_id}/evidence/requests/{request_id}/file", status_code=status.HTTP_204_NO_CONTENT)
+def remove_request_evidence(engagement_id: int, request_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, "admin", "partner", "manager", "preparer", "client")
+    request_row = _request(db, engagement, request_id)
+    # Once review starts, evidence is part of the audit record and stays; this only undoes a wrong upload.
+    if request_row.status != "uploaded" or not request_row.evidence_file_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only an uploaded file that has not entered review can be removed")
+    file_row = _file(db, engagement, request_row.evidence_file_id)
+    stored = [SimpleNamespace(storage_key=v.storage_key) for v in file_row.versions]
+    name = file_row.name
+    db.execute(delete(EvidenceLink).where(EvidenceLink.evidence_file_id == file_row.id))
+    db.execute(delete(EvidenceComment).where(EvidenceComment.evidence_file_id == file_row.id))
+    request_row.evidence_file_id = None
+    request_row.status = "requested"
+    db.flush()
+    db.delete(file_row)
+    _activity(db, engagement, current_user, "evidence.file_removed", "evidence_request", request_row.id, {"file": name, "versions": len(stored)})
+    db.commit()
+    for version in stored:
+        cleanup_evidence_version(version)
 
 
 def _target_exists(db: Session, engagement: Engagement, target_type: str, target_id: int) -> bool:

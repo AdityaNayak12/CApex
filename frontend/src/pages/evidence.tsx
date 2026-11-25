@@ -17,6 +17,9 @@ import {
   linkEvidence,
   nextEvidenceRequestActions,
   transitionEvidenceRequest,
+  deleteEvidenceFolder,
+  deleteEvidenceRequest,
+  removeEvidenceRequestFile,
   updateEvidenceRequest,
   uploadEvidence,
   uploadEvidenceRequest,
@@ -45,6 +48,7 @@ export default function EvidencePage() {
 
   const [room, setRoom] = useState<EvidenceRoom | null>(null);
   const [loading, setLoading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [saving, setSaving] = useState(false);
   const requestSequence = useRef(0);
   const [selKey, setSelKey] = useState<string | null>(null);
@@ -63,6 +67,7 @@ export default function EvidencePage() {
   const [fileDescription, setFileDescription] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editAssignee, setEditAssignee] = useState("");
+  const [editFolder, setEditFolder] = useState("");
   const [commentText, setCommentText] = useState("");
   const [reviewNote, setReviewNote] = useState("");
   const [targetType, setTargetType] = useState<EvidenceTargetType>("exception");
@@ -109,6 +114,7 @@ export default function EvidencePage() {
   useEffect(() => {
     setEditDescription(selRequest?.description ?? "");
     setEditAssignee(selRequest?.assigned_to_user_id ? String(selRequest.assigned_to_user_id) : "");
+    setEditFolder(selRequest?.folder_id ? String(selRequest.folder_id) : "");
     setReviewNote("");
     setShowVersions(false);
     setCommentText("");
@@ -143,6 +149,24 @@ export default function EvidencePage() {
     }
   };
 
+  const removeRequest = async () => {
+    if (engagementId === null || !canManage || !selRequest) return;
+    if (!window.confirm(`Delete request "${selRequest.title}"? This cannot be undone.`)) return;
+    if (await run(() => deleteEvidenceRequest(BASE_URL, authFetch, engagementId, selRequest.id), "Request deleted")) setSelKey(null);
+  };
+
+  const removeFile = async () => {
+    if (engagementId === null || !canUpload || !selRequest || !selFile) return;
+    if (!window.confirm(`Remove "${selFile.name}"? The request goes back to "requested" so a new file can be uploaded.`)) return;
+    await run(() => removeEvidenceRequestFile(BASE_URL, authFetch, engagementId, selRequest.id), "File removed");
+  };
+
+  const removeFolder = async () => {
+    if (engagementId === null || !canManage || !selFolder) return;
+    if (!window.confirm(`Delete folder "${selFolder.name}" and its subfolders? Files and requests inside move to Root; nothing else is deleted.`)) return;
+    if (await run(() => deleteEvidenceFolder(BASE_URL, authFetch, engagementId, selFolder.id), "Folder deleted")) setFolderId(null);
+  };
+
   const submitRequest = async (e: FormEvent) => {
     e.preventDefault();
     if (engagementId === null || !canManage || !reqTitle.trim()) return;
@@ -166,20 +190,23 @@ export default function EvidencePage() {
     }
   };
 
-  const upload = async (e: ChangeEvent<HTMLInputElement>, requestId?: number) => {
-    const input = e.currentTarget;
-    const file = input.files?.[0];
+  const uploadFile = async (file: File | undefined, requestId?: number) => {
     if (!file || engagementId === null || !canUpload) return;
     const ok = await run(
       () => (requestId ? uploadEvidenceRequest(BASE_URL, authFetch, engagementId, requestId, file, fileTags, fileDescription) : uploadEvidence(BASE_URL, authFetch, engagementId, file, folderId, fileTags, fileDescription)),
       "Evidence uploaded",
     );
-    input.value = "";
     if (ok && !requestId) {
       setPanel(null);
       setFileTags("");
       setFileDescription("");
     }
+  };
+
+  const upload = async (e: ChangeEvent<HTMLInputElement>, requestId?: number) => {
+    const input = e.currentTarget;
+    await uploadFile(input.files?.[0], requestId);
+    input.value = "";
   };
 
   const transition = (target: string) => {
@@ -199,7 +226,7 @@ export default function EvidencePage() {
     e.preventDefault();
     if (engagementId === null || !canManage || !selRequest) return;
     await run(
-      () => updateEvidenceRequest(BASE_URL, authFetch, engagementId, selRequest.id, { description: editDescription.trim() || null, assigned_to_user_id: editAssignee ? Number(editAssignee) : null }),
+      () => updateEvidenceRequest(BASE_URL, authFetch, engagementId, selRequest.id, { description: editDescription.trim() || null, assigned_to_user_id: editAssignee ? Number(editAssignee) : null, folder_id: editFolder ? Number(editFolder) : null }),
       "Request saved",
     );
   };
@@ -414,10 +441,23 @@ export default function EvidencePage() {
               </Card>
             ) : (
               <Card title={sel.code} action={<Pill state={selStatus} />}>
-                <div className="flex aspect-[4/3] items-center justify-center rounded-md border border-dashed bg-elevated">
+                <div
+                  onDragOver={canUploadToRequest ? (e) => { e.preventDefault(); setDragOver(true); } : undefined}
+                  onDragLeave={canUploadToRequest ? () => setDragOver(false) : undefined}
+                  onDrop={
+                    canUploadToRequest && selRequest
+                      ? (e) => {
+                          e.preventDefault();
+                          setDragOver(false);
+                          if (!saving) void uploadFile(e.dataTransfer.files[0], selRequest.id);
+                        }
+                      : undefined
+                  }
+                  className={cn("flex aspect-[4/3] items-center justify-center rounded-md border border-dashed bg-elevated", dragOver && "border-teal bg-teal/10")}
+                >
                   <div className="text-center text-muted-foreground">
                     {sel.type === "XLSX" ? <FileSpreadsheet className="mx-auto size-10" /> : <FileText className="mx-auto size-10" />}
-                    <div className="mt-2 text-[12px]">{!selFile ? "Nothing uploaded yet" : `Preview · ${sel.type} · ${sel.size}`}</div>
+                    <div className="mt-2 text-[12px]">{dragOver ? "Drop to upload" : !selFile ? (canUploadToRequest ? "Nothing uploaded yet · drag a file here" : "Nothing uploaded yet") : `Preview · ${sel.type} · ${sel.size}`}</div>
                   </div>
                 </div>
                 <div className="mt-3 text-[13px] font-semibold">{sel.title}</div>
@@ -489,6 +529,11 @@ export default function EvidencePage() {
                       {selRequest.status === "requested" ? "Upload file" : `Upload resubmission (v${(sel.version ?? 0) + 1})`}
                       <input type="file" className="sr-only" disabled={saving} onChange={(e) => void upload(e, selRequest.id)} />
                     </label>
+                  )}
+                  {canUpload && selRequest?.status === "uploaded" && selFile && (
+                    <button onClick={() => void removeFile()} disabled={saving} className="col-span-2 rounded-md border px-3 py-1.5 text-[12px] text-critical hover:bg-elevated disabled:opacity-50">
+                      Remove uploaded file
+                    </button>
                   )}
                   {selStatus === "accepted" && (
                     <div className="col-span-2 flex items-center gap-1.5 rounded-md border border-success/40 px-3 py-1.5 text-[12px] text-success">
@@ -567,10 +612,23 @@ export default function EvidencePage() {
                   <form onSubmit={submitRequestUpdate} className="mt-4 grid gap-2">
                     <div className="caps">Edit request</div>
                     <input inputMode="numeric" value={editAssignee} onChange={(e) => setEditAssignee(e.target.value)} placeholder="Assignee user ID" aria-label="Edit assignee user ID" className={inputCls} />
+                    <select value={editFolder} onChange={(e) => setEditFolder(e.target.value)} aria-label="Move request to folder" className={inputCls}>
+                      <option value="">Root</option>
+                      {room.folders.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </select>
                     <textarea value={editDescription} onChange={(e) => setEditDescription(e.target.value)} placeholder="Description" aria-label="Edit request description" className={cn(inputCls, "min-h-14")} />
                     <button type="submit" disabled={saving} className={btnCls}>
                       Save request details
                     </button>
+                    {!selRequest.evidence_file_id && (
+                      <button type="button" onClick={() => void removeRequest()} disabled={saving} className={cn(btnCls, "text-critical")}>
+                        Delete request
+                      </button>
+                    )}
                   </form>
                 )}
 
@@ -612,6 +670,11 @@ export default function EvidencePage() {
                 ))}
                 {room.folders.length === 0 && <div className="px-3 py-1.5 text-muted-foreground">No folders yet.</div>}
               </div>
+              {canManage && selFolder && (
+                <button type="button" onClick={() => void removeFolder()} disabled={saving} className={cn(btnCls, "mt-3 w-full")}>
+                  Delete folder “{selFolder.name}”
+                </button>
+              )}
               {canManage && (
                 <form onSubmit={submitFolder} className="mt-3 grid gap-2">
                   <input value={folderName} onChange={(e) => setFolderName(e.target.value)} placeholder="New folder, e.g. Bank confirmations" aria-label="New folder name" className={inputCls} />
@@ -628,23 +691,6 @@ export default function EvidencePage() {
                   </button>
                 </form>
               )}
-            </Card>
-
-            <Card title="Integrity">
-              <ul className="space-y-1.5 text-[12px] text-muted-foreground">
-                <li className="flex items-center gap-2">
-                  <Check className="size-3.5 text-teal" /> Every upload is kept as a new version, so earlier files are never overwritten.
-                </li>
-                <li className="flex items-center gap-2">
-                  <Check className="size-3.5 text-teal" /> Client can upload and view only their own requests.
-                </li>
-                <li className="flex items-center gap-2">
-                  <Check className="size-3.5 text-teal" /> Accept / reject restricted to Preparer, Manager, Partner.
-                </li>
-                <li className="flex items-center gap-2">
-                  <Check className="size-3.5 text-teal" /> Every action logged in the audit trail
-                </li>
-              </ul>
             </Card>
           </div>
         </div>
