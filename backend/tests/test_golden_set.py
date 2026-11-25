@@ -1,8 +1,8 @@
 """Golden-set harness: draft each client in tests/golden/ and diff every face line to the rupee.
 
 A client folder holds input.json (a trial balance with each ledger's reviewed line
-code, optional agreed adjustments) and expected.json (the signed statements). With
-no folders the test is skipped. See tests/golden/README.md.
+code, optional agreed adjustments and disclosures) and expected.json (the signed
+statements). With no folders the test is skipped. See tests/golden/README.md.
 """
 import json
 from decimal import ROUND_HALF_UP, Decimal
@@ -31,6 +31,7 @@ def _draft(spec):
         prior_snapshots=prior or None,
         mappings={i: row["line_code"] for i, row in ledgers},
         adjustments=[{"id": n, **adjustment} for n, adjustment in enumerate(spec.get("adjustments", []), start=1)],
+        disclosures=spec.get("disclosures"),
         pack=formatpack.load(spec["pack"]),
     )
 
@@ -57,3 +58,27 @@ def test_drafted_statements_match_the_signed_ones(client):
         # Whole-dict equality: a line the engine adds or drops fails as loudly as a wrong figure.
         want = {code: {k: None if v is None else str(_rupees(v)) for k, v in figures.items()} for code, figures in expected[name].items()}
         assert _face(statement) == want, name
+
+
+def test_a_signed_off_pack_has_a_real_golden_set():
+    """`approved_by` means a client's signed statements reproduce to the rupee; the made-up example does not count."""
+    covered = {formatpack.load(json.loads((c / "input.json").read_text())["pack"]).pack for c in CLIENTS if not c.name.startswith("synthetic")}
+    unproven = [pack.pack for pack in formatpack.all_packs() if pack.data.get("approved_by") and pack.pack not in covered]
+    assert not unproven, f"signed off without a golden client: {unproven}"
+
+
+@pytest.mark.parametrize("client", CLIENTS, ids=lambda p: p.name)
+def test_notes_cash_flow_and_ratios_match_when_listed(client):
+    """Optional expected.json sections. Only the listed notes, cash flow figures and ratios are compared."""
+    expected = json.loads((client / "expected.json").read_text())
+    statements = _draft(json.loads((client / "input.json").read_text()))
+    notes = {n["code"]: n for n in statements["notes"]}
+    want = expected.get("notes", {})
+    assert {c: {k: str(_rupees(notes[c][k])) for k in f} for c, f in want.items()} == {c: {k: str(_rupees(v)) for k, v in f.items()} for c, f in want.items()}
+    flow = statements["cash_flow"] or {}
+    drafted = {**{s["code"]: s["total"] for s in flow.get("sections", ())}, **{k: flow.get(k) for k in ("net_change", "opening_cash", "closing_cash")}}
+    want = expected.get("cash_flow", {})
+    assert {k: str(_rupees(drafted[k])) for k in want} == {k: str(_rupees(v)) for k, v in want.items()}
+    ratios = {r["code"]: r for r in next((n["ratios"] for n in statements["notes"] if n.get("ratios")), [])}
+    want = expected.get("ratios", {})
+    assert {c: {k: None if ratios[c][k] is None else str(ratios[c][k]) for k in f} for c, f in want.items()} == want
