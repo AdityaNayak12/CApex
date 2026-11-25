@@ -566,6 +566,22 @@ def update_request(engagement_id: int, request_id: int, payload: RequestUpdate, 
     return row
 
 
+@router.delete("/engagements/{engagement_id}/evidence/requests/{request_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_request(engagement_id: int, request_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, "admin", "partner", "manager", "preparer")
+    row = _request(db, engagement, request_id)
+    if row.evidence_file_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This request has an uploaded file. Remove the file first, or keep the request as the record.")
+    db.execute(delete(EvidenceComment).where(EvidenceComment.evidence_request_id == row.id))
+    db.execute(delete(EvidenceLink).where(EvidenceLink.target_type == "evidence_request", EvidenceLink.target_id == row.id))
+    title = row.title
+    db.delete(row)
+    _activity(db, engagement, current_user, "evidence.request_deleted", "evidence_request", request_id, {"title": title})
+    db.commit()
+
+
 @router.post("/engagements/{engagement_id}/evidence/requests/{request_id}/transition", response_model=EvidenceRequestResponse)
 def change_request_status(engagement_id: int, request_id: int, payload: RequestTransitionInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)

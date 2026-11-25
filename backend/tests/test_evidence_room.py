@@ -400,3 +400,20 @@ def test_remove_uploaded_file_only_before_review():
     assert client.post(f"{base}/requests/{req}/upload", headers=headers, files={"file": ("n2.pdf", b"%PDF-1.7 n2", "application/pdf")}).status_code == 201
     assert client.post(f"{base}/requests/{req}/transition", headers=headers, json={"status": "under_review"}).status_code == 200
     assert client.delete(f"{base}/requests/{req}/file", headers=headers).status_code == 409
+
+
+def test_delete_request_only_without_uploaded_file():
+    headers = _register()
+    eid = _engagement(headers)
+    base = f"/engagements/{eid}/evidence"
+    req = client.post(f"{base}/requests", headers=headers, json={"title": "Wrong ask"}).json()["id"]
+    client.post(f"{base}/requests/{req}/comments", headers=headers, json={"body": "note"})
+    assert client.delete(f"{base}/requests/{req}", headers=headers).status_code == 204
+    assert client.get(f"{base}/requests/{req}", headers=headers).status_code == 404
+    assert client.delete(f"{base}/requests/{req}", headers=headers).status_code == 404
+
+    kept = client.post(f"{base}/requests", headers=headers, json={"title": "Has file"}).json()["id"]
+    client.post(f"{base}/requests/{kept}/upload", headers=headers, files={"file": ("n.pdf", b"%PDF-1.7 n", "application/pdf")})
+    assert client.delete(f"{base}/requests/{kept}", headers=headers).status_code == 409
+    assert client.delete(f"{base}/requests/{kept}/file", headers=headers).status_code == 204
+    assert client.delete(f"{base}/requests/{kept}", headers=headers).status_code == 204

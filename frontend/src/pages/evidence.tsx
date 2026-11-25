@@ -18,6 +18,7 @@ import {
   nextEvidenceRequestActions,
   transitionEvidenceRequest,
   deleteEvidenceFolder,
+  deleteEvidenceRequest,
   removeEvidenceRequestFile,
   updateEvidenceRequest,
   uploadEvidence,
@@ -146,6 +147,12 @@ export default function EvidencePage() {
       setFolderName("");
       setFolderParent("");
     }
+  };
+
+  const removeRequest = async () => {
+    if (engagementId === null || !canManage || !selRequest) return;
+    if (!window.confirm(`Delete request "${selRequest.title}"? This cannot be undone.`)) return;
+    if (await run(() => deleteEvidenceRequest(BASE_URL, authFetch, engagementId, selRequest.id), "Request deleted")) setSelKey(null);
   };
 
   const removeFile = async () => {
@@ -617,6 +624,11 @@ export default function EvidencePage() {
                     <button type="submit" disabled={saving} className={btnCls}>
                       Save request details
                     </button>
+                    {!selRequest.evidence_file_id && (
+                      <button type="button" onClick={() => void removeRequest()} disabled={saving} className={cn(btnCls, "text-critical")}>
+                        Delete request
+                      </button>
+                    )}
                   </form>
                 )}
 
