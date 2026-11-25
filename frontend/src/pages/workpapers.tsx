@@ -168,15 +168,16 @@ export default function WorkpapersPage() {
     }
   };
 
-  const download = async (workpaper: Workpaper, kind: WorkpaperExportKind) => {
-    if (engagementId === null) return;
-    const startedFor = engagementId;
+  // `scope` pins the export to the engagement a preview was opened for, even if the active one changed since.
+  const download = async (workpaper: Workpaper, kind: WorkpaperExportKind, scope?: number) => {
+    const startedFor = scope ?? engagementId;
+    if (startedFor === null) return;
     try {
       const blob = await exportWorkpaper(BASE_URL, authFetch, startedFor, workpaper.id, kind);
-      if (currentEngagement.current !== startedFor) return;
+      if (scope === undefined && currentEngagement.current !== startedFor) return;
       saveBlob(blob, kind === "zip" ? `workpaper-${workpaper.id}-evidence.zip` : `workpaper-${workpaper.id}.${kind}`);
     } catch (err) {
-      if (currentEngagement.current === startedFor) toast("Could not export workpaper", requestErrorMessage(err), "info");
+      if (scope !== undefined || currentEngagement.current === startedFor) toast("Could not export workpaper", requestErrorMessage(err), "info");
     }
   };
 
@@ -490,7 +491,7 @@ export default function WorkpapersPage() {
           title={previewing.workpaper.name}
           loadPdf={() => exportWorkpaper(BASE_URL, authFetch, previewing.engagementId, previewing.workpaper.id, "pdf")}
           loadSheets={() => previewWorkpaperSheets(BASE_URL, authFetch, previewing.engagementId, previewing.workpaper.id)}
-          onDownload={(kind) => void download(previewing.workpaper, kind)}
+          onDownload={(kind) => void download(previewing.workpaper, kind, previewing.engagementId)}
           onClose={() => setPreviewing(null)}
         />
       )}

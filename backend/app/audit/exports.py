@@ -335,9 +335,11 @@ def preview_sheets(workpaper: Any, max_rows: int = 500) -> list[dict[str, Any]]:
     workbook = load_workbook(io.BytesIO(export_xlsx(workpaper)), read_only=True, data_only=True)
     sheets = []
     for sheet in workbook.worksheets:
-        rows = [list(row) for row in sheet.iter_rows(values_only=True)]
-        total = max(len(rows) - (1 if sheet.title != "Summary" else 0), 0)
-        sheets.append({"name": sheet.title, "rows": rows[: max_rows + (1 if sheet.title != "Summary" else 0)], "total_rows": total, "truncated": total > max_rows, "has_header": sheet.title != "Summary"})
+        header = sheet.title != "Summary"
+        # Read only the capped range; total comes from the sheet's dimensions, not from loading every row.
+        rows = [list(row) for row in sheet.iter_rows(max_row=max_rows + int(header), values_only=True)]
+        total = max((sheet.max_row or 0) - int(header), 0)
+        sheets.append({"name": sheet.title, "rows": rows, "total_rows": total, "truncated": total > max_rows, "has_header": header})
     return sheets
 
 

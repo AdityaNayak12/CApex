@@ -106,7 +106,7 @@ export function WorkpaperPreview({ title, loadPdf, loadSheets, onDownload, onClo
                   <tbody>
                     {sheet.rows.slice(sheet.has_header ? 1 : 0).map((row, r) => (
                       <tr key={r} className="border-b last:border-0">
-                        {row.map((cell, c) => <td key={c} className={cn("px-3 py-1.5 align-top", typeof cell === "number" && sheet.has_header && "mono whitespace-nowrap text-right", !sheet.has_header && c === 0 && "w-56 font-semibold")}>{formatCell(cell)}</td>)}
+                        {row.map((cell, c) => <td key={c} className={cn("px-3 py-1.5 align-top", typeof cell === "number" && "mono whitespace-nowrap text-right", !sheet.has_header && c === 0 && "w-56 font-semibold")}>{formatCell(cell)}</td>)}
                       </tr>
                     ))}
                   </tbody>
