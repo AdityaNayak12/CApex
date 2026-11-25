@@ -210,22 +210,35 @@ def _xlsx_value(value: Any) -> Any:
         return float(value)
     if isinstance(value, (int, float, bool)) or value is None:
         return value
-    if isinstance(value, (dict, list, tuple)):
-        return _json(value)
-    text = str(value)
-    return "'" + text if text[:1] in {"=", "+", "-", "@"} else text
+    return _cell_text(value) if isinstance(value, (Mapping, list, tuple)) else str(value)
 
 
-def _xlsx_text(value: Any) -> str:
-    text = str(value)
-    return "'" + text if text[:1] in {"=", "+", "-", "@"} else text
+def _flatten(record: Any, prefix: str = "") -> dict[str, Any]:
+    """Expand nested mappings into one column per leaf so numbers stay numeric."""
+    if not isinstance(record, Mapping):
+        return {prefix or "Value": record}
+    flat: dict[str, Any] = {}
+    for key, child in record.items():
+        name = f"{prefix}: {_label(key)}" if prefix else _label(key)
+        flat.update(_flatten(child, name) if isinstance(child, Mapping) and child else {name: child})
+    return flat
+
+
+def _xlsx_sheet_name(name: str, used: set[str]) -> str:
+    base = re.sub(r"[\\/*?:\[\]]", " ", _label(name)).strip()[:28] or "Sheet"
+    candidate, index = base, 2
+    while candidate.lower() in used:
+        candidate, index = f"{base} {index}", index + 1
+    used.add(candidate.lower())
+    return candidate
 
 
 def export_xlsx(workpaper: Any) -> bytes:
-    """Return an XLSX with scalar numbers kept as numeric cells."""
+    """Return an XLSX: a Summary sheet plus one formatted table sheet per list."""
     try:
         from openpyxl import Workbook
-        from openpyxl.styles import Font
+        from openpyxl.styles import Alignment, Font, PatternFill
+        from openpyxl.utils import get_column_letter
     except ImportError as exc:  # pragma: no cover - dependency installation is environment-specific
         raise RuntimeError("XLSX export requires openpyxl") from exc
     workbook = Workbook()
@@ -233,26 +246,73 @@ def export_xlsx(workpaper: Any) -> bytes:
     workbook.properties.created = fixed_time
     workbook.properties.modified = fixed_time
     workbook.properties.lastModifiedBy = ""
-    sheet = workbook.active
-    sheet.title = "Workpaper"
-    sheet.append(["Field", "Value"])
-    sheet["A1"].font = Font(bold=True)
-    sheet["B1"].font = Font(bold=True)
-    def append_values(label: str, value: Any) -> None:
-        if isinstance(value, Mapping):
-            for key, child in value.items():
-                append_values(f"{label}.{key}", child)
-        elif isinstance(value, (list, tuple)):
-            for index, child in enumerate(value):
-                append_values(f"{label}[{index}]", child)
-        else:
-            sheet.append([_xlsx_text(label), _xlsx_value(value)])
+    bold = Font(bold=True)
+    header_fill = PatternFill("solid", start_color="E2E8F0")
+    wrap = Alignment(wrap_text=True, vertical="top")
 
-    for label, value in _lines(workpaper):
-        append_values(label, value)
-    sheet.freeze_panes = "A2"
-    sheet.column_dimensions["A"].width = 32
-    sheet.column_dimensions["B"].width = 80
+    def put(sheet: Any, row: int, column: int, value: Any) -> Any:
+        cell = sheet.cell(row=row, column=column, value=_xlsx_value(value))
+        if isinstance(cell.value, str):
+            cell.data_type = "s"  # inert text: a leading "=" must never become a formula
+            cell.alignment = wrap
+        elif isinstance(cell.value, float):
+            cell.number_format = "#,##0.00"
+        return cell
+
+    def fit(sheet: Any, widths: dict[int, int]) -> None:
+        for column, width in widths.items():
+            sheet.column_dimensions[get_column_letter(column)].width = max(10, min(width + 2, 50))
+
+    def table(sheet: Any, records: list[Any]) -> None:
+        records = [_flatten(record) for record in records]
+        columns = list(dict.fromkeys(k for row in records for k in row))
+        widths = {}
+        for column, key in enumerate(columns, 1):
+            cell = put(sheet, 1, column, key)
+            cell.font, cell.fill = bold, header_fill
+            widths[column] = len(str(cell.value))
+        for row_index, record in enumerate(records, 2):
+            for column, key in enumerate(columns, 1):
+                cell = put(sheet, row_index, column, record.get(key))
+                widths[column] = max(widths[column], len(str(cell.value if cell.value is not None else "")))
+        fit(sheet, widths)
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{len(records) + 1}"
+
+    summary = workbook.active
+    summary.title = "Summary"
+    used = {"summary"}
+    lines = _lines(workpaper)
+    row = 1
+    pending: list[tuple[str, list[Any]]] = []
+
+    def summary_pair(label: str, value: Any) -> None:
+        nonlocal row
+        put(summary, row, 1, label).font = bold
+        put(summary, row, 2, value)
+        row += 1
+
+    def collect(label: str, value: Any) -> None:
+        if isinstance(value, (list, tuple)) and value and all(isinstance(item, Mapping) for item in value):
+            pending.append((label, list(value)))
+            summary_pair(label, f"{len(value)} rows - see sheet")
+        elif isinstance(value, Mapping):
+            for key, child in value.items():
+                collect(_label(key) if label == "Source data" else f"{label}: {_label(key)}", child)
+        elif isinstance(value, (list, tuple)):
+            summary_pair(label, value if value else "None")
+        else:
+            summary_pair(label, value)
+
+    for label, value in lines:
+        if label == "Canonical manifest":
+            summary_pair(label, "\n".join(_manifest_chunks(value)))
+        else:
+            collect(label, value)
+    fit(summary, {1: 32, 2: 70})
+    summary.column_dimensions["B"].width = 70
+    for label, records in pending:
+        table(workbook.create_sheet(_xlsx_sheet_name(label, used)), records)
     stream = io.BytesIO()
     workbook.save(stream)
     source = io.BytesIO(stream.getvalue())

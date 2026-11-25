@@ -212,7 +212,7 @@ def test_pack_exports_reuse_readable_formats(session, engagement):
     assert pdf.startswith(b"%PDF")
     assert b"Final audit pack" in pdf
     workbook = load_workbook(io.BytesIO(export_audit_pack(pack, "xlsx")), data_only=True)
-    assert any(cell.value == 1250.5 for row_cells in workbook.active.iter_rows() for cell in row_cells)
+    assert any(cell.value == 1250.5 for sheet in workbook for row_cells in sheet.iter_rows() for cell in row_cells)
     with zipfile.ZipFile(io.BytesIO(export_audit_pack(pack, "zip"))) as archive:
         assert "manifest.json" in archive.namelist()
         manifest = json.loads(archive.read("manifest.json"))
