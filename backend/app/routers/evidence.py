@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from datetime import date
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -636,6 +637,30 @@ def upload_request_evidence(
         raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=public_detail(error))
     db.refresh(row)
     return _file_response(db, row)
+
+
+@router.delete("/engagements/{engagement_id}/evidence/requests/{request_id}/file", status_code=status.HTTP_204_NO_CONTENT)
+def remove_request_evidence(engagement_id: int, request_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, "admin", "partner", "manager", "preparer", "client")
+    request_row = _request(db, engagement, request_id)
+    # Once review starts, evidence is part of the audit record and stays; this only undoes a wrong upload.
+    if request_row.status != "uploaded" or not request_row.evidence_file_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only an uploaded file that has not entered review can be removed")
+    file_row = _file(db, engagement, request_row.evidence_file_id)
+    stored = [SimpleNamespace(storage_key=v.storage_key) for v in file_row.versions]
+    name = file_row.name
+    db.execute(delete(EvidenceLink).where(EvidenceLink.evidence_file_id == file_row.id))
+    db.execute(delete(EvidenceComment).where(EvidenceComment.evidence_file_id == file_row.id))
+    request_row.evidence_file_id = None
+    request_row.status = "requested"
+    db.flush()
+    db.delete(file_row)
+    _activity(db, engagement, current_user, "evidence.file_removed", "evidence_request", request_row.id, {"file": name, "versions": len(stored)})
+    db.commit()
+    for version in stored:
+        cleanup_evidence_version(version)
 
 
 def _target_exists(db: Session, engagement: Engagement, target_type: str, target_id: int) -> bool:

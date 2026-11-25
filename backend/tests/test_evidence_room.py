@@ -381,3 +381,22 @@ def test_move_request_between_folders_and_delete_folder_keeps_contents():
     assert next(r for r in room["requests"] if r["id"] == req)["folder_id"] is None
     assert next(f for f in room["files"] if f["id"] == file_id)["folder_id"] is None
     assert client.delete(f"{base}/folders/{a}", headers=headers).status_code == 404
+
+
+def test_remove_uploaded_file_only_before_review():
+    headers = _register()
+    eid = _engagement(headers)
+    base = f"/engagements/{eid}/evidence"
+    req = client.post(f"{base}/requests", headers=headers, json={"title": "Bank letter"}).json()["id"]
+    assert client.delete(f"{base}/requests/{req}/file", headers=headers).status_code == 409  # nothing uploaded
+    up = client.post(f"{base}/requests/{req}/upload", headers=headers, files={"file": ("n.pdf", b"%PDF-1.7 n", "application/pdf")})
+    assert up.status_code == 201, up.text
+    assert client.delete(f"{base}/requests/{req}/file", headers=headers).status_code == 204
+    room = client.get(base, headers=headers).json()
+    row = next(r for r in room["requests"] if r["id"] == req)
+    assert row["status"] == "requested" and row["evidence_file_id"] is None
+    assert room["files"] == []
+    # can upload again, and once under review the file can no longer be removed
+    assert client.post(f"{base}/requests/{req}/upload", headers=headers, files={"file": ("n2.pdf", b"%PDF-1.7 n2", "application/pdf")}).status_code == 201
+    assert client.post(f"{base}/requests/{req}/transition", headers=headers, json={"status": "under_review"}).status_code == 200
+    assert client.delete(f"{base}/requests/{req}/file", headers=headers).status_code == 409

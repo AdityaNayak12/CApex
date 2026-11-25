@@ -18,6 +18,7 @@ import {
   nextEvidenceRequestActions,
   transitionEvidenceRequest,
   deleteEvidenceFolder,
+  removeEvidenceRequestFile,
   updateEvidenceRequest,
   uploadEvidence,
   uploadEvidenceRequest,
@@ -145,6 +146,12 @@ export default function EvidencePage() {
       setFolderName("");
       setFolderParent("");
     }
+  };
+
+  const removeFile = async () => {
+    if (engagementId === null || !canUpload || !selRequest || !selFile) return;
+    if (!window.confirm(`Remove "${selFile.name}"? The request goes back to "requested" so a new file can be uploaded.`)) return;
+    await run(() => removeEvidenceRequestFile(BASE_URL, authFetch, engagementId, selRequest.id), "File removed");
   };
 
   const removeFolder = async () => {
@@ -515,6 +522,11 @@ export default function EvidencePage() {
                       {selRequest.status === "requested" ? "Upload file" : `Upload resubmission (v${(sel.version ?? 0) + 1})`}
                       <input type="file" className="sr-only" disabled={saving} onChange={(e) => void upload(e, selRequest.id)} />
                     </label>
+                  )}
+                  {canUpload && selRequest?.status === "uploaded" && selFile && (
+                    <button onClick={() => void removeFile()} disabled={saving} className="col-span-2 rounded-md border px-3 py-1.5 text-[12px] text-critical hover:bg-elevated disabled:opacity-50">
+                      Remove uploaded file
+                    </button>
                   )}
                   {selStatus === "accepted" && (
                     <div className="col-span-2 flex items-center gap-1.5 rounded-md border border-success/40 px-3 py-1.5 text-[12px] text-success">

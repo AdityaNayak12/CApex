@@ -599,6 +599,12 @@ export async function deleteEvidenceFolder(baseUrl: string, authFetch: AuthFetch
   throw await failure(response);
 }
 
+export async function removeEvidenceRequestFile(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number): Promise<void> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}/file`), { method: "DELETE" });
+  if (response.ok) return;
+  throw await failure(response);
+}
+
 export function createEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: EvidenceRequestInput) {
   return requestJson<EvidenceRequest>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests`), json(payload));
 }
