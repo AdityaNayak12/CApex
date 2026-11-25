@@ -34,7 +34,10 @@ import { ArrowRight, Download, Info } from "lucide-react";
 
 const tabs = ["Schedule III", "Ageing", "Trends", "Ratios"] as const;
 
+const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const btnCls = "flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated disabled:opacity-50";
+
+const MAPPING_PAGE_SIZE = 25;
 
 const money = (n: number | null) => (n === null ? "—" : Math.abs(n) >= 10000000 ? crore(n) : inr(n));
 const fyShort = (fy: number | null) => (fy === null ? "" : ` FY${String(fy).slice(-2)}`);
@@ -59,6 +62,9 @@ export default function AnalyticsPage() {
   const [ratiosFailed, setRatiosFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState<number | null>(null);
+  const [mappingQuery, setMappingQuery] = useState("");
+  const [mappingPage, setMappingPage] = useState(1);
+  const [rollPage, setRollPage] = useState(1);
   const requestSequence = useRef(0);
 
   const load = useCallback(async () => {
@@ -138,6 +144,21 @@ export default function AnalyticsPage() {
     for (const r of report?.rollforward ?? []) if (r.account_id !== undefined && r.account_name) map.set(String(r.account_id), String(r.account_name));
     return map;
   }, [report]);
+
+  const mappingRows = useMemo(() => {
+    const q = mappingQuery.trim().toLowerCase();
+    const rows = mappings.map((m) => ({ m, name: accountNames.get(String(m.ledger_account_id)) ?? `Account #${m.ledger_account_id}` }));
+    if (!q) return rows;
+    return rows.filter(({ m, name }) => [name, m.line_item, m.statement_section, m.review_state].some((v) => v?.toLowerCase().includes(q)));
+  }, [mappings, accountNames, mappingQuery]);
+  const mappingPages = Math.max(1, Math.ceil(mappingRows.length / MAPPING_PAGE_SIZE));
+  const mappingPageSafe = Math.min(mappingPage, mappingPages);
+  const mappingSlice = mappingRows.slice((mappingPageSafe - 1) * MAPPING_PAGE_SIZE, mappingPageSafe * MAPPING_PAGE_SIZE);
+
+  const rollAll = view?.roll ?? [];
+  const rollPages = Math.max(1, Math.ceil(rollAll.length / MAPPING_PAGE_SIZE));
+  const rollPageSafe = Math.min(rollPage, rollPages);
+  const rollSlice = rollAll.slice((rollPageSafe - 1) * MAPPING_PAGE_SIZE, rollPageSafe * MAPPING_PAGE_SIZE);
 
   // Shared write wrapper for mapping changes: saving flag, error toast, reload analytics so lead schedules follow.
   const run = async (key: number, action: () => Promise<unknown>, done: string): Promise<boolean> => {
@@ -358,6 +379,23 @@ export default function AnalyticsPage() {
             {mappings.length === 0 ? (
               <div className="p-4 text-[12px] text-muted-foreground">No account mapping rows are available.</div>
             ) : (
+              <>
+              <div className="border-b p-3">
+                <input
+                  type="search"
+                  aria-label="Search account mappings"
+                  value={mappingQuery}
+                  onChange={(e) => {
+                    setMappingQuery(e.target.value);
+                    setMappingPage(1);
+                  }}
+                  placeholder="Search by account, line item, statement or review state"
+                  className={inputCls}
+                />
+              </div>
+              {mappingRows.length === 0 ? (
+                <div className="p-4 text-[12px] text-muted-foreground">No account mappings match “{mappingQuery.trim()}”.</div>
+              ) : (
               <table className="w-full">
                 <thead>
                   <tr className="border-b">
@@ -369,11 +407,11 @@ export default function AnalyticsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {mappings.map((m) => (
+                  {mappingSlice.map(({ m, name }) => (
                     <MappingRow
                       key={m.id}
                       mapping={m}
-                      accountName={accountNames.get(String(m.ledger_account_id)) ?? `Account #${m.ledger_account_id}`}
+                      accountName={name}
                       canWrite={canWrite}
                       saving={saving === m.id}
                       onReview={setReview}
@@ -381,6 +419,27 @@ export default function AnalyticsPage() {
                   ))}
                 </tbody>
               </table>
+              )}
+              <div className="flex items-center justify-between gap-2 border-t px-3 py-2 text-[12px] text-muted-foreground">
+                <span>
+                  {mappingRows.length === 0 ? "0" : `${(mappingPageSafe - 1) * MAPPING_PAGE_SIZE + 1}–${Math.min(mappingPageSafe * MAPPING_PAGE_SIZE, mappingRows.length)}`} of {mappingRows.length}
+                  {mappingRows.length !== mappings.length && ` (filtered from ${mappings.length})`}
+                </span>
+                {mappingPages > 1 && (
+                  <div className="flex items-center gap-2">
+                    <button type="button" className={btnCls} disabled={mappingPageSafe <= 1} onClick={() => setMappingPage(mappingPageSafe - 1)}>
+                      Previous
+                    </button>
+                    <span>
+                      Page {mappingPageSafe} of {mappingPages}
+                    </span>
+                    <button type="button" className={btnCls} disabled={mappingPageSafe >= mappingPages} onClick={() => setMappingPage(mappingPageSafe + 1)}>
+                      Next
+                    </button>
+                  </div>
+                )}
+              </div>
+              </>
             )}
           </Card>
 
@@ -388,6 +447,7 @@ export default function AnalyticsPage() {
             {view.roll.length === 0 ? (
               <div className="p-4 text-[12px] text-muted-foreground">No trial balance snapshots are available for this engagement.</div>
             ) : (
+              <>
               <table className="w-full">
                 <thead>
                   <tr className="border-b">
@@ -400,7 +460,7 @@ export default function AnalyticsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {view.roll.map((r) => (
+                  {rollSlice.map((r) => (
                     <tr key={r.id} className="border-b last:border-0 hover:bg-elevated/60">
                       <Td>
                         {r.name}
@@ -423,6 +483,25 @@ export default function AnalyticsPage() {
                   ))}
                 </tbody>
               </table>
+              <div className="flex items-center justify-between gap-2 border-t px-3 py-2 text-[12px] text-muted-foreground">
+                <span>
+                  {(rollPageSafe - 1) * MAPPING_PAGE_SIZE + 1}–{Math.min(rollPageSafe * MAPPING_PAGE_SIZE, rollAll.length)} of {rollAll.length}
+                </span>
+                {rollPages > 1 && (
+                  <div className="flex items-center gap-2">
+                    <button type="button" className={btnCls} disabled={rollPageSafe <= 1} onClick={() => setRollPage(rollPageSafe - 1)}>
+                      Previous
+                    </button>
+                    <span>
+                      Page {rollPageSafe} of {rollPages}
+                    </span>
+                    <button type="button" className={btnCls} disabled={rollPageSafe >= rollPages} onClick={() => setRollPage(rollPageSafe + 1)}>
+                      Next
+                    </button>
+                  </div>
+                )}
+              </div>
+              </>
             )}
           </Card>
         </div>
