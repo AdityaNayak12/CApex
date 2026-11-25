@@ -4,7 +4,7 @@ import zipfile
 from decimal import Decimal
 
 
-from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx
+from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx, preview_sheets
 
 
 def _workpaper():
@@ -62,3 +62,11 @@ def test_evidence_zip_manifest_hashes_each_member():
         assert manifest["files"][0]["filename"] == "bank-statement.pdf"
         assert manifest["files"][0]["sha256"]
         assert archive.read("bank-statement.pdf") == b"evidence"
+
+
+def test_preview_sheets_mirror_the_xlsx_and_cap_rows():
+    rows = [{"account": f"A{i}", "closing_balance": float(i)} for i in range(700)]
+    sheets = {sheet["name"]: sheet for sheet in preview_sheets(_workpaper() | {"payload_json": {"rows": rows}})}
+    assert sheets["Rows"]["rows"][0] == ["Account", "Closing balance"]
+    assert len(sheets["Rows"]["rows"]) == 501 and sheets["Rows"]["total_rows"] == 700 and sheets["Rows"]["truncated"]
+    assert not sheets["Summary"]["truncated"] and not sheets["Summary"]["has_header"] and sheets["Rows"]["has_header"]

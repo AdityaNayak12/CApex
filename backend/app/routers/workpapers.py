@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.audit.activity import require_role, get_engagement
 from app.audit.analytics import build_schedule_iii
-from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx
+from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx, preview_sheets
 from app.audit.evidence import EvidenceFile, EvidenceVersion
 from app.audit.immutability import require_mutable_engagement
 from app.audit.findings import engagement_finding_scope
@@ -349,6 +349,12 @@ def add_review_note(engagement_id: int, workpaper_id: int, payload: ReviewNoteIn
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=public_detail(exc)) from exc
     db.commit()
     return {"id": note.id, "workpaper_id": row.id, "version_id": note.version_id, "author_user_id": note.author_user_id, "body": note.body, "created_at": note.created_at}
+
+
+@router.get("/engagements/{engagement_id}/workpapers/{workpaper_id}/preview/sheets", dependencies=[Depends(limit_heavy)])
+def preview_workpaper_sheets(engagement_id: int, workpaper_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = _workpaper(db, get_engagement(db, engagement_id, current_user), workpaper_id)
+    return {"sheets": preview_sheets(_export_data(db, row))}
 
 
 @router.get("/engagements/{engagement_id}/workpapers/{workpaper_id}/export/{kind}", dependencies=[Depends(limit_heavy)])

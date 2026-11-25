@@ -328,6 +328,21 @@ def export_xlsx(workpaper: Any) -> bytes:
     return deterministic.getvalue()
 
 
+def preview_sheets(workpaper: Any, max_rows: int = 500) -> list[dict[str, Any]]:
+    """Sheets of the XLSX export as JSON, so the in-app preview shows exactly what a download holds."""
+    from openpyxl import load_workbook
+
+    workbook = load_workbook(io.BytesIO(export_xlsx(workpaper)), read_only=True, data_only=True)
+    sheets = []
+    for sheet in workbook.worksheets:
+        header = sheet.title != "Summary"
+        # Read only the capped range; total comes from the sheet's dimensions, not from loading every row.
+        rows = [list(row) for row in sheet.iter_rows(max_row=max_rows + int(header), values_only=True)]
+        total = max((sheet.max_row or 0) - int(header), 0)
+        sheets.append({"name": sheet.title, "rows": rows, "total_rows": total, "truncated": total > max_rows, "has_header": header})
+    return sheets
+
+
 def _safe_name(name: str, fallback: str) -> str:
     value = Path(str(name or fallback).replace("\\", "/")).name
     value = re.sub(r"[^A-Za-z0-9._ -]", "_", value).strip(" .")
@@ -376,4 +391,4 @@ def export_evidence_zip(workpaper: Any, evidence: Iterable[Any] | None = None) -
     return stream.getvalue()
 
 
-__all__ = ["export_pdf", "export_xlsx", "export_evidence_zip"]
+__all__ = ["export_pdf", "export_xlsx", "export_evidence_zip", "preview_sheets"]
