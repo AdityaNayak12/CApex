@@ -7,7 +7,7 @@ import { engagementCode, fiscalYearLabel } from "../lib/live/session";
 import { Pill } from "./ui/bits";
 import { NotificationBell } from "./NotificationBell";
 import { datasetPillState } from "../lib/live/dataset";
-import { ChevronDown, FileCheck2, Moon, Search, Sun, UserRound } from "lucide-react";
+import { ChevronDown, FileCheck2, Moon, PanelLeftClose, PanelLeftOpen, Search, Sun, UserRound } from "lucide-react";
 import { navGroups as groups } from "./nav";
 import { CommandPalette } from "./CommandPalette";
 import { UserMenu } from "./UserMenu";
@@ -87,6 +87,22 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const fy = fiscalYearLabel(activeEngagement?.period_start, activeEngagement?.period_end);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const mac = isMacPlatform();
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem("sidebar-collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleSidebar = () =>
+    setCollapsed((c) => {
+      try {
+        localStorage.setItem("sidebar-collapsed", c ? "0" : "1");
+      } catch {
+        /* storage blocked: state still works for this session */
+      }
+      return !c;
+    });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!isPaletteShortcut(e, mac)) return;
@@ -98,7 +114,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
   }, [mac]);
   return (
     <div className="flex h-screen overflow-hidden">
-      <aside className="flex w-[240px] shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
+      <aside
+        id="app-sidebar"
+        aria-hidden={collapsed}
+        className={cn("w-[240px] shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground", collapsed ? "hidden" : "flex")}
+      >
         <Link to="/app" className="flex items-center gap-2.5 px-4 py-4">
           <img src={theme === "dark" ? "/images/logo-light.png" : "/images/logo-dark.png"} alt="CAPEX" className="size-7" />
           <div className="leading-tight">
@@ -138,6 +158,16 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center gap-3 whitespace-nowrap border-b bg-card px-5">
+          <button
+            onClick={toggleSidebar}
+            className="-ml-2 shrink-0 rounded-md p-2 text-muted-foreground hover:bg-elevated hover:text-foreground"
+            aria-label={collapsed ? "Show sidebar" : "Hide sidebar"}
+            aria-expanded={!collapsed}
+            aria-controls="app-sidebar"
+            title={collapsed ? "Show sidebar" : "Hide sidebar"}
+          >
+            {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
+          </button>
           <div className="flex min-w-0 items-center gap-2 truncate text-[13px]">
             <span className="hidden text-muted-foreground xl:inline">{firmName}</span>
             <span className="hidden text-muted-foreground/40 xl:inline">/</span>
