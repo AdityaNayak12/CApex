@@ -46,6 +46,7 @@ export default function EvidencePage() {
 
   const [room, setRoom] = useState<EvidenceRoom | null>(null);
   const [loading, setLoading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [saving, setSaving] = useState(false);
   const requestSequence = useRef(0);
   const [selKey, setSelKey] = useState<string | null>(null);
@@ -175,20 +176,23 @@ export default function EvidencePage() {
     }
   };
 
-  const upload = async (e: ChangeEvent<HTMLInputElement>, requestId?: number) => {
-    const input = e.currentTarget;
-    const file = input.files?.[0];
+  const uploadFile = async (file: File | undefined, requestId?: number) => {
     if (!file || engagementId === null || !canUpload) return;
     const ok = await run(
       () => (requestId ? uploadEvidenceRequest(BASE_URL, authFetch, engagementId, requestId, file, fileTags, fileDescription) : uploadEvidence(BASE_URL, authFetch, engagementId, file, folderId, fileTags, fileDescription)),
       "Evidence uploaded",
     );
-    input.value = "";
     if (ok && !requestId) {
       setPanel(null);
       setFileTags("");
       setFileDescription("");
     }
+  };
+
+  const upload = async (e: ChangeEvent<HTMLInputElement>, requestId?: number) => {
+    const input = e.currentTarget;
+    await uploadFile(input.files?.[0], requestId);
+    input.value = "";
   };
 
   const transition = (target: string) => {
@@ -423,10 +427,23 @@ export default function EvidencePage() {
               </Card>
             ) : (
               <Card title={sel.code} action={<Pill state={selStatus} />}>
-                <div className="flex aspect-[4/3] items-center justify-center rounded-md border border-dashed bg-elevated">
+                <div
+                  onDragOver={canUploadToRequest ? (e) => { e.preventDefault(); setDragOver(true); } : undefined}
+                  onDragLeave={canUploadToRequest ? () => setDragOver(false) : undefined}
+                  onDrop={
+                    canUploadToRequest && selRequest
+                      ? (e) => {
+                          e.preventDefault();
+                          setDragOver(false);
+                          if (!saving) void uploadFile(e.dataTransfer.files[0], selRequest.id);
+                        }
+                      : undefined
+                  }
+                  className={cn("flex aspect-[4/3] items-center justify-center rounded-md border border-dashed bg-elevated", dragOver && "border-teal bg-teal/10")}
+                >
                   <div className="text-center text-muted-foreground">
                     {sel.type === "XLSX" ? <FileSpreadsheet className="mx-auto size-10" /> : <FileText className="mx-auto size-10" />}
-                    <div className="mt-2 text-[12px]">{!selFile ? "Nothing uploaded yet" : `Preview · ${sel.type} · ${sel.size}`}</div>
+                    <div className="mt-2 text-[12px]">{dragOver ? "Drop to upload" : !selFile ? (canUploadToRequest ? "Nothing uploaded yet · drag a file here" : "Nothing uploaded yet") : `Preview · ${sel.type} · ${sel.size}`}</div>
                   </div>
                 </div>
                 <div className="mt-3 text-[13px] font-semibold">{sel.title}</div>
