@@ -99,7 +99,6 @@ def _label(key: Any) -> str:
 def _pdf_flowables(value: Any, body: Any, small: Any, width: float) -> list[Any]:
     """Render a payload value as readable flowables instead of a JSON dump."""
     from reportlab.lib import colors
-    from reportlab.lib.units import mm
     from reportlab.platypus import Paragraph, Spacer, Table, TableStyle
 
     def para(text: Any, style: Any = body) -> Any:
