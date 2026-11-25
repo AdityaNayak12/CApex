@@ -300,7 +300,14 @@ def _cash_flow(pack, current, prior, opening, line_for, names, disclosures, prio
     ppe = disclosures.get("ppe_movement") or {}
     assets = (ppe.get("payload") or {}).get("assets") if ppe.get("status") != "not_applicable" else None
     additions = sum((_d(row.get("additions")) for row in assets), ZERO) if assets else None
-    result = cash_flow.build(pack, current["totals"], base, basis="prior_year" if prior else "opening_balances", inputs=inputs, ppe_additions=additions)
+    totals = dict(current["totals"])
+    maturity = pack.current_maturity
+    for item in current["reclassifications"]:
+        # A current maturity is only a change of heading: put it back so repayment stays in financing, not working capital.
+        if maturity and item["rule"] == maturity["code"] and not item.get("switched_off") and not item.get("error"):
+            totals[item["from"]] = totals.get(item["from"], ZERO) - item["amount"]
+            totals[item["to"]] = totals.get(item["to"], ZERO) + item["amount"]
+    result = cash_flow.build(pack, totals, base, basis="prior_year" if prior else "opening_balances", inputs=inputs, ppe_additions=additions)
     released = (prior_release or {}).get("cash_flow")
     # Last year's figures come from last year's released draft; a trial balance cannot give the year before.
     result["prior"] = {"sections": released["sections"], "net_change": released["net_change"], "opening_cash": released["opening_cash"], "closing_cash": released["closing_cash"]} if released else None

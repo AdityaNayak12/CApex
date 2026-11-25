@@ -102,6 +102,12 @@ def _n(value: Any) -> float | None:
     return None if value is None else float(Decimal(str(value)))
 
 
+def _u(value: Any, divisor: float) -> float | None:
+    """A rupee amount in the statements' unit: Schedule III wants one unit throughout, notes included."""
+    amount = _n(value)
+    return None if amount is None else amount / divisor
+
+
 def _bold_last(sheet: Any) -> None:
     for cell in sheet[sheet.max_row]:
         cell.font = BOLD
@@ -113,7 +119,7 @@ def _money_columns(sheet: Any, first: int, last: int) -> None:
             cell.number_format = MONEY
 
 
-def _note_sheet(book: Workbook, note: Mapping[str, Any], has_prior: bool, info: Mapping[str, Any]) -> dict[str, tuple[str, str | None]]:
+def _note_sheet(book: Workbook, note: Mapping[str, Any], has_prior: bool, info: Mapping[str, Any], divisor: float, caption: str, form: Mapping[str, Any] | None) -> dict[str, tuple[str, str | None]]:
     """Write one note; return each face line's subtotal cells (current, prior) as sheet references.
 
     A note that splits its line (trade payables) also returns `<code>#in` and `<code>#out` for the two parts.
@@ -123,7 +129,7 @@ def _note_sheet(book: Workbook, note: Mapping[str, Any], has_prior: bool, info: 
     end, prior_end = info["end"], info["prior_end"]
     _title_block(sheet, info, f"NOTES FORMING PART OF THE FINANCIAL STATEMENTS FOR THE YEAR ENDED {_long_date(end)}" if end else "NOTES FORMING PART OF THE FINANCIAL STATEMENTS", 3 if has_prior else 2)
     sheet.append([])
-    sheet.append([f"Note {note['number']}: {note['title']}", *([None] if has_prior else []), "(₹)"])
+    sheet.append([f"Note {note['number']}: {note['title']}", *([None] if has_prior else []), caption])
     _bold_last(sheet)
     sheet.cell(sheet.max_row, 3 if has_prior else 2).alignment = Alignment(horizontal="right")
     refs: dict[str, tuple[str, str | None]] = {}
@@ -140,7 +146,7 @@ def _note_sheet(book: Workbook, note: Mapping[str, Any], has_prior: bool, info: 
             _bold_last(sheet)
             first = sheet.max_row + 1
             for ledger in line["ledgers"]:
-                sheet.append([f"  {ledger['name']}", _n(ledger["amount"]), *([_n(ledger.get("prior"))] if has_prior else [])])
+                sheet.append([f"  {ledger['name']}", _u(ledger["amount"], divisor), *([_u(ledger.get("prior"), divisor)] if has_prior else [])])
             last = sheet.max_row
             sheet.append([f"Total {line['label'].lower()}", f"=SUM(B{first}:B{last})", *([f"=SUM(C{first}:C{last})"] if has_prior else [])])
             _bold_last(sheet)
@@ -154,7 +160,7 @@ def _note_sheet(book: Workbook, note: Mapping[str, Any], has_prior: bool, info: 
     if split:
         sheet.append([])
         for side in ("in", "out"):
-            sheet.append([split[f"{side}_label"], _n(split[f"{side}_total"]), *([_n(split[f"{side}_prior"])] if has_prior else [])])
+            sheet.append([split[f"{side}_label"], _u(split[f"{side}_total"], divisor), *([_u(split[f"{side}_prior"], divisor)] if has_prior else [])])
             if note["lines"]:
                 row = sheet.max_row
                 refs[f"{note['lines'][0]['code']}#{side}"] = (f"'{title}'!B{row}", f"'{title}'!C{row}" if has_prior else None)
@@ -163,7 +169,7 @@ def _note_sheet(book: Workbook, note: Mapping[str, Any], has_prior: bool, info: 
         sheet.append(["Owner", "Share %", "Capital (books)", "Current (books)", "Share of profit", "Closing"])
         _bold_last(sheet)
         for row in note["allocation"]:
-            sheet.append([row["name"], _n(row["share_percent"]), _n(row["capital"]), _n(row["current"]), _n(row["profit_share"]), _n(row["closing"])])
+            sheet.append([row["name"], _n(row["share_percent"]), _u(row["capital"], divisor), _u(row["current"], divisor), _u(row["profit_share"], divisor), _u(row["closing"], divisor)])
     if note.get("ratios"):
         sheet.append(["Ratio", "Current year", *(["Previous year", "Change %"] if has_prior else []), "Reason for a change over 25%"])
         _bold_last(sheet)
@@ -177,12 +183,12 @@ def _note_sheet(book: Workbook, note: Mapping[str, Any], has_prior: bool, info: 
         sheet.append([f"Ageing as at {ageing['as_of']} (from voucher date)", *ageing["buckets"], "Total"])
         _bold_last(sheet)
         for row in ageing["rows"]:
-            sheet.append([row["category"], *(_n(a) for a in row["amounts"]), _n(row["total"])])
+            sheet.append([row["category"], *(_u(a, divisor) for a in row["amounts"]), _u(row["total"], divisor)])
         if Decimal(str(ageing["credit_balances"])):
-            sheet.append(["Credit balances (not aged)", *([None] * len(ageing["buckets"])), _n(ageing["credit_balances"])])
+            sheet.append(["Credit balances (not aged)", *([None] * len(ageing["buckets"])), _u(ageing["credit_balances"], divisor)])
     if note.get("inputs"):
         sheet.append([])
-        _inputs(sheet, note["inputs"])
+        _inputs(sheet, note["inputs"], form, divisor)
     if note.get("not_applicable_reason"):
         sheet.append([f"Not applicable: {note['not_applicable_reason']}"])
     sheet.column_dimensions["A"].width = 60
@@ -192,20 +198,30 @@ def _note_sheet(book: Workbook, note: Mapping[str, Any], has_prior: bool, info: 
     return refs
 
 
-def _inputs(sheet: Any, payload: Mapping[str, Any]) -> None:
-    """Form inputs as plain rows: scalars as label and value, tables with their column names."""
+def _inputs(sheet: Any, payload: Mapping[str, Any], form: Mapping[str, Any] | None, divisor: float) -> None:
+    """Form inputs as plain rows: scalars as label and value, tables with their column names.
+
+    Amounts the form types as money are shown in the statements' unit, like everything else.
+    """
+    fields = {field["name"]: field for field in (form or {}).get("fields", ())}
+
+    def shown(value: Any, spec: Mapping[str, Any] | None) -> Any:
+        return _u(value, divisor) if spec and spec["type"] == "money" and value not in (None, "") else value
+
     for name, value in payload.items():
+        field = fields.get(name)
         if isinstance(value, list):
             if not value:
                 continue
             sheet.append([name.replace("_", " ").capitalize()])
             _bold_last(sheet)
             columns = list(value[0])
+            kinds = {column["name"]: column for column in (field or {}).get("columns", ())}
             sheet.append([c.replace("_", " ") for c in columns])
             for row in value:
-                sheet.append([row.get(c) for c in columns])
+                sheet.append([shown(row.get(c), kinds.get(c)) for c in columns])
         elif value not in (None, ""):
-            sheet.append([name.replace("_", " ").capitalize(), value])
+            sheet.append([name.replace("_", " ").capitalize(), shown(value, field)])
 
 
 def _alpha(index: int) -> str:
@@ -221,7 +237,7 @@ def _cells(code: str, current: Any, prior: Any, refs: Mapping[str, tuple[str, st
     ref = refs.get(code)
     def one(index: int, value: Any) -> Any:
         if ref and ref[index]:
-            return f"={ref[index]}/$I$1"
+            return f"={ref[index]}"
         return None if value is None else (_n(value) or 0) / divisor
     return [one(0, current), *([one(1, prior)] if has_prior else [])]
 
@@ -265,7 +281,6 @@ def _balance_sheet(book: Workbook, statements: Mapping[str, Any], info: Mapping[
     sheet = book.create_sheet("Balance Sheet")
     has_prior = statements.get("prior_profit") is not None
     columns = 6 if has_prior else 4
-    sheet["I1"] = divisor
     _title_block(sheet, info, f"BALANCE SHEET AS AT {_long_date(info['end'])}".strip(), columns)
     sheet.append([])
     sheet.append([*([None] * (columns - 1)), caption])
@@ -317,7 +332,7 @@ def _balance_sheet(book: Workbook, statements: Mapping[str, Any], info: Mapping[
                 add(f"{_alpha(position)} {line['label']}", None if split else statements["note_refs"].get(line["code"]), None if split else _cells(line["code"], line["current"], line["prior"], refs, divisor, has_prior))
                 if split:
                     for part_ref, side in zip(parts, ("in", "out")):
-                        add(f"        {split_labels[line['code']][f'{side}_label']}", statements["note_refs"].get(line["code"]), [f"={ref}/$I$1" for ref in part_ref if ref][: 2 if has_prior else 1])
+                        add(f"        {split_labels[line['code']][f'{side}_label']}", statements["note_refs"].get(line["code"]), [f"={ref}" for ref in part_ref if ref][: 2 if has_prior else 1])
             last = sheet.max_row
             sub = ["=SUM(C%d:C%d)" % (first, last), *(["=SUM(E%d:E%d)" % (first, last)] if has_prior else [])]
             for index, value in enumerate(sub):
@@ -350,7 +365,6 @@ def _profit_and_loss(book: Workbook, statements: Mapping[str, Any], info: Mappin
     sheet = book.create_sheet("Profit and Loss")
     has_prior = statements.get("prior_profit") is not None
     columns = 4 if has_prior else 3
-    sheet["I1"] = divisor
     _title_block(sheet, info, f"STATEMENT OF PROFIT AND LOSS FOR THE YEAR ENDED {_long_date(info['end'])}".strip(), columns)
     sheet.append([])
     sheet.append([*([None] * (columns - 1)), caption])
@@ -436,7 +450,7 @@ def _profit_and_loss(book: Workbook, statements: Mapping[str, Any], info: Mappin
     _page(sheet)
 
 
-def to_xlsx(statements: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> bytes:
+def to_xlsx(statements: Mapping[str, Any], meta: Mapping[str, Any] | None = None, forms: Mapping[str, Any] | None = None) -> bytes:
     book = Workbook()
     book.remove(book.active)
     has_prior = statements.get("prior_profit") is not None
@@ -447,7 +461,7 @@ def to_xlsx(statements: Mapping[str, Any], meta: Mapping[str, Any] | None = None
     caption = f"(₹ in {rounding['unit']})" if rounding else "(₹)"
     refs: dict[str, tuple[str, str | None]] = {}
     for note in notes:
-        refs.update(_note_sheet(book, note, has_prior, info))
+        refs.update(_note_sheet(book, note, has_prior, info, divisor, caption, (forms or {}).get(note.get("form"))))
     _balance_sheet(book, statements, info, refs, divisor, caption)
     _profit_and_loss(book, statements, info, refs, divisor, caption)
     # The faces were written after the notes they point at; show them first.
@@ -457,18 +471,18 @@ def to_xlsx(statements: Mapping[str, Any], meta: Mapping[str, Any] | None = None
     flow = statements.get("cash_flow")
     if flow and flow.get("required"):
         sheet = book.create_sheet("Cash Flow", index=2)
-        sheet.append(["Particulars", "Current year (₹)"])
+        sheet.append(["Particulars", f"Current year {caption}"])
         _bold_last(sheet)
         for section in flow["sections"]:
             sheet.append([section["label"]])
             _bold_last(sheet)
             first = sheet.max_row + 1
             for row in section["rows"]:
-                sheet.append([f"  {row['label']}", _n(row["amount"])])
+                sheet.append([f"  {row['label']}", _u(row["amount"], divisor)])
             sheet.append([f"Net cash from {section['code']} activities", f"=SUM(B{first}:B{sheet.max_row})"])
             _bold_last(sheet)
         for text, key in (("Net increase / (decrease) in cash and cash equivalents", "net_change"), ("Cash and cash equivalents at the beginning of the year", "opening_cash"), ("Cash and cash equivalents at the end of the year", "closing_cash")):
-            sheet.append([text, _n(flow[key])])
+            sheet.append([text, _u(flow[key], divisor)])
             _bold_last(sheet)
         sheet.column_dimensions["A"].width = 70
         sheet.column_dimensions["B"].width = 18
