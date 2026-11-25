@@ -651,23 +651,6 @@ export default function EvidencePage() {
                 </form>
               )}
             </Card>
-
-            <Card title="Integrity">
-              <ul className="space-y-1.5 text-[12px] text-muted-foreground">
-                <li className="flex items-center gap-2">
-                  <Check className="size-3.5 text-teal" /> Every upload is kept as a new version, so earlier files are never overwritten.
-                </li>
-                <li className="flex items-center gap-2">
-                  <Check className="size-3.5 text-teal" /> Client can upload and view only their own requests.
-                </li>
-                <li className="flex items-center gap-2">
-                  <Check className="size-3.5 text-teal" /> Accept / reject restricted to Preparer, Manager, Partner.
-                </li>
-                <li className="flex items-center gap-2">
-                  <Check className="size-3.5 text-teal" /> Every action logged in the audit trail
-                </li>
-              </ul>
-            </Card>
           </div>
         </div>
       )}
