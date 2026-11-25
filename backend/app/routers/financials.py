@@ -529,14 +529,14 @@ def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[
 def _respond(db: Session, engagement: Engagement, statements: dict[str, Any], format: str, filename: str, version: str | None = None):
     if format in ("xlsx", "pdf"):
         entity = db.get(Entity, engagement.entity_id)
-        meta = {"entity": entity.name, "constitution": entity.constitution, "period_end": (statements.get("period") or {}).get("end") or engagement.period_end, "version": version}
-    if format == "xlsx":
-        return Response(content=to_xlsx(statements, meta), media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"'})
-    if format == "pdf":
         try:
             forms = formatpack.load(statements["pack"]["pack"]).forms
         except formatpack.FormatPackError:
             forms = {}
+        meta = {"entity": entity.name, "constitution": entity.constitution, "period_end": (statements.get("period") or {}).get("end") or engagement.period_end, "version": version}
+    if format == "xlsx":
+        return Response(content=to_xlsx(statements, meta, forms), media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"'})
+    if format == "pdf":
         return Response(content=to_pdf(engine.jsonable(statements), meta, forms), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"'})
     return engine.jsonable(statements)
 

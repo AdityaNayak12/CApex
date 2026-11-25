@@ -224,7 +224,7 @@ def test_draft_statements_end_to_end():
     face = {row[0].strip().split(") ", 1)[-1]: row for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0]}
     # With the MSME form filled the face shows trade payables in two parts, each pointing at the note.
     parts = [row for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0] and row[0].strip().startswith("Total outstanding dues")]
-    assert len(parts) == 2 and all(str(row[2]).startswith(f"='Note {row[1]}'!B") and str(row[2]).endswith("/$I$1") for row in parts)
+    assert len(parts) == 2 and all(str(row[2]).startswith(f"='Note {row[1]}'!B") and "/" not in str(row[2]) for row in parts)
     assert face["Trade payables"][2] is None
     assert [row[0] for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0] == "TOTAL"] == ["TOTAL", "TOTAL"]
     assert all(str(row[3]).startswith("=") for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0] == "TOTAL")
@@ -440,6 +440,7 @@ def test_rounding_difference_goes_to_the_plug_line():
 
 
 REGULATORY_ALL_CLEAR = {
+    "assets_realisable": "yes",
     "title_deeds_in_company_name": "yes", "ppe_revalued": "no", "revaluation_by_registered_valuer": "not applicable",
     "benami_proceedings": "no", "borrowings_on_current_assets": "not applicable", "wilful_defaulter": "no",
     "charges_pending": "no", "layers_complied": "not applicable", "scheme_of_arrangement": "not applicable",
@@ -503,13 +504,13 @@ def test_unbilled_parties_go_to_their_own_column_and_row():
     assert not no_journals["unaged"] and no_journals["total"] == Decimal("120")
 
 
-def test_current_maturity_moves_to_short_term_and_can_be_switched_off():
+def test_current_maturity_moves_to_other_current_liabilities_and_can_be_switched_off():
     accounts = [{"id": 1, "name": "HDFC Term Loan"}, {"id": 2, "name": "Cash"}]
     snapshots = [{"ledger_account_id": 1, "closing_balance": "-100000"}, {"ledger_account_id": 2, "closing_balance": "100000"}]
     args = dict(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.NCL.LTB", 2: "BS.CA.CCE"}, adjustments=[], pack=PACK)
     loans = lambda due: {"borrowings": {"status": "confirmed", "payload": {"loans": [{"ledger": 1, "secured": True, "current_maturity": due}]}, "reason": None}}
     moved = engine.build(**args, disclosures=loans("30000"))
-    assert (_line(engine.jsonable(moved["balance_sheet"]), "BS.NCL.LTB")["current"], _line(engine.jsonable(moved["balance_sheet"]), "BS.CL.STB")["current"]) == ("70000.00", "30000.00")
+    assert (_line(engine.jsonable(moved["balance_sheet"]), "BS.NCL.LTB")["current"], _line(engine.jsonable(moved["balance_sheet"]), "BS.CL.OCL")["current"]) == ("70000.00", "30000.00")
     assert {c["code"]: c["status"] for c in moved["checks"]}["CURRENT_MATURITY"] == "pass"
     off = engine.build(**args, disclosures=loans("30000"), reclass_overrides=[{"rule": "CURRENT_MATURITY", "ledger_account_id": 1, "reason": "Repayment rescheduled"}])
     assert _line(engine.jsonable(off["balance_sheet"]), "BS.NCL.LTB")["current"] == "100000.00"
@@ -613,6 +614,38 @@ def test_pdf_face_shows_cin_dated_columns_and_the_trade_payables_split():
     text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(statements, {"entity": "Karan Smartex Pvt Ltd", "constitution": "company", "period_end": "2026-03-31"}, PACK.forms))).pages)
     assert "CIN: U51909DL2023PTC409599" in text and "Regd. office: A-8, South Extension, Delhi" in text and "As at 31 March 2026" in text
     assert "Total outstanding dues of micro and small enterprises" in text and "15,000.00" in text and "25,000.00" in text
+
+
+def test_cash_flow_keeps_a_current_maturity_in_financing():
+    accounts = [{"id": 1, "name": "HDFC Term Loan"}, {"id": 2, "name": "Cash"}, {"id": 3, "name": "Capital"}]
+    snapshots = [{"ledger_account_id": 1, "closing_balance": "-100000"}, {"ledger_account_id": 2, "closing_balance": "100000"}, {"ledger_account_id": 3, "closing_balance": "0"}]
+    args = dict(accounts=accounts, snapshots=snapshots, prior_snapshots=snapshots, mappings={1: "BS.NCL.LTB", 2: "BS.CA.CCE", 3: "BS.SF.SC"}, adjustments=[], pack=PACK)
+    loans = {"borrowings": {"status": "confirmed", "payload": {"loans": [{"ledger": 1, "secured": True, "current_maturity": "30000"}]}, "reason": None}}
+    flow = engine.build(**args, disclosures=loans)["cash_flow"]
+    # Nothing moved in cash terms, so moving 30,000 to other current liabilities must not show up as working capital.
+    assert flow["difference"] == ZERO and not any(r["amount"] for s in flow["sections"] for r in s["rows"])
+
+
+def test_board_opinion_on_realisation_is_required_and_a_no_needs_details():
+    assert PACK.forms["regulatory_information"]["fields"][0]["name"] == "assets_realisable"
+    from app.financials.disclosures import _regulatory_gaps
+    assert _regulatory_gaps({"assets_realisable": "yes"}) == []
+    assert "Say which assets are worth less than stated" in _regulatory_gaps({"assets_realisable": "no"})[0]
+    assert _regulatory_gaps({"assets_realisable": "no", "assets_shortfall": "Debtors X, 2 lakh"}) == []
+
+
+def test_xlsx_notes_and_cash_flow_use_the_same_unit_as_the_face():
+    from openpyxl import load_workbook
+    from app.financials import render
+    accounts = [{"id": 1, "name": "Bank"}, {"id": 2, "name": "Capital"}]
+    snapshots = [{"ledger_account_id": 1, "closing_balance": "5000000"}, {"ledger_account_id": 2, "closing_balance": "-5000000"}]
+    general = {"general": {"status": "draft", "payload": {"rounding_unit": "lakhs"}, "reason": None}}
+    statements = engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.SF.SC"}, adjustments=[], pack=PACK, disclosures=general)
+    book = load_workbook(io.BytesIO(render.to_xlsx(statements, {"entity": "Rao Pvt Ltd", "period_end": "2026-03-31"}, PACK.forms)))
+    note = next(sheet for sheet in book.worksheets if sheet.title.startswith("Note") and any(c.value == "  Bank" for row in sheet.iter_rows() for c in row))
+    # 5,000,000 rupees is 50 lakhs; whole numbers read back as ints.
+    assert [c.value for row in note.iter_rows() for c in row if isinstance(c.value, (int, float))] == [50]
+    assert any("in lakhs" in str(c.value) for row in note.iter_rows() for c in row)
 
 
 def test_net_deferred_tax_sits_on_the_side_its_sign_says():
