@@ -8,7 +8,7 @@ from tkinter.scrolledtext import ScrolledText
 from typing import Any, Callable, List, Optional
 
 from . import __version__
-from .auth import get_store
+from .auth import get_store, redact
 from .config import ConfigError, load_config
 from .viewmodel import CUSTOM, ConnectorVM
 
@@ -234,9 +234,17 @@ def build_app(selftest: bool = False) -> int:
         cfg = load_config()
     except ConfigError as exc:
         print(str(exc))
+        # The windowed exe has no console, so print() alone would fail silently.
+        if not selftest:
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showerror("Tally Connector", str(exc), parent=root)
+            root.destroy()
         return 1
     vm = ConnectorVM(cfg, get_store(cfg.config_dir))
     root = tk.Tk()
+    root.report_callback_exception = lambda kind, value, tb: messagebox.showerror(
+        "Tally Connector", redact("Unexpected error: {}: {}".format(kind.__name__, value)), parent=root)
     app = ConnectorApp(root, vm)
     if selftest:
         root.after(500, root.destroy)  # no Tally/server traffic in a selftest
