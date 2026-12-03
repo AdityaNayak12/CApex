@@ -113,7 +113,7 @@ def test_dump_saves_raw_bytes_untouched(fake_tally, tmp_path):
     manifest = read_manifest(zip_path)
     assert manifest["probe_version"] == "0.4.0"
     assert manifest["company"] == "ABC & Sons Pvt Ltd"
-    assert manifest["companies_seen"] == ["ABC &amp; Sons Pvt Ltd"]
+    assert manifest["companies_seen"] == ["ABC & Sons Pvt Ltd"]
     assert manifest["tally_banner"] == "<RESPONSE>TallyPrime Server is Running</RESPONSE>"
     v = {e["name"]: e for e in manifest["requests"]}["filter_longdates_202504"]
     assert v["encoding"].startswith("utf-16")
