@@ -1,4 +1,5 @@
 import io
+import json
 from collections import defaultdict
 from decimal import Decimal
 
@@ -301,3 +302,24 @@ def test_synthetic_tally_books_pass_the_upload_pipeline():
     assert response.status_code == 200, response.text
     report = response.json()["validation_report"]
     assert report["skipped"] == 0 and report["accepted"] == report["input"]
+
+
+def test_purchase_register_added_after_a_2b_only_reconciliation_gives_the_planted_differences():
+    from test_reconciliation_api import _entity_and_engagement, _register, client
+
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    rows = json.loads(json.dumps(_parse_2b(fx.gstr2b_workbook())[0], default=str))
+    created = client.post(f"/engagements/{engagement_id}/reconciliations", headers=headers, json={"kind": "gst_2b_purchases", "source_rows": rows, "book_rows": []})
+    assert created.status_code == 201, created.text
+    assert {e["code"] for e in created.json()["exceptions"]} == {"MISSING"}
+
+    added = client.post(
+        f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/books",
+        headers=headers,
+        files={"book_file": ("purchase_register.xlsx", fx.purchase_register_xlsx(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+
+    assert added.status_code == 200, added.text
+    assert len(added.json()["matches"]) == 8
+    assert {e["code"] for e in added.json()["exceptions"]} == set().union(*fx.PLANTED.values())

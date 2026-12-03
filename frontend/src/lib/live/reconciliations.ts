@@ -46,6 +46,12 @@ export const bookFileLabel = (kind: ReconciliationKind): string => BOOK_FILE_LAB
 // A CSV/XLSX source has rows to match, so the books file is required; a PDF source is kept as evidence only.
 export const booksFileRequired = (sourceFileName: string | null | undefined): boolean => !!sourceFileName && !/\.pdf$/i.test(sourceFileName);
 
+// A reconciliation imported without books reports every source row as missing until the books file is added.
+export function needsBooksFile(r: Reconciliation): boolean {
+  const statutory = r.sources.find((s) => s.source_role === "statutory");
+  return r.status !== "approved" && !r.sources.some((s) => s.source_role === "book") && !!statutory && statutory.row_count > 0 && statutory.validation_status !== "evidence_only";
+}
+
 export function reconCode(id: number): string {
   return `RC-${String(id).padStart(2, "0")}`;
 }

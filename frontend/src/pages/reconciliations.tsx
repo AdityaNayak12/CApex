@@ -6,6 +6,7 @@ import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, StateFlow, Stat, Th, Td, SegTabs } from "../components/ui/bits";
 import {
+  addReconciliationBooks,
   createReconciliation,
   getReconciliation,
   importReconciliation,
@@ -24,6 +25,7 @@ import {
   exceptionReasonCounts,
   exceptionRows,
   groupReconRows,
+  needsBooksFile,
   nextReconStatuses,
   parseRowsJson,
   reconCode,
@@ -375,6 +377,8 @@ export function ReconDetailPage() {
   const [side, setSide] = useState<"reasons" | "inputs">("reasons");
   const [explainId, setExplainId] = useState<number | null>(null);
   const [explainText, setExplainText] = useState("");
+  const [booksFile, setBooksFile] = useState<File | null>(null);
+  const [booksInput, setBooksInput] = useState(0);
   const requestSequence = useRef(0);
 
   const load = useCallback(async () => {
@@ -454,6 +458,16 @@ export function ReconDetailPage() {
   const open = row.openExceptions;
   const explained = row.exceptions - open;
 
+  const addBooks = async () => {
+    if (engagementId === null || !booksFile) return;
+    if (explained > 0 && !window.confirm("Adding the books file re-matches this reconciliation and clears the explanations already given. Continue?")) return;
+    const ok = await run(() => addReconciliationBooks(BASE_URL, authFetch, engagementId, recon.id, booksFile), "Books file added and re-matched");
+    if (ok) {
+      setBooksFile(null);
+      setBooksInput((n) => n + 1);
+    }
+  };
+
   const saveExplain = async (id: number) => {
     if (engagementId === null) return;
     if (!explainText.trim()) {
@@ -518,6 +532,26 @@ export function ReconDetailPage() {
           </div>
         </div>
       </Card>
+
+      {canWrite && needsBooksFile(recon) && (
+        <Card className="mb-4 border-high/50">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="text-[12px]">
+              <div className="font-semibold">No {bookFileLabel(recon.kind).toLowerCase()} on this reconciliation</div>
+              <div className="text-muted-foreground">Every source row is reported as missing until the books file is added. Adding it re-matches this reconciliation.</div>
+            </div>
+            <div className="flex items-end gap-2">
+              <label className={labelCls}>
+                {bookFileLabel(recon.kind)}
+                <input key={`books${booksInput}`} type="file" accept=".csv,.xlsx,.pdf" className={inputCls} onChange={(e) => setBooksFile(e.target.files?.[0] ?? null)} />
+              </label>
+              <button disabled={saving || !booksFile} onClick={() => void addBooks()} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">
+                <Upload className="size-4" /> Add and re-match
+              </button>
+            </div>
+          </div>
+        </Card>
+      )}
 
       <div className="grid gap-4 md:grid-cols-4">
         <Stat label="Books lines" value={row.books} sub="From books source" />

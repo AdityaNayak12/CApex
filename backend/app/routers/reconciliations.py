@@ -471,6 +471,27 @@ def get_reconciliation(engagement_id: int, reconciliation_id: int, db: Session =
     return _response(row)
 
 
+def _rematch(db: Session, row: Reconciliation) -> None:
+    """Rebuild matches and exceptions from the stored sources (explanations on the old exceptions are discarded)."""
+    statutory = next((source.rows for source in row.sources if source.source_role == "statutory"), [])
+    books = next((source.rows for source in row.sources if source.source_role == "book"), [])
+    if any(source.validation_status == "evidence_only" for source in row.sources):
+        row.status = "imported"
+        return
+    db.execute(delete(ReconciliationMatch).where(ReconciliationMatch.reconciliation_id == row.id).execution_options(allow_reconciliation_rebuild=True))
+    db.execute(delete(ReconciliationException).where(ReconciliationException.reconciliation_id == row.id).execution_options(allow_reconciliation_rebuild=True))
+    db.expire(row, ["matches", "exceptions"])
+    result = result_for_kind(
+        row.kind,
+        statutory,
+        books,
+        amount_tolerance=Decimal(str((row.tolerance_config or {}).get("amount_tolerance", "0.01"))),
+        date_tolerance_days=int((row.tolerance_config or {}).get("date_tolerance_days", 0)),
+        evidence_reference={"reconciliation_source_ids": [source.id for source in row.sources]},
+    )
+    _persist_result(db, row, result, [source.id for source in row.sources], books)
+
+
 @router.post("/engagements/{engagement_id}/reconciliations/{reconciliation_id}/run", response_model=ReconciliationResponse, dependencies=[Depends(limit_heavy)])
 def run_reconciliation(engagement_id: int, reconciliation_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
@@ -481,23 +502,44 @@ def run_reconciliation(engagement_id: int, reconciliation_id: int, db: Session =
         raise HTTPException(status_code=404, detail="Reconciliation not found")
     if row.status == "approved":
         raise HTTPException(status_code=409, detail="Approved reconciliation cannot be rerun")
-    statutory = next((source.rows for source in row.sources if source.source_role == "statutory"), [])
-    books = next((source.rows for source in row.sources if source.source_role == "book"), [])
-    if any(source.validation_status == "evidence_only" for source in row.sources):
-        row.status = "imported"
-    else:
-        db.execute(delete(ReconciliationMatch).where(ReconciliationMatch.reconciliation_id == row.id).execution_options(allow_reconciliation_rebuild=True))
-        db.execute(delete(ReconciliationException).where(ReconciliationException.reconciliation_id == row.id).execution_options(allow_reconciliation_rebuild=True))
-        result = result_for_kind(
-            row.kind,
-            statutory,
-            books,
-            amount_tolerance=Decimal(str((row.tolerance_config or {}).get("amount_tolerance", "0.01"))),
-            date_tolerance_days=int((row.tolerance_config or {}).get("date_tolerance_days", 0)),
-            evidence_reference={"reconciliation_source_ids": [source.id for source in row.sources]},
-        )
-        _persist_result(db, row, result, [source.id for source in row.sources], books)
+    _rematch(db, row)
     append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=row.entity_id, engagement_id=row.engagement_id, action="reconciliation.ran", object_type="reconciliation", object_id=row.id, metadata={"status": row.status})
+    db.commit()
+    db.refresh(row)
+    return _response(row)
+
+
+@router.post("/engagements/{engagement_id}/reconciliations/{reconciliation_id}/books", response_model=ReconciliationResponse, dependencies=[Depends(limit_heavy)])
+def add_reconciliation_books(engagement_id: int, reconciliation_id: int, book_file: UploadFile = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Attach the books file to a reconciliation imported without one, then re-match it."""
+    engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, *WRITE_ROLES)
+    row = db.scalar(select(Reconciliation).where(Reconciliation.id == reconciliation_id, Reconciliation.engagement_id == engagement.id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Reconciliation not found")
+    if row.status == "approved":
+        raise HTTPException(status_code=409, detail="Approved reconciliation cannot be changed")
+    if any(source.source_role == "book" for source in row.sources):
+        raise HTTPException(status_code=409, detail="This reconciliation already has a books file; import a new reconciliation to use a different one")
+    rows, (filename, media_type, metadata, evidence) = _read_book_file(book_file)
+    rows = _row_payload(rows, "book")
+    row.sources.append(ReconciliationSource(
+        source_role="book",
+        original_filename=filename,
+        media_type=media_type,
+        content_sha256=_source_hash(rows, evidence),
+        validation_status=str(metadata.get("validation_status", "validated")),
+        row_count=len(rows),
+        rows=rows,
+        evidence_reference=metadata,
+        raw_evidence=evidence,
+        imported_by_user_id=current_user.id,
+    ))
+    db.flush()
+    _rematch(db, row)
+    row.updated_at = utcnow()
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=row.entity_id, engagement_id=row.engagement_id, action="reconciliation.books_added", object_type="reconciliation", object_id=row.id, metadata={"status": row.status, "filename": filename})
     db.commit()
     db.refresh(row)
     return _response(row)
