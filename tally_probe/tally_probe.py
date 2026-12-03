@@ -7,7 +7,8 @@ model can be studied offline.
 
 Standard library only. Python 3.8+.
 
-    python tally_probe.py                      # interactive prompts
+    python tally_probe.py                      # the window
+    python tally_probe.py --console            # questions in the terminal
     python tally_probe.py --company "ABC Ltd" --from 20250401 --to 20260331 --yes
 """
 
@@ -511,7 +512,7 @@ class Logger:
 
     def __call__(self, message):
         line = "[{}] {}".format(dt.datetime.now().strftime("%H:%M:%S"), message)
-        print(line, flush=True)
+        print(line, flush=True)  # a no-op in the windowed exe, which has no console
         self.handle.write(line + "\n")
         self.handle.flush()
         if self.sink:
@@ -700,6 +701,7 @@ def parse_args(argv):
     parser.add_argument("--tally-version", help="Tally edition and version, for the manifest")
     parser.add_argument("--out", default=default_out_dir(), help="Folder for the dump and zip")
     parser.add_argument("--yes", action="store_true", help="No prompts; use defaults")
+    parser.add_argument("--console", action="store_true", help="Ask the questions in the terminal, no window")
     return parser.parse_args(argv)
 
 
@@ -711,7 +713,13 @@ def default_out_dir():
 
 
 def main(argv=None):
-    args = parse_args(sys.argv[1:] if argv is None else argv)
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv or argv == ["--selftest"]:  # double-click: the window
+        try:
+            return gui_main(selftest=bool(argv))
+        except ImportError as exc:  # Python built without Tk: fall back to the questions
+            print("The window needs tkinter ({}); asking in the terminal instead.\n".format(exc))
+    args = parse_args(argv)
     code = 0
     try:
         run(args)
@@ -724,6 +732,190 @@ def main(argv=None):
     if not args.yes:
         input("\nPress Enter to close this window...")
     return code
+
+
+# --- Window -------------------------------------------------------------------
+
+def open_folder(path):
+    if hasattr(os, "startfile"):
+        os.startfile(path)  # Windows
+    else:
+        import subprocess
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
+
+
+class ProbeWindow:
+    """Tk front end. Tally calls run on a worker thread; it posts events to a queue the window polls."""
+
+    def __init__(self, root, host=DEFAULT_HOST, port=DEFAULT_PORT, out=None):
+        import queue
+        import tkinter as tk
+        from tkinter import messagebox, ttk
+        from tkinter.scrolledtext import ScrolledText
+
+        self.tk, self.messagebox = tk, messagebox
+        self.root, self.host, self.out = root, host, out or default_out_dir()
+        self.events = queue.Queue()
+        self.session = None
+        self.busy = False
+        self.zip_path = None
+
+        root.title("Tally Probe {}".format(PROBE_VERSION))
+        frame = ttk.Frame(root, padding=12)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(1, weight=1)
+        frame.rowconfigure(8, weight=1)
+        ttk.Label(frame, text="Copies data out of Tally into a zip file. It changes nothing in Tally "
+                              "and uploads nothing.", wraplength=560).grid(row=0, column=0, columnspan=3, sticky="w")
+
+        d_from, d_to = default_period()
+        self.port_var = tk.StringVar(value=str(port))
+        self.company_var = tk.StringVar()
+        self.from_var = tk.StringVar(value=d_from)
+        self.to_var = tk.StringVar(value=d_to)
+        self.version_var = tk.StringVar()
+        self.status_var = tk.StringVar(value="Open Tally and the company, then press Connect.")
+
+        ttk.Label(frame, text="Tally port").grid(row=1, column=0, sticky="w", pady=(10, 2))
+        ttk.Entry(frame, textvariable=self.port_var, width=8).grid(row=1, column=1, sticky="w", pady=(10, 2))
+        self.connect_button = ttk.Button(frame, text="Connect", command=self.on_connect)
+        self.connect_button.grid(row=1, column=2, sticky="e", pady=(10, 2))
+        ttk.Label(frame, text="Company").grid(row=2, column=0, sticky="w", pady=2)
+        self.company_combo = ttk.Combobox(frame, textvariable=self.company_var, state="disabled")
+        self.company_combo.grid(row=2, column=1, columnspan=2, sticky="ew", pady=2)
+        ttk.Label(frame, text="From (YYYYMMDD)").grid(row=3, column=0, sticky="w", pady=2)
+        ttk.Entry(frame, textvariable=self.from_var, width=12).grid(row=3, column=1, sticky="w", pady=2)
+        ttk.Label(frame, text="To (YYYYMMDD)").grid(row=4, column=0, sticky="w", pady=2)
+        ttk.Entry(frame, textvariable=self.to_var, width=12).grid(row=4, column=1, sticky="w", pady=2)
+        ttk.Label(frame, text="Tally edition and version").grid(row=5, column=0, sticky="w", pady=2)
+        ttk.Entry(frame, textvariable=self.version_var).grid(row=5, column=1, columnspan=2, sticky="ew", pady=2)
+        ttk.Label(frame, text="Shown at the top of the Tally window, e.g. TallyPrime 4.1 Silver (optional)",
+                  foreground="gray").grid(row=6, column=1, columnspan=2, sticky="w")
+        self.start_button = ttk.Button(frame, text="Start export", command=self.on_start, state="disabled")
+        self.start_button.grid(row=7, column=0, sticky="w", pady=8)
+        ttk.Label(frame, textvariable=self.status_var).grid(row=7, column=1, columnspan=2, sticky="w", pady=8)
+        self.log_box = ScrolledText(frame, height=16, width=80, state="disabled")
+        self.log_box.grid(row=8, column=0, columnspan=3, sticky="nsew")
+        self.folder_button = ttk.Button(frame, text="Open folder", command=self.on_open_folder, state="disabled")
+        self.folder_button.grid(row=9, column=2, sticky="e", pady=(8, 0))
+
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        root.after(100, self.poll)
+
+    def background(self, work):
+        import threading
+
+        def target():
+            try:
+                work()
+            except ProbeError as exc:
+                self.events.put(("error", str(exc)))
+            except Exception as exc:  # show it; the windowed exe has no console
+                self.events.put(("error", "Unexpected error: {}: {}".format(type(exc).__name__, exc)))
+        self.busy = True
+        threading.Thread(target=target, daemon=True).start()
+
+    def post_log(self, line):
+        self.events.put(("log", line))
+
+    def on_connect(self):
+        try:
+            port = int(self.port_var.get())
+        except ValueError:
+            self.messagebox.showerror("Tally Probe", "The port must be a number, usually 9000.", parent=self.root)
+            return
+        self.connect_button.configure(state="disabled")
+        self.status_var.set("Connecting to Tally ...")
+
+        def work():
+            self.events.put(("connected", open_session(self.host, port, self.out, self.post_log)))
+        self.background(work)
+
+    def on_start(self):
+        company = self.company_var.get().strip()
+        if not company:
+            self.messagebox.showerror("Tally Probe", "Choose the company to export.", parent=self.root)
+            return
+        args = (self.session, company, self.from_var.get().strip(), self.to_var.get().strip(),
+                self.version_var.get().strip())
+        self.start_button.configure(state="disabled")
+        self.company_combo.configure(state="disabled")
+        self.status_var.set("Exporting. Keep Tally open; a large company can take an hour.")
+
+        def work():
+            zip_path = export(*args, progress=lambda n, total: self.events.put(("progress", n, total)))
+            self.events.put(("done", zip_path))
+        self.background(work)
+
+    def handle(self, event):
+        kind = event[0]
+        if kind == "log":
+            self.log_box.configure(state="normal")
+            self.log_box.insert("end", event[1] + "\n")
+            self.log_box.see("end")
+            self.log_box.configure(state="disabled")
+            return
+        if kind == "progress":
+            self.status_var.set("Request {} of {}. Keep Tally open.".format(event[1], event[2]))
+            return
+        self.busy = False
+        if kind == "connected":
+            self.session = event[1]
+            names = self.session["companies"]
+            self.company_combo.configure(state="normal", values=names)
+            if names:
+                self.company_combo.current(0)
+            self.start_button.configure(state="normal")
+            self.status_var.set("Connected. Check the company and dates, then press Start export.")
+        elif kind == "done":
+            self.zip_path = event[1]
+            self.folder_button.configure(state="normal")
+            self.status_var.set("Finished. Send the zip file back.")
+            self.post_log("Send this file back: {}".format(self.zip_path))
+            self.messagebox.showinfo("Tally Probe", "Finished. Send this file back:\n\n{}".format(self.zip_path),
+                                     parent=self.root)
+        elif kind == "error":
+            self.post_log("ERROR: {}".format(event[1]))
+            self.status_var.set("Stopped with an error. See below.")
+            if self.session is None:
+                self.connect_button.configure(state="normal")
+            else:
+                self.start_button.configure(state="normal")
+                self.company_combo.configure(state="normal")
+            self.messagebox.showerror("Tally Probe", event[1], parent=self.root)
+
+    def poll(self):
+        import queue
+        try:
+            while True:
+                self.handle(self.events.get_nowait())
+        except queue.Empty:
+            pass
+        self.root.after(100, self.poll)
+
+    def on_open_folder(self):
+        open_folder(os.path.dirname(self.zip_path))
+
+    def on_close(self):
+        if self.busy and not self.messagebox.askyesno(
+                "Tally Probe", "The probe is still running. Closing now loses this export. Close anyway?",
+                parent=self.root):
+            return
+        self.root.destroy()
+
+
+def gui_main(selftest=False):
+    import tkinter as tk
+    from tkinter import messagebox
+    root = tk.Tk()
+    # The windowed exe has no console, so an error in a callback would otherwise vanish.
+    root.report_callback_exception = lambda kind, value, tb: messagebox.showerror(
+        "Tally Probe", "Unexpected error: {}: {}".format(kind.__name__, value), parent=root)
+    ProbeWindow(root, os.getenv("TALLY_HOST", DEFAULT_HOST), int(os.getenv("TALLY_PORT", DEFAULT_PORT)))
+    if selftest:
+        root.after(500, root.destroy)
+    root.mainloop()
+    return 0
 
 
 if __name__ == "__main__":

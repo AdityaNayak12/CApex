@@ -418,3 +418,85 @@ def test_summary_counts_voucher_types(tmp_path):
     path.write_bytes(b"<E><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>"
                      b"<VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME></E>")
     assert tally_probe.summarize(str(path))["voucher_types"] == {"Sales": 2, "Purchase": 1}
+
+
+def test_no_arguments_opens_the_window(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tally_probe, "gui_main", lambda selftest=False: calls.append(selftest) or 0)
+    assert tally_probe.main([]) == 0
+    assert tally_probe.main(["--selftest"]) == 0
+    assert calls == [False, True]
+
+
+@pytest.fixture(scope="module")
+def tk_root():
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()  # one per process: a second Tk() after destroy() hangs on macOS
+    except tk.TclError as exc:
+        pytest.skip("no display: {}".format(exc))
+    root.withdraw()
+    yield root
+    root.destroy()
+
+
+@pytest.fixture
+def window(tk_root, tmp_path):
+    import tkinter as tk
+    top = tk.Toplevel(tk_root)
+    win = tally_probe.ProbeWindow(top, "127.0.0.1", out=str(tmp_path))
+    shown = []
+    win.messagebox = type("Box", (), {
+        "showinfo": staticmethod(lambda *a, **k: shown.append(("info", a[1]))),
+        "showerror": staticmethod(lambda *a, **k: shown.append(("error", a[1]))),
+        "askyesno": staticmethod(lambda *a, **k: True)})
+    win.shown = shown
+    yield win
+    top.destroy()
+
+
+def pump(win, until, seconds=30):
+    import time
+    deadline = time.time() + seconds
+    while not until() and time.time() < deadline:
+        win.root.update()
+        time.sleep(0.02)
+    assert until(), "window did not reach the expected state"
+
+
+def test_window_connects_exports_and_shows_the_zip(window, fake_tally, tmp_path):
+    window.port_var.set(str(fake_tally))
+    window.on_connect()
+    pump(window, lambda: window.session is not None)
+    assert window.company_var.get() == "ABC & Sons Pvt Ltd"
+    assert str(window.start_button["state"]) == "normal"
+    window.from_var.set("20250401")
+    window.to_var.set("20250630")
+    window.version_var.set("TallyPrime 4.1 Silver")
+    window.on_start()
+    pump(window, lambda: window.zip_path is not None)
+    manifest = read_manifest(window.zip_path)
+    assert manifest["company"] == "ABC & Sons Pvt Ltd"
+    assert manifest["tally_version_reported_by_user"] == "TallyPrime 4.1 Silver"
+    assert window.shown[-1][0] == "info" and window.zip_path in window.shown[-1][1]
+    assert "Send this file back" in window.log_box.get("1.0", "end")
+    assert not window.busy
+
+
+def test_window_shows_the_connectivity_fix_when_tally_is_closed(window):
+    window.port_var.set(str(free_port()))
+    window.on_connect()
+    pump(window, lambda: window.shown)
+    assert window.shown[0][0] == "error" and "Settings > Connectivity" in window.shown[0][1]
+    assert str(window.connect_button["state"]) == "normal" and window.session is None
+
+
+def test_window_rejects_bad_dates_without_losing_the_session(window, fake_tally):
+    window.port_var.set(str(fake_tally))
+    window.on_connect()
+    pump(window, lambda: window.session is not None)
+    window.from_var.set("2025-04-01")
+    window.on_start()
+    pump(window, lambda: window.shown)
+    assert "YYYYMMDD" in window.shown[0][1]
+    assert str(window.start_button["state"]) == "normal"
