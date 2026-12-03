@@ -343,16 +343,21 @@ def test_empty_voucher_xml_rejected_without_batch():
     assert _entity_row(ctx["entity_id"]).tally_company_guid is None
 
 
-def test_vouchers_outside_period_are_skipped():
+def test_vouchers_outside_period_are_skipped_and_counted():
     ctx = _setup()
     xml = _xml().replace(b'<DATE TYPE="Date">20250405</DATE>', b'<DATE TYPE="Date">20260405</DATE>', 1)
     response = _upload(ctx["token"], xml=xml, entity_id=ctx["entity_id"])
     assert response.status_code == 200, response.text
-    assert response.json()["vouchers"] == 6
+    body = response.json()
+    assert (body["vouchers"], body["vouchers_outside_period"]) == (6, 1)
     (batch,) = _batches(ctx["entity_id"])
     assert batch.status == "ACTIVE"
     assert batch.validation_report["voucher_count"] == 6
     assert batch.validation_report["vouchers_outside_period"] == 1
+
+    replay = _upload(ctx["token"], xml=xml, entity_id=ctx["entity_id"]).json()
+    assert replay["idempotent_replay"] is True
+    assert (replay["vouchers"], replay["vouchers_outside_period"]) == (6, 1)
 
 
 def test_all_vouchers_outside_period_rejected_without_batch():
