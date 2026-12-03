@@ -12,6 +12,7 @@ Standard library only. Python 3.8+.
 """
 
 import argparse
+import collections
 import datetime as dt
 import http.client
 import json
@@ -305,6 +306,8 @@ def summarize(path):
     summary["voucher_count"] = voucher_count
     if voucher_count > 0:
         summary["bytes_per_voucher"] = len(raw) // voucher_count
+        types = re.findall(r"<VOUCHERTYPENAME>([^<]*)</VOUCHERTYPENAME>", original, re.IGNORECASE)
+        summary["voucher_types"] = dict(collections.Counter(types))
     dates = sorted(re.findall(r"<DATE[^>]*>(\d{8})</DATE>", text))
     if dates:
         summary["voucher_date_range"] = [dates[0], dates[-1]]

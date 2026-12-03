@@ -345,3 +345,10 @@ def test_run_registers_bill_requests_and_survives_their_failure(fake_tally, tmp_
     by_name = {e["name"]: e for e in manifest["requests"]}
     assert "response_file" in by_name["bills_collection"]
     assert "response_file" in by_name["ledger_bills_request"]
+
+
+def test_summary_counts_voucher_types(tmp_path):
+    path = tmp_path / "r.xml"
+    path.write_bytes(b"<E><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>"
+                     b"<VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME></E>")
+    assert tally_probe.summarize(str(path))["voucher_types"] == {"Sales": 2, "Purchase": 1}
