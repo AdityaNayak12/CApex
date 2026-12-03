@@ -118,7 +118,8 @@ All routes require the existing bearer-token authentication unless noted.
   `/engagements/{id}/analytics/mappings`.
 - Reconciliation create/import/read/run/transition routes are under
   `/engagements/{id}/reconciliations`; exception review is nested below a
-  reconciliation.
+  reconciliation. A file import whose source has rows (CSV/XLSX) needs a
+  `book_file`; only a PDF source, kept as evidence, may be imported alone.
 
 ### Workpapers, controls, and packs
 

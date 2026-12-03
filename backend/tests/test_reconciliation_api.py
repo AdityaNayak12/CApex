@@ -231,3 +231,18 @@ def test_api_rejects_cross_period_journal_lineage():
     )
     assert foreign.status_code == 201, foreign.text
     assert foreign.json()["matches"][0]["journal_line_id"] is None
+
+
+def test_file_import_with_source_rows_requires_a_books_file():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    response = client.post(
+        f"/engagements/{engagement_id}/reconciliations/import",
+        headers=headers,
+        data={"kind": "gst_2b_purchases"},
+        files={"file": ("source.csv", b"invoice_number,amount\nINV-1,100\n", "text/csv")},
+    )
+
+    assert response.status_code == 422, response.text
+    assert "books file" in response.json()["detail"]
+    assert client.get(f"/engagements/{engagement_id}/reconciliations", headers=headers).json() == []

@@ -14,6 +14,8 @@ import {
   reconStats,
   reconTransitionAllowed,
   sourceFileLabel,
+  bookFileLabel,
+  booksFileRequired,
 } from "./src/lib/live/reconciliations.ts";
 
 const source = (role, rows, extra = {}) => ({
@@ -132,4 +134,12 @@ test("parseRowsJson validates an array of objects", () => {
   assert.equal(parseRowsJson('{"a":1}').ok, false);
   assert.equal(parseRowsJson("[1]").ok, false);
   assert.equal(parseRowsJson('[{"amount":1}]').ok, true);
+});
+
+test("books file is required for a CSV or XLSX source and optional only for a PDF source", () => {
+  assert.equal(bookFileLabel("gst_2b_purchases"), "Purchase register");
+  assert.equal(booksFileRequired("GSTR2B_012026.xlsx"), true);
+  assert.equal(booksFileRequired("2b.csv"), true);
+  assert.equal(booksFileRequired("GSTR3B.PDF"), false);
+  assert.equal(booksFileRequired(null), false);
 });

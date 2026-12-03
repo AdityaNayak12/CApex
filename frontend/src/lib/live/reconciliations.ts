@@ -30,18 +30,21 @@ const SOURCE_FILE_LABELS: Record<ReconciliationKind, string> = {
 };
 
 const BOOK_FILE_LABELS: Record<ReconciliationKind, string> = {
-  gst_2b_purchases: "Purchase register (optional)",
-  gstr1_sales: "Sales register (optional)",
-  gstr3b_books: "GST ledger extract (optional)",
-  tds_26as: "TDS ledger extract (optional)",
-  tds_deductor_deductee: "Deductee ledger extract (optional)",
-  pf: "PF challan (optional for PDF evidence)",
-  pt: "PT challan (optional for PDF evidence)",
-  esi: "ESI challan (optional for PDF evidence)",
+  gst_2b_purchases: "Purchase register",
+  gstr1_sales: "Sales register",
+  gstr3b_books: "GST ledger extract",
+  tds_26as: "TDS ledger extract",
+  tds_deductor_deductee: "Deductee ledger extract",
+  pf: "PF challan",
+  pt: "PT challan",
+  esi: "ESI challan",
 };
 
 export const sourceFileLabel = (kind: ReconciliationKind): string => SOURCE_FILE_LABELS[kind];
 export const bookFileLabel = (kind: ReconciliationKind): string => BOOK_FILE_LABELS[kind];
+
+// A CSV/XLSX source has rows to match, so the books file is required; a PDF source is kept as evidence only.
+export const booksFileRequired = (sourceFileName: string | null | undefined): boolean => !!sourceFileName && !/\.pdf$/i.test(sourceFileName);
 
 export function reconCode(id: number): string {
   return `RC-${String(id).padStart(2, "0")}`;
