@@ -287,3 +287,17 @@ def test_over_long_gst_return_records_the_page_limit_but_other_long_pdfs_do_not(
     long_report = fx._pdf(["Annual report", *["<page>", "filler"] * gst_returns._MAX_PDF_PAGES])
     _, _, _, meta, _ = parse_reconciliation_file("report.pdf", long_report)
     assert meta["extraction"] == "not_performed"
+
+
+def test_synthetic_tally_books_pass_the_upload_pipeline():
+    # parse_tally_xml alone does not require closing balances; the upload route does.
+    from test_reconciliation_api import _register, client
+
+    headers = _register()
+    entity = client.post("/entities", headers=headers, json={"name": "Zenith", "materiality_threshold": "1000", "gstin": fx.COMPANY["gstin"]})
+    assert entity.status_code == 201, entity.text
+    response = client.post(f"/entities/{entity.json()['id']}/upload", headers=headers, files={"file": ("tally.xml", fx.tally_xml(), "application/xml")})
+
+    assert response.status_code == 200, response.text
+    report = response.json()["validation_report"]
+    assert report["skipped"] == 0 and report["accepted"] == report["input"]

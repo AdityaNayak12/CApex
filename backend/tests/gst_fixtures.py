@@ -277,9 +277,11 @@ def _voucher(kind: str, day: str, number: str, narration: str, entries: list[tup
             f"<NARRATION>{escape(narration)}</NARRATION>{extra}{body}</VOUCHER></TALLYMESSAGE>")
 
 
-def _ledger(name: str, parent: str, party_gstin: str | None = None) -> str:
+def _ledger(name: str, parent: str, closing: Decimal, party_gstin: str | None = None) -> str:
+    # Opening is nil, so the closing balance (debit positive, as the upload reads it) is the month's net movement.
     gst = f"<PARTYGSTIN>{party_gstin}</PARTYGSTIN>" if party_gstin else ""
-    return f'<TALLYMESSAGE><LEDGER NAME="{escape(name)}"><PARENT>{escape(parent)}</PARENT><OPENINGBALANCE>0.00</OPENINGBALANCE>{gst}</LEDGER></TALLYMESSAGE>'
+    return (f'<TALLYMESSAGE><LEDGER NAME="{escape(name)}"><PARENT>{escape(parent)}</PARENT><OPENINGBALANCE>0.00</OPENINGBALANCE>'
+            f"<CLOSINGBALANCE>{closing:.2f}</CLOSINGBALANCE>{gst}</LEDGER></TALLYMESSAGE>")
 
 
 INPUT = {"igst": "Input IGST", "cgst": "Input CGST", "sgst": "Input SGST"}
@@ -288,38 +290,48 @@ OUTPUT = {"igst": "Output IGST", "cgst": "Output CGST", "sgst": "Output SGST"}
 
 def tally_xml() -> bytes:
     fig = figures()
-    ledgers = [_ledger(ledger, "Sundry Creditors", g) for _, ledger, g in SUPPLIERS.values()]
-    ledgers += [_ledger(name, "Sundry Debtors", g) for name, g in CUSTOMERS.values()]
-    ledgers += [_ledger(name, "Duties & Taxes") for name in (*INPUT.values(), *OUTPUT.values(), "RCM Payable IGST")]
-    ledgers += [_ledger("Professional and Service Charges", "Indirect Expenses"), _ledger("ITC Reversal - Rule 42", "Indirect Expenses"),
-                _ledger("Advisory Fees - Taxable", "Sales Accounts"), _ledger("Interest Income - Exempt", "Sales Accounts"),
-                _ledger("Cash Sales", "Sundry Debtors"), _ledger("HDFC Bank", "Bank Accounts")]
-    vouchers = []
+    vouchers, balances = [], {}
+
+    def add(*args, **kwargs) -> None:
+        for ledger, amount in args[4]:
+            balances[ledger] = balances.get(ledger, Decimal("0")) + amount
+        vouchers.append(_voucher(*args, **kwargs))
+
     for index, row in enumerate(r for r in purchase_rows() if not r.get("only_2b")):
         taxes, number = row["book_taxes"], f"PUR-{index + 1:04d}"
         party = (row["ledger"], row["gstin"], row["number"], row["book_date"])
         tax_entries = [(INPUT[h], taxes[h]) for h in INPUT]
         if row.get("credit_note"):
             entries = [(row["ledger"], row["book_value"]), ("Professional and Service Charges", -row["book_taxable"]), *[(l, -a) for l, a in tax_entries]]
-            vouchers.append(_voucher("Debit Note", row["book_date"], number, f"Credit note {row['number']} from {row['ledger']}", entries, party))
+            add("Debit Note", row["book_date"], number, f"Credit note {row['number']} from {row['ledger']}", entries, party)
         elif row.get("rcm"):
-            vouchers.append(_voucher("Purchase", row["book_date"], number, f"RCM purchase {row['number']}", [("Professional and Service Charges", row["book_taxable"]), (row["ledger"], -row["book_taxable"])], party))
-            vouchers.append(_voucher("Journal", row["book_date"], number + "-RCM", "RCM liability and credit", [(INPUT["igst"], taxes["igst"]), ("RCM Payable IGST", -taxes["igst"])]))
+            add("Purchase", row["book_date"], number, f"RCM purchase {row['number']}", [("Professional and Service Charges", row["book_taxable"]), (row["ledger"], -row["book_taxable"])], party)
+            add("Journal", row["book_date"], number + "-RCM", "RCM liability and credit", [(INPUT["igst"], taxes["igst"]), ("RCM Payable IGST", -taxes["igst"])])
         else:
             entries = [("Professional and Service Charges", row["book_taxable"]), *tax_entries, (row["ledger"], -row["book_value"])]
-            vouchers.append(_voucher("Purchase", row["book_date"], number, f"Purchase {row['number']} from {row['ledger']}", entries, party))
+            add("Purchase", row["book_date"], number, f"Purchase {row['number']} from {row['ledger']}", entries, party)
     for sale in fig["b2b_sales"]:
         total = sale["taxable"] + sum(sale[h] for h in OUTPUT)
         entries = [(sale["customer"], total), ("Advisory Fees - Taxable", -sale["taxable"]), *[(OUTPUT[h], -sale[h]) for h in OUTPUT]]
-        vouchers.append(_voucher("Sales", sale["date"], sale["number"], f"Advisory fees to {sale['customer']}", entries, (sale["customer"], sale["gstin"], sale["number"], sale["date"])))
+        add("Sales", sale["date"], sale["number"], f"Advisory fees to {sale['customer']}", entries, (sale["customer"], sale["gstin"], sale["number"], sale["date"]))
     for index, sale in enumerate(fig["b2cs"]):
         total = sale["taxable"] + sum(sale[h] for h in OUTPUT)
         entries = [("Cash Sales", total), ("Advisory Fees - Taxable", -sale["taxable"]), *[(OUTPUT[h], -sale[h]) for h in OUTPUT]]
-        vouchers.append(_voucher("Sales", "31/01/2026", f"B2C-{index + 1:03d}", f"B2C {sale['kind']}-state summary", entries))
-    vouchers.append(_voucher("Sales", "31/01/2026", "EX-001", "Exempt interest income", [("Cash Sales", SALES_EXEMPT), ("Interest Income - Exempt", -SALES_EXEMPT)]))
+        add("Sales", "31/01/2026", f"B2C-{index + 1:03d}", f"B2C {sale['kind']}-state summary", entries)
+    add("Sales", "31/01/2026", "EX-001", "Exempt interest income", [("Cash Sales", SALES_EXEMPT), ("Interest Income - Exempt", -SALES_EXEMPT)])
     reversal = fig["gstr3b"]["4B(1)"]
-    vouchers.append(_voucher("Journal", "31/01/2026", "JV-REV-01", "ITC reversal under rule 42",
-                             [("ITC Reversal - Rule 42", sum(reversal[h] for h in INPUT)), *[(INPUT[h], -reversal[h]) for h in INPUT]]))
+    add("Journal", "31/01/2026", "JV-REV-01", "ITC reversal under rule 42",
+        [("ITC Reversal - Rule 42", sum(reversal[h] for h in INPUT)), *[(INPUT[h], -reversal[h]) for h in INPUT]])
+    bal = lambda name: balances.get(name, Decimal("0"))  # noqa: E731
+    ledgers = [_ledger(ledger, "Sundry Creditors", bal(ledger), g) for _, ledger, g in SUPPLIERS.values()]
+    ledgers += [_ledger(name, "Sundry Debtors", bal(name), g) for name, g in CUSTOMERS.values()]
+    ledgers += [_ledger(name, "Duties & Taxes", bal(name)) for name in (*INPUT.values(), *OUTPUT.values(), "RCM Payable IGST")]
+    ledgers += [_ledger(name, parent, bal(name)) for name, parent in (
+        ("Professional and Service Charges", "Indirect Expenses"), ("ITC Reversal - Rule 42", "Indirect Expenses"),
+        ("Advisory Fees - Taxable", "Sales Accounts"), ("Interest Income - Exempt", "Sales Accounts"),
+        ("Cash Sales", "Sundry Debtors"), ("HDFC Bank", "Bank Accounts"))]
+    declared = "".join(ledgers)
+    assert all(f'NAME="{escape(name)}"' in declared for name in balances), "a voucher posts to an undeclared ledger"
     xml = ("<ENVELOPE><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Ledger Entries</REPORTNAME></REQUESTDESC><REQUESTDATA>"
            f"<COMPANY><RENAME>{escape(COMPANY['name'])}</RENAME><BOOKSFROM>20250401</BOOKSFROM><BOOKSTO>20260331</BOOKSTO></COMPANY>"
            + "".join(ledgers) + "".join(vouchers) + "</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>")
