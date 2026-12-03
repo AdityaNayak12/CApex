@@ -3,7 +3,7 @@
 Tally Probe copies data **out of** Tally into a zip file. It only reads. It never
 changes anything in Tally and never uploads anything; you send the zip back yourself.
 
-It takes 2 to 15 minutes depending on the size of the company.
+It takes 5 minutes for a small company and up to an hour for a large one.
 
 ## 1. Turn on Tally's data port (one time)
 
@@ -21,21 +21,25 @@ It takes 2 to 15 minutes depending on the size of the company.
 code-signed yet. That is the only reason for the warning.)
 
 **If you got `tally_probe.py`:** install Python from python.org (tick "Add to PATH"), then
-in Command Prompt, in the folder holding the file, run:
+double-click the file, or in Command Prompt, in the folder holding the file, run:
 
     python tally_probe.py
 
-Answer the questions:
+The Tally Probe window opens:
 
-- **Company number**: pick the company from the list (or type its exact name).
-- **From / To date**: press Enter for the last financial year, or type dates like `20250401`.
-- **Tally edition and version**: shown at the top of the Tally window (e.g. "TallyPrime 4.1 Silver"). Optional.
+1. Press **Connect**. The company list fills in from Tally.
+2. **Company**: check the company. You can pick another from the list.
+3. **From / To**: the last financial year is filled in. Change it if asked, as dates like `20250401`.
+4. **Tally edition and version**: shown at the top of the Tally window (e.g. "TallyPrime 4.1 Silver").
+5. Press **Start export**. Leave Tally and the window open until it says **"Finished. Send this file back"**.
+   **Open folder** shows the zip.
 
-Leave it running until it prints **"Send this file back"**.
+(To answer the same questions in Command Prompt instead, run `python tally_probe.py --console`.)
 
 ## 3. Send the zip back
 
 A file named like `tally_probe_<Company>_<date>.zip` appears next to the program.
+The window shows its full path.
 Send that file. It contains the company's accounting data, so share it privately
 (Google Drive with restricted access, not a public link).
 
