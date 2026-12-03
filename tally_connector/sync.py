@@ -210,6 +210,8 @@ class _Run:
         self.spool.mark_done(item)
         batch_id = reply.get("import_batch_id")
         detail = "{} vouchers, {} ledgers (batch {})".format(reply.get("vouchers", "?"), reply.get("ledgers", "?"), batch_id)
+        if reply.get("vouchers_outside_period"):
+            detail += "; skipped {} dated outside the period".format(reply["vouchers_outside_period"])
         if reply.get("idempotent_replay"):
             return ItemResult(name, REPLAY, "{}Server already had this exact export: {}".format(label, detail), batch_id)
         return ItemResult(name, UPLOADED, "{}{}".format(label, detail), batch_id)
