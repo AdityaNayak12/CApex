@@ -505,14 +505,17 @@ def build_plan(company, date_from, date_to):
 # --- Run ----------------------------------------------------------------------
 
 class Logger:
-    def __init__(self, path):
+    def __init__(self, path, sink=None):
         self.handle = open(path, "a", encoding="utf-8")
+        self.sink = sink
 
     def __call__(self, message):
         line = "[{}] {}".format(dt.datetime.now().strftime("%H:%M:%S"), message)
         print(line, flush=True)
         self.handle.write(line + "\n")
         self.handle.flush()
+        if self.sink:
+            self.sink(line)
 
     def close(self):
         self.handle.close()
@@ -578,26 +581,22 @@ def safe_name(value):
     return keep[:40] or "company"
 
 
-def run(args):
-    interactive = not args.yes
-    host, port = args.host, args.port
+CONNECT_FIX = (
+    "Cannot reach Tally at {host}:{port}.\n"
+    "Fix: open Tally, press F1 (Help) > Settings > Connectivity, set\n"
+    "'TallyPrime acts as' to Server or Both, port {port}, then restart Tally\n"
+    "and open the company you want to export.")
 
-    print("Tally Probe {} - read-only export of raw Tally data".format(PROBE_VERSION))
-    print("Nothing is written to Tally. Nothing is uploaded anywhere.\n")
 
+def open_session(host, port, out, sink=None):
+    """Check Tally answers, start the dump folder and read the company list."""
     if not tcp_open(host, port):
-        raise ProbeError(
-            "Cannot reach Tally at {}:{}.\n"
-            "Fix: open Tally, press F1 (Help) > Settings > Connectivity, set\n"
-            "'TallyPrime acts as' to Server or Both, port {}, then restart Tally\n"
-            "and open the company you want to export.".format(host, port, port))
-
+        raise ProbeError(CONNECT_FIX.format(host=host, port=port))
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-    work_dir = os.path.join(args.out, "tally_probe_{}".format(stamp))
+    work_dir = os.path.join(out, "tally_probe_{}".format(stamp))
     os.makedirs(os.path.join(work_dir, "requests"))
     os.makedirs(os.path.join(work_dir, "responses"))
-    log = Logger(os.path.join(work_dir, "probe.log"))
-
+    log = Logger(os.path.join(work_dir, "probe.log"), sink)
     manifest = {
         "probe_version": PROBE_VERSION,
         "started_at": dt.datetime.now().isoformat(timespec="seconds"),
@@ -607,43 +606,28 @@ def run(args):
         "requests": [],
     }
     log("Tally says: {}".format(manifest["tally_banner"]))
-
-    manifest["requests"].append(fetch_one(
-        host, port, "companies_collection", "Company list", company_collection_request(), work_dir, log))
-
-    companies = []
-    for entry in manifest["requests"]:
-        if entry.get("response_file"):
-            companies += [c for c in extract_company_names(os.path.join(work_dir, entry["response_file"]))
-                          if c not in companies]
+    entry = fetch_one(host, port, "companies_collection", "Company list", company_collection_request(), work_dir, log)
+    manifest["requests"].append(entry)
+    companies = extract_company_names(os.path.join(work_dir, entry["response_file"])) if entry.get(
+        "response_file") else []
     if companies:
         log("Companies seen in Tally: {}".format("; ".join(companies)))
     else:
         log("Could not read company names from Tally's reply (raw reply saved anyway).")
+    return {"host": host, "port": port, "out": out, "stamp": stamp, "work_dir": work_dir, "log": log,
+            "manifest": manifest, "companies": companies}
 
-    company = args.company
-    if not company and interactive:
-        if companies:
-            for i, name in enumerate(companies, 1):
-                print("  {}. {}".format(i, name))
-            choice = ask("Company number or exact name", "1")
-            company = companies[int(choice) - 1] if choice.isdigit() and 0 < int(choice) <= len(companies) else choice
-        else:
-            company = ask("Exact company name as shown in Tally")
+
+def export(session, company, date_from, date_to, tally_version="", progress=None):
+    """Run the plan for one company and period, then zip the dump. Returns the zip path."""
     if not company:
         raise ProbeError("No company chosen.")
-
-    d_from_default, d_to_default = default_period()
-    date_from = args.date_from or (ask("From date YYYYMMDD", d_from_default) if interactive else d_from_default)
-    date_to = args.date_to or (ask("To date YYYYMMDD", d_to_default) if interactive else d_to_default)
     for value in (date_from, date_to):
         if not valid_yyyymmdd(value):
             raise ProbeError("Date must be YYYYMMDD, got {!r}.".format(value))
-
-    tally_version = args.tally_version
-    if tally_version is None and interactive:
-        tally_version = ask("Tally edition and version (shown in Tally's top bar, optional)", "")
-
+    plan = build_plan(company, date_from, date_to)  # raises if From is after To
+    host, port, work_dir, log, manifest = (session[k] for k in ("host", "port", "work_dir", "log", "manifest"))
+    companies = session["companies"]
     manifest.update({
         "company": company,
         "period": {"from": date_from, "to": date_to},
@@ -654,7 +638,9 @@ def run(args):
         log("WARNING: '{}' is not in Tally's company list. Continuing anyway.".format(company))
 
     log("Exporting '{}' for {} to {}".format(company, date_from, date_to))
-    for name, description, body, encoding in build_plan(company, date_from, date_to):
+    for number, (name, description, body, encoding) in enumerate(plan, 1):
+        if progress:
+            progress(number, len(plan))
         manifest["requests"].append(fetch_one(host, port, name, description, body, work_dir, log, encoding))
         with open(os.path.join(work_dir, "manifest.json"), "w", encoding="utf-8") as handle:
             json.dump(manifest, handle, indent=2)
@@ -668,9 +654,39 @@ def run(args):
         len(manifest["requests"]) - len(failed), len(manifest["requests"])))
     log.close()
 
-    zip_path = os.path.join(args.out, "tally_probe_{}_{}.zip".format(safe_name(company), stamp))
+    zip_path = os.path.join(session["out"], "tally_probe_{}_{}.zip".format(safe_name(company), session["stamp"]))
     zip_dir(work_dir, zip_path)
-    print("\nSend this file back:\n  {}".format(os.path.abspath(zip_path)))
+    return os.path.abspath(zip_path)
+
+
+def run(args):
+    """The terminal flow: questions with input(), or none with --yes."""
+    interactive = not args.yes
+    print("Tally Probe {} - read-only export of raw Tally data".format(PROBE_VERSION))
+    print("Nothing is written to Tally. Nothing is uploaded anywhere.\n")
+    session = open_session(args.host, args.port, args.out)
+    companies = session["companies"]
+
+    company = args.company
+    if not company and interactive:
+        if companies:
+            for i, name in enumerate(companies, 1):
+                print("  {}. {}".format(i, name))
+            choice = ask("Company number or exact name", "1")
+            company = companies[int(choice) - 1] if choice.isdigit() and 0 < int(choice) <= len(companies) else choice
+        else:
+            company = ask("Exact company name as shown in Tally")
+
+    d_from_default, d_to_default = default_period()
+    date_from = args.date_from or (ask("From date YYYYMMDD", d_from_default) if interactive else d_from_default)
+    date_to = args.date_to or (ask("To date YYYYMMDD", d_to_default) if interactive else d_to_default)
+
+    tally_version = args.tally_version
+    if tally_version is None and interactive:
+        tally_version = ask("Tally edition and version (shown in Tally's top bar, optional)", "")
+
+    zip_path = export(session, company, date_from, date_to, tally_version)
+    print("\nSend this file back:\n  {}".format(zip_path))
     return zip_path
 
 
