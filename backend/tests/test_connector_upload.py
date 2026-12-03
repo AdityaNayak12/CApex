@@ -373,6 +373,15 @@ def test_invalid_voucher_outside_period_is_skipped_not_validated():
     assert (response.json()["vouchers"], response.json()["vouchers_outside_period"]) == (6, 1)
 
 
+def test_same_export_for_a_different_period_is_refused_not_replayed():
+    ctx = _setup()
+    assert _upload(ctx["token"], entity_id=ctx["entity_id"]).status_code == 200
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"], period_end="2025-06-30")
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "duplicate_period_mismatch"
+    assert len(_batches(ctx["entity_id"])) == 1
+
+
 def test_all_vouchers_outside_period_rejected_without_batch():
     ctx = _setup()
     xml = re.sub(rb'<DATE TYPE="Date">\d{8}</DATE>', b'<DATE TYPE="Date">20260501</DATE>', _xml())

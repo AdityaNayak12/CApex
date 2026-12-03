@@ -356,6 +356,14 @@ def process_upload(
     # 7. replay pre-check; a SUPERSEDED or FAILED duplicate is re-activated or retried by the ingest below
     existing = _existing_import_batch(db, entity.id, xml)
     if existing is not None and existing.status == "ACTIVE":
+        # Duplicates are scoped by content only; the same bytes must not stand in for another period's import.
+        if (existing.coverage_start, existing.coverage_end) != (meta.period_start, meta.period_end):
+            raise error(
+                status.HTTP_409_CONFLICT,
+                "duplicate_period_mismatch",
+                f"This exact Tally export was already imported for {existing.coverage_start} to "
+                f"{existing.coverage_end}. The same export cannot be imported for a different period.",
+            )
         if bind_needed:
             apply_binding(db, entity, meta.company_guid, meta.company_name)
             db.commit()
