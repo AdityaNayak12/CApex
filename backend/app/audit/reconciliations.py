@@ -390,17 +390,30 @@ def _date_gap(source: Mapping[str, Any], target: Mapping[str, Any], kind: str) -
     return abs((left - right).days) if left and right else None
 
 
+def _same_gstin(source: Mapping[str, Any], targets: Sequence[Mapping[str, Any]], candidates: list[int], kind: str) -> list[int]:
+    """Two suppliers can issue the same invoice number; on GST kinds the supplier GSTIN picks the right one."""
+    gstin = _norm(source.get("gstin"))
+    if not gstin or not kind.startswith("gst"):
+        return candidates
+    same = [i for i in candidates if _norm(targets[i].get("gstin")) == gstin]
+    return same if len(same) == 1 else candidates
+
+
 def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, Any]], index: int, kind: str, amount_tolerance: Decimal, date_tolerance_days: int, consumed: set[int], target_identifiers: dict[str, list[int]] = None) -> list[int]:
     identifier = _identifier(source, kind)
     if identifier:
         if target_identifiers is not None:
             exact = [i for i in target_identifiers.get(identifier, []) if i not in consumed]
+            if len(exact) > 1:
+                exact = _same_gstin(source, targets, exact, kind)
             if exact:
                 return exact
             if identifier in target_identifiers:
                 return []
         else:
             exact = [i for i, target in enumerate(targets) if i not in consumed and _identifier(target, kind) == identifier]
+            if len(exact) > 1:
+                exact = _same_gstin(source, targets, exact, kind)
             if exact:
                 return exact
             if any(_identifier(target, kind) == identifier for target in targets):

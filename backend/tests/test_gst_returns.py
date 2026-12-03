@@ -5,10 +5,11 @@ from decimal import Decimal
 import pytest
 from openpyxl import load_workbook
 
-from app.audit.reconciliations import parse_reconciliation_file
+from app.audit.reconciliations import parse_reconciliation_file, result_for_kind
 from app.ingestion import gst_returns
 from app.ingestion.tally_parser import parse_tally_xml
 from tests import gst_fixtures as fx
+
 HEADS = ("igst", "cgst", "sgst", "cess")
 
 
@@ -88,6 +89,33 @@ def test_gstr2b_bad_date_names_the_row():
 
     with pytest.raises(ValueError, match="'B2B' row 8: document date"):
         _parse_2b(workbook)
+
+
+def test_gstr2b_against_purchase_register_reports_exactly_the_planted_differences():
+    source, *_ = parse_reconciliation_file("2b.xlsx", fx.gstr2b_xlsx())
+    books, *_ = parse_reconciliation_file("register.xlsx", fx.purchase_register_xlsx())
+
+    result = result_for_kind("gst_2b_purchases", source, books)
+
+    numbers = {row["row_id"]: row["invoice_number"] for row in (*source, *books)}
+    key_of = {row["number"]: row["key"] for row in fx.purchase_rows()}
+    found = defaultdict(set)
+    for item in result.exceptions:
+        for row_id in (*item.source_row_ids, *item.book_row_ids):
+            found[key_of[numbers[row_id]]].add(item.code)
+    planted = {key: codes for key, codes in fx.PLANTED.items()}
+    assert dict(found) == planted
+    assert len(result.matches) == 8  # includes both "INV-001" invoices, told apart by supplier GSTIN
+    assert result.source_total == result.matched_total + result.exception_total
+
+
+def test_same_invoice_number_without_gstin_is_still_a_duplicate():
+    result = result_for_kind(
+        "gst_2b_purchases",
+        [{"row_id": "s1", "invoice_number": "INV-001", "amount": "100"}],
+        [{"row_id": "b1", "invoice_number": "INV-001", "amount": "100"}, {"row_id": "b2", "invoice_number": "INV-001", "amount": "100"}],
+    )
+    assert [item.code for item in result.exceptions][0] == "DUPLICATE"
 
 
 def test_gstr3b_pdf_figures_are_extracted():
@@ -180,6 +208,28 @@ def test_synthetic_tally_books_parse_and_agree_with_the_purchase_register():
     assert net_input(lambda v: v["voucher_type"] in ("Purchase", "Debit Note")) == register_tax
     reversal = fx.figures()["gstr3b"]["4B(1)"]
     assert net_input(lambda v: v["voucher_number"] == "JV-REV-01") == -sum(reversal[h] for h in fx.INPUT)
+
+
+def test_import_endpoint_reconciles_portal_2b_against_purchase_register():
+    from test_reconciliation_api import _entity_and_engagement, _register, client
+
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    response = client.post(
+        f"/engagements/{engagement_id}/reconciliations/import",
+        headers=headers,
+        data={"kind": "gst_2b_purchases"},
+        files={
+            "file": ("GSTR2B_012026.xlsx", fx.gstr2b_xlsx(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            "book_file": ("purchase_register.xlsx", fx.purchase_register_xlsx(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "exceptions"
+    assert len(body["matches"]) == 8
+    assert {item["code"] for item in body["exceptions"]} == set().union(*fx.PLANTED.values())
 
 
 @pytest.mark.parametrize("cell, field", [("F7", "invoice_value"), ("I7", "taxable_amount")])
