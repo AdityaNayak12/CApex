@@ -8,6 +8,7 @@ import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, StateFlow, Sta
 import {
   addReconciliationBooks,
   createReconciliation,
+  discardReconciliation,
   getReconciliation,
   importReconciliation,
   isReconciliationKind,
@@ -22,6 +23,7 @@ import {
   RECON_KIND_OPTIONS,
   bookFileLabel,
   booksFileRequired,
+  canDiscardRecon,
   exceptionReasonCounts,
   exceptionRows,
   groupReconRows,
@@ -38,7 +40,7 @@ import {
 import type { Reconciliation, ReconciliationKind, ReconciliationStatus } from "../types";
 import { inr } from "../lib/format";
 import { cn } from "@/lib/utils";
-import { ArrowLeft, ArrowRight, Check, Download, FileUp, GitCompareArrows, Settings2, Upload } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Download, FileUp, GitCompareArrows, Settings2, Trash2, Upload } from "lucide-react";
 
 const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const labelCls = "flex flex-col gap-1 text-[12px] text-muted-foreground";
@@ -55,6 +57,7 @@ export default function ReconciliationsPage() {
 
   const [recons, setRecons] = useState<Reconciliation[]>([]);
   const [loading, setLoading] = useState(false);
+  const [showDiscarded, setShowDiscarded] = useState(false);
   const [panel, setPanel] = useState(false);
   const [mode, setMode] = useState<"files" | "rows">("files");
   const [kind, setKind] = useState<ReconciliationKind>("gst_2b_purchases");
@@ -76,7 +79,7 @@ export default function ReconciliationsPage() {
     }
     setLoading(true);
     try {
-      const rows = await listReconciliations(BASE_URL, authFetch, engagementId);
+      const rows = await listReconciliations(BASE_URL, authFetch, engagementId, showDiscarded);
       if (requestId === requestSequence.current) setRecons(rows);
     } catch (err: unknown) {
       if (requestId === requestSequence.current) {
@@ -86,7 +89,7 @@ export default function ReconciliationsPage() {
     } finally {
       if (requestId === requestSequence.current) setLoading(false);
     }
-  }, [authFetch, engagementId, toast]);
+  }, [authFetch, engagementId, showDiscarded, toast]);
 
   useEffect(() => {
     setPanel(false);
@@ -274,6 +277,9 @@ export default function ReconciliationsPage() {
         </Card>
       )}
       {!canWrite && <div className="mt-4 text-[12px] text-muted-foreground">This role has read-only access to reconciliation results.</div>}
+      <label className="mt-4 flex w-fit items-center gap-2 text-[12px] text-muted-foreground">
+        <input type="checkbox" checked={showDiscarded} onChange={(e) => setShowDiscarded(e.target.checked)} /> Show discarded reconciliations
+      </label>
 
       {loading && !recons.length ? (
         <div className="mt-4 text-sm text-muted-foreground">Loading reconciliations…</div>
@@ -304,7 +310,7 @@ export default function ReconciliationsPage() {
                   </thead>
                   <tbody>
                     {g.rows.map((r) => (
-                      <tr key={r.id} className="border-b last:border-0 hover:bg-elevated/60">
+                      <tr key={r.id} className={cn("border-b last:border-0 hover:bg-elevated/60", r.status === "discarded" && "opacity-60")}>
                         <Td>
                           <Link to={`/app/reconciliations/${r.id}`} className="font-medium hover:text-teal">
                             {r.name}
@@ -453,6 +459,17 @@ export function ReconDetailPage() {
     if (engagementId === null) return;
     void run(() => transitionReconciliation(BASE_URL, authFetch, engagementId, recon.id, s), `Marked ${s.replace(/_/g, " ")}`);
   };
+  const closed = status === "approved" || status === "discarded";
+  const discard = () => {
+    if (engagementId === null) return;
+    const reason = window.prompt("Why discard this reconciliation? Its files and results are kept for the audit trail and it stops counting towards the audit pack.")?.trim();
+    if (reason === undefined) return;
+    if (reason.length < 3) {
+      toast("Reason required", "Say why this reconciliation is being discarded.", "info");
+      return;
+    }
+    void run(() => discardReconciliation(BASE_URL, authFetch, engagementId, recon.id, reason), "Reconciliation discarded");
+  };
   const tolRaw = recon.tolerance_config?.amount_tolerance;
   const tol = tolRaw === undefined || tolRaw === null || tolRaw === "" ? null : Number(tolRaw);
   const open = row.openExceptions;
@@ -511,7 +528,7 @@ export function ReconDetailPage() {
 
       <Card className="mb-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <StateFlow states={["not_started", "imported", "matched", "exceptions", "reviewed", "approved"]} current={status} />
+          <StateFlow states={["not_started", "imported", "matched", "exceptions", "reviewed", "approved"]} current={status} branches={status === "discarded" ? ["discarded"] : undefined} />
           <div className="flex flex-wrap items-center gap-2 text-[12px]">
             <Settings2 className="size-4 text-muted-foreground" />
             <span className="text-muted-foreground">Tolerance</span>
@@ -521,7 +538,7 @@ export function ReconDetailPage() {
                 Mark {s.replace(/_/g, " ")}
               </button>
             ))}
-            {canWrite && status !== "approved" && (
+            {canWrite && !closed && (
               <button disabled={saving} onClick={() => {
                   if (!window.confirm("Re-matching rebuilds exceptions and clears explanations and review status. Continue?")) return;
                   void run(() => runReconciliation(BASE_URL, authFetch, engagementId!, recon.id), "Re-matched");
@@ -529,9 +546,23 @@ export function ReconDetailPage() {
                 Re-match
               </button>
             )}
+            {canWrite && canDiscardRecon(status) && (
+              <button disabled={saving} onClick={discard} className="flex items-center gap-1 rounded-md border px-2 py-1 text-high hover:bg-elevated disabled:opacity-50">
+                <Trash2 className="size-3.5" /> Discard
+              </button>
+            )}
           </div>
         </div>
       </Card>
+
+      {status === "discarded" && (
+        <Card className="mb-4">
+          <div className="text-[12px]">
+            <div className="font-semibold">Discarded{recon.discarded_at ? ` on ${new Date(recon.discarded_at).toLocaleDateString()}` : ""}</div>
+            <div className="text-muted-foreground">{recon.discard_reason ?? "No reason recorded."} Kept for the audit trail; it no longer counts towards the audit pack. Import a new reconciliation to redo it.</div>
+          </div>
+        </Card>
+      )}
 
       {canWrite && needsBooksFile(recon) && (
         <Card className="mb-4 border-high/50">
@@ -611,7 +642,7 @@ export function ReconDetailPage() {
                           </div>
                         ) : (
                           <div className="flex gap-1">
-                            {canWrite && status !== "approved" && (
+                            {canWrite && !closed && (
                               <button
                                 onClick={() => {
                                   setExplainId(e.id);

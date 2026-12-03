@@ -225,8 +225,8 @@ export function getAnalytics(baseUrl: string, authFetch: AuthFetch, engagementId
   return requestJson<AnalyticsReport>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics`));
 }
 
-export function listReconciliations(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
-  return requestJson<Reconciliation[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations`));
+export function listReconciliations(baseUrl: string, authFetch: AuthFetch, engagementId: number, includeDiscarded = false) {
+  return requestJson<Reconciliation[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations${includeDiscarded ? "?include_discarded=true" : ""}`));
 }
 
 export function listWorkpapers(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
@@ -380,6 +380,10 @@ export function addReconciliationBooks(baseUrl: string, authFetch: AuthFetch, en
   const form = new FormData();
   form.append("book_file", bookFile);
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}/books`), { method: "POST", body: form });
+}
+
+export function discardReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, reason: string) {
+  return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}/discard`), json({ reason }));
 }
 
 export function transitionReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, status: ReconciliationStatus, note?: string) {
