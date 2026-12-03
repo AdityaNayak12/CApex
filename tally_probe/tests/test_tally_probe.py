@@ -111,7 +111,7 @@ def test_dump_saves_raw_bytes_untouched(fake_tally, tmp_path):
         assert archive.read(companies) == COMPANIES_XML
         assert any(n.endswith("probe.log") for n in names)
     manifest = read_manifest(zip_path)
-    assert manifest["probe_version"] == "0.4.0"
+    assert manifest["probe_version"] == "0.5.0"
     assert manifest["company"] == "ABC & Sons Pvt Ltd"
     assert manifest["companies_seen"] == ["ABC & Sons Pvt Ltd"]
     assert manifest["tally_banner"] == "<RESPONSE>TallyPrime Server is Running</RESPONSE>"
@@ -345,6 +345,72 @@ def test_run_registers_bill_requests_and_survives_their_failure(fake_tally, tmp_
     by_name = {e["name"]: e for e in manifest["requests"]}
     assert "response_file" in by_name["bills_collection"]
     assert "response_file" in by_name["ledger_bills_request"]
+
+
+FULL_YEAR = tally_probe.build_plan("X", "20250401", "20260331")
+PLAN = {name: body for name, _, body, _ in FULL_YEAR}
+
+
+def static_dates(body):
+    return re.findall(r'TYPE="Date">([^<]+)<', body)
+
+
+def test_february_gets_the_three_filter_experiments():
+    for variant in ("isbetween", "longdates", "literals"):
+        assert "filter_{}_202602".format(variant) in PLAN
+    assert static_dates(PLAN["filter_longdates_202602"]) == ["1-Feb-2026", "28-Feb-2026"]
+    assert static_dates(PLAN["filter_isbetween_202602"]) == ["20260201", "20260228"]
+    names = [n for n, *_ in FULL_YEAR if n.startswith("filter_")]
+    assert len(names) == 12 and names[-3:] == ["filter_isbetween_202602", "filter_longdates_202602",
+                                               "filter_literals_202602"]
+
+
+def test_core_requests_are_the_planned_profile_with_each_filter():
+    formulas = {"isbetween": ISBETWEEN, "longdates": IN_PERIOD,
+                "literals": '$Date &gt;= $$Date:"1-Apr-2025" AND $Date &lt;= $$Date:"30-Jun-2025"'}
+    for variant, formula in formulas.items():
+        body = PLAN["core_" + variant]
+        tally_probe.assert_read_only(body)
+        root = ET.fromstring(body)
+        assert static_dates(body) == ["1-Apr-2025", "30-Jun-2025"]
+        collections = {c.get("NAME"): c for c in root.iter("COLLECTION") if c.get("NAME")}
+        vouchers = collections["LedgerScrutinyVouchers"]
+        assert vouchers.find("FETCH").text == tally_probe.CORE_VOUCHER_FETCH
+        assert vouchers.find("FILTER").text == "LedgerScrutinyVouchersFilter"
+        assert collections["LedgerScrutinyLedgers"].find("FILTER") is None
+        assert root.find(".//SYSTEM[@NAME='LedgerScrutinyVouchersFilter']").text == formula.replace(
+            "&gt;", ">").replace("&lt;", "<")
+    assert "BillAllocations" not in tally_probe.CORE_VOUCHER_FETCH
+    assert "AllLedgerEntries.*" not in tally_probe.CORE_VOUCHER_FETCH
+    assert "AllLedgerEntries.LedgerName" in tally_probe.CORE_VOUCHER_FETCH
+
+
+def test_gst_request_filters_by_date_and_voucher_type():
+    body = PLAN["gst_vouchers_202505"]  # first 31-day month: the 0.2 date filter worked there
+    tally_probe.assert_read_only(body)
+    root = ET.fromstring(body)
+    assert static_dates(body) == ["20250501", "20250531"]
+    assert root.find(".//COLLECTION/FILTER").text == "ProbeGstVouchersFilter, ProbeGstVouchersFilter1"
+    systems = {s.get("NAME"): s.text for s in root.iter("SYSTEM")}
+    assert systems["ProbeGstVouchersFilter"] == IN_PERIOD.replace("&gt;", ">").replace("&lt;", "<")
+    assert systems["ProbeGstVouchersFilter1"] == tally_probe.GST_TYPE_FORMULA
+    assert "PartyGSTIN" in root.find(".//COLLECTION/FETCH").text
+
+
+def test_ledger_balance_requests_cover_three_periods():
+    assert static_dates(PLAN["ledger_balances_fullperiod"]) == ["1-Apr-2025", "31-Mar-2026"]
+    assert static_dates(PLAN["ledger_balances_partyear"]) == ["1-Apr-2025", "30-Jun-2025"]
+    assert static_dates(PLAN["ledger_balances_prior_year"]) == ["1-Apr-2024", "31-Mar-2025"]
+    assert tally_probe.year_earlier("20240229") == "20230228"
+
+
+def test_design_requests_run_before_the_heavy_full_period_pulls():
+    names = [n for n, *_ in FULL_YEAR]
+    heavy = names.index("backend_ledger_request")
+    assert names[heavy:] == ["backend_ledger_request", "slim_ledger_request", "bills_collection",
+                             "ledger_bills_request", "vouchers_fullperiod_unfiltered"]
+    for name in ("core_literals", "gst_vouchers_202505", "ledger_balances_prior_year", "filter_literals_202602"):
+        assert names.index(name) < heavy
 
 
 def test_summary_counts_voucher_types(tmp_path):
