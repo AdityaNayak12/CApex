@@ -26,7 +26,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.audit.planning import Engagement
 from app.db.base import Base
 from app.db.models import Entity, JournalLine, User
-from app.ingestion import limits
+from app.ingestion import gst_returns, limits
 from app.clock import utcnow
 
 
@@ -617,6 +617,10 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
         except Exception as exc:
             raise ValueError("XLSX file could not be opened or is corrupt") from exc
         try:
+            if gst_returns.is_gstr2b_workbook(workbook):
+                portal_rows, portal_metadata = gst_returns.parse_gstr2b_workbook(workbook)
+                normalized = [_canonical_row(row, index, "source") for index, row in enumerate(portal_rows)]
+                return normalized, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "validated", {"row_count": len(normalized), "content_sha256": digest, **portal_metadata}, content
             sheet = workbook.active
             if (sheet.max_row or 0) > limits.MAX_XLSX_ROWS or (sheet.max_column or 0) > limits.MAX_XLSX_COLUMNS or (sheet.max_row or 0) * (sheet.max_column or 0) > limits.MAX_XLSX_CELLS:
                 raise ValueError("XLSX worksheet exceeds the maximum row, column, or cell limit")
