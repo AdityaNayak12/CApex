@@ -24,7 +24,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, unescape
 
 PROBE_VERSION = "0.4.0"
 DEFAULT_HOST = "localhost"
@@ -326,7 +326,8 @@ def extract_company_names(path):
     names += re.findall(r"<(?:SVCURRENTCOMPANY|COMPANYNAME|NAME)>([^<]+)</", text)
     seen = []
     for name in names:
-        name = name.strip()
+        # Raw XML text: "ABC &amp; Sons" must go back to Tally as "ABC & Sons".
+        name = unescape(name.strip(), {"&quot;": '"', "&apos;": "'"})
         if name and name not in seen:
             seen.append(name)
     return seen
