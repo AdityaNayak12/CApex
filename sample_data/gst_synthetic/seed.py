@@ -89,7 +89,8 @@ def main():
 
     entity = next((e for e in must(call(api, "GET", "/entities", token), "list entities") if e["name"] == ENTITY["name"]), None)
     entity = entity or must(call(api, "POST", "/entities", token, ENTITY), "create entity")
-    engagement = next((e for e in must(call(api, "GET", "/engagements", token), "list engagements") if e["entity_id"] == entity["id"]), None)
+    engagement = next((e for e in must(call(api, "GET", "/engagements", token), "list engagements")
+                       if e["entity_id"] == entity["id"] and e["period_start"] == PERIOD["period_start"] and e["period_end"] == PERIOD["period_end"]), None)
     engagement = engagement or must(call(api, "POST", "/engagements", token, {"entity_id": entity["id"], "name": "FY2025-26 audit - Zenith", **PERIOD}), "create engagement")
 
     xml = (HERE / "tally_synthetic_012026.xml").read_bytes()
