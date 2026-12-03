@@ -339,8 +339,9 @@ def summarize(path):
     summary["voucher_count"] = voucher_count
     if voucher_count > 0:
         summary["bytes_per_voucher"] = len(raw) // voucher_count
-        types = re.findall(r"<VOUCHERTYPENAME>([^<]*)</VOUCHERTYPENAME>", original, re.IGNORECASE)
-        summary["voucher_types"] = dict(collections.Counter(types))
+        # Real replies carry attributes (<VOUCHERTYPENAME TYPE="String">) and escaped text.
+        types = re.findall(r"<VOUCHERTYPENAME\b[^>]*>([^<]*)</VOUCHERTYPENAME>", original, re.IGNORECASE)
+        summary["voucher_types"] = dict(collections.Counter(unescape(t.strip()) for t in types))
     dates = sorted(re.findall(r"<DATE[^>]*>(\d{8})</DATE>", text))
     if dates:
         summary["voucher_date_range"] = [dates[0], dates[-1]]

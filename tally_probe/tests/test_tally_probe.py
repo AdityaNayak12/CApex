@@ -415,9 +415,20 @@ def test_design_requests_run_before_the_heavy_full_period_pulls():
 
 def test_summary_counts_voucher_types(tmp_path):
     path = tmp_path / "r.xml"
-    path.write_bytes(b"<E><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>"
-                     b"<VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME></E>")
-    assert tally_probe.summarize(str(path))["voucher_types"] == {"Sales": 2, "Purchase": 1}
+    path.write_bytes(b'<E><VOUCHERTYPENAME TYPE="String">Sales</VOUCHERTYPENAME><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>'
+                     b'<VOUCHERTYPENAME TYPE="String">Sales &amp; Returns</VOUCHERTYPENAME></E>')
+    assert tally_probe.summarize(str(path))["voucher_types"] == {"Sales": 2, "Sales & Returns": 1}
+
+
+def test_logger_works_without_a_console(tmp_path, monkeypatch):
+    # The windowed exe has sys.stdout = None; print() is then a no-op, so lines still reach the file and sink.
+    monkeypatch.setattr(sys, "stdout", None)
+    lines = []
+    log = tally_probe.Logger(str(tmp_path / "probe.log"), lines.append)
+    log("hello")
+    log.close()
+    assert lines and lines[0].endswith("hello")
+    assert (tmp_path / "probe.log").read_text().strip().endswith("hello")
 
 
 def test_no_arguments_opens_the_window(monkeypatch):
