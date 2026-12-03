@@ -360,6 +360,8 @@ def _ingest_tally_batch(
         "ledger_count": len(parsed_data.get("ledgers", ())),
         "voucher_count": len(parsed_data.get("vouchers", ())),
     }
+    if parsed_data.get("vouchers_outside_period"):
+        validation_report["vouchers_outside_period"] = parsed_data["vouchers_outside_period"]
     # A superseded batch was a complete, validated import: re-activating it supersedes the current active batch.
     reactivate = existing is not None and existing.status == "SUPERSEDED"
     if reactivate:

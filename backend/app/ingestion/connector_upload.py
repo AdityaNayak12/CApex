@@ -234,7 +234,9 @@ def parse_and_validate_upload(xml: bytes, meta: "UploadMetadata") -> dict:
         balance_sign="tally",
     )
     # Tally ignores the requested dates for voucher collections and can send vouchers from outside the period.
-    parsed["vouchers"] = [v for v in parsed["vouchers"] if meta.period_start <= v["date"] <= meta.period_end]
+    in_period = [v for v in parsed["vouchers"] if meta.period_start <= v["date"] <= meta.period_end]
+    parsed["vouchers_outside_period"] = len(parsed["vouchers"]) - len(in_period)
+    parsed["vouchers"] = in_period
     validate_parsed_tally(
         parsed,
         company_name=meta.company_name,

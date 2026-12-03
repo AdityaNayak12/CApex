@@ -352,6 +352,7 @@ def test_vouchers_outside_period_are_skipped():
     (batch,) = _batches(ctx["entity_id"])
     assert batch.status == "ACTIVE"
     assert batch.validation_report["voucher_count"] == 6
+    assert batch.validation_report["vouchers_outside_period"] == 1
 
 
 def test_all_vouchers_outside_period_rejected_without_batch():
