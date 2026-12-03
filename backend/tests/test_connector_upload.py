@@ -360,6 +360,19 @@ def test_vouchers_outside_period_are_skipped_and_counted():
     assert (replay["vouchers"], replay["vouchers_outside_period"]) == (6, 1)
 
 
+def test_invalid_voucher_outside_period_is_skipped_not_validated():
+    ctx = _setup()
+    xml = _xml()
+    start = xml.index(b"<VOUCHER ")
+    end = xml.index(b"</VOUCHER>", start)
+    # First voucher moved out of the period and given a ledger line with no name, which the parser rejects.
+    first = xml[start:end].replace(b"20250405", b"20260405").replace(
+        b'<LEDGERNAME TYPE="String">Fixed Deposit 001</LEDGERNAME>', b"", 1)
+    response = _upload(ctx["token"], xml=xml[:start] + first + xml[end:], entity_id=ctx["entity_id"])
+    assert response.status_code == 200, response.text
+    assert (response.json()["vouchers"], response.json()["vouchers_outside_period"]) == (6, 1)
+
+
 def test_all_vouchers_outside_period_rejected_without_batch():
     ctx = _setup()
     xml = re.sub(rb'<DATE TYPE="Date">\d{8}</DATE>', b'<DATE TYPE="Date">20260501</DATE>', _xml())

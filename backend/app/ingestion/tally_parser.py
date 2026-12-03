@@ -372,9 +372,13 @@ def _voucher_id(
     return f"generated:{sha256(fingerprint).hexdigest()}"
 
 
-def _parse_vouchers(root: etree._Element) -> list[dict[str, Any]]:
+def _parse_vouchers(
+    root: etree._Element, keep_period: tuple[date, date] | None = None
+) -> tuple[list[dict[str, Any]], int]:
+    """Parse vouchers; with keep_period, skip those dated outside it before validating them. Returns (vouchers, skipped)."""
     vouchers: list[dict[str, Any]] = []
     voucher_ids: set[str] = set()
+    skipped = 0
     for voucher in _descendants(root, "VOUCHER"):
         voucher_type = _attribute(voucher, "VCHTYPE", "TYPE") or _text(
             voucher, "VOUCHERTYPENAME", "VCHTYPE", "TYPE"
@@ -385,6 +389,9 @@ def _parse_vouchers(root: etree._Element) -> list[dict[str, Any]]:
         if not date_text:
             raise TallyConnectorError(f"Voucher of type '{voucher_type}' is missing its date.")
         voucher_date = parse_tally_date(date_text)
+        if keep_period is not None and not keep_period[0] <= voucher_date <= keep_period[1]:
+            skipped += 1
+            continue
         narration = _text(voucher, "NARRATION", "DESCRIPTION")
         voucher_number = _text(voucher, "VOUCHERNUMBER", "VOUCHERNO", "NUMBER")
         entry_nodes = [node for node in voucher.iter() if _local_name(node.tag) in _ENTRY_TAGS]
@@ -450,7 +457,7 @@ def _parse_vouchers(root: etree._Element) -> list[dict[str, Any]]:
             "entries": entries,
         }
         vouchers.append(parsed_voucher)
-    return vouchers
+    return vouchers, skipped
 
 
 def parse_tally_xml(
@@ -461,11 +468,14 @@ def parse_tally_xml(
     fallback_period_end: date | None = None,
     require_status: bool = False,
     balance_sign: BalanceSign = "debit_positive",
+    keep_period: tuple[date, date] | None = None,
 ) -> Dict[str, Any]:
     """Parse and validate entity, account, balance, and voucher data.
 
     Company and period come from the XML when present, else from the fallbacks
     (TDL collection exports carry neither, so callers pass request metadata).
+    With keep_period, vouchers dated outside it are skipped unvalidated and
+    counted in "vouchers_outside_period".
     """
     if not xml_content:
         raise TallyConnectorError("Tally response was empty.")
@@ -495,8 +505,8 @@ def parse_tally_xml(
         fallback_period_end=fallback_period_end,
     )
     ledgers, groups = _parse_ledgers(root, report_name, balance_sign)
-    vouchers = _parse_vouchers(root)
-    return {
+    vouchers, skipped = _parse_vouchers(root, keep_period)
+    parsed: Dict[str, Any] = {
         "entity": {
             "name": entity_name,
             "financial_year_start": period_start,
@@ -506,3 +516,6 @@ def parse_tally_xml(
         "ledgers": ledgers,
         "vouchers": vouchers,
     }
+    if keep_period is not None:
+        parsed["vouchers_outside_period"] = skipped
+    return parsed
