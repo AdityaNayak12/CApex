@@ -123,6 +123,12 @@ All routes require the existing bearer-token authentication unless noted.
   reconciliation created without books takes them later, once, through
   `POST /engagements/{id}/reconciliations/{reconciliation_id}/books`, which
   re-matches it.
+  A mistaken reconciliation (wrong file, wrong kind, duplicate) is set aside
+  with `POST /engagements/{id}/reconciliations/{reconciliation_id}/discard`
+  and a reason, until it is reviewed. Nothing is deleted: the sources,
+  matches and exceptions stay in the audit-pack lineage, but a discarded
+  reconciliation no longer blocks the pack, is hidden from the list unless
+  `include_discarded=true`, and frees its idempotency key.
 
 ### Workpapers, controls, and packs
 

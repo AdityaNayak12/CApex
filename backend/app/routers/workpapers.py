@@ -130,7 +130,7 @@ def _source_data(db: Session, engagement: Engagement, workpaper_type: str, cache
     recon_types = {key.removesuffix("_reconciliation") for key in ("gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee", "pf_reconciliation", "pt_reconciliation", "esi_reconciliation")}
     recon_kind = workpaper_type.removesuffix("_reconciliation")
     if workpaper_type in recon_types or recon_kind in {"gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee", "pf", "pt", "esi"}:
-        rows = db.scalars(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind == recon_kind)).all()
+        rows = db.scalars(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind == recon_kind, Reconciliation.status != "discarded")).all()
         return {**source, "reconciliations": {recon_kind: [{"id": row.id, "kind": row.kind, "status": row.status, "source_total": row.source_total, "matched_total": row.matched_total, "exception_total": row.exception_total} for row in rows]}} if rows else None
     if workpaper_type in {"schedule_iii_balance_sheet", "schedule_iii_profit_loss", "financial_statements_notes"}:
         from app.financials.models import FinancialStatementDraft

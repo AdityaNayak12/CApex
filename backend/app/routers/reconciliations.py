@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -17,6 +17,7 @@ from app.audit.immutability import require_mutable_engagement
 from app.audit.lineage import journal_line_scoped
 from app.audit.planning import Engagement
 from app.audit.reconciliations import (
+    DISCARDABLE_STATES,
     Reconciliation,
     ReconciliationException,
     ReconciliationMatch,
@@ -61,6 +62,18 @@ class ReconciliationInput(BaseModel):
 class ReconciliationStatusInput(BaseModel):
     status: Literal["not_started", "imported", "matched", "exceptions", "reviewed", "approved"]
     note: str | None = None
+
+
+class DiscardInput(BaseModel):
+    reason: str = Field(min_length=3, max_length=2000)
+
+    @field_validator("reason")
+    @classmethod
+    def strip_reason(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 3:
+            raise ValueError("Give a reason for discarding this reconciliation")
+        return value
 
 
 class ExceptionUpdate(BaseModel):
@@ -137,6 +150,9 @@ class ReconciliationResponse(BaseModel):
     reviewed_at: datetime | None
     approved_by_user_id: int | None
     approved_at: datetime | None
+    discarded_by_user_id: int | None = None
+    discarded_at: datetime | None = None
+    discard_reason: str | None = None
     created_by_user_id: int | None
     created_at: datetime
     updated_at: datetime
@@ -276,6 +292,9 @@ def _response(row: Reconciliation) -> ReconciliationResponse:
         reviewed_at=row.reviewed_at,
         approved_by_user_id=row.approved_by_user_id,
         approved_at=row.approved_at,
+        discarded_by_user_id=row.discarded_by_user_id,
+        discarded_at=row.discarded_at,
+        discard_reason=row.discard_reason,
         created_by_user_id=row.created_by_user_id,
         created_at=row.created_at,
         updated_at=row.updated_at,
@@ -383,9 +402,12 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
 
 
 @router.get("/engagements/{engagement_id}/reconciliations", response_model=list[ReconciliationResponse])
-def list_reconciliations(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_reconciliations(engagement_id: int, include_discarded: bool = Query(False), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
-    rows = db.scalars(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id).order_by(Reconciliation.id.desc())).all()
+    query = select(Reconciliation).where(Reconciliation.engagement_id == engagement.id)
+    if not include_discarded:
+        query = query.where(Reconciliation.status != "discarded")
+    rows = db.scalars(query.order_by(Reconciliation.id.desc())).all()
     return [_response(row) for row in rows]
 
 
@@ -509,6 +531,7 @@ def run_reconciliation(engagement_id: int, reconciliation_id: int, db: Session =
         raise HTTPException(status_code=404, detail="Reconciliation not found")
     if row.status == "approved":
         raise HTTPException(status_code=409, detail="Approved reconciliation cannot be rerun")
+    _reject_discarded(row)
     _rematch(db, row)
     append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=row.entity_id, engagement_id=row.engagement_id, action="reconciliation.ran", object_type="reconciliation", object_id=row.id, metadata={"status": row.status})
     db.commit()
@@ -532,6 +555,7 @@ def add_reconciliation_books(engagement_id: int, reconciliation_id: int, book_fi
         raise HTTPException(status_code=404, detail="Reconciliation not found")
     if row.status == "approved":
         raise HTTPException(status_code=409, detail="Approved reconciliation cannot be changed")
+    _reject_discarded(row)
     if any(source.source_role == "book" for source in row.sources):
         raise HTTPException(status_code=409, detail="This reconciliation already has a books file; import a new reconciliation to use a different one")
     try:  # validate the books (e.g. numeric fields) before anything is stored
@@ -562,6 +586,35 @@ def add_reconciliation_books(engagement_id: int, reconciliation_id: int, book_fi
     return _response(row)
 
 
+def _reject_discarded(row: Reconciliation) -> None:
+    if row.status == "discarded":
+        raise HTTPException(status_code=409, detail="Discarded reconciliation cannot be changed")
+
+
+@router.post("/engagements/{engagement_id}/reconciliations/{reconciliation_id}/discard", response_model=ReconciliationResponse)
+def discard_reconciliation(engagement_id: int, reconciliation_id: int, payload: DiscardInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Set a mistaken reconciliation aside. Nothing is deleted: sources, matches and exceptions stay for the audit trail."""
+    engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, *WRITE_ROLES)
+    row = lock_row(db, Reconciliation, reconciliation_id, Reconciliation.engagement_id == engagement.id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Reconciliation not found")
+    if row.status not in DISCARDABLE_STATES:
+        raise HTTPException(status_code=409, detail=f"A {row.status} reconciliation cannot be discarded")
+    previous = {"status": row.status, "idempotency_key": row.idempotency_key}
+    row.status = "discarded"
+    row.discarded_by_user_id = current_user.id
+    row.discarded_at = utcnow()
+    row.discard_reason = payload.reason
+    row.idempotency_key = None  # frees the key, so a corrected import can reuse it
+    row.updated_at = utcnow()
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=row.entity_id, engagement_id=row.engagement_id, action="reconciliation.discarded", object_type="reconciliation", object_id=row.id, metadata={"previous_status": previous["status"], "idempotency_key": previous["idempotency_key"], "reason": payload.reason})
+    db.commit()
+    db.refresh(row)
+    return _response(row)
+
+
 @router.patch("/engagements/{engagement_id}/reconciliations/{reconciliation_id}", response_model=ReconciliationResponse)
 def transition_reconciliation(engagement_id: int, reconciliation_id: int, payload: ReconciliationStatusInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
@@ -570,6 +623,7 @@ def transition_reconciliation(engagement_id: int, reconciliation_id: int, payloa
     row = db.scalar(select(Reconciliation).where(Reconciliation.id == reconciliation_id, Reconciliation.engagement_id == engagement.id))
     if row is None:
         raise HTTPException(status_code=404, detail="Reconciliation not found")
+    _reject_discarded(row)
     allowed = {"not_started": {"imported"}, "imported": {"matched", "exceptions"}, "matched": {"reviewed"}, "exceptions": {"reviewed"}, "reviewed": {"approved"}, "approved": set()}
     if payload.status not in allowed.get(row.status, set()) and payload.status != row.status:
         raise HTTPException(status_code=422, detail=f"Invalid reconciliation transition: {row.status} -> {payload.status}")
@@ -600,6 +654,7 @@ def update_reconciliation_exception(engagement_id: int, reconciliation_id: int, 
         raise HTTPException(status_code=404, detail="Reconciliation exception not found")
     if row.reconciliation.status == "approved":
         raise HTTPException(status_code=409, detail="Approved reconciliation exceptions are immutable")
+    _reject_discarded(row.reconciliation)
     if payload.status is not None:
         row.status = payload.status
     if payload.resolution is not None:
