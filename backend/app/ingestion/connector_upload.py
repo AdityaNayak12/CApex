@@ -270,6 +270,7 @@ def _replay_response(batch: ImportBatch, entity: Entity, parsed: dict) -> dict:
         "idempotent_replay": True,
         "ledgers": len(parsed["ledgers"]),
         "vouchers": len(parsed["vouchers"]),
+        "vouchers_outside_period": parsed["vouchers_outside_period"],
         "message": "This export was already imported; returning the existing batch.",
     }
 
@@ -428,5 +429,6 @@ def process_upload(
         "idempotent_replay": False,
         "ledgers": len(parsed["ledgers"]),
         "vouchers": len(parsed["vouchers"]),
+        "vouchers_outside_period": parsed["vouchers_outside_period"],
         "message": summary.message,
     }

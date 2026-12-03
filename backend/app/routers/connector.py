@@ -141,6 +141,7 @@ class UploadResponse(BaseModel):
     idempotent_replay: bool
     ledgers: int
     vouchers: int
+    vouchers_outside_period: int = 0
     message: str
 
 
