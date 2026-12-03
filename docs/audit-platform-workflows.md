@@ -119,7 +119,10 @@ All routes require the existing bearer-token authentication unless noted.
 - Reconciliation create/import/read/run/transition routes are under
   `/engagements/{id}/reconciliations`; exception review is nested below a
   reconciliation. A file import whose source has rows (CSV/XLSX) needs a
-  `book_file`; only a PDF source, kept as evidence, may be imported alone.
+  `book_file`; only a PDF source, kept as evidence, may be imported alone. A
+  reconciliation created without books takes them later, once, through
+  `POST /engagements/{id}/reconciliations/{reconciliation_id}/books`, which
+  re-matches it.
 
 ### Workpapers, controls, and packs
 

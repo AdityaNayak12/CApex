@@ -16,6 +16,7 @@ import {
   sourceFileLabel,
   bookFileLabel,
   booksFileRequired,
+  needsBooksFile,
 } from "./src/lib/live/reconciliations.ts";
 
 const source = (role, rows, extra = {}) => ({
@@ -142,4 +143,12 @@ test("books file is required for a CSV or XLSX source and optional only for a PD
   assert.equal(booksFileRequired("2b.csv"), true);
   assert.equal(booksFileRequired("GSTR3B.PDF"), false);
   assert.equal(booksFileRequired(null), false);
+});
+
+test("needsBooksFile flags a matchable reconciliation that has no books source", () => {
+  const statutory = source("statutory", [{ row_id: "s1" }]);
+  assert.equal(needsBooksFile(recon({ sources: [statutory] })), true);
+  assert.equal(needsBooksFile(recon({ sources: [statutory, source("book", [{ row_id: "b1" }])] })), false);
+  assert.equal(needsBooksFile(recon({ sources: [source("statutory", [], { validation_status: "evidence_only" })] })), false);
+  assert.equal(needsBooksFile(recon({ status: "approved", sources: [statutory] })), false);
 });

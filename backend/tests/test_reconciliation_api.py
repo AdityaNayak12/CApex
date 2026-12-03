@@ -246,3 +246,26 @@ def test_file_import_with_source_rows_requires_a_books_file():
     assert response.status_code == 422, response.text
     assert "books file" in response.json()["detail"]
     assert client.get(f"/engagements/{engagement_id}/reconciliations", headers=headers).json() == []
+
+
+def test_books_can_be_added_once_to_a_reconciliation_created_without_them():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = client.post(
+        f"/engagements/{engagement_id}/reconciliations",
+        headers=headers,
+        json={"kind": "gst_2b_purchases", "source_rows": [{"row_id": "s-1", "invoice_number": "INV-1", "amount": "100"}], "book_rows": []},
+    )
+    assert created.status_code == 201, created.text
+    assert [e["code"] for e in created.json()["exceptions"]] == ["MISSING"]
+    url = f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/books"
+
+    added = client.post(url, headers=headers, files={"book_file": ("books.csv", b"invoice_number,amount\ninv-1,100\n", "text/csv")})
+
+    assert added.status_code == 200, added.text
+    body = added.json()
+    assert body["status"] == "matched"
+    assert body["exceptions"] == [] and len(body["matches"]) == 1
+    assert [(s["source_role"], s["original_filename"], s["row_count"]) for s in body["sources"]] == [("statutory", "gst_2b_purchases-statutory.json", 1), ("book", "books.csv", 1)]
+    again = client.post(url, headers=headers, files={"book_file": ("books.csv", b"invoice_number,amount\ninv-1,100\n", "text/csv")})
+    assert again.status_code == 409, again.text
