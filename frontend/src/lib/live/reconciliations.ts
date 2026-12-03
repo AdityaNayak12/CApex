@@ -49,7 +49,7 @@ export const booksFileRequired = (sourceFileName: string | null | undefined): bo
 // A reconciliation imported without books reports every source row as missing until the books file is added.
 export function needsBooksFile(r: Reconciliation): boolean {
   const statutory = r.sources.find((s) => s.source_role === "statutory");
-  return r.status !== "approved" && !r.sources.some((s) => s.source_role === "book") && !!statutory && statutory.row_count > 0 && statutory.validation_status !== "evidence_only";
+  return r.status !== "approved" && r.status !== "discarded" && !r.sources.some((s) => s.source_role === "book") && !!statutory && statutory.row_count > 0 && statutory.validation_status !== "evidence_only";
 }
 
 export function reconCode(id: number): string {
@@ -108,7 +108,8 @@ export function groupReconRows(recons: readonly Reconciliation[]): Array<{ label
   return GROUPS.map((g) => ({ label: g.label, rows: recons.filter((r) => g.kinds.includes(r.kind)).map(reconRow) }));
 }
 
-export function reconStats(recons: readonly Reconciliation[]) {
+export function reconStats(all: readonly Reconciliation[]) {
+  const recons = all.filter((r) => r.status !== "discarded");
   const rows = recons.map(reconRow);
   const denom = rows.reduce((a, r) => a + Math.max(r.books, r.source), 0);
   const matched = rows.reduce((a, r) => a + r.matched, 0);
@@ -129,7 +130,11 @@ const NEXT: Record<ReconciliationStatus, ReconciliationStatus[]> = {
   exceptions: ["reviewed"],
   reviewed: ["approved"],
   approved: [],
+  discarded: [],
 };
+
+// Mirrors the server: only a reconciliation nobody has signed off can be discarded.
+export const canDiscardRecon = (status: ReconciliationStatus): boolean => ["not_started", "imported", "matched", "exceptions"].includes(status);
 
 export const nextReconStatuses = (status: ReconciliationStatus): ReconciliationStatus[] => NEXT[status] ?? [];
 

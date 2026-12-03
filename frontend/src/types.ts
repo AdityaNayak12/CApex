@@ -485,7 +485,7 @@ export interface AnalyticsReport {
 }
 
 export type ReconciliationKind = "gst_2b_purchases" | "gstr1_sales" | "gstr3b_books" | "tds_26as" | "tds_deductor_deductee" | "pf" | "pt" | "esi";
-export type ReconciliationStatus = "not_started" | "imported" | "matched" | "exceptions" | "reviewed" | "approved";
+export type ReconciliationStatus = "not_started" | "imported" | "matched" | "exceptions" | "reviewed" | "approved" | "discarded";
 
 export interface Workpaper {
   id: number;
@@ -619,6 +619,9 @@ export interface Reconciliation {
   reviewed_at: string | null;
   approved_by_user_id: number | null;
   approved_at: string | null;
+  discarded_by_user_id?: number | null;
+  discarded_at?: string | null;
+  discard_reason?: string | null;
   created_by_user_id: number | null;
   created_at: string;
   updated_at: string;
