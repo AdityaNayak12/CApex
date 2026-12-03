@@ -6,8 +6,10 @@ import pytest
 from openpyxl import load_workbook
 
 from app.audit.reconciliations import parse_reconciliation_file
+from app.ingestion import gst_returns
 from app.ingestion.tally_parser import parse_tally_xml
 from tests import gst_fixtures as fx
+HEADS = ("igst", "cgst", "sgst", "cess")
 
 
 def _parse_2b(workbook):
@@ -88,6 +90,65 @@ def test_gstr2b_bad_date_names_the_row():
         _parse_2b(workbook)
 
 
+def test_gstr3b_pdf_figures_are_extracted():
+    summary = gst_returns.read_return_pdf(fx.gstr3b_pdf())
+    expected = fx.figures()["gstr3b"]
+
+    assert (summary["form"], summary["gstin"], summary["period"], summary["financial_year"]) == ("gstr3b", fx.COMPANY["gstin"], "January", "2025-26")
+    for code, values in expected.items():
+        for column, value in values.items():
+            assert _money(summary["tables"][code][column]) == value, (code, column)
+    assert summary["tables"]["3.1(c)"]["igst"] is None  # "-" on the form
+    assert summary["tables"]["4B(2)"] == {h: "0.00" for h in HEADS}
+
+
+def test_gstr1_pdf_figures_are_extracted_including_indian_digit_grouping():
+    summary = gst_returns.read_return_pdf(fx.gstr1_pdf())
+    expected = fx.figures()["gstr1"]
+
+    assert (summary["form"], summary["gstin"], summary["period"]) == ("gstr1", fx.COMPANY["gstin"], "January")
+    for code in ("4A", "7"):
+        assert summary["tables"][code]["records"] == expected[code]["records"]
+        for column in ("value", *HEADS):
+            assert _money(summary["tables"][code][column]) == expected[code][column], (code, column)
+    assert _money(summary["tables"]["8"]["exempted"]) == expected["8"]["exempted"]
+    assert summary["tables"]["9B-CDNR"]["records"] == 0
+    assert _money(summary["total_liability"]["value"]) == expected["4A"]["value"] + expected["7"]["value"] + expected["8"]["value"]
+
+
+def test_returns_tie_to_each_other():
+    """The same cross-checks an auditor runs: GSTR-1 against 3B outward, 2B against 3B ITC."""
+    gstr1 = gst_returns.read_return_pdf(fx.gstr1_pdf())["tables"]
+    gstr3b = gst_returns.read_return_pdf(fx.gstr3b_pdf())["tables"]
+    _, _, _, meta_2b, _ = parse_reconciliation_file("2b.xlsx", fx.gstr2b_xlsx())
+
+    outward = _money(gstr1["4A"]["value"]) + _money(gstr1["7"]["value"])
+    assert outward == _money(gstr3b["3.1(a)"]["taxable_value"])
+    assert _money(gstr1["8"]["value"]) == _money(gstr3b["3.1(c)"]["taxable_value"])
+    credit_notes = fx.figures()["itc_credit_notes"]
+    for head in HEADS:
+        assert _money(meta_2b["itc_available_b2b"][head]) - credit_notes[head] == _money(gstr3b["4A(5)"][head])
+
+
+def test_return_pdfs_are_kept_as_evidence_with_their_summary():
+    _, media, status, meta, evidence = parse_reconciliation_file("3b.pdf", fx.gstr3b_pdf())
+    assert (media, status, meta["extraction"]) == ("application/pdf", "evidence_only", "gstr3b")
+    assert meta["return_summary"]["tables"]["4C"]
+    assert evidence.startswith(b"%PDF-")
+
+
+def test_unrecognised_or_changed_return_pdfs_stay_evidence():
+    _, _, status, meta, _ = parse_reconciliation_file("other.pdf", b"%PDF-1.4\n%%EOF")
+    assert (status, meta["extraction"]) == ("evidence_only", "not_performed")
+
+    with pytest.raises(ValueError, match="table 3.1\\(a\\) not found"):
+        gst_returns.parse_gstr3b_text("Form GSTR-3B\nYear 2025-26\nPeriod January\nGSTIN of the supplier X\n(a) Outward")
+    broken = fx._pdf(["Form GSTR-3B", "Year 2025-26", "Period January", "GSTIN of the supplier 09AAACZ9999Z1ZX"])
+    _, _, status, meta, _ = parse_reconciliation_file("3b.pdf", broken)
+    assert (status, meta["extraction"]) == ("evidence_only", "failed")
+    assert "not found" in meta["extraction_error"]
+
+
 def test_synthetic_tally_books_parse_and_agree_with_the_purchase_register():
     parsed = parse_tally_xml(fx.tally_xml())
     vouchers = parsed["vouchers"]
@@ -165,3 +226,14 @@ def test_gstr2b_summary_tax_columns_are_read_by_label():
     sheet["G6"] = "Compensation"
     with pytest.raises(ValueError, match="missing tax columns for: cess"):
         _parse_2b(workbook)
+
+
+def test_over_long_gst_return_records_the_page_limit_but_other_long_pdfs_do_not():
+    long_return = fx._pdf(["Form GSTR-3B", *["<page>", "filler"] * gst_returns._MAX_PDF_PAGES])
+    _, _, status, meta, _ = parse_reconciliation_file("3b.pdf", long_return)
+    assert (status, meta["extraction"]) == ("evidence_only", "failed")
+    assert "pages" in meta["extraction_error"]
+
+    long_report = fx._pdf(["Annual report", *["<page>", "filler"] * gst_returns._MAX_PDF_PAGES])
+    _, _, _, meta, _ = parse_reconciliation_file("report.pdf", long_report)
+    assert meta["extraction"] == "not_performed"

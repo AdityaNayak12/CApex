@@ -1,6 +1,6 @@
-"""Parser for the GSTR-2B Excel downloaded from the GST portal.
+"""Parsers for GST portal downloads: the GSTR-2B Excel and the GSTR-3B / GSTR-1 PDFs.
 
-No GSP integration is available, so this reads the file a taxpayer downloads
+No GSP integration is available, so these read the files a taxpayer downloads
 from the GST portal. Layout is checked by header labels, never by fixed cell
 positions, and anything unexpected raises ValueError instead of importing a
 partial file.
@@ -8,6 +8,7 @@ partial file.
 
 from __future__ import annotations
 
+import io
 import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -207,3 +208,162 @@ def parse_gstr2b_workbook(workbook: Any) -> tuple[list[dict[str, Any]], dict[str
             raise ValueError(f"GSTR-2B sheet '{name}' has {filled} row(s); this section is not supported yet")
     tie_out = _check_tie_out(workbook, [row for row in rows if row["section"] == "B2B"])
     return rows, {"source_family": "gstr2b_portal", **header, "sections": sections, "itc_available_b2b": tie_out}
+
+
+# GSTR-3B / GSTR-1 PDFs ---------------------------------------------------------
+
+_AMOUNT = r"(-?[\d,]+\.\d{2}|-)"
+_NOISE = re.compile(r"^\s*(FILED|FINAL|IP Address:.*|Description No\. of records.*)\s*$")
+_MAX_PDF_PAGES = 40
+
+
+def _clean_lines(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if line.strip() and not _NOISE.match(line)]
+
+
+def _amount(token: str) -> str | None:
+    return None if token == "-" else str(Decimal(token.replace(",", "")))
+
+
+def _header(text: str, patterns: dict[str, str], form: str) -> dict[str, str]:
+    found = {}
+    for field, pattern in patterns.items():
+        match = re.search(pattern, text, re.MULTILINE)
+        if match:
+            found[field] = match.group(1).strip()
+    missing = [name for name in ("gstin", "period") if name not in found]
+    if missing:
+        raise ValueError(f"{form} PDF header is missing: {', '.join(missing)}")
+    return found
+
+
+_GSTR3B_TABLES = (
+    ("3.1(a)", r"\(a\) Outward taxable supplies \(other than zero rated, nil rated and exempted\)", ("taxable_value", *TAX_HEADS)),
+    ("3.1(b)", r"\(b\) Outward taxable supplies \(zero rated\)", ("taxable_value", *TAX_HEADS)),
+    ("3.1(c)", r"\(c ?\) Other outward supplies \(nil rated, exempted\)", ("taxable_value", *TAX_HEADS)),
+    ("3.1(d)", r"\(d\) Inward supplies \(liable to reverse charge\)", ("taxable_value", *TAX_HEADS)),
+    ("3.1(e)", r"\(e\) Non-GST outward supplies", ("taxable_value", *TAX_HEADS)),
+    ("4A(1)", r"\(1\) Import of goods", TAX_HEADS),
+    ("4A(2)", r"\(2\) Import of services", TAX_HEADS),
+    ("4A(3)", r"\(3\) Inward supplies liable to reverse charge \(other than 1 & 2 above\)", TAX_HEADS),
+    ("4A(4)", r"\(4\) Inward supplies from ISD", TAX_HEADS),
+    ("4A(5)", r"\(5\) All other ITC", TAX_HEADS),
+    ("4B(1)", r"\(1\) As per rules 38,42 & 43 of CGST Rules and section 17\(5\)", TAX_HEADS),
+    ("4B(2)", r"\(2\) Others", TAX_HEADS),
+    ("4C", r"C\. Net ITC available \(A-B\)", TAX_HEADS),
+)
+
+
+def parse_gstr3b_text(text: str) -> dict[str, Any]:
+    flat = " ".join(_clean_lines(text))  # labels wrap across lines; one line of text makes them searchable
+    header = _header(
+        text,
+        {
+            "financial_year": r"^Year\s+(\S+)",
+            "period": r"^Period\s+(.+)$",
+            "gstin": r"^GSTIN of the supplier\s+(\S+)",
+            "arn": r"ARN\s+(\S+)\s*$",
+            "arn_date": r"Date of ARN\s+(\S+)",
+        },
+        "GSTR-3B",
+    )
+    tables: dict[str, dict[str, str | None]] = {}
+    position = 0
+    for code, label, columns in _GSTR3B_TABLES:
+        pattern = re.compile(label + r"\s+" + r"\s+".join([_AMOUNT] * len(columns)))
+        match = pattern.search(flat, position)  # tables appear in form order, which separates the repeated "(1)"/"(2)" labels
+        if match is None:
+            raise ValueError(f"GSTR-3B PDF layout not recognised: table {code} not found")
+        tables[code] = {column: _amount(value) for column, value in zip(columns, match.groups())}
+        position = match.end()
+    return {"form": "gstr3b", **header, "tables": tables}
+
+
+_GSTR1_SECTIONS = {
+    "4A": r"^4A\s*[-–]",
+    "4B": r"^4B\s*[-–]",
+    "5": r"^5\s*[-–]",
+    "6A": r"^6A\s*[-–]",
+    "6B": r"^6B\s*[-–]",
+    "6C": r"^6C\s*[-–]",
+    "7": r"^7\s*[-–]",
+    "8": r"^8\s*[-–]",
+    "9B-CDNR": r"^9B\s*[-–].*\bCDNR\b",
+    "9B-CDNUR": r"^9B\s*[-–].*\bCDNUR\b",
+}
+_GSTR1_COLUMNS = {5: ("value", *TAX_HEADS), 3: ("value", "igst", "cess"), 1: ("value",)}
+_ANY_SECTION = re.compile(r"^\d{1,2}[A-C]?(\s*\(\w+\))?(,\s*\d{1,2}[A-C]?\(\d\))?\s*[-–]")
+
+
+def _amounts(line: str) -> list[str]:
+    return re.findall(r"-?[\d,]+\.\d{2}", line)
+
+
+def parse_gstr1_text(text: str) -> dict[str, Any]:
+    header = _header(
+        text,
+        {
+            "financial_year": r"^Financial year\s+(\S+)",
+            "period": r"^Tax period\s+(.+)$",
+            "gstin": r"^1\s+GSTIN\s+(\S+)",
+            "arn": r"^\(c\)\s+ARN\s+(\S+)",
+            "arn_date": r"^\(d\)\s+ARN date\s+(\S+)",
+        },
+        "GSTR-1",
+    )
+    sections: dict[str, dict[str, Any]] = {}
+    current = None
+    for line in _clean_lines(text):
+        if _ANY_SECTION.match(line):
+            current = next((code for code, pattern in _GSTR1_SECTIONS.items() if re.match(pattern, line)), None)
+            if current in sections:
+                current = None  # only the first block for a section (later 9A/9C amendment blocks reuse wording)
+            continue
+        if current is None:
+            continue
+        if current == "8" and line.startswith("-"):
+            match = re.match(r"^-\s*(Nil|Exempted|Non-GST)\s+(-?[\d,]+\.\d{2})$", line)
+            if match:
+                sections["8"][_key(match.group(1)).replace("nongst", "non_gst")] = _amount(match.group(2))
+            continue
+        if line.startswith("Total") and current not in sections:
+            values = _amounts(line)
+            columns = _GSTR1_COLUMNS.get(len(values))
+            if columns is None:
+                raise ValueError(f"GSTR-1 PDF table {current} total has an unexpected number of amounts")
+            count = re.search(r"\s(\d+)\s+(?:Invoice|Note|Net Value|NA|Document)\b", line)
+            sections[current] = {"records": int(count.group(1)) if count else None, **{c: _amount(v) for c, v in zip(columns, values)}}
+            if current != "8":
+                current = None
+    missing = [code for code in _GSTR1_SECTIONS if code not in sections]
+    if missing:
+        raise ValueError(f"GSTR-1 PDF layout not recognised: table(s) {', '.join(missing)} not found")
+    liability = re.search(r"Total Liability \(Outward supplies other than Reverse charge\)\s+" + r"\s+".join([_AMOUNT] * 5), " ".join(_clean_lines(text)))
+    if liability is None:
+        raise ValueError("GSTR-1 PDF layout not recognised: total liability line not found")
+    total = dict(zip(("value", *TAX_HEADS), (_amount(v) for v in liability.groups())))
+    return {"form": "gstr1", **header, "tables": sections, "total_liability": total}
+
+
+def read_return_pdf(content: bytes) -> dict[str, Any] | None:
+    """The parsed summary of a GSTR-3B or GSTR-1 PDF, or None for any other PDF."""
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(io.BytesIO(content))
+        head = (reader.pages[0].extract_text() or "")[:400] if len(reader.pages) else ""
+    except Exception:  # a PDF pypdf cannot read is still accepted as plain evidence
+        return None
+    if re.search(r"Form GSTR-3B", head, re.IGNORECASE):
+        form, parse = "GSTR-3B", parse_gstr3b_text
+    elif re.search(r"FORM GSTR-1\b", head):
+        form, parse = "GSTR-1", parse_gstr1_text
+    else:
+        return None
+    if len(reader.pages) > _MAX_PDF_PAGES:
+        raise ValueError(f"{form} PDF has {len(reader.pages)} pages; a portal return has at most {_MAX_PDF_PAGES}")
+    try:
+        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    except Exception as exc:
+        raise ValueError(f"{form} PDF text could not be read") from exc
+    return parse(text)

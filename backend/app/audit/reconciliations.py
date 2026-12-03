@@ -575,7 +575,14 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
     if suffix == ".pdf":
         if not content.lstrip().startswith(b"%PDF-"):
             raise ValueError("PDF evidence has an invalid file signature")
-        return [], "application/pdf", "evidence_only", {"extraction": "not_performed", "content_sha256": digest}, content
+        try:
+            summary = gst_returns.read_return_pdf(content)
+        except ValueError as exc:
+            # A recognised GST return whose layout has changed stays evidence, with the reason recorded.
+            return [], "application/pdf", "evidence_only", {"extraction": "failed", "extraction_error": str(exc), "content_sha256": digest}, content
+        if summary is None:
+            return [], "application/pdf", "evidence_only", {"extraction": "not_performed", "content_sha256": digest}, content
+        return [], "application/pdf", "evidence_only", {"extraction": summary["form"], "return_summary": summary, "content_sha256": digest}, content
     if suffix == ".csv":
         try:
             text = content.decode("utf-8-sig")
