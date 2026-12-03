@@ -26,7 +26,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.audit.planning import Engagement
 from app.db.base import Base
 from app.db.models import Entity, JournalLine, User
-from app.ingestion import limits
+from app.ingestion import gst_returns, limits
 from app.clock import utcnow
 
 
@@ -390,17 +390,30 @@ def _date_gap(source: Mapping[str, Any], target: Mapping[str, Any], kind: str) -
     return abs((left - right).days) if left and right else None
 
 
+def _same_gstin(source: Mapping[str, Any], targets: Sequence[Mapping[str, Any]], candidates: list[int], kind: str) -> list[int]:
+    """Two suppliers can issue the same invoice number; on GST kinds the supplier GSTIN picks the right one."""
+    gstin = _norm(source.get("gstin"))
+    if not gstin or not kind.startswith("gst"):
+        return candidates
+    same = [i for i in candidates if _norm(targets[i].get("gstin")) == gstin]
+    return same if len(same) == 1 else candidates
+
+
 def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, Any]], index: int, kind: str, amount_tolerance: Decimal, date_tolerance_days: int, consumed: set[int], target_identifiers: dict[str, list[int]] = None) -> list[int]:
     identifier = _identifier(source, kind)
     if identifier:
         if target_identifiers is not None:
             exact = [i for i in target_identifiers.get(identifier, []) if i not in consumed]
+            if len(exact) > 1:
+                exact = _same_gstin(source, targets, exact, kind)
             if exact:
                 return exact
             if identifier in target_identifiers:
                 return []
         else:
             exact = [i for i, target in enumerate(targets) if i not in consumed and _identifier(target, kind) == identifier]
+            if len(exact) > 1:
+                exact = _same_gstin(source, targets, exact, kind)
             if exact:
                 return exact
             if any(_identifier(target, kind) == identifier for target in targets):
@@ -575,7 +588,14 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
     if suffix == ".pdf":
         if not content.lstrip().startswith(b"%PDF-"):
             raise ValueError("PDF evidence has an invalid file signature")
-        return [], "application/pdf", "evidence_only", {"extraction": "not_performed", "content_sha256": digest}, content
+        try:
+            summary = gst_returns.read_return_pdf(content)
+        except ValueError as exc:
+            # A recognised GST return whose layout has changed stays evidence, with the reason recorded.
+            return [], "application/pdf", "evidence_only", {"extraction": "failed", "extraction_error": str(exc), "content_sha256": digest}, content
+        if summary is None:
+            return [], "application/pdf", "evidence_only", {"extraction": "not_performed", "content_sha256": digest}, content
+        return [], "application/pdf", "evidence_only", {"extraction": summary["form"], "return_summary": summary, "content_sha256": digest}, content
     if suffix == ".csv":
         try:
             text = content.decode("utf-8-sig")
@@ -617,6 +637,10 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
         except Exception as exc:
             raise ValueError("XLSX file could not be opened or is corrupt") from exc
         try:
+            if gst_returns.is_gstr2b_workbook(workbook):
+                portal_rows, portal_metadata = gst_returns.parse_gstr2b_workbook(workbook)
+                normalized = [_canonical_row(row, index, "source") for index, row in enumerate(portal_rows)]
+                return normalized, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "validated", {"row_count": len(normalized), "content_sha256": digest, **portal_metadata}, content
             sheet = workbook.active
             if (sheet.max_row or 0) > limits.MAX_XLSX_ROWS or (sheet.max_column or 0) > limits.MAX_XLSX_COLUMNS or (sheet.max_row or 0) * (sheet.max_column or 0) > limits.MAX_XLSX_CELLS:
                 raise ValueError("XLSX worksheet exceeds the maximum row, column, or cell limit")
