@@ -230,3 +230,60 @@ def test_import_endpoint_reconciles_portal_2b_against_purchase_register():
     assert body["status"] == "exceptions"
     assert len(body["matches"]) == 8
     assert {item["code"] for item in body["exceptions"]} == set().union(*fx.PLANTED.values())
+
+
+@pytest.mark.parametrize("cell, field", [("F7", "invoice_value"), ("I7", "taxable_amount")])
+def test_gstr2b_blank_document_value_is_rejected_not_read_as_zero(cell, field):
+    workbook = fx.gstr2b_workbook()
+    workbook["B2B"][cell] = None
+
+    with pytest.raises(ValueError, match=f"'B2B' row 7: {field} is blank"):
+        _parse_2b(workbook)
+
+
+def test_gstr2b_blank_tax_cell_is_still_zero():
+    workbook = fx.gstr2b_workbook()
+    sheet = workbook["B2B"]
+    row = next(r for r in range(7, sheet.max_row + 1) if sheet.cell(r, 13).value == 0)  # cess column
+    sheet.cell(row, 13).value = None
+
+    rows, *_ = _parse_2b(workbook)
+    assert {row["cess"] for row in rows} == {"0"}
+
+
+def test_gstr2b_supplier_gstin_column_need_not_be_first():
+    workbook = fx.gstr2b_workbook()
+    sheet = workbook["B2B"]
+    for row in (5, *range(7, sheet.max_row + 1)):  # A and B: GSTIN and trade name swap places
+        sheet.cell(row, 1).value, sheet.cell(row, 2).value = sheet.cell(row, 2).value, sheet.cell(row, 1).value
+
+    rows, *_ = _parse_2b(workbook)
+    assert all(row["gstin"][:2].isdigit() for row in rows if row["section"] == "B2B")
+
+
+def test_gstr2b_summary_tax_columns_are_read_by_label():
+    workbook = fx.gstr2b_workbook()
+    sheet = workbook["ITC Available"]
+    for row in range(6, sheet.max_row + 1):  # swap Integrated (D) and Central (E) tax columns
+        left, right = sheet.cell(row, 4), sheet.cell(row, 5)
+        if type(left).__name__ != "MergedCell" and type(right).__name__ != "MergedCell":
+            left.value, right.value = right.value, left.value
+
+    _, _, status, meta, _ = _parse_2b(workbook)
+    assert status == "validated"
+    assert meta["itc_available_b2b"] == {h: format(v, "f") for h, v in fx.figures()["itc_b2b_ims"].items()}
+
+    sheet["G6"] = "Compensation"
+    with pytest.raises(ValueError, match="missing tax columns for: cess"):
+        _parse_2b(workbook)
+
+
+def test_over_long_gst_return_records_the_page_limit_but_other_long_pdfs_do_not():
+    long_return = fx._pdf(["Form GSTR-3B", *["<page>", "filler"] * gst_returns._MAX_PDF_PAGES])
+    _, _, status, meta, _ = parse_reconciliation_file("3b.pdf", long_return)
+    assert (status, meta["extraction"]) == ("evidence_only", "failed")
+    assert "pages" in meta["extraction_error"]
+
+    long_report = fx._pdf(["Annual report", *["<page>", "filler"] * gst_returns._MAX_PDF_PAGES])
+    _, _, _, meta, _ = parse_reconciliation_file("report.pdf", long_report)
+    assert meta["extraction"] == "not_performed"

@@ -132,7 +132,7 @@ def _read_me(workbook: Any) -> dict[str, str]:
 
 
 def _detail_rows(sheet_name: str, rows: list[tuple], header: dict[str, str]) -> list[dict[str, Any]]:
-    if len(rows) < 6 or _key(rows[4][0] if rows[4] else None) != "gstinofsupplier":
+    if len(rows) < 6 or "gstinofsupplier" not in {_key(value) for value in rows[4]}:
         raise ValueError(f"GSTR-2B sheet '{sheet_name}' does not have the expected header in rows 5-6")
     fields = _column_fields(sheet_name, rows[4], rows[5])
     parsed = []
@@ -144,6 +144,9 @@ def _detail_rows(sheet_name: str, rows: list[tuple], header: dict[str, str]) -> 
         for index, field in fields.items():
             value = values[index] if index < len(values) else None
             item[field] = str(value).strip() if isinstance(value, str) else value
+        for field in ("invoice_value", "taxable_amount"):
+            if item.get(field) in (None, ""):
+                raise ValueError(f"{where}: {field} is blank")  # the tie-out covers tax heads only, so a deleted value would pass as zero
         for field in ("invoice_value", "taxable_amount", *TAX_HEADS):
             item[field] = _money(item.get(field), f"{where} {field}")
         if not str(item.get("gstin") or "").strip() or not str(item.get("invoice_number") or "").strip():
@@ -162,12 +165,22 @@ def _detail_rows(sheet_name: str, rows: list[tuple], header: dict[str, str]) -> 
 
 def _check_tie_out(workbook: Any, b2b_rows: list[dict[str, Any]]) -> dict[str, str]:
     """The portal's own summary must equal the invoices it summarises; a mismatch means an edited or truncated file."""
-    summary = next((row for row in _sheet_rows(workbook["ITC Available"]) if len(row) > 6 and _key(row[1]) == _TIE_OUT_HEADING), None)
+    rows = _sheet_rows(workbook["ITC Available"])
+    labels = next(([_key(value) for value in row] for row in rows if "heading" in {_key(value) for value in row}), None)
+    if labels is None:
+        raise ValueError("GSTR-2B 'ITC Available' sheet has no 'Heading' header row")
+    columns = {head: labels.index(label) for label, head in _TAX_LABELS.items() if label in labels}
+    missing = [head for head in TAX_HEADS if head not in columns]
+    if missing:
+        raise ValueError(f"GSTR-2B 'ITC Available' sheet is missing tax columns for: {', '.join(missing)}")
+    heading = labels.index("heading")
+    summary = next((row for row in rows if len(row) > heading and _key(row[heading]) == _TIE_OUT_HEADING), None)
     if summary is None:
         raise ValueError("GSTR-2B 'ITC Available' sheet has no 'B2B - Invoices (IMS)' row")
     eligible = [row for row in b2b_rows if _key(row.get("reverse_charge")) == "no" and _key(row.get("itc")) == "yes"]
     totals = {}
-    for head, value in zip(TAX_HEADS, summary[3:7]):
+    for head in TAX_HEADS:
+        value = summary[columns[head]] if columns[head] < len(summary) else None
         expected = _money(value, f"GSTR-2B 'ITC Available' {head}")
         actual = sum((row[head] for row in eligible), Decimal("0"))
         if abs(expected - actual) > Decimal("0.01"):
@@ -202,15 +215,6 @@ def parse_gstr2b_workbook(workbook: Any) -> tuple[list[dict[str, Any]], dict[str
 _AMOUNT = r"(-?[\d,]+\.\d{2}|-)"
 _NOISE = re.compile(r"^\s*(FILED|FINAL|IP Address:.*|Description No\. of records.*)\s*$")
 _MAX_PDF_PAGES = 40
-
-
-def pdf_text(content: bytes) -> str:
-    from pypdf import PdfReader
-
-    reader = PdfReader(io.BytesIO(content))
-    if len(reader.pages) > _MAX_PDF_PAGES:
-        raise ValueError("PDF has too many pages for a GST return")
-    return "\n".join(page.extract_text() or "" for page in reader.pages)
 
 
 def _clean_lines(text: str) -> list[str]:
@@ -343,13 +347,23 @@ def parse_gstr1_text(text: str) -> dict[str, Any]:
 
 def read_return_pdf(content: bytes) -> dict[str, Any] | None:
     """The parsed summary of a GSTR-3B or GSTR-1 PDF, or None for any other PDF."""
+    from pypdf import PdfReader
+
     try:
-        text = pdf_text(content)
+        reader = PdfReader(io.BytesIO(content))
+        head = (reader.pages[0].extract_text() or "")[:400] if len(reader.pages) else ""
     except Exception:  # a PDF pypdf cannot read is still accepted as plain evidence
         return None
-    head = text[:400]
     if re.search(r"Form GSTR-3B", head, re.IGNORECASE):
-        return parse_gstr3b_text(text)
-    if re.search(r"FORM GSTR-1\b", head):
-        return parse_gstr1_text(text)
-    return None
+        form, parse = "GSTR-3B", parse_gstr3b_text
+    elif re.search(r"FORM GSTR-1\b", head):
+        form, parse = "GSTR-1", parse_gstr1_text
+    else:
+        return None
+    if len(reader.pages) > _MAX_PDF_PAGES:
+        raise ValueError(f"{form} PDF has {len(reader.pages)} pages; a portal return has at most {_MAX_PDF_PAGES}")
+    try:
+        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    except Exception as exc:
+        raise ValueError(f"{form} PDF text could not be read") from exc
+    return parse(text)
