@@ -27,7 +27,7 @@ import urllib.request
 import zipfile
 from xml.sax.saxutils import escape, unescape
 
-PROBE_VERSION = "0.4.0"
+PROBE_VERSION = "0.5.0"
 DEFAULT_HOST = "localhost"
 DEFAULT_PORT = 9000
 REQUEST_TIMEOUT_SECONDS = 600
@@ -65,13 +65,21 @@ def _period_vars(date_from, date_to):
     ).format(escape(date_from), escape(date_to))
 
 
+def _filter_tdl(name, formulas):
+    """FILTER tag and SYSTEM formulae for a collection; several formulas must all hold."""
+    if not formulas:
+        return "", ""
+    names = ["{}Filter{}".format(name, i or "") for i in range(len(formulas))]
+    systems = "".join('<SYSTEM TYPE="Formulae" NAME="{}">{}</SYSTEM>'.format(n, f)
+                      for n, f in zip(names, formulas))
+    return "<FILTER>{}</FILTER>".format(", ".join(names)), systems
+
+
 def _collection_tdl(name, object_type, fetch="*", filter_formula=None):
     # Probe 0.1 showed Tally ignores SVFROMDATE/SVTODATE for voucher
     # collections, so date filtering is done with an explicit TDL filter.
-    filter_tag = system = ""
-    if filter_formula:
-        filter_tag = "<FILTER>{}Filter</FILTER>".format(name)
-        system = '<SYSTEM TYPE="Formulae" NAME="{}Filter">{}</SYSTEM>'.format(name, filter_formula)
+    formulas = [filter_formula] if isinstance(filter_formula, str) else filter_formula
+    filter_tag, system = _filter_tdl(name, formulas)
     return (
         "<TDL><TDLMESSAGE>"
         '<COLLECTION NAME="{name}" ISINITIALIZE="Yes">'
@@ -101,6 +109,19 @@ SLIM_VOUCHER_FETCH = (
     "VoucherTypeName, PartyLedgerName, Narration, IsCancelled, IsOptional, "
     "AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.IsDeemedPositive, "
     "AllLedgerEntries.BillAllocations.*"
+)
+# The planned `core` pull profile: slim lines without bill allocations (those go to the `bills` profile).
+CORE_VOUCHER_FETCH = SLIM_VOUCHER_FETCH.replace(", AllLedgerEntries.BillAllocations.*", "")
+# The planned `gst` pull profile: GST invoice fields, sales/purchase/note vouchers only.
+GST_VOUCHER_FETCH = (
+    "GUID, MasterID, AlterID, VoucherNumber, Date, VoucherTypeName, PartyLedgerName, PartyGSTIN, "
+    "PlaceOfSupply, Reference, ReferenceDate, IsCancelled, "
+    "AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.GSTClass, "
+    "AllLedgerEntries.RateDetails.*"
+)
+GST_TYPE_FORMULA = (
+    "$$IsSales:$VoucherTypeName OR $$IsPurchase:$VoucherTypeName OR "
+    "$$IsDebitNote:$VoucherTypeName OR $$IsCreditNote:$VoucherTypeName"
 )
 
 
@@ -168,6 +189,17 @@ def slim_ledger_request(company, date_from, date_to):
     if BACKEND_VOUCHER_FETCH not in body:
         raise ProbeError("Backend request layout changed; update the slim request.")
     return body.replace(BACKEND_VOUCHER_FETCH, SLIM_VOUCHER_FETCH)
+
+
+def core_request(company, date_from, date_to, filter_formula):
+    """The planned `core` profile: backend structure, slim voucher lines, a date filter on vouchers."""
+    body = backend_ledger_request(company, date_from, date_to)
+    filter_tag, system = _filter_tdl("LedgerScrutinyVouchers", [filter_formula])
+    old = "<FETCH>{}</FETCH>\n      </COLLECTION>\n    </TDLMESSAGE>".format(BACKEND_VOUCHER_FETCH)
+    if old not in body:
+        raise ProbeError("Backend request layout changed; update the core request.")
+    return body.replace(old, "<FETCH>{}</FETCH>{}\n      </COLLECTION>{}\n    </TDLMESSAGE>".format(
+        CORE_VOUCHER_FETCH, filter_tag, system))
 
 
 def bills_request(company, date_from, date_to):
@@ -358,8 +390,31 @@ def tally_long_date(yyyymmdd):
     return "{}-{}-{}".format(d.day, d.strftime("%b"), d.year)
 
 
+def year_earlier(yyyymmdd):
+    d = dt.datetime.strptime(yyyymmdd, "%Y%m%d").date()
+    try:
+        return d.replace(year=d.year - 1).strftime("%Y%m%d")
+    except ValueError:  # 29 February
+        return d.replace(year=d.year - 1, day=28).strftime("%Y%m%d")
+
+
+def filter_variants(d_from, d_to):
+    """(variant, static from, static to, formula) for each date-filter experiment."""
+    long_from, long_to = tally_long_date(d_from), tally_long_date(d_to)
+    literals = '$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(long_from, long_to)
+    return [
+        ("isbetween", d_from, d_to, ISBETWEEN_FORMULA),
+        ("longdates", long_from, long_to, IN_PERIOD_FORMULA),
+        ("literals", d_from, d_to, literals),
+    ]
+
+
 def build_plan(company, date_from, date_to):
-    """Ordered list of (name, description, body, request encoding)."""
+    """Ordered list of (name, description, body, request encoding).
+
+    Small requests that decide the design run first; the full-period pulls
+    that may time out on a large company run last.
+    """
     plan = [
         ("masters_all", "List of Accounts, All Masters",
          report_request("List of Accounts", company,
@@ -384,47 +439,44 @@ def build_plan(company, date_from, date_to):
         ("profit_and_loss", "Profit and Loss for the period (cross-check)",
          report_request("Profit and Loss", company, date_from, date_to), "utf-8"),
     ]
-    plan.append((
-        "backend_ledger_request", "Backend's own server-side pull request, full period",
-        backend_ledger_request(company, date_from, date_to), "utf-8",
-    ))
-    plan.append((
-        "slim_ledger_request", "Backend request with slim voucher FETCH, full period",
-        slim_ledger_request(company, date_from, date_to), "utf-8",
-    ))
-    plan.append((
-        "bills_collection", "Bills collection (outstanding bills), as at period end",
-        bills_request(company, date_from, date_to), "utf-8",
-    ))
-    plan.append((
-        "ledger_bills_request", "Ledger master and voucher bill allocations (bill-wise fallback)",
-        ledger_bills_request(company, date_from, date_to), "utf-8",
-    ))
     months = month_ranges(date_from, date_to)
-    # 1st, 3rd, then 2nd month: 0.2 returned nothing for 30/28-day months.
-    for index in (0, 2, 1):
-        if index >= len(months):
-            continue
+    # 1st, 3rd, 2nd month, then February: 0.2 returned nothing for 30/28-day months.
+    indexes = [i for i in (0, 2, 1) if i < len(months)]
+    indexes += [i for i, (m_from, _) in enumerate(months) if m_from[4:6] == "02" and i not in indexes][:1]
+    for index in indexes:
         m_from, m_to = months[index]
-        month = m_from[:6]
-        long_from, long_to = tally_long_date(m_from), tally_long_date(m_to)
-        literals = '$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(long_from, long_to)
+        for variant, static_from, static_to, formula in filter_variants(m_from, m_to):
+            plan.append((
+                "filter_{}_{}".format(variant, m_from[:6]),
+                "Vouchers {} to {}: {} filter".format(m_from, m_to, variant),
+                collection_request("ProbeVouchers", "Voucher", company, static_from, static_to,
+                                   fetch=VOUCHER_FETCH, filter_formula=formula), "utf-8",
+            ))
+    # A part-year period ending on the 30th (end of the third month), with the connector's
+    # long-form static dates; only the formula changes between variants.
+    part_to = months[min(2, len(months) - 1)][1]
+    for variant, _, _, formula in filter_variants(date_from, part_to):
         plan.append((
-            "filter_isbetween_" + month, "Vouchers {} to {}: $$IsBetween filter".format(m_from, m_to),
-            collection_request("ProbeVouchers", "Voucher", company, m_from, m_to,
-                               fetch=VOUCHER_FETCH, filter_formula=ISBETWEEN_FORMULA), "utf-8",
+            "core_" + variant,
+            "Planned core pull {} to {}: groups, ledgers, slim vouchers, {} filter".format(
+                date_from, part_to, variant),
+            core_request(company, date_from, part_to, formula), "utf-8",
         ))
+    gst_from, gst_to = next((m for m in months if m[1].endswith("31")), months[0])
+    plan.append((
+        "gst_vouchers_" + gst_from[:6],
+        "Planned GST pull {} to {}: sales, purchase and note vouchers only".format(gst_from, gst_to),
+        collection_request("ProbeGstVouchers", "Voucher", company, gst_from, gst_to, fetch=GST_VOUCHER_FETCH,
+                           filter_formula=[IN_PERIOD_FORMULA, GST_TYPE_FORMULA]), "utf-8",
+    ))
+    prior_from, prior_to = year_earlier(date_from), year_earlier(date_to)
+    for name, b_from, b_to in (("fullperiod", date_from, date_to), ("partyear", date_from, part_to),
+                               ("prior_year", prior_from, prior_to)):
         plan.append((
-            "filter_longdates_" + month,
-            "Vouchers {} to {}: 0.2 formula, long-form static dates".format(m_from, m_to),
-            collection_request("ProbeVouchers", "Voucher", company, long_from, long_to,
-                               fetch=VOUCHER_FETCH, filter_formula=IN_PERIOD_FORMULA), "utf-8",
-        ))
-        plan.append((
-            "filter_literals_" + month,
-            "Vouchers {} to {}: long-form dates as formula literals".format(m_from, m_to),
-            collection_request("ProbeVouchers", "Voucher", company, m_from, m_to,
-                               fetch=VOUCHER_FETCH, filter_formula=literals), "utf-8",
+            "ledger_balances_" + name,
+            "Ledger opening and closing balances {} to {} (do balances follow the dates?)".format(b_from, b_to),
+            collection_request("ProbeLedgerBalances", "Ledger", company, tally_long_date(b_from),
+                               tally_long_date(b_to), fetch=LEDGER_FETCH), "utf-8",
         ))
     if len(months) > 1:
         m_from, m_to = months[1]
@@ -434,11 +486,19 @@ def build_plan(company, date_from, date_to):
             collection_request("ProbeVouchers", "Voucher", company, tally_long_date(m_from), tally_long_date(m_to),
                                fetch=VOUCHER_FETCH, filter_formula=IN_PERIOD_FORMULA), "utf-16",
         ))
-    plan.append((
-        "vouchers_fullperiod_unfiltered", "Vouchers with ledger lines, full period, no filter (fallback)",
-        collection_request("ProbeVouchers", "Voucher", company, date_from, date_to,
-                           fetch=VOUCHER_FETCH), "utf-8",
-    ))
+    plan += [
+        ("backend_ledger_request", "Backend's own server-side pull request, full period",
+         backend_ledger_request(company, date_from, date_to), "utf-8"),
+        ("slim_ledger_request", "Backend request with slim voucher FETCH, full period",
+         slim_ledger_request(company, date_from, date_to), "utf-8"),
+        ("bills_collection", "Bills collection (outstanding bills), as at period end",
+         bills_request(company, date_from, date_to), "utf-8"),
+        ("ledger_bills_request", "Ledger master and voucher bill allocations (bill-wise fallback)",
+         ledger_bills_request(company, date_from, date_to), "utf-8"),
+        ("vouchers_fullperiod_unfiltered", "Vouchers with ledger lines, full period, no filter (fallback)",
+         collection_request("ProbeVouchers", "Voucher", company, date_from, date_to,
+                            fetch=VOUCHER_FETCH), "utf-8"),
+    ]
     return plan
 
 
