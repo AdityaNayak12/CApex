@@ -28,6 +28,7 @@ from app.audit.reconciliations import (
 )
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
+from app.db.base import lock_row
 from app.db.models import Entity, JournalEntry, JournalLine, User
 from app.db.session import get_db
 from app.ingestion.bank_statement import parse_bank_statement
@@ -481,15 +482,21 @@ def _rematch(db: Session, row: Reconciliation) -> None:
     db.execute(delete(ReconciliationMatch).where(ReconciliationMatch.reconciliation_id == row.id).execution_options(allow_reconciliation_rebuild=True))
     db.execute(delete(ReconciliationException).where(ReconciliationException.reconciliation_id == row.id).execution_options(allow_reconciliation_rebuild=True))
     db.expire(row, ["matches", "exceptions"])
-    result = result_for_kind(
+    row.reviewed_by_user_id = None  # the review covered the exceptions being rebuilt
+    row.reviewed_at = None
+    result = _match(row, statutory, books, [source.id for source in row.sources])
+    _persist_result(db, row, result, [source.id for source in row.sources], books)
+
+
+def _match(row: Reconciliation, statutory: list[dict[str, Any]], books: list[dict[str, Any]], source_ids: list[int]):
+    return result_for_kind(
         row.kind,
         statutory,
         books,
         amount_tolerance=Decimal(str((row.tolerance_config or {}).get("amount_tolerance", "0.01"))),
         date_tolerance_days=int((row.tolerance_config or {}).get("date_tolerance_days", 0)),
-        evidence_reference={"reconciliation_source_ids": [source.id for source in row.sources]},
+        evidence_reference={"reconciliation_source_ids": source_ids},
     )
-    _persist_result(db, row, result, [source.id for source in row.sources], books)
 
 
 @router.post("/engagements/{engagement_id}/reconciliations/{reconciliation_id}/run", response_model=ReconciliationResponse, dependencies=[Depends(limit_heavy)])
@@ -515,20 +522,28 @@ def add_reconciliation_books(engagement_id: int, reconciliation_id: int, book_fi
     engagement = _engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)
     require_role(current_user, *WRITE_ROLES)
-    row = db.scalar(select(Reconciliation).where(Reconciliation.id == reconciliation_id, Reconciliation.engagement_id == engagement.id))
+    rows, (filename, media_type, metadata, evidence) = _read_book_file(book_file)
+    if metadata.get("validation_status") == "evidence_only":
+        raise HTTPException(status_code=422, detail="The books file must be a CSV or XLSX with rows; a PDF cannot be matched.")
+    rows = _row_payload(rows, "book")
+    # Lock before the attach-once check so two concurrent uploads cannot both add a books file.
+    row = lock_row(db, Reconciliation, reconciliation_id, Reconciliation.engagement_id == engagement.id)
     if row is None:
         raise HTTPException(status_code=404, detail="Reconciliation not found")
     if row.status == "approved":
         raise HTTPException(status_code=409, detail="Approved reconciliation cannot be changed")
     if any(source.source_role == "book" for source in row.sources):
         raise HTTPException(status_code=409, detail="This reconciliation already has a books file; import a new reconciliation to use a different one")
-    rows, (filename, media_type, metadata, evidence) = _read_book_file(book_file)
-    rows = _row_payload(rows, "book")
+    try:  # validate the books (e.g. numeric fields) before anything is stored
+        _match(row, next((source.rows for source in row.sources if source.source_role == "statutory"), []), rows, [])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
+    content_sha256 = _source_hash(rows, evidence)
     row.sources.append(ReconciliationSource(
         source_role="book",
         original_filename=filename,
         media_type=media_type,
-        content_sha256=_source_hash(rows, evidence),
+        content_sha256=content_sha256,
         validation_status=str(metadata.get("validation_status", "validated")),
         row_count=len(rows),
         rows=rows,
@@ -538,6 +553,8 @@ def add_reconciliation_books(engagement_id: int, reconciliation_id: int, book_fi
     ))
     db.flush()
     _rematch(db, row)
+    # The inputs now include the books, so the fingerprint chains the original one with the books file.
+    row.input_fingerprint = hashlib.sha256(json.dumps({"previous": row.input_fingerprint, "book_file": {"filename": filename, "sha256": content_sha256}}, sort_keys=True).encode()).hexdigest()
     row.updated_at = utcnow()
     append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=row.entity_id, engagement_id=row.engagement_id, action="reconciliation.books_added", object_type="reconciliation", object_id=row.id, metadata={"status": row.status, "filename": filename})
     db.commit()

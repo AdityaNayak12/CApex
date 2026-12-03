@@ -1,6 +1,7 @@
 import uuid
 from datetime import date
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -269,3 +270,49 @@ def test_books_can_be_added_once_to_a_reconciliation_created_without_them():
     assert [(s["source_role"], s["original_filename"], s["row_count"]) for s in body["sources"]] == [("statutory", "gst_2b_purchases-statutory.json", 1), ("book", "books.csv", 1)]
     again = client.post(url, headers=headers, files={"book_file": ("books.csv", b"invoice_number,amount\ninv-1,100\n", "text/csv")})
     assert again.status_code == 409, again.text
+
+
+def _books_less(headers, engagement_id):
+    created = client.post(
+        f"/engagements/{engagement_id}/reconciliations",
+        headers=headers,
+        json={"kind": "gst_2b_purchases", "source_rows": [{"row_id": "s-1", "invoice_number": "INV-1", "amount": "100"}], "book_rows": []},
+    )
+    assert created.status_code == 201, created.text
+    return created.json()
+
+
+@pytest.mark.parametrize("name, content, mime", [
+    ("books.pdf", b"%PDF-opaque", "application/pdf"),
+    ("books.csv", b"invoice_number,amount\nINV-1,not-a-number\n", "text/csv"),
+])
+def test_rejected_books_file_leaves_the_reconciliation_untouched(name, content, mime):
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = _books_less(headers, engagement_id)
+
+    added = client.post(f"/engagements/{engagement_id}/reconciliations/{created['id']}/books", headers=headers, files={"book_file": (name, content, mime)})
+
+    assert added.status_code == 422, added.text
+    after = client.get(f"/engagements/{engagement_id}/reconciliations/{created['id']}", headers=headers).json()
+    assert [s["source_role"] for s in after["sources"]] == ["statutory"]
+    assert [e["code"] for e in after["exceptions"]] == ["MISSING"]
+    assert after["input_fingerprint"] == created["input_fingerprint"]
+
+
+def test_adding_books_clears_the_old_review_and_changes_the_fingerprint():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = _books_less(headers, engagement_id)
+    base = f"/engagements/{engagement_id}/reconciliations/{created['id']}"
+    reviewed = client.patch(base, headers=headers, json={"status": "reviewed"})
+    assert reviewed.status_code == 200, reviewed.text
+    assert reviewed.json()["reviewed_by_user_id"] is not None
+
+    added = client.post(f"{base}/books", headers=headers, files={"book_file": ("books.csv", b"invoice_number,amount\ninv-1,100\n", "text/csv")})
+
+    assert added.status_code == 200, added.text
+    body = added.json()
+    assert body["status"] == "matched"
+    assert body["reviewed_by_user_id"] is None and body["reviewed_at"] is None
+    assert body["input_fingerprint"] != created["input_fingerprint"]

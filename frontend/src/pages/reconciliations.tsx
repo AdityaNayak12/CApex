@@ -543,7 +543,7 @@ export function ReconDetailPage() {
             <div className="flex items-end gap-2">
               <label className={labelCls}>
                 {bookFileLabel(recon.kind)}
-                <input key={`books${booksInput}`} type="file" accept=".csv,.xlsx,.pdf" className={inputCls} onChange={(e) => setBooksFile(e.target.files?.[0] ?? null)} />
+                <input key={`books${booksInput}`} type="file" accept=".csv,.xlsx" className={inputCls} onChange={(e) => setBooksFile(e.target.files?.[0] ?? null)} />
               </label>
               <button disabled={saving || !booksFile} onClick={() => void addBooks()} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">
                 <Upload className="size-4" /> Add and re-match
