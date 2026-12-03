@@ -316,3 +316,64 @@ def test_adding_books_clears_the_old_review_and_changes_the_fingerprint():
     assert body["status"] == "matched"
     assert body["reviewed_by_user_id"] is None and body["reviewed_at"] is None
     assert body["input_fingerprint"] != created["input_fingerprint"]
+
+
+def test_discard_sets_a_reconciliation_aside_without_deleting_it():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = _books_less(headers, engagement_id)
+    base = f"/engagements/{engagement_id}/reconciliations/{created['id']}"
+
+    discarded = client.post(f"{base}/discard", headers=headers, json={"reason": "Imported without the purchase register"})
+
+    assert discarded.status_code == 200, discarded.text
+    body = discarded.json()
+    assert body["status"] == "discarded"
+    assert body["discard_reason"] == "Imported without the purchase register"
+    assert body["discarded_by_user_id"] is not None and body["discarded_at"] is not None
+    assert [s["source_role"] for s in body["sources"]] == ["statutory"]
+    assert [e["code"] for e in body["exceptions"]] == ["MISSING"]
+    assert client.get(f"/engagements/{engagement_id}/reconciliations", headers=headers).json() == []
+    listed = client.get(f"/engagements/{engagement_id}/reconciliations?include_discarded=true", headers=headers).json()
+    assert [r["id"] for r in listed] == [created["id"]]
+    exception_id = body["exceptions"][0]["id"]
+    for response in (
+        client.post(f"{base}/run", headers=headers),
+        client.post(f"{base}/books", headers=headers, files={"book_file": ("books.csv", b"invoice_number,amount\ninv-1,100\n", "text/csv")}),
+        client.patch(base, headers=headers, json={"status": "imported"}),
+        client.patch(f"{base}/exceptions/{exception_id}", headers=headers, json={"status": "resolved", "explanation": "late"}),
+        client.post(f"{base}/discard", headers=headers, json={"reason": "again"}),
+    ):
+        assert response.status_code == 409, response.text
+    from app.db.models import AuditActivity
+    from sqlalchemy import select
+    with TestingSessionLocal() as db:
+        activity = db.scalar(select(AuditActivity).where(AuditActivity.action == "reconciliation.discarded", AuditActivity.object_id == created["id"]))
+    assert activity is not None
+
+
+def test_discard_needs_a_reason_and_is_refused_after_review():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = _books_less(headers, engagement_id)
+    base = f"/engagements/{engagement_id}/reconciliations/{created['id']}"
+    assert client.post(f"{base}/discard", headers=headers, json={"reason": "   "}).status_code == 422
+    assert client.patch(base, headers=headers, json={"status": "reviewed"}).status_code == 200
+
+    refused = client.post(f"{base}/discard", headers=headers, json={"reason": "Wrong file"})
+
+    assert refused.status_code == 409, refused.text
+    assert client.get(base, headers=headers).json()["status"] == "reviewed"
+
+
+def test_discard_frees_the_idempotency_key_for_a_corrected_import():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    payload = {"kind": "gst_2b_purchases", "idempotency_key": "gst-jan", "source_rows": [{"row_id": "s-1", "invoice_number": "INV-1", "amount": "100"}], "book_rows": []}
+    first = client.post(f"/engagements/{engagement_id}/reconciliations", headers=headers, json=payload).json()
+    assert client.post(f"/engagements/{engagement_id}/reconciliations/{first['id']}/discard", headers=headers, json={"reason": "No books"}).status_code == 200
+
+    again = client.post(f"/engagements/{engagement_id}/reconciliations", headers=headers, json=payload)
+
+    assert again.status_code == 201, again.text
+    assert again.json()["id"] != first["id"]
