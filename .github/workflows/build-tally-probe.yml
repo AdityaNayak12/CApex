@@ -25,18 +25,18 @@ jobs:
           python -m pip install pytest
           python -m pytest -q tally_probe/tests
 
+      # Windowed: a double-click opens the probe window, no console. The terminal flow
+      # (--console, --yes) stays for `python tally_probe.py` and is covered by the tests.
       - name: Build TallyProbe.exe
-        run: pyinstaller --onefile --console --name TallyProbe tally_probe/tally_probe.py
+        run: pyinstaller --onefile --windowed --name TallyProbe tally_probe/tally_probe.py
 
-      - name: Smoke test (no Tally running, expect the connectivity fix message)
+      - name: Smoke test (window builds and exits)
         shell: pwsh
+        timeout-minutes: 3
         run: |
-          $out = & dist\TallyProbe.exe --yes --port 9 2>&1 | Out-String
-          $code = $LASTEXITCODE
-          Write-Output $out
-          if ($code -ne 1) { throw "expected exit code 1 with no Tally running, got $code" }
-          if ($out -notmatch "Settings > Connectivity") { throw "exe did not print the expected message" }
-          exit 0
+          $p = Start-Process -FilePath (Join-Path $PWD 'dist\TallyProbe.exe') -ArgumentList '--selftest' -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'selftest timed out' }
+          if ($p.ExitCode -ne 0) { throw "selftest exited with $($p.ExitCode)" }
 
       - uses: actions/upload-artifact@v4
         with:
