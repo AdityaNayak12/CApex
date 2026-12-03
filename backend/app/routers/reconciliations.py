@@ -393,6 +393,18 @@ def create_reconciliation(engagement_id: int, payload: ReconciliationInput, resp
     return _response(_create(db, _engagement(db, engagement_id, current_user), current_user, payload, response=response))
 
 
+def _read_book_file(upload: UploadFile) -> tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]:
+    try:
+        content = read_upload_limited(upload, MAX_UPLOAD_BYTES)
+    except ValueError as exc:
+        raise HTTPException(status_code=413, detail=public_detail(exc)) from exc
+    try:
+        rows, media, validation_status, metadata, evidence = parse_reconciliation_file(upload.filename or "book", content)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
+    return rows, (upload.filename or "book", media, {**metadata, "validation_status": validation_status}, evidence)
+
+
 @router.post("/engagements/{engagement_id}/reconciliations/import", response_model=ReconciliationResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
 def import_reconciliation(
     engagement_id: int,
@@ -440,16 +452,11 @@ def import_reconciliation(
     book_data = None
     book_rows: list[dict[str, Any]] = []
     selected_book = book_file or book or books
+    if selected_book is None and source_rows and source_status != "evidence_only":
+        # Without books every source row would be reported MISSING; a PDF source is evidence only and needs none.
+        raise HTTPException(status_code=422, detail="A books file (book_file) is required to reconcile the source rows.")
     if selected_book is not None:
-        try:
-            book_bytes = read_upload_limited(selected_book, MAX_UPLOAD_BYTES)
-        except ValueError as exc:
-            raise HTTPException(status_code=413, detail=public_detail(exc)) from exc
-        try:
-            book_rows, book_media, book_status, book_metadata, book_evidence = parse_reconciliation_file(selected_book.filename or "book", book_bytes)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
-        book_data = (selected_book.filename or "book", book_media, {**book_metadata, "validation_status": book_status}, book_evidence)
+        book_rows, book_data = _read_book_file(selected_book)
     payload = ReconciliationInput(kind=normalized_kind, amount_tolerance=amount_tolerance, date_tolerance_days=date_tolerance_days, idempotency_key=idempotency_key, evidence_reference={"source_sha256": hashlib.sha256(source_evidence).hexdigest() if source_evidence else None})
     row = _create(db, _engagement(db, engagement_id, current_user), current_user, payload, source_rows=source_rows, book_rows=book_rows, source_file=(selected_source.filename or "source", source_media, {**source_metadata, "validation_status": source_status}, source_evidence), book_file=book_data, response=response)
     return _response(row)

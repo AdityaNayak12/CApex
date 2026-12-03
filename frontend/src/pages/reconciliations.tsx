@@ -20,6 +20,7 @@ import { BASE_URL, requestErrorMessage } from "../utils";
 import {
   RECON_KIND_OPTIONS,
   bookFileLabel,
+  booksFileRequired,
   exceptionReasonCounts,
   exceptionRows,
   groupReconRows,
@@ -113,6 +114,10 @@ export default function ReconciliationsPage() {
     const engagementAtStart = engagementId;
     if (mode === "files" && !sourceFile) {
       toast("Source file required", "Choose a CSV, XLSX, or PDF evidence file first.", "info");
+      return;
+    }
+    if (mode === "files" && !bookFile && booksFileRequired(sourceFile?.name)) {
+      toast(`${bookFileLabel(kind)} required`, "Without it every source row is reported as missing. It is optional only for a PDF source.", "info");
       return;
     }
     let sourceRows: Array<Record<string, unknown>> = [];
@@ -231,7 +236,9 @@ export default function ReconciliationsPage() {
                   />
                 </label>
                 <label className={labelCls}>
-                  {bookFileLabel(kind)}
+                  <span>
+                    {bookFileLabel(kind)} {booksFileRequired(sourceFile?.name) ? <span className="text-high">*</span> : <span>(optional for a PDF source)</span>}
+                  </span>
                   <input
                     key={`b${fileInputs}`}
                     type="file"
