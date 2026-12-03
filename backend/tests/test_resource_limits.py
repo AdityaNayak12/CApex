@@ -1,4 +1,5 @@
 import io
+import random
 import zipfile
 
 import pytest
@@ -59,3 +60,24 @@ def test_validate_xlsx_zip_rejects_compression_ratio_before_parser(monkeypatch):
 
     with pytest.raises(ValueError, match="compression ratio"):
         validate_xlsx_zip(_zip_bytes(content))
+
+
+def _zip_members(members: dict[str, bytes]) -> bytes:
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+    return output.getvalue()
+
+
+def test_validate_xlsx_zip_allows_small_highly_compressible_members():
+    # GST portal exports carry ~5 KB boilerplate parts at >11x; the archive as a whole is ~5.6x.
+    noise = random.Random(0).randbytes(100_000)
+    validate_xlsx_zip(_zip_members({"[Content_Types].xml": b"<Types/>" * 700, "xl/worksheets/sheet1.xml": noise}))
+
+
+def test_validate_xlsx_zip_still_rejects_large_member_ratio_inside_mixed_archive(monkeypatch):
+    monkeypatch.setattr(limits, "MIN_XLSX_RATIO_CHECK_BYTES", 1000)
+    noise = random.Random(0).randbytes(100_000)
+    with pytest.raises(ValueError, match="member exceeds the maximum allowed compression ratio"):
+        validate_xlsx_zip(_zip_members({"xl/worksheets/sheet1.xml": b"x" * 5000, "xl/media/blob.bin": noise}))

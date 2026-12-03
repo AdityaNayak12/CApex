@@ -1,0 +1,355 @@
+"""Parsers for GST portal downloads: the GSTR-2B Excel and the GSTR-3B / GSTR-1 PDFs.
+
+No GSP integration is available, so these read the files a taxpayer downloads
+from the GST portal. Layout is checked by header labels, never by fixed cell
+positions, and anything unexpected raises ValueError instead of importing a
+partial file.
+"""
+
+from __future__ import annotations
+
+import io
+import re
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from app.ingestion import limits
+
+TAX_HEADS = ("igst", "cgst", "sgst", "cess")
+
+# GSTR-2B Excel ---------------------------------------------------------------
+
+_SUMMARY_SHEETS = {"Read me", "ITC Available", "ITC not available", "ITC Reversal", "ITC Rejected"}
+# Detail sheets imported as reconciliation rows. Any other detail sheet that holds rows is rejected.
+_SUPPORTED_SHEETS = {"B2B": "Invoice", "B2B-CDNR": None, "B2B(Rejected)": "Invoice"}
+_BASE_FIELDS = ("gstin", "invoice_number", "invoice_date", "invoice_value", "taxable_amount", *TAX_HEADS)
+_REQUIRED = {
+    "B2B": (*_BASE_FIELDS, "reverse_charge", "itc"),
+    "B2B-CDNR": (*_BASE_FIELDS, "document_type", "reverse_charge", "itc"),
+    "B2B(Rejected)": _BASE_FIELDS,
+}
+_LABELS = {
+    "gstinofsupplier": "gstin",
+    "tradelegalname": "supplier_name",  # not "vendor": book ledger names rarely equal the registered name
+    "invoicenumber": "invoice_number",
+    "notenumber": "invoice_number",
+    "invoicetype": "invoice_type",
+    "notetype": "document_type",
+    "notesupplytype": "invoice_type",
+    "invoicedate": "invoice_date",
+    "notedate": "invoice_date",
+    "invoicevalue": "invoice_value",
+    "notevalue": "invoice_value",
+    "placeofsupply": "place_of_supply",
+    "supplyattractreversecharge": "reverse_charge",
+    "taxablevalue": "taxable_amount",
+    "itcavailability": "itc",
+    "reason": "itc_reason",
+    "remarks": "remarks",
+    "applicableoftaxrate": "applicable_tax_rate_pct",
+    "source": "supplier_source",
+    "irn": "supplier_irn",  # not "irn": books seldom record a supplier's IRN, so the IRN rules would flag every e-invoice
+    "irndate": "supplier_irn_date",
+}
+_TAX_LABELS = {"integratedtax": "igst", "centraltax": "cgst", "stateuttax": "sgst", "cess": "cess"}
+_TIE_OUT_HEADING = "b2binvoicesims"
+
+
+def _key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+
+def _money(value: Any, where: str) -> Decimal:
+    if value in (None, ""):
+        return Decimal("0")
+    try:
+        return Decimal(str(value).replace(",", "").strip())
+    except InvalidOperation as exc:
+        raise ValueError(f"{where}: '{value}' is not an amount") from exc
+
+
+def is_gstr2b_workbook(workbook: Any) -> bool:
+    names = set(workbook.sheetnames)
+    if not {"Read me", "ITC Available", "B2B"} <= names:
+        return False
+    first = next(workbook["Read me"].iter_rows(min_row=1, max_row=1, values_only=True), ())
+    return bool(first) and "GSTR-2B" in str(first[0] or "")
+
+
+def _column_fields(sheet: str, parents: tuple, children: tuple) -> dict[int, str]:
+    fields: dict[int, str] = {}
+    parent = ""
+    for index in range(max(len(parents), len(children))):
+        top = parents[index] if index < len(parents) else None
+        sub = children[index] if index < len(children) else None
+        if top not in (None, ""):
+            parent = _key(top)
+        if sub in (None, ""):
+            field = _LABELS.get(_key(top))
+            key = _key(top)
+            if field is None and key.startswith("gstr") and key.endswith("filingdate"):
+                field = "supplier_filing_date"
+            elif field is None and key.startswith("gstr") and key.endswith("period"):
+                field = "supplier_return_period"
+        elif parent == "taxamount":
+            field = _TAX_LABELS.get(_key(sub))
+        elif _key(sub) in _TAX_LABELS:
+            field = None  # tax columns under another heading, e.g. the taxpayer's ITC-reduction input
+        else:
+            field = _LABELS.get(_key(sub))
+        if field and field not in fields.values():
+            fields[index] = field
+    missing = [name for name in _REQUIRED[sheet] if name not in fields.values()]
+    if missing:
+        raise ValueError(f"GSTR-2B sheet '{sheet}' is missing expected columns for: {', '.join(missing)}")
+    return fields
+
+
+def _sheet_rows(sheet) -> list[tuple]:
+    rows, columns = sheet.max_row or 0, sheet.max_column or 0
+    if rows > limits.MAX_XLSX_ROWS or columns > limits.MAX_XLSX_COLUMNS or rows * columns > limits.MAX_XLSX_CELLS:
+        raise ValueError(f"GSTR-2B sheet '{sheet.title}' exceeds the maximum row, column, or cell limit")
+    return list(sheet.iter_rows(values_only=True))
+
+
+def _filled(row: tuple) -> bool:
+    return any(value not in (None, "") for value in row)
+
+
+def _read_me(workbook: Any) -> dict[str, str]:
+    labels = {"financialyear": "financial_year", "taxperiod": "tax_period", "gstin": "gstin", "legalname": "legal_name"}
+    found: dict[str, str] = {}
+    for row in _sheet_rows(workbook["Read me"])[3:10]:
+        field = labels.get(_key(row[0] if row else None))
+        value = next((str(v).strip() for v in row[1:] if v not in (None, "")), None)
+        if field and value:
+            found[field] = value
+    missing = [name for name in ("financial_year", "tax_period", "gstin") if name not in found]
+    if missing:
+        raise ValueError(f"GSTR-2B 'Read me' sheet is missing: {', '.join(missing)}")
+    return found
+
+
+def _detail_rows(sheet_name: str, rows: list[tuple], header: dict[str, str]) -> list[dict[str, Any]]:
+    if len(rows) < 6 or _key(rows[4][0] if rows[4] else None) != "gstinofsupplier":
+        raise ValueError(f"GSTR-2B sheet '{sheet_name}' does not have the expected header in rows 5-6")
+    fields = _column_fields(sheet_name, rows[4], rows[5])
+    parsed = []
+    for excel_row, values in enumerate(rows[6:], start=7):
+        if not _filled(values):
+            continue
+        where = f"GSTR-2B sheet '{sheet_name}' row {excel_row}"
+        item: dict[str, Any] = {"row_id": f"2B:{sheet_name}:{excel_row}", "section": sheet_name, "return_period": header["tax_period"]}
+        for index, field in fields.items():
+            value = values[index] if index < len(values) else None
+            item[field] = str(value).strip() if isinstance(value, str) else value
+        for field in ("invoice_value", "taxable_amount", *TAX_HEADS):
+            item[field] = _money(item.get(field), f"{where} {field}")
+        if not str(item.get("gstin") or "").strip() or not str(item.get("invoice_number") or "").strip():
+            raise ValueError(f"{where}: supplier GSTIN and document number are required")
+        try:
+            datetime.strptime(str(item.get("invoice_date") or ""), "%d/%m/%Y")
+        except ValueError as exc:
+            raise ValueError(f"{where}: document date '{item.get('invoice_date')}' is not dd/mm/yyyy") from exc
+        item.setdefault("document_type", _SUPPORTED_SHEETS[sheet_name])
+        if sheet_name == "B2B(Rejected)":
+            item["ims_status"] = "Rejected"
+        item["tax_amount"] = sum((item[head] for head in TAX_HEADS), Decimal("0"))
+        parsed.append(item)
+    return parsed
+
+
+def _check_tie_out(workbook: Any, b2b_rows: list[dict[str, Any]]) -> dict[str, str]:
+    """The portal's own summary must equal the invoices it summarises; a mismatch means an edited or truncated file."""
+    summary = next((row for row in _sheet_rows(workbook["ITC Available"]) if len(row) > 6 and _key(row[1]) == _TIE_OUT_HEADING), None)
+    if summary is None:
+        raise ValueError("GSTR-2B 'ITC Available' sheet has no 'B2B - Invoices (IMS)' row")
+    eligible = [row for row in b2b_rows if _key(row.get("reverse_charge")) == "no" and _key(row.get("itc")) == "yes"]
+    totals = {}
+    for head, value in zip(TAX_HEADS, summary[3:7]):
+        expected = _money(value, f"GSTR-2B 'ITC Available' {head}")
+        actual = sum((row[head] for row in eligible), Decimal("0"))
+        if abs(expected - actual) > Decimal("0.01"):
+            raise ValueError(f"GSTR-2B B2B invoices ({head} {actual}) do not add up to the ITC Available summary ({expected}); the file may have been edited or truncated")
+        totals[head] = format(expected.quantize(Decimal("0.01")), "f")
+    return totals
+
+
+def parse_gstr2b_workbook(workbook: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    header = _read_me(workbook)
+    rows: list[dict[str, Any]] = []
+    sections: dict[str, int] = {}
+    for name in workbook.sheetnames:
+        if name in _SUMMARY_SHEETS:
+            continue
+        sheet_rows = _sheet_rows(workbook[name])
+        if name in _SUPPORTED_SHEETS:
+            parsed = _detail_rows(name, sheet_rows, header)
+            rows.extend(parsed)
+            sections[name] = len(parsed)
+            continue
+        amended = len(sheet_rows) > 4 and sheet_rows[4] and _key(sheet_rows[4][0]) == "originaldetails"
+        filled = sum(1 for row in sheet_rows[7 if amended else 6:] if _filled(row))
+        if filled:
+            raise ValueError(f"GSTR-2B sheet '{name}' has {filled} row(s); this section is not supported yet")
+    tie_out = _check_tie_out(workbook, [row for row in rows if row["section"] == "B2B"])
+    return rows, {"source_family": "gstr2b_portal", **header, "sections": sections, "itc_available_b2b": tie_out}
+
+
+# GSTR-3B / GSTR-1 PDFs ---------------------------------------------------------
+
+_AMOUNT = r"(-?[\d,]+\.\d{2}|-)"
+_NOISE = re.compile(r"^\s*(FILED|FINAL|IP Address:.*|Description No\. of records.*)\s*$")
+_MAX_PDF_PAGES = 40
+
+
+def pdf_text(content: bytes) -> str:
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(content))
+    if len(reader.pages) > _MAX_PDF_PAGES:
+        raise ValueError("PDF has too many pages for a GST return")
+    return "\n".join(page.extract_text() or "" for page in reader.pages)
+
+
+def _clean_lines(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if line.strip() and not _NOISE.match(line)]
+
+
+def _amount(token: str) -> str | None:
+    return None if token == "-" else str(Decimal(token.replace(",", "")))
+
+
+def _header(text: str, patterns: dict[str, str], form: str) -> dict[str, str]:
+    found = {}
+    for field, pattern in patterns.items():
+        match = re.search(pattern, text, re.MULTILINE)
+        if match:
+            found[field] = match.group(1).strip()
+    missing = [name for name in ("gstin", "period") if name not in found]
+    if missing:
+        raise ValueError(f"{form} PDF header is missing: {', '.join(missing)}")
+    return found
+
+
+_GSTR3B_TABLES = (
+    ("3.1(a)", r"\(a\) Outward taxable supplies \(other than zero rated, nil rated and exempted\)", ("taxable_value", *TAX_HEADS)),
+    ("3.1(b)", r"\(b\) Outward taxable supplies \(zero rated\)", ("taxable_value", *TAX_HEADS)),
+    ("3.1(c)", r"\(c ?\) Other outward supplies \(nil rated, exempted\)", ("taxable_value", *TAX_HEADS)),
+    ("3.1(d)", r"\(d\) Inward supplies \(liable to reverse charge\)", ("taxable_value", *TAX_HEADS)),
+    ("3.1(e)", r"\(e\) Non-GST outward supplies", ("taxable_value", *TAX_HEADS)),
+    ("4A(1)", r"\(1\) Import of goods", TAX_HEADS),
+    ("4A(2)", r"\(2\) Import of services", TAX_HEADS),
+    ("4A(3)", r"\(3\) Inward supplies liable to reverse charge \(other than 1 & 2 above\)", TAX_HEADS),
+    ("4A(4)", r"\(4\) Inward supplies from ISD", TAX_HEADS),
+    ("4A(5)", r"\(5\) All other ITC", TAX_HEADS),
+    ("4B(1)", r"\(1\) As per rules 38,42 & 43 of CGST Rules and section 17\(5\)", TAX_HEADS),
+    ("4B(2)", r"\(2\) Others", TAX_HEADS),
+    ("4C", r"C\. Net ITC available \(A-B\)", TAX_HEADS),
+)
+
+
+def parse_gstr3b_text(text: str) -> dict[str, Any]:
+    flat = " ".join(_clean_lines(text))  # labels wrap across lines; one line of text makes them searchable
+    header = _header(
+        text,
+        {
+            "financial_year": r"^Year\s+(\S+)",
+            "period": r"^Period\s+(.+)$",
+            "gstin": r"^GSTIN of the supplier\s+(\S+)",
+            "arn": r"ARN\s+(\S+)\s*$",
+            "arn_date": r"Date of ARN\s+(\S+)",
+        },
+        "GSTR-3B",
+    )
+    tables: dict[str, dict[str, str | None]] = {}
+    position = 0
+    for code, label, columns in _GSTR3B_TABLES:
+        pattern = re.compile(label + r"\s+" + r"\s+".join([_AMOUNT] * len(columns)))
+        match = pattern.search(flat, position)  # tables appear in form order, which separates the repeated "(1)"/"(2)" labels
+        if match is None:
+            raise ValueError(f"GSTR-3B PDF layout not recognised: table {code} not found")
+        tables[code] = {column: _amount(value) for column, value in zip(columns, match.groups())}
+        position = match.end()
+    return {"form": "gstr3b", **header, "tables": tables}
+
+
+_GSTR1_SECTIONS = {
+    "4A": r"^4A\s*[-–]",
+    "4B": r"^4B\s*[-–]",
+    "5": r"^5\s*[-–]",
+    "6A": r"^6A\s*[-–]",
+    "6B": r"^6B\s*[-–]",
+    "6C": r"^6C\s*[-–]",
+    "7": r"^7\s*[-–]",
+    "8": r"^8\s*[-–]",
+    "9B-CDNR": r"^9B\s*[-–].*\bCDNR\b",
+    "9B-CDNUR": r"^9B\s*[-–].*\bCDNUR\b",
+}
+_GSTR1_COLUMNS = {5: ("value", *TAX_HEADS), 3: ("value", "igst", "cess"), 1: ("value",)}
+_ANY_SECTION = re.compile(r"^\d{1,2}[A-C]?(\s*\(\w+\))?(,\s*\d{1,2}[A-C]?\(\d\))?\s*[-–]")
+
+
+def _amounts(line: str) -> list[str]:
+    return re.findall(r"-?[\d,]+\.\d{2}", line)
+
+
+def parse_gstr1_text(text: str) -> dict[str, Any]:
+    header = _header(
+        text,
+        {
+            "financial_year": r"^Financial year\s+(\S+)",
+            "period": r"^Tax period\s+(.+)$",
+            "gstin": r"^1\s+GSTIN\s+(\S+)",
+            "arn": r"^\(c\)\s+ARN\s+(\S+)",
+            "arn_date": r"^\(d\)\s+ARN date\s+(\S+)",
+        },
+        "GSTR-1",
+    )
+    sections: dict[str, dict[str, Any]] = {}
+    current = None
+    for line in _clean_lines(text):
+        if _ANY_SECTION.match(line):
+            current = next((code for code, pattern in _GSTR1_SECTIONS.items() if re.match(pattern, line)), None)
+            if current in sections:
+                current = None  # only the first block for a section (later 9A/9C amendment blocks reuse wording)
+            continue
+        if current is None:
+            continue
+        if current == "8" and line.startswith("-"):
+            match = re.match(r"^-\s*(Nil|Exempted|Non-GST)\s+(-?[\d,]+\.\d{2})$", line)
+            if match:
+                sections["8"][_key(match.group(1)).replace("nongst", "non_gst")] = _amount(match.group(2))
+            continue
+        if line.startswith("Total") and current not in sections:
+            values = _amounts(line)
+            columns = _GSTR1_COLUMNS.get(len(values))
+            if columns is None:
+                raise ValueError(f"GSTR-1 PDF table {current} total has an unexpected number of amounts")
+            count = re.search(r"\s(\d+)\s+(?:Invoice|Note|Net Value|NA|Document)\b", line)
+            sections[current] = {"records": int(count.group(1)) if count else None, **{c: _amount(v) for c, v in zip(columns, values)}}
+            if current != "8":
+                current = None
+    missing = [code for code in _GSTR1_SECTIONS if code not in sections]
+    if missing:
+        raise ValueError(f"GSTR-1 PDF layout not recognised: table(s) {', '.join(missing)} not found")
+    liability = re.search(r"Total Liability \(Outward supplies other than Reverse charge\)\s+" + r"\s+".join([_AMOUNT] * 5), " ".join(_clean_lines(text)))
+    if liability is None:
+        raise ValueError("GSTR-1 PDF layout not recognised: total liability line not found")
+    total = dict(zip(("value", *TAX_HEADS), (_amount(v) for v in liability.groups())))
+    return {"form": "gstr1", **header, "tables": sections, "total_liability": total}
+
+
+def read_return_pdf(content: bytes) -> dict[str, Any] | None:
+    """The parsed summary of a GSTR-3B or GSTR-1 PDF, or None for any other PDF."""
+    try:
+        text = pdf_text(content)
+    except Exception:  # a PDF pypdf cannot read is still accepted as plain evidence
+        return None
+    head = text[:400]
+    if re.search(r"Form GSTR-3B", head, re.IGNORECASE):
+        return parse_gstr3b_text(text)
+    if re.search(r"FORM GSTR-1\b", head):
+        return parse_gstr1_text(text)
+    return None

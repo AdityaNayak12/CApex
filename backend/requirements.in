@@ -9,6 +9,7 @@ google-auth
 lxml
 openpyxl
 psycopg2-binary
+pypdf  # text of GST portal return PDFs (app.ingestion.gst_returns)
 pyjwt
 python-dotenv
 python-multipart
