@@ -93,5 +93,11 @@ def test_bank_reconciliation_from_the_imported_bank_ledger():
     assert workpaper.status_code == 201, workpaper.text
     assert workpaper.json()["payload"]["statements"][0]["difference"] == "0.00"
 
+    # A discarded bank reconciliation no longer feeds the workpaper.
+    discard = client.post(f"/engagements/{engagement_id}/reconciliations/{body['id']}/discard", headers=headers, json={"reason": "Wrong account"})
+    assert discard.status_code == 200, discard.text
+    readiness = {row["workpaper_type"]: row for row in client.get(f"/engagements/{engagement_id}/workpaper-readiness", headers=headers).json()}
+    assert readiness["bank_reconciliation"]["status"] == "missing_inputs"
+
     not_bank = client.post(f"/engagements/{engagement_id}/reconciliations/import", headers=headers, data={**form, "kind": "pf"}, files={"source_file": ("statement.csv", statement, "text/csv")})
     assert not_bank.status_code == 422
