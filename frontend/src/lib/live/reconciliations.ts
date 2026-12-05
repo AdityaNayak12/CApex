@@ -1,6 +1,6 @@
 // Pure helpers behind the Reconciliations pages. No React / browser imports so node --test can load this file.
 import { canApproveEngagement, canWriteAudit } from "../../permissions.ts";
-import type { PlanningRole, Reconciliation, ReconciliationKind, ReconciliationStatus } from "../../types.ts";
+import type { BankSummary, PlanningRole, Reconciliation, ReconciliationKind, ReconciliationStatus } from "../../types.ts";
 
 export const RECON_KIND_OPTIONS: ReadonlyArray<{ value: ReconciliationKind; label: string }> = [
   { value: "gst_2b_purchases", label: "GSTR-2B purchases vs books" },
@@ -11,6 +11,7 @@ export const RECON_KIND_OPTIONS: ReadonlyArray<{ value: ReconciliationKind; labe
   { value: "pf", label: "PF challans vs books" },
   { value: "pt", label: "PT challans vs books" },
   { value: "esi", label: "ESI challans vs books" },
+  { value: "bank", label: "Bank statement vs bank ledger" },
 ];
 
 export function reconKindLabel(kind: string): string {
@@ -27,6 +28,7 @@ const SOURCE_FILE_LABELS: Record<ReconciliationKind, string> = {
   pf: "PF payroll / ECR file (CSV, XLSX or PDF)",
   pt: "PT payroll file (CSV, XLSX or PDF)",
   esi: "ESI payroll file (CSV, XLSX or PDF)",
+  bank: "Bank statement (CSV or XLSX)",
 };
 
 const BOOK_FILE_LABELS: Record<ReconciliationKind, string> = {
@@ -38,6 +40,7 @@ const BOOK_FILE_LABELS: Record<ReconciliationKind, string> = {
   pf: "PF challan",
   pt: "PT challan",
   esi: "ESI challan",
+  bank: "Bank ledger",
 };
 
 export const sourceFileLabel = (kind: ReconciliationKind): string => SOURCE_FILE_LABELS[kind];
@@ -59,7 +62,7 @@ export function reconCode(id: number): string {
 const GROUPS: ReadonlyArray<{ label: string; kinds: readonly string[] }> = [
   { label: "GST", kinds: ["gst_2b_purchases", "gstr1_sales", "gstr3b_books"] },
   { label: "TDS & statutory", kinds: ["tds_26as", "tds_deductor_deductee", "pf", "pt", "esi"] },
-  { label: "Bank", kinds: [] },
+  { label: "Bank", kinds: ["bank"] },
 ];
 
 export function matchedLines(r: Reconciliation): number {
@@ -187,7 +190,7 @@ function rowMonth(row: Record<string, unknown> | null): string | null {
 function rowRef(row: Record<string, unknown> | null): string | null {
   if (!row) return null;
   const gstin = row.gstin ?? row.supplier_gstin ?? row.tan ?? row.pan;
-  const doc = row.invoice_number ?? row.invoice_no ?? row.challan_number ?? row.reference;
+  const doc = row.invoice_number ?? row.invoice_no ?? row.challan_number ?? row.reference ?? row.voucher;
   const parts = [gstin, doc].filter((v) => typeof v === "string" && v !== "") as string[];
   return parts.length ? parts.join(" · ") : null;
 }
@@ -210,8 +213,10 @@ export function exceptionRows(r: Reconciliation): ExceptionRow[] {
   return r.exceptions.map((e) => {
     const srcRow = findRow(r, "statutory", e.source_row_ids);
     const bookRow = findRow(r, "book", e.book_row_ids);
-    const books = rowAmount(bookRow);
-    const source = numeric(e.source_amount) ?? rowAmount(srcRow);
+    // A bank BOOKS_ONLY item carries its signed books amount in source_amount; there is no bank side.
+    const booksOnly = e.code === "BOOKS_ONLY";
+    const books = booksOnly ? numeric(e.source_amount) : rowAmount(bookRow);
+    const source = booksOnly ? null : numeric(e.source_amount) ?? rowAmount(srcRow);
     return {
       id: e.id,
       ref: rowRef(bookRow) ?? rowRef(srcRow) ?? e.book_row_ids[0] ?? e.source_row_ids[0] ?? e.code,
@@ -236,6 +241,20 @@ export function exceptionReasonCounts(r: Reconciliation): Array<{ code: string; 
     else map.set(e.code, { code: e.code, label: e.rule_explanation || e.code, count: 1 });
   }
   return [...map.values()];
+}
+
+// Bank reconciliation statement lines, from balance per books to the unexplained difference.
+export function bankStatementLines(s: BankSummary): Array<{ label: string; value: string | null; total?: boolean }> {
+  return [
+    { label: `Balance as per books${s.ledger_name ? ` (${s.ledger_name})` : ""}`, value: s.book_closing_balance },
+    { label: "Add: cheques issued, not yet presented", value: s.cheques_not_presented },
+    { label: "Less: deposits not yet credited", value: s.deposits_not_credited },
+    { label: "Add: credits in bank, not in books", value: s.bank_credits_not_in_books },
+    { label: "Less: debits in bank, not in books", value: s.bank_debits_not_in_books },
+    { label: "Expected balance as per bank", value: s.expected_bank_balance, total: true },
+    { label: "Balance as per bank statement", value: s.statement_closing_balance },
+    { label: "Unexplained difference", value: s.difference, total: true },
+  ];
 }
 
 export function parseRowsJson(text: string): { ok: true; rows: Array<Record<string, unknown>> } | { ok: false; error: string } {

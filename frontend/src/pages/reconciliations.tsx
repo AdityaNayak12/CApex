@@ -12,6 +12,7 @@ import {
   getReconciliation,
   importReconciliation,
   isReconciliationKind,
+  listBankLedgers,
   listReconciliations,
   runReconciliation,
   transitionReconciliation,
@@ -21,6 +22,7 @@ import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import {
   RECON_KIND_OPTIONS,
+  bankStatementLines,
   bookFileLabel,
   booksFileRequired,
   canDiscardRecon,
@@ -37,7 +39,7 @@ import {
   reconTransitionAllowed,
   sourceFileLabel,
 } from "../lib/live/reconciliations";
-import type { Reconciliation, ReconciliationKind, ReconciliationStatus } from "../types";
+import type { BankLedger, Reconciliation, ReconciliationKind, ReconciliationStatus } from "../types";
 import { inr } from "../lib/format";
 import { cn } from "@/lib/utils";
 import { ArrowLeft, ArrowRight, Check, Download, FileUp, GitCompareArrows, Settings2, Trash2, Upload } from "lucide-react";
@@ -63,6 +65,8 @@ export default function ReconciliationsPage() {
   const [kind, setKind] = useState<ReconciliationKind>("gst_2b_purchases");
   const [sourceFile, setSourceFile] = useState<File | null>(null);
   const [bookFile, setBookFile] = useState<File | null>(null);
+  const [bankLedgers, setBankLedgers] = useState<BankLedger[]>([]);
+  const [bookLedgerId, setBookLedgerId] = useState<number | null>(null);
   const [sourceJson, setSourceJson] = useState("");
   const [bookJson, setBookJson] = useState("");
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
@@ -96,6 +100,20 @@ export default function ReconciliationsPage() {
     void load();
   }, [load]);
 
+  // The books side of a bank reconciliation can be an imported bank ledger instead of a file.
+  useEffect(() => {
+    setBookLedgerId(null);
+    if (!panel || kind !== "bank" || engagementId === null) return;
+    let live = true;
+    listBankLedgers(BASE_URL, authFetch, engagementId)
+      .then((rows) => live && setBankLedgers(rows))
+      .catch(() => live && setBankLedgers([]));
+    return () => {
+      live = false;
+    };
+  }, [authFetch, engagementId, kind, panel]);
+  const ledgerBooks = kind === "bank" && bookLedgerId !== null;
+
   const stats = useMemo(() => reconStats(recons), [recons]);
   const groups = useMemo(() => groupReconRows(recons), [recons]);
 
@@ -121,7 +139,7 @@ export default function ReconciliationsPage() {
       toast("Source file required", "Choose a CSV, XLSX, or PDF evidence file first.", "info");
       return;
     }
-    if (mode === "files" && !bookFile && booksFileRequired(sourceFile?.name)) {
+    if (mode === "files" && !bookFile && !ledgerBooks && booksFileRequired(sourceFile?.name)) {
       toast(`${bookFileLabel(kind)} required`, "Without it every source row is reported as missing. It is optional only for a PDF source.", "info");
       return;
     }
@@ -139,7 +157,7 @@ export default function ReconciliationsPage() {
     }
     setImporting(true);
     try {
-      if (mode === "files" && sourceFile) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFile, bookFile, idempotencyKey);
+      if (mode === "files" && sourceFile) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFile, ledgerBooks ? null : bookFile, idempotencyKey, ledgerBooks ? bookLedgerId : null);
       else await createReconciliation(BASE_URL, authFetch, engagementId, { kind, source_rows: sourceRows, book_rows: bookRows, idempotency_key: idempotencyKey });
       toast(mode === "files" ? "Reconciliation imported" : "Reconciliation created");
       setSourceFile(null);
@@ -240,14 +258,36 @@ export default function ReconciliationsPage() {
                     }}
                   />
                 </label>
-                <label className={labelCls}>
+                {kind === "bank" && (
+                  <label className={labelCls}>
+                    Bank ledger from the imported books
+                    <select
+                      value={bookLedgerId ?? ""}
+                      onChange={(e) => {
+                        setBookLedgerId(e.target.value ? Number(e.target.value) : null);
+                        setIdempotencyKey(newIdempotencyKey());
+                      }}
+                      className={inputCls}
+                    >
+                      <option value="">{bankLedgers.length ? "None: upload a books file below" : "No bank ledgers imported: upload a books file below"}</option>
+                      {bankLedgers.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.name}
+                          {l.group_name ? ` · ${l.group_name}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <label className={cn(labelCls, ledgerBooks && "opacity-50")}>
                   <span>
-                    {bookFileLabel(kind)} {booksFileRequired(sourceFile?.name) ? <span className="text-high">*</span> : <span>(optional for a PDF source)</span>}
+                    {bookFileLabel(kind)} {ledgerBooks ? <span>(not needed: using the bank ledger)</span> : booksFileRequired(sourceFile?.name) ? <span className="text-high">*</span> : <span>(optional for a PDF source)</span>}
                   </span>
                   <input
                     key={`b${fileInputs}`}
                     type="file"
                     accept=".csv,.xlsx,.pdf"
+                    disabled={ledgerBooks}
                     className={inputCls}
                     onChange={(e) => {
                       setBookFile(e.target.files?.[0] ?? null);
@@ -292,7 +332,7 @@ export default function ReconciliationsPage() {
           {groups.map((g) => (
             <Card key={g.label} title={g.label} pad={false}>
               {g.rows.length === 0 ? (
-                <div className="p-4 text-[12px] text-muted-foreground">{g.label === "Bank" ? "No bank reconciliations are available from the API." : "No reconciliations in this group yet."}</div>
+                <div className="p-4 text-[12px] text-muted-foreground">No reconciliations in this group yet.</div>
               ) : (
                 <table className="w-full">
                   <thead>
@@ -590,6 +630,24 @@ export function ReconDetailPage() {
         <Stat label="Matched" value={row.matched} tone="success" sub={`${row.pct}% of lines`} />
         <Stat label="Exceptions" value={open} tone="high" sub={`${explained} explained`} />
       </div>
+
+      {recon.bank_summary && (
+        <Card className="mt-4" title="Bank reconciliation statement" pad={false}>
+          <table className="w-full text-[12px]">
+            <tbody>
+              {bankStatementLines(recon.bank_summary).map((line) => (
+                <tr key={line.label} className={cn("border-b last:border-0", line.total && "font-semibold")}>
+                  <Td>{line.label}</Td>
+                  <Td right mono>{line.value === null ? "—" : `₹${Number(line.value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</Td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {recon.bank_summary.book_closing_balance === null && (
+            <div className="p-3 text-[12px] text-muted-foreground">Balance per books needs the books from an imported bank ledger with a trial balance for this period.</div>
+          )}
+        </Card>
+      )}
 
       <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_320px]">
         <Card title="Exceptions" action={<span className="text-[12px] text-muted-foreground">Showing {exceptions.length} of {row.exceptions}</span>} pad={false}>

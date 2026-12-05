@@ -1,4 +1,5 @@
 import type {
+  BankLedger,
   AccountDetails,
   AuditTask,
   AccountMapping,
@@ -62,7 +63,7 @@ export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response
 
 const RECONCILIATION_KINDS: readonly ReconciliationKind[] = [
   "gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as",
-  "tds_deductor_deductee", "pf", "pt", "esi",
+  "tds_deductor_deductee", "pf", "pt", "esi", "bank",
 ];
 
 export const isReconciliationKind = (value: string): value is ReconciliationKind =>
@@ -386,13 +387,23 @@ export function createReconciliation(baseUrl: string, authFetch: AuthFetch, enga
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations`), json(payload));
 }
 
-export function importReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: ReconciliationKind, sourceFile: File, bookFile?: File | null, idempotencyKey?: string) {
+export function importReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: ReconciliationKind, sourceFile: File, bookFile?: File | null, idempotencyKey?: string, bookLedgerId?: number | null) {
   const form = new FormData();
   form.append("kind", kind);
   form.append("file", sourceFile);
+  if (kind === "bank") {
+    form.append("adapter", "bank_statement");
+    // Bank and books dates differ by clearing time; 3 days covers cheques and NEFT.
+    form.append("date_tolerance_days", "3");
+    if (bookLedgerId != null) form.append("book_ledger_id", String(bookLedgerId));
+  }
   if (bookFile) form.append("book_file", bookFile);
   if (idempotencyKey?.trim()) form.append("idempotency_key", idempotencyKey.trim());
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/import`), { method: "POST", body: form });
+}
+
+export function listBankLedgers(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<BankLedger[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/bank-ledgers`));
 }
 
 export function addReconciliationBooks(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, bookFile: File) {

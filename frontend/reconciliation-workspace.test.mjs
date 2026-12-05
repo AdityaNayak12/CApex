@@ -40,3 +40,18 @@ test("reconciliations page exposes loading and empty states", () => {
   assert.match(source, /Loading reconciliations/);
   assert.match(source, /No reconciliation imports for this engagement/);
 });
+
+test("bank reconciliation import sends the bank adapter, date window and ledger", async () => {
+  let body;
+  const authFetch = async (_url, options) => {
+    body = options.body;
+    return new Response(JSON.stringify({ id: 9 }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  const statement = new File(["Date,Narration,Withdrawal Amt.,Deposit Amt.,Closing Balance"], "statement.csv", { type: "text/csv" });
+  await importReconciliation("https://api.example", authFetch, 11, "bank", statement, null, "k", 42);
+  assert.equal(body.get("adapter"), "bank_statement");
+  assert.equal(body.get("date_tolerance_days"), "3");
+  assert.equal(body.get("book_ledger_id"), "42");
+  assert.equal(body.get("book_file"), null);
+  assert.equal(isReconciliationKind("bank"), true);
+});
