@@ -4,7 +4,7 @@ import zipfile
 from decimal import Decimal
 
 
-from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx
+from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx, preview_sheets
 
 
 def _workpaper():
@@ -39,9 +39,20 @@ def test_xlsx_keeps_numeric_cells_numeric():
     from openpyxl import load_workbook
 
     workbook = load_workbook(io.BytesIO(content), data_only=False)
-    values = [cell.value for row in workbook["Workpaper"].iter_rows() for cell in row]
+    values = [cell.value for row in workbook["Rows"].iter_rows() for cell in row]
     assert 1250.5 in values
-    assert any(cell.data_type == "n" for row in workbook["Workpaper"].iter_rows() for cell in row if cell.value == 1250.5)
+    assert workbook.sheetnames[0] == "Summary"
+    assert workbook["Rows"]["A1"].value == "Account" and workbook["Rows"].freeze_panes == "A2"
+    assert workbook["Rows"]["B2"].number_format == "#,##0.00"
+    assert any(cell.data_type == "n" for row in workbook["Rows"].iter_rows() for cell in row if cell.value == 1250.5)
+
+
+def test_xlsx_formula_text_stays_inert():
+    from openpyxl import load_workbook
+
+    wp = _workpaper() | {"payload_json": {"rows": [{"account": "=HYPERLINK(\"x\")", "closing_balance": 1}]}}
+    sheet = load_workbook(io.BytesIO(export_xlsx(wp)))["Rows"]
+    assert sheet["A2"].data_type == "s"
 
 
 def test_evidence_zip_manifest_hashes_each_member():
@@ -51,3 +62,11 @@ def test_evidence_zip_manifest_hashes_each_member():
         assert manifest["files"][0]["filename"] == "bank-statement.pdf"
         assert manifest["files"][0]["sha256"]
         assert archive.read("bank-statement.pdf") == b"evidence"
+
+
+def test_preview_sheets_mirror_the_xlsx_and_cap_rows():
+    rows = [{"account": f"A{i}", "closing_balance": float(i)} for i in range(700)]
+    sheets = {sheet["name"]: sheet for sheet in preview_sheets(_workpaper() | {"payload_json": {"rows": rows}})}
+    assert sheets["Rows"]["rows"][0] == ["Account", "Closing balance"]
+    assert len(sheets["Rows"]["rows"]) == 501 and sheets["Rows"]["total_rows"] == 700 and sheets["Rows"]["truncated"]
+    assert not sheets["Summary"]["truncated"] and not sheets["Summary"]["has_header"] and sheets["Rows"]["has_header"]

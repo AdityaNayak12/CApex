@@ -343,6 +343,54 @@ def test_empty_voucher_xml_rejected_without_batch():
     assert _entity_row(ctx["entity_id"]).tally_company_guid is None
 
 
+def test_vouchers_outside_period_are_skipped_and_counted():
+    ctx = _setup()
+    xml = _xml().replace(b'<DATE TYPE="Date">20250405</DATE>', b'<DATE TYPE="Date">20260405</DATE>', 1)
+    response = _upload(ctx["token"], xml=xml, entity_id=ctx["entity_id"])
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["vouchers"], body["vouchers_outside_period"]) == (6, 1)
+    (batch,) = _batches(ctx["entity_id"])
+    assert batch.status == "ACTIVE"
+    assert batch.validation_report["voucher_count"] == 6
+    assert batch.validation_report["vouchers_outside_period"] == 1
+
+    replay = _upload(ctx["token"], xml=xml, entity_id=ctx["entity_id"]).json()
+    assert replay["idempotent_replay"] is True
+    assert (replay["vouchers"], replay["vouchers_outside_period"]) == (6, 1)
+
+
+def test_invalid_voucher_outside_period_is_skipped_not_validated():
+    ctx = _setup()
+    xml = _xml()
+    start = xml.index(b"<VOUCHER ")
+    end = xml.index(b"</VOUCHER>", start)
+    # First voucher moved out of the period and given a ledger line with no name, which the parser rejects.
+    first = xml[start:end].replace(b"20250405", b"20260405").replace(
+        b'<LEDGERNAME TYPE="String">Fixed Deposit 001</LEDGERNAME>', b"", 1)
+    response = _upload(ctx["token"], xml=xml[:start] + first + xml[end:], entity_id=ctx["entity_id"])
+    assert response.status_code == 200, response.text
+    assert (response.json()["vouchers"], response.json()["vouchers_outside_period"]) == (6, 1)
+
+
+def test_same_export_for_a_different_period_is_refused_not_replayed():
+    ctx = _setup()
+    assert _upload(ctx["token"], entity_id=ctx["entity_id"]).status_code == 200
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"], period_end="2025-06-30")
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "duplicate_period_mismatch"
+    assert len(_batches(ctx["entity_id"])) == 1
+
+
+def test_all_vouchers_outside_period_rejected_without_batch():
+    ctx = _setup()
+    xml = re.sub(rb'<DATE TYPE="Date">\d{8}</DATE>', b'<DATE TYPE="Date">20260501</DATE>', _xml())
+    response = _upload(ctx["token"], xml=xml, entity_id=ctx["entity_id"])
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_tally_data"
+    assert _batches(ctx["entity_id"]) == []
+
+
 def test_export_that_names_a_different_company_422():
     """Covers exports that DO name a company (<COMPANY> block): a mismatch with the metadata is refused.
 

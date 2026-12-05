@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Optional
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, UniqueConstraint, func
+from sqlalchemy import JSON, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -95,4 +95,27 @@ class ReclassOverride(Base):
     ledger_account_id: Mapped[int] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="CASCADE"), nullable=False)
     reason: Mapped[str] = mapped_column(String(2000), nullable=False)
     created_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+
+
+# Who adopted a released draft: the company's board, the partners, or the proprietor.
+APPROVAL_MEETINGS = ("board_meeting", "partners_meeting", "proprietor")
+
+
+class DraftApproval(Base):
+    """Management's approval of one released draft; until it exists the draft carries the draft banner."""
+
+    __tablename__ = "fs_draft_approvals"
+    __table_args__ = (UniqueConstraint("draft_id", name="uq_fs_draft_approval_draft"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    engagement_id: Mapped[int] = mapped_column(ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False, index=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    draft_id: Mapped[int] = mapped_column(ForeignKey("fs_drafts.id", ondelete="CASCADE"), nullable=False)
+    meeting: Mapped[str] = mapped_column(String(20), nullable=False)
+    approved_on: Mapped[date] = mapped_column(Date, nullable=False)
+    approvers: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    note: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    recorded_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())

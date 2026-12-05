@@ -1,6 +1,7 @@
 import uuid
 from datetime import date
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -231,3 +232,148 @@ def test_api_rejects_cross_period_journal_lineage():
     )
     assert foreign.status_code == 201, foreign.text
     assert foreign.json()["matches"][0]["journal_line_id"] is None
+
+
+def test_file_import_with_source_rows_requires_a_books_file():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    response = client.post(
+        f"/engagements/{engagement_id}/reconciliations/import",
+        headers=headers,
+        data={"kind": "gst_2b_purchases"},
+        files={"file": ("source.csv", b"invoice_number,amount\nINV-1,100\n", "text/csv")},
+    )
+
+    assert response.status_code == 422, response.text
+    assert "books file" in response.json()["detail"]
+    assert client.get(f"/engagements/{engagement_id}/reconciliations", headers=headers).json() == []
+
+
+def test_books_can_be_added_once_to_a_reconciliation_created_without_them():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = client.post(
+        f"/engagements/{engagement_id}/reconciliations",
+        headers=headers,
+        json={"kind": "gst_2b_purchases", "source_rows": [{"row_id": "s-1", "invoice_number": "INV-1", "amount": "100"}], "book_rows": []},
+    )
+    assert created.status_code == 201, created.text
+    assert [e["code"] for e in created.json()["exceptions"]] == ["MISSING"]
+    url = f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/books"
+
+    added = client.post(url, headers=headers, files={"book_file": ("books.csv", b"invoice_number,amount\ninv-1,100\n", "text/csv")})
+
+    assert added.status_code == 200, added.text
+    body = added.json()
+    assert body["status"] == "matched"
+    assert body["exceptions"] == [] and len(body["matches"]) == 1
+    assert [(s["source_role"], s["original_filename"], s["row_count"]) for s in body["sources"]] == [("statutory", "gst_2b_purchases-statutory.json", 1), ("book", "books.csv", 1)]
+    again = client.post(url, headers=headers, files={"book_file": ("books.csv", b"invoice_number,amount\ninv-1,100\n", "text/csv")})
+    assert again.status_code == 409, again.text
+
+
+def _books_less(headers, engagement_id):
+    created = client.post(
+        f"/engagements/{engagement_id}/reconciliations",
+        headers=headers,
+        json={"kind": "gst_2b_purchases", "source_rows": [{"row_id": "s-1", "invoice_number": "INV-1", "amount": "100"}], "book_rows": []},
+    )
+    assert created.status_code == 201, created.text
+    return created.json()
+
+
+@pytest.mark.parametrize("name, content, mime", [
+    ("books.pdf", b"%PDF-opaque", "application/pdf"),
+    ("books.csv", b"invoice_number,amount\nINV-1,not-a-number\n", "text/csv"),
+])
+def test_rejected_books_file_leaves_the_reconciliation_untouched(name, content, mime):
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = _books_less(headers, engagement_id)
+
+    added = client.post(f"/engagements/{engagement_id}/reconciliations/{created['id']}/books", headers=headers, files={"book_file": (name, content, mime)})
+
+    assert added.status_code == 422, added.text
+    after = client.get(f"/engagements/{engagement_id}/reconciliations/{created['id']}", headers=headers).json()
+    assert [s["source_role"] for s in after["sources"]] == ["statutory"]
+    assert [e["code"] for e in after["exceptions"]] == ["MISSING"]
+    assert after["input_fingerprint"] == created["input_fingerprint"]
+
+
+def test_adding_books_clears_the_old_review_and_changes_the_fingerprint():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = _books_less(headers, engagement_id)
+    base = f"/engagements/{engagement_id}/reconciliations/{created['id']}"
+    reviewed = client.patch(base, headers=headers, json={"status": "reviewed"})
+    assert reviewed.status_code == 200, reviewed.text
+    assert reviewed.json()["reviewed_by_user_id"] is not None
+
+    added = client.post(f"{base}/books", headers=headers, files={"book_file": ("books.csv", b"invoice_number,amount\ninv-1,100\n", "text/csv")})
+
+    assert added.status_code == 200, added.text
+    body = added.json()
+    assert body["status"] == "matched"
+    assert body["reviewed_by_user_id"] is None and body["reviewed_at"] is None
+    assert body["input_fingerprint"] != created["input_fingerprint"]
+
+
+def test_discard_sets_a_reconciliation_aside_without_deleting_it():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = _books_less(headers, engagement_id)
+    base = f"/engagements/{engagement_id}/reconciliations/{created['id']}"
+
+    discarded = client.post(f"{base}/discard", headers=headers, json={"reason": "Imported without the purchase register"})
+
+    assert discarded.status_code == 200, discarded.text
+    body = discarded.json()
+    assert body["status"] == "discarded"
+    assert body["discard_reason"] == "Imported without the purchase register"
+    assert body["discarded_by_user_id"] is not None and body["discarded_at"] is not None
+    assert [s["source_role"] for s in body["sources"]] == ["statutory"]
+    assert [e["code"] for e in body["exceptions"]] == ["MISSING"]
+    assert client.get(f"/engagements/{engagement_id}/reconciliations", headers=headers).json() == []
+    listed = client.get(f"/engagements/{engagement_id}/reconciliations?include_discarded=true", headers=headers).json()
+    assert [r["id"] for r in listed] == [created["id"]]
+    exception_id = body["exceptions"][0]["id"]
+    for response in (
+        client.post(f"{base}/run", headers=headers),
+        client.post(f"{base}/books", headers=headers, files={"book_file": ("books.csv", b"invoice_number,amount\ninv-1,100\n", "text/csv")}),
+        client.patch(base, headers=headers, json={"status": "imported"}),
+        client.patch(f"{base}/exceptions/{exception_id}", headers=headers, json={"status": "resolved", "explanation": "late"}),
+        client.post(f"{base}/discard", headers=headers, json={"reason": "again"}),
+    ):
+        assert response.status_code == 409, response.text
+    from app.db.models import AuditActivity
+    from sqlalchemy import select
+    with TestingSessionLocal() as db:
+        activity = db.scalar(select(AuditActivity).where(AuditActivity.action == "reconciliation.discarded", AuditActivity.object_id == created["id"]))
+    assert activity is not None
+
+
+def test_discard_needs_a_reason_and_is_refused_after_review():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = _books_less(headers, engagement_id)
+    base = f"/engagements/{engagement_id}/reconciliations/{created['id']}"
+    assert client.post(f"{base}/discard", headers=headers, json={"reason": "   "}).status_code == 422
+    assert client.patch(base, headers=headers, json={"status": "reviewed"}).status_code == 200
+
+    refused = client.post(f"{base}/discard", headers=headers, json={"reason": "Wrong file"})
+
+    assert refused.status_code == 409, refused.text
+    assert client.get(base, headers=headers).json()["status"] == "reviewed"
+
+
+def test_discard_frees_the_idempotency_key_for_a_corrected_import():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    payload = {"kind": "gst_2b_purchases", "idempotency_key": "gst-jan", "source_rows": [{"row_id": "s-1", "invoice_number": "INV-1", "amount": "100"}], "book_rows": []}
+    first = client.post(f"/engagements/{engagement_id}/reconciliations", headers=headers, json=payload).json()
+    assert client.post(f"/engagements/{engagement_id}/reconciliations/{first['id']}/discard", headers=headers, json={"reason": "No books"}).status_code == 200
+
+    again = client.post(f"/engagements/{engagement_id}/reconciliations", headers=headers, json=payload)
+
+    assert again.status_code == 201, again.text
+    assert again.json()["id"] != first["id"]

@@ -55,6 +55,6 @@ def search_engagement(
         results.append({"kind": "workpaper", "id": row.id, "title": _short(row.name), "detail": f"Workpaper · {row.status}"})
     for row in db.scalars(select(ReviewPoint).where(ReviewPoint.engagement_id == engagement.id, ReviewPoint.title.icontains(text, autoescape=True)).order_by(ReviewPoint.id.desc()).limit(PER_KIND)):
         results.append({"kind": "review_point", "id": row.id, "title": _short(row.title), "detail": f"Review point · {row.status.replace('_', ' ')}"})
-    for row in db.scalars(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind.icontains(text, autoescape=True)).order_by(Reconciliation.id.desc()).limit(PER_KIND)):
+    for row in db.scalars(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.status != "discarded", Reconciliation.kind.icontains(text, autoescape=True)).order_by(Reconciliation.id.desc()).limit(PER_KIND)):
         results.append({"kind": "reconciliation", "id": row.id, "title": row.kind.replace("_", " ").upper(), "detail": f"Reconciliation · {row.status.replace('_', ' ')}"})
     return {"results": results}

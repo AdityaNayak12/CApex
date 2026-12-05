@@ -76,3 +76,20 @@ def test_log_lines_reach_the_text_widget(root, fake_tally, fake_api, make_cfg):
     shown = app.log_text.get("1.0", "end")
     assert "hello" in shown and "k" * 40 not in shown
     assert str(app.log_text.cget("state")) == "disabled"
+
+
+def test_bad_config_shows_a_dialog_not_just_stdout(monkeypatch):
+    from tally_connector import gui
+    from tally_connector.config import ConfigError
+
+    def broken():
+        raise ConfigError("Cannot read config file x: JSONDecodeError")
+
+    shown = []
+    monkeypatch.setattr(gui, "load_config", broken)
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *a, **k: shown.append(a))
+    try:
+        assert gui.build_app() == 1
+    except tk.TclError as exc:
+        pytest.skip("Tk cannot open a display: {}".format(exc))
+    assert shown and "JSONDecodeError" in shown[0][1]

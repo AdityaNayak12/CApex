@@ -334,6 +334,7 @@ class JournalEntry(Base):
     __tablename__ = "journal_entries"
     __table_args__ = (
         UniqueConstraint("import_batch_id", "source_document_id", name="uq_journal_entry_batch_document"),
+        Index("ix_journal_entries_entity_posting", "entity_id", "posting_date"),  # analytics reads one entity's entries by period
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -510,6 +511,7 @@ class AuditException(Base):
     __table_args__ = (
         Index("ix_exceptions_entity_period_run", "entity_id", "period_start", "period_end", "scrutiny_run_id"),
         Index("ix_exceptions_engagement_status", "engagement_id", "status"),
+        Index("ix_exceptions_engagement_fingerprint", "engagement_id", "fingerprint"),  # analytics dedupes findings by fingerprint
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)

@@ -193,7 +193,7 @@ export default function TdsPage() {
         </Card>
       )}
 
-      <Card className="mt-4" title="Exceptions" action={run && <Chip>run #{run.id} · as of {run.config.as_of} · {run.result_fingerprint.slice(0, 10)}</Chip>} pad={false}>
+      <Card className="mt-4" title="Exceptions" action={run && <Chip>run #{run.id} · as of {run.config.as_of}</Chip>} pad={false}>
         {!run ? (
           <div className="p-4 text-[12px] text-muted-foreground">No run yet.</div>
         ) : exceptions.length === 0 ? (
@@ -367,7 +367,6 @@ export default function TdsPage() {
                 <span className="font-medium">{c.original_filename}</span>
                 <Chip>{c.row_count} challans</Chip>
                 <Chip>{inr(c.rows.reduce((sum, r) => sum + money(r.tax_amount), 0))}</Chip>
-                <span className="mono text-muted-foreground">{c.content_sha256.slice(0, 12)}</span>
               </li>
             ))}
           </ul>

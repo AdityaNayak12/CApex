@@ -148,9 +148,9 @@ def _fill_disclosures(base, headers, ids):
     assert "N.LTB" not in {note["code"] for note in statements["notes"]}
     receivables = _note(statements, "N.TR")["ageing"]
     disputed = next(row for row in receivables["rows"] if row["category"] == "Disputed trade receivables – considered good")
-    assert disputed["amounts"][0] == "40000.00" and receivables["total"] == "40000.00"
+    assert disputed["amounts"][1] == "40000.00" and receivables["total"] == "40000.00"
     payables = _note(statements, "N.TP")["ageing"]
-    assert next(row for row in payables["rows"] if row["category"] == "MSME")["amounts"] == ["0.00", "0.00", "30000.00", "0.00"]
+    assert next(row for row in payables["rows"] if row["category"] == "MSME")["amounts"] == ["0.00", "0.00", "0.00", "30000.00", "0.00"]
 
 
 def test_draft_statements_end_to_end():
@@ -221,10 +221,14 @@ def test_draft_statements_end_to_end():
     assert xlsx.status_code == 200 and xlsx.content[:2] == b"PK"
     book = load_workbook(io.BytesIO(xlsx.content))
     assert book.sheetnames[:4] == ["Balance Sheet", "Profit and Loss", "Cash Flow", "Note 1"]
-    face = {row[0].strip(): row for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0]}
-    payables_note = face["Trade payables"][1]
-    assert face["Trade payables"][2].startswith(f"='Note {payables_note}'!B")
-    assert face["Total assets"][2].startswith("=")
+    face = {row[0].strip().split(") ", 1)[-1]: row for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0]}
+    # With the MSME form filled the face shows trade payables in two parts, each pointing at the note.
+    parts = [row for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0] and row[0].strip().startswith("Total outstanding dues")]
+    assert len(parts) == 2 and all(str(row[2]).startswith(f"='Note {row[1]}'!B") and "/" not in str(row[2]) for row in parts)
+    assert face["Trade payables"][2] is None
+    assert [row[0] for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0] == "TOTAL"] == ["TOTAL", "TOTAL"]
+    assert all(str(row[3]).startswith("=") for row in book["Balance Sheet"].iter_rows(values_only=True) if row[0] == "TOTAL")
+    assert book["Balance Sheet"]["A2"].font.name == "Times New Roman" and "BALANCE SHEET AS AT 31ST MARCH 2026" in {c.value for row in book["Balance Sheet"].iter_rows(max_row=8) for c in row}
     pdf = client.get(f"{base}/drafts/{first.json()['id']}", headers=headers, params={"format": "pdf"})
     assert pdf.status_code == 200 and pdf.content[:5] == b"%PDF-"
     pypdf = pytest.importorskip("pypdf")
@@ -436,6 +440,7 @@ def test_rounding_difference_goes_to_the_plug_line():
 
 
 REGULATORY_ALL_CLEAR = {
+    "assets_realisable": "yes",
     "title_deeds_in_company_name": "yes", "ppe_revalued": "no", "revaluation_by_registered_valuer": "not applicable",
     "benami_proceedings": "no", "borrowings_on_current_assets": "not applicable", "wilful_defaulter": "no",
     "charges_pending": "no", "layers_complied": "not applicable", "scheme_of_arrangement": "not applicable",
@@ -477,20 +482,35 @@ def test_fifo_ageing_uses_latest_invoices_then_the_opening_balance():
     result = age("receivables", buckets, ledgers, invoices, {}, as_of=date(2026, 3, 31), opening_date=date(2025, 3, 31), has_journals=True)
     good = result["rows"][0]["amounts"]
     # A: 300 (March) + 400 (December) under 6 months, 300 of June's 500 in 6-12 months. C has no invoices: all brought forward.
-    assert good == [Decimal("700"), Decimal("500"), ZERO, ZERO, ZERO]
+    assert good == [ZERO, Decimal("700"), Decimal("500"), ZERO, ZERO, ZERO]
     assert result["credit_balances"] == Decimal("-50") and result["total"] == Decimal("1150")
     assert result["brought_forward_note"] and not result["unaged"]
     tb_only = age("receivables", buckets, ledgers, {}, {}, as_of=date(2026, 3, 31), opening_date=date(2025, 3, 31), has_journals=False)
     assert [u["name"] for u in tb_only["unaged"]] == ["A", "C"]
 
 
-def test_current_maturity_moves_to_short_term_and_can_be_switched_off():
+def test_unbilled_parties_go_to_their_own_column_and_row():
+    from datetime import date
+    from app.financials.ageing import age
+    buckets = PACK.data["ageing"]["payables"]["buckets"]
+    ledgers = [{"key": "ledger:1", "name": "Accrued freight", "amount": Decimal("120")}, {"key": "ledger:2", "name": "Supplier", "amount": Decimal("80")}]
+    result = age("payables", buckets, ledgers, {2: [(date(2026, 2, 1), Decimal("80"))]}, {1: {"unbilled": True}}, as_of=date(2026, 3, 31), opening_date=date(2025, 3, 31), has_journals=True)
+    assert result["buckets"][0] == "Unbilled" and len(result["buckets"]) == 5
+    rows = {row["category"]: row for row in result["rows"]}
+    assert rows["Unbilled dues"]["amounts"] == [Decimal("120"), ZERO, ZERO, ZERO, ZERO] and rows["Others"]["amounts"][1] == Decimal("80")
+    assert result["total"] == Decimal("200") and not result["unaged"]
+    # Unbilled needs no voucher history, so it is not listed as un-aged when none was imported.
+    no_journals = age("payables", buckets, ledgers[:1], {}, {1: {"unbilled": True}}, as_of=date(2026, 3, 31), opening_date=date(2025, 3, 31), has_journals=False)
+    assert not no_journals["unaged"] and no_journals["total"] == Decimal("120")
+
+
+def test_current_maturity_moves_to_other_current_liabilities_and_can_be_switched_off():
     accounts = [{"id": 1, "name": "HDFC Term Loan"}, {"id": 2, "name": "Cash"}]
     snapshots = [{"ledger_account_id": 1, "closing_balance": "-100000"}, {"ledger_account_id": 2, "closing_balance": "100000"}]
     args = dict(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.NCL.LTB", 2: "BS.CA.CCE"}, adjustments=[], pack=PACK)
     loans = lambda due: {"borrowings": {"status": "confirmed", "payload": {"loans": [{"ledger": 1, "secured": True, "current_maturity": due}]}, "reason": None}}
     moved = engine.build(**args, disclosures=loans("30000"))
-    assert (_line(engine.jsonable(moved["balance_sheet"]), "BS.NCL.LTB")["current"], _line(engine.jsonable(moved["balance_sheet"]), "BS.CL.STB")["current"]) == ("70000.00", "30000.00")
+    assert (_line(engine.jsonable(moved["balance_sheet"]), "BS.NCL.LTB")["current"], _line(engine.jsonable(moved["balance_sheet"]), "BS.CL.OCL")["current"]) == ("70000.00", "30000.00")
     assert {c["code"]: c["status"] for c in moved["checks"]}["CURRENT_MATURITY"] == "pass"
     off = engine.build(**args, disclosures=loans("30000"), reclass_overrides=[{"rule": "CURRENT_MATURITY", "ledger_account_id": 1, "reason": "Repayment rescheduled"}])
     assert _line(engine.jsonable(off["balance_sheet"]), "BS.NCL.LTB")["current"] == "100000.00"
@@ -579,6 +599,62 @@ def test_pdf_rounds_notes_to_the_face_and_fills_signatures():
     statements = engine.jsonable(engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.CA.CCE", 3: "BS.SF.SC", 4: "BS.CA.CCE"}, adjustments=[], pack=PACK, disclosures=general))
     text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(statements, {"entity": "Rao Industries Pvt Ltd", "constitution": "company", "period_end": "2026-03-31"}, PACK.forms))).pages)
     assert "Rounding difference\n0.01" in text
+
+
+def test_pdf_face_shows_cin_dated_columns_and_the_trade_payables_split():
+    pypdf = pytest.importorskip("pypdf")
+    from app.financials import pdf
+    accounts = [{"id": 1, "name": "Bank"}, {"id": 2, "name": "Capital"}, {"id": 3, "name": "Micro Supplies"}, {"id": 4, "name": "Big Supplier"}]
+    snapshots = [{"ledger_account_id": 1, "closing_balance": "100000"}, {"ledger_account_id": 2, "closing_balance": "-60000"}, {"ledger_account_id": 3, "closing_balance": "-15000"}, {"ledger_account_id": 4, "closing_balance": "-25000"}]
+    disclosures = {
+        "general": {"status": "draft", "payload": {"cin": "U51909DL2023PTC409599", "registered_office": "A-8, South Extension, Delhi"}, "reason": None},
+        "msme_parties": {"status": "draft", "payload": {"parties": [{"ledger": 3}]}, "reason": None},
+    }
+    statements = engine.jsonable(engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.SF.SC", 3: "BS.CL.TP", 4: "BS.CL.TP"}, adjustments=[], pack=PACK, disclosures=disclosures))
+    text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(statements, {"entity": "Karan Smartex Pvt Ltd", "constitution": "company", "period_end": "2026-03-31"}, PACK.forms))).pages)
+    assert "CIN: U51909DL2023PTC409599" in text and "Regd. office: A-8, South Extension, Delhi" in text and "As at 31 March 2026" in text
+    assert "Total outstanding dues of micro and small enterprises" in text and "15,000.00" in text and "25,000.00" in text
+
+
+def test_cash_flow_keeps_a_current_maturity_in_financing():
+    accounts = [{"id": 1, "name": "HDFC Term Loan"}, {"id": 2, "name": "Cash"}, {"id": 3, "name": "Capital"}]
+    snapshots = [{"ledger_account_id": 1, "closing_balance": "-100000"}, {"ledger_account_id": 2, "closing_balance": "100000"}, {"ledger_account_id": 3, "closing_balance": "0"}]
+    args = dict(accounts=accounts, snapshots=snapshots, prior_snapshots=snapshots, mappings={1: "BS.NCL.LTB", 2: "BS.CA.CCE", 3: "BS.SF.SC"}, adjustments=[], pack=PACK)
+    loans = {"borrowings": {"status": "confirmed", "payload": {"loans": [{"ledger": 1, "secured": True, "current_maturity": "30000"}]}, "reason": None}}
+    flow = engine.build(**args, disclosures=loans)["cash_flow"]
+    # Nothing moved in cash terms, so moving 30,000 to other current liabilities must not show up as working capital.
+    assert flow["difference"] == ZERO and not any(r["amount"] for s in flow["sections"] for r in s["rows"])
+
+
+def test_board_opinion_on_realisation_is_required_and_a_no_needs_details():
+    assert PACK.forms["regulatory_information"]["fields"][0]["name"] == "assets_realisable"
+    from app.financials.disclosures import _regulatory_gaps
+    assert _regulatory_gaps({"assets_realisable": "yes"}) == []
+    assert "Say which assets are worth less than stated" in _regulatory_gaps({"assets_realisable": "no"})[0]
+    assert _regulatory_gaps({"assets_realisable": "no", "assets_shortfall": "Debtors X, 2 lakh"}) == []
+
+
+def test_xlsx_notes_and_cash_flow_use_the_same_unit_as_the_face():
+    from openpyxl import load_workbook
+    from app.financials import render
+    accounts = [{"id": 1, "name": "Bank"}, {"id": 2, "name": "Capital"}]
+    snapshots = [{"ledger_account_id": 1, "closing_balance": "5000000"}, {"ledger_account_id": 2, "closing_balance": "-5000000"}]
+    general = {"general": {"status": "draft", "payload": {"rounding_unit": "lakhs"}, "reason": None}}
+    statements = engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.SF.SC"}, adjustments=[], pack=PACK, disclosures=general)
+    book = load_workbook(io.BytesIO(render.to_xlsx(statements, {"entity": "Rao Pvt Ltd", "period_end": "2026-03-31"}, PACK.forms)))
+    note = next(sheet for sheet in book.worksheets if sheet.title.startswith("Note") and any(c.value == "  Bank" for row in sheet.iter_rows() for c in row))
+    # 5,000,000 rupees is 50 lakhs; whole numbers read back as ints.
+    assert [c.value for row in note.iter_rows() for c in row if isinstance(c.value, (int, float))] == [50]
+    assert any("in lakhs" in str(c.value) for row in note.iter_rows() for c in row)
+
+
+def test_net_deferred_tax_sits_on_the_side_its_sign_says():
+    accounts = [{"id": 1, "name": "Deferred tax"}, {"id": 2, "name": "Capital"}]
+    build = lambda code, balance: engine.build(accounts=accounts, snapshots=[{"ledger_account_id": 1, "closing_balance": balance}, {"ledger_account_id": 2, "closing_balance": str(-int(balance))}], prior_snapshots=None, mappings={1: code, 2: "BS.SF.SC"}, adjustments=[], pack=PACK)
+    asset = build("BS.NCL.DTL", "700")
+    assert [r["rule"] for r in asset["reclassifications"]] == ["DTL_DEBIT"] and _line(asset["balance_sheet"], "BS.NCA.DTA")["current"] == Decimal("700")
+    liability = build("BS.NCA.DTA", "-700")
+    assert [r["rule"] for r in liability["reclassifications"]] == ["DTA_CREDIT"] and _line(liability["balance_sheet"], "BS.NCL.DTL")["current"] == Decimal("700")
 
 
 def test_ratios_use_average_balances_and_flag_large_changes():

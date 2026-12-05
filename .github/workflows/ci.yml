@@ -77,6 +77,13 @@ jobs:
           cache-dependency-path: backend/requirements-dev.txt
       - name: Install dependencies (pinned, hash-checked)
         run: pip install -r requirements-dev.txt
+      - name: Disable Postgres durability (throwaway CI database; speeds up per-test TRUNCATE)
+        env:
+          PGPASSWORD: ci
+        run: |
+          psql -h localhost -U postgres -d capex -c "ALTER SYSTEM SET fsync=off" \
+            -c "ALTER SYSTEM SET synchronous_commit=off" -c "ALTER SYSTEM SET full_page_writes=off" \
+            -c "SELECT pg_reload_conf()"
       - name: Tests on Postgres
         env:
           DATABASE_URL: postgresql+psycopg2://postgres:ci@localhost:5432/capex

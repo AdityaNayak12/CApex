@@ -63,6 +63,38 @@ def bcrypt_rounds() -> int:
     return _int("BCRYPT_ROUNDS", 12, minimum=4)
 
 
+# --- Password reset email ---
+
+def smtp_host() -> str | None:
+    return os.getenv("SMTP_HOST") or None
+
+
+def smtp_port() -> int:
+    return _int("SMTP_PORT", 587)
+
+
+def smtp_user() -> str | None:
+    return os.getenv("SMTP_USER") or None
+
+
+def smtp_password() -> str | None:
+    return os.getenv("SMTP_PASSWORD") or None
+
+
+def smtp_from() -> str | None:
+    return os.getenv("SMTP_FROM") or None
+
+
+def app_base_url() -> str | None:
+    """Public address of the web app; reset links in emails point at it."""
+    return (os.getenv("APP_BASE_URL") or "").rstrip("/") or None
+
+
+def password_reset_email_enabled() -> bool:
+    """Self-serve "Forgot password" needs somewhere to send from and a link target; otherwise admins issue reset links."""
+    return bool(smtp_host() and smtp_from() and app_base_url())
+
+
 # --- Database ---
 
 def database_url() -> str:
@@ -144,7 +176,7 @@ def max_connector_xml_bytes() -> int:
 
 def validate() -> None:
     """Read every setting once so a bad value stops startup."""
-    for read in (secret_key, google_client_id, bcrypt_rounds, database_url, db_pool_size, db_max_overflow,
+    for read in (secret_key, google_client_id, bcrypt_rounds, smtp_port, database_url, db_pool_size, db_max_overflow,
                  log_level, evidence_max_upload_bytes, evidence_max_file_bytes, evidence_max_org_bytes,
                  max_connector_xml_bytes):
         read()

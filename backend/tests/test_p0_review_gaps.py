@@ -289,8 +289,14 @@ def test_workpaper_exports_return_each_kind_and_refuse_another_firms_workpaper()
     assert zipped.headers["content-type"] == "application/zip"
     assert zipped.content.startswith(b"PK")
 
+    preview = client.get(f"/engagements/{engagement_id}/workpapers/{workpaper_id}/preview/sheets", headers=admin)
+    assert preview.status_code == 200, preview.text
+    sheets = preview.json()["sheets"]
+    assert sheets[0]["name"] == "Summary" and sheets[0]["rows"][0][0]
+
     outsider, _ = _register()
     assert client.get(f"/engagements/{engagement_id}/workpapers/{workpaper_id}/export/pdf", headers=outsider).status_code == 404
+    assert client.get(f"/engagements/{engagement_id}/workpapers/{workpaper_id}/preview/sheets", headers=outsider).status_code == 404
 
 
 # --- row locks on the engagement reads behind the lock checks (SQLite ignores FOR UPDATE, so compile for Postgres) ---

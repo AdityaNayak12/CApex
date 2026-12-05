@@ -7,11 +7,13 @@ model can be studied offline.
 
 Standard library only. Python 3.8+.
 
-    python tally_probe.py                      # interactive prompts
+    python tally_probe.py                      # the window
+    python tally_probe.py --console            # questions in the terminal
     python tally_probe.py --company "ABC Ltd" --from 20250401 --to 20260331 --yes
 """
 
 import argparse
+import collections
 import datetime as dt
 import http.client
 import json
@@ -24,9 +26,9 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, unescape
 
-PROBE_VERSION = "0.4.0"
+PROBE_VERSION = "0.5.0"
 DEFAULT_HOST = "localhost"
 DEFAULT_PORT = 9000
 REQUEST_TIMEOUT_SECONDS = 600
@@ -64,13 +66,21 @@ def _period_vars(date_from, date_to):
     ).format(escape(date_from), escape(date_to))
 
 
+def _filter_tdl(name, formulas):
+    """FILTER tag and SYSTEM formulae for a collection; several formulas must all hold."""
+    if not formulas:
+        return "", ""
+    names = ["{}Filter{}".format(name, i or "") for i in range(len(formulas))]
+    systems = "".join('<SYSTEM TYPE="Formulae" NAME="{}">{}</SYSTEM>'.format(n, f)
+                      for n, f in zip(names, formulas))
+    return "<FILTER>{}</FILTER>".format(", ".join(names)), systems
+
+
 def _collection_tdl(name, object_type, fetch="*", filter_formula=None):
     # Probe 0.1 showed Tally ignores SVFROMDATE/SVTODATE for voucher
     # collections, so date filtering is done with an explicit TDL filter.
-    filter_tag = system = ""
-    if filter_formula:
-        filter_tag = "<FILTER>{}Filter</FILTER>".format(name)
-        system = '<SYSTEM TYPE="Formulae" NAME="{}Filter">{}</SYSTEM>'.format(name, filter_formula)
+    formulas = [filter_formula] if isinstance(filter_formula, str) else filter_formula
+    filter_tag, system = _filter_tdl(name, formulas)
     return (
         "<TDL><TDLMESSAGE>"
         '<COLLECTION NAME="{name}" ISINITIALIZE="Yes">'
@@ -100,6 +110,19 @@ SLIM_VOUCHER_FETCH = (
     "VoucherTypeName, PartyLedgerName, Narration, IsCancelled, IsOptional, "
     "AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.IsDeemedPositive, "
     "AllLedgerEntries.BillAllocations.*"
+)
+# The planned `core` pull profile: slim lines without bill allocations (those go to the `bills` profile).
+CORE_VOUCHER_FETCH = SLIM_VOUCHER_FETCH.replace(", AllLedgerEntries.BillAllocations.*", "")
+# The planned `gst` pull profile: GST invoice fields, sales/purchase/note vouchers only.
+GST_VOUCHER_FETCH = (
+    "GUID, MasterID, AlterID, VoucherNumber, Date, VoucherTypeName, PartyLedgerName, PartyGSTIN, "
+    "PlaceOfSupply, Reference, ReferenceDate, IsCancelled, "
+    "AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.GSTClass, "
+    "AllLedgerEntries.RateDetails.*"
+)
+GST_TYPE_FORMULA = (
+    "$$IsSales:$VoucherTypeName OR $$IsPurchase:$VoucherTypeName OR "
+    "$$IsDebitNote:$VoucherTypeName OR $$IsCreditNote:$VoucherTypeName"
 )
 
 
@@ -167,6 +190,17 @@ def slim_ledger_request(company, date_from, date_to):
     if BACKEND_VOUCHER_FETCH not in body:
         raise ProbeError("Backend request layout changed; update the slim request.")
     return body.replace(BACKEND_VOUCHER_FETCH, SLIM_VOUCHER_FETCH)
+
+
+def core_request(company, date_from, date_to, filter_formula):
+    """The planned `core` profile: backend structure, slim voucher lines, a date filter on vouchers."""
+    body = backend_ledger_request(company, date_from, date_to)
+    filter_tag, system = _filter_tdl("LedgerScrutinyVouchers", [filter_formula])
+    old = "<FETCH>{}</FETCH>\n      </COLLECTION>\n    </TDLMESSAGE>".format(BACKEND_VOUCHER_FETCH)
+    if old not in body:
+        raise ProbeError("Backend request layout changed; update the core request.")
+    return body.replace(old, "<FETCH>{}</FETCH>{}\n      </COLLECTION>{}\n    </TDLMESSAGE>".format(
+        CORE_VOUCHER_FETCH, filter_tag, system))
 
 
 def bills_request(company, date_from, date_to):
@@ -305,6 +339,9 @@ def summarize(path):
     summary["voucher_count"] = voucher_count
     if voucher_count > 0:
         summary["bytes_per_voucher"] = len(raw) // voucher_count
+        # Real replies carry attributes (<VOUCHERTYPENAME TYPE="String">) and escaped text.
+        types = re.findall(r"<VOUCHERTYPENAME\b[^>]*>([^<]*)</VOUCHERTYPENAME>", original, re.IGNORECASE)
+        summary["voucher_types"] = dict(collections.Counter(unescape(t.strip()) for t in types))
     dates = sorted(re.findall(r"<DATE[^>]*>(\d{8})</DATE>", text))
     if dates:
         summary["voucher_date_range"] = [dates[0], dates[-1]]
@@ -326,7 +363,8 @@ def extract_company_names(path):
     names += re.findall(r"<(?:SVCURRENTCOMPANY|COMPANYNAME|NAME)>([^<]+)</", text)
     seen = []
     for name in names:
-        name = name.strip()
+        # Raw XML text: "ABC &amp; Sons" must go back to Tally as "ABC & Sons".
+        name = unescape(name.strip(), {"&quot;": '"', "&apos;": "'"})
         if name and name not in seen:
             seen.append(name)
     return seen
@@ -354,8 +392,31 @@ def tally_long_date(yyyymmdd):
     return "{}-{}-{}".format(d.day, d.strftime("%b"), d.year)
 
 
+def year_earlier(yyyymmdd):
+    d = dt.datetime.strptime(yyyymmdd, "%Y%m%d").date()
+    try:
+        return d.replace(year=d.year - 1).strftime("%Y%m%d")
+    except ValueError:  # 29 February
+        return d.replace(year=d.year - 1, day=28).strftime("%Y%m%d")
+
+
+def filter_variants(d_from, d_to):
+    """(variant, static from, static to, formula) for each date-filter experiment."""
+    long_from, long_to = tally_long_date(d_from), tally_long_date(d_to)
+    literals = '$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(long_from, long_to)
+    return [
+        ("isbetween", d_from, d_to, ISBETWEEN_FORMULA),
+        ("longdates", long_from, long_to, IN_PERIOD_FORMULA),
+        ("literals", d_from, d_to, literals),
+    ]
+
+
 def build_plan(company, date_from, date_to):
-    """Ordered list of (name, description, body, request encoding)."""
+    """Ordered list of (name, description, body, request encoding).
+
+    Small requests that decide the design run first; the full-period pulls
+    that may time out on a large company run last.
+    """
     plan = [
         ("masters_all", "List of Accounts, All Masters",
          report_request("List of Accounts", company,
@@ -380,47 +441,44 @@ def build_plan(company, date_from, date_to):
         ("profit_and_loss", "Profit and Loss for the period (cross-check)",
          report_request("Profit and Loss", company, date_from, date_to), "utf-8"),
     ]
-    plan.append((
-        "backend_ledger_request", "Backend's own server-side pull request, full period",
-        backend_ledger_request(company, date_from, date_to), "utf-8",
-    ))
-    plan.append((
-        "slim_ledger_request", "Backend request with slim voucher FETCH, full period",
-        slim_ledger_request(company, date_from, date_to), "utf-8",
-    ))
-    plan.append((
-        "bills_collection", "Bills collection (outstanding bills), as at period end",
-        bills_request(company, date_from, date_to), "utf-8",
-    ))
-    plan.append((
-        "ledger_bills_request", "Ledger master and voucher bill allocations (bill-wise fallback)",
-        ledger_bills_request(company, date_from, date_to), "utf-8",
-    ))
     months = month_ranges(date_from, date_to)
-    # 1st, 3rd, then 2nd month: 0.2 returned nothing for 30/28-day months.
-    for index in (0, 2, 1):
-        if index >= len(months):
-            continue
+    # 1st, 3rd, 2nd month, then February: 0.2 returned nothing for 30/28-day months.
+    indexes = [i for i in (0, 2, 1) if i < len(months)]
+    indexes += [i for i, (m_from, _) in enumerate(months) if m_from[4:6] == "02" and i not in indexes][:1]
+    for index in indexes:
         m_from, m_to = months[index]
-        month = m_from[:6]
-        long_from, long_to = tally_long_date(m_from), tally_long_date(m_to)
-        literals = '$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(long_from, long_to)
+        for variant, static_from, static_to, formula in filter_variants(m_from, m_to):
+            plan.append((
+                "filter_{}_{}".format(variant, m_from[:6]),
+                "Vouchers {} to {}: {} filter".format(m_from, m_to, variant),
+                collection_request("ProbeVouchers", "Voucher", company, static_from, static_to,
+                                   fetch=VOUCHER_FETCH, filter_formula=formula), "utf-8",
+            ))
+    # A part-year period ending on the 30th (end of the third month), with the connector's
+    # long-form static dates; only the formula changes between variants.
+    part_to = months[min(2, len(months) - 1)][1]
+    for variant, _, _, formula in filter_variants(date_from, part_to):
         plan.append((
-            "filter_isbetween_" + month, "Vouchers {} to {}: $$IsBetween filter".format(m_from, m_to),
-            collection_request("ProbeVouchers", "Voucher", company, m_from, m_to,
-                               fetch=VOUCHER_FETCH, filter_formula=ISBETWEEN_FORMULA), "utf-8",
+            "core_" + variant,
+            "Planned core pull {} to {}: groups, ledgers, slim vouchers, {} filter".format(
+                date_from, part_to, variant),
+            core_request(company, date_from, part_to, formula), "utf-8",
         ))
+    gst_from, gst_to = next((m for m in months if m[1].endswith("31")), months[0])
+    plan.append((
+        "gst_vouchers_" + gst_from[:6],
+        "Planned GST pull {} to {}: sales, purchase and note vouchers only".format(gst_from, gst_to),
+        collection_request("ProbeGstVouchers", "Voucher", company, gst_from, gst_to, fetch=GST_VOUCHER_FETCH,
+                           filter_formula=[IN_PERIOD_FORMULA, GST_TYPE_FORMULA]), "utf-8",
+    ))
+    prior_from, prior_to = year_earlier(date_from), year_earlier(date_to)
+    for name, b_from, b_to in (("fullperiod", date_from, date_to), ("partyear", date_from, part_to),
+                               ("prior_year", prior_from, prior_to)):
         plan.append((
-            "filter_longdates_" + month,
-            "Vouchers {} to {}: 0.2 formula, long-form static dates".format(m_from, m_to),
-            collection_request("ProbeVouchers", "Voucher", company, long_from, long_to,
-                               fetch=VOUCHER_FETCH, filter_formula=IN_PERIOD_FORMULA), "utf-8",
-        ))
-        plan.append((
-            "filter_literals_" + month,
-            "Vouchers {} to {}: long-form dates as formula literals".format(m_from, m_to),
-            collection_request("ProbeVouchers", "Voucher", company, m_from, m_to,
-                               fetch=VOUCHER_FETCH, filter_formula=literals), "utf-8",
+            "ledger_balances_" + name,
+            "Ledger opening and closing balances {} to {} (do balances follow the dates?)".format(b_from, b_to),
+            collection_request("ProbeLedgerBalances", "Ledger", company, tally_long_date(b_from),
+                               tally_long_date(b_to), fetch=LEDGER_FETCH), "utf-8",
         ))
     if len(months) > 1:
         m_from, m_to = months[1]
@@ -430,25 +488,36 @@ def build_plan(company, date_from, date_to):
             collection_request("ProbeVouchers", "Voucher", company, tally_long_date(m_from), tally_long_date(m_to),
                                fetch=VOUCHER_FETCH, filter_formula=IN_PERIOD_FORMULA), "utf-16",
         ))
-    plan.append((
-        "vouchers_fullperiod_unfiltered", "Vouchers with ledger lines, full period, no filter (fallback)",
-        collection_request("ProbeVouchers", "Voucher", company, date_from, date_to,
-                           fetch=VOUCHER_FETCH), "utf-8",
-    ))
+    plan += [
+        ("backend_ledger_request", "Backend's own server-side pull request, full period",
+         backend_ledger_request(company, date_from, date_to), "utf-8"),
+        ("slim_ledger_request", "Backend request with slim voucher FETCH, full period",
+         slim_ledger_request(company, date_from, date_to), "utf-8"),
+        ("bills_collection", "Bills collection (outstanding bills), as at period end",
+         bills_request(company, date_from, date_to), "utf-8"),
+        ("ledger_bills_request", "Ledger master and voucher bill allocations (bill-wise fallback)",
+         ledger_bills_request(company, date_from, date_to), "utf-8"),
+        ("vouchers_fullperiod_unfiltered", "Vouchers with ledger lines, full period, no filter (fallback)",
+         collection_request("ProbeVouchers", "Voucher", company, date_from, date_to,
+                            fetch=VOUCHER_FETCH), "utf-8"),
+    ]
     return plan
 
 
 # --- Run ----------------------------------------------------------------------
 
 class Logger:
-    def __init__(self, path):
+    def __init__(self, path, sink=None):
         self.handle = open(path, "a", encoding="utf-8")
+        self.sink = sink
 
     def __call__(self, message):
         line = "[{}] {}".format(dt.datetime.now().strftime("%H:%M:%S"), message)
-        print(line, flush=True)
+        print(line, flush=True)  # a no-op in the windowed exe, which has no console
         self.handle.write(line + "\n")
         self.handle.flush()
+        if self.sink:
+            self.sink(line)
 
     def close(self):
         self.handle.close()
@@ -514,26 +583,22 @@ def safe_name(value):
     return keep[:40] or "company"
 
 
-def run(args):
-    interactive = not args.yes
-    host, port = args.host, args.port
+CONNECT_FIX = (
+    "Cannot reach Tally at {host}:{port}.\n"
+    "Fix: open Tally, press F1 (Help) > Settings > Connectivity, set\n"
+    "'TallyPrime acts as' to Server or Both, port {port}, then restart Tally\n"
+    "and open the company you want to export.")
 
-    print("Tally Probe {} - read-only export of raw Tally data".format(PROBE_VERSION))
-    print("Nothing is written to Tally. Nothing is uploaded anywhere.\n")
 
+def open_session(host, port, out, sink=None):
+    """Check Tally answers, start the dump folder and read the company list."""
     if not tcp_open(host, port):
-        raise ProbeError(
-            "Cannot reach Tally at {}:{}.\n"
-            "Fix: open Tally, press F1 (Help) > Settings > Connectivity, set\n"
-            "'TallyPrime acts as' to Server or Both, port {}, then restart Tally\n"
-            "and open the company you want to export.".format(host, port, port))
-
+        raise ProbeError(CONNECT_FIX.format(host=host, port=port))
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-    work_dir = os.path.join(args.out, "tally_probe_{}".format(stamp))
+    work_dir = os.path.join(out, "tally_probe_{}".format(stamp))
     os.makedirs(os.path.join(work_dir, "requests"))
     os.makedirs(os.path.join(work_dir, "responses"))
-    log = Logger(os.path.join(work_dir, "probe.log"))
-
+    log = Logger(os.path.join(work_dir, "probe.log"), sink)
     manifest = {
         "probe_version": PROBE_VERSION,
         "started_at": dt.datetime.now().isoformat(timespec="seconds"),
@@ -543,43 +608,28 @@ def run(args):
         "requests": [],
     }
     log("Tally says: {}".format(manifest["tally_banner"]))
-
-    manifest["requests"].append(fetch_one(
-        host, port, "companies_collection", "Company list", company_collection_request(), work_dir, log))
-
-    companies = []
-    for entry in manifest["requests"]:
-        if entry.get("response_file"):
-            companies += [c for c in extract_company_names(os.path.join(work_dir, entry["response_file"]))
-                          if c not in companies]
+    entry = fetch_one(host, port, "companies_collection", "Company list", company_collection_request(), work_dir, log)
+    manifest["requests"].append(entry)
+    companies = extract_company_names(os.path.join(work_dir, entry["response_file"])) if entry.get(
+        "response_file") else []
     if companies:
         log("Companies seen in Tally: {}".format("; ".join(companies)))
     else:
         log("Could not read company names from Tally's reply (raw reply saved anyway).")
+    return {"host": host, "port": port, "out": out, "stamp": stamp, "work_dir": work_dir, "log": log,
+            "manifest": manifest, "companies": companies}
 
-    company = args.company
-    if not company and interactive:
-        if companies:
-            for i, name in enumerate(companies, 1):
-                print("  {}. {}".format(i, name))
-            choice = ask("Company number or exact name", "1")
-            company = companies[int(choice) - 1] if choice.isdigit() and 0 < int(choice) <= len(companies) else choice
-        else:
-            company = ask("Exact company name as shown in Tally")
+
+def export(session, company, date_from, date_to, tally_version="", progress=None):
+    """Run the plan for one company and period, then zip the dump. Returns the zip path."""
     if not company:
         raise ProbeError("No company chosen.")
-
-    d_from_default, d_to_default = default_period()
-    date_from = args.date_from or (ask("From date YYYYMMDD", d_from_default) if interactive else d_from_default)
-    date_to = args.date_to or (ask("To date YYYYMMDD", d_to_default) if interactive else d_to_default)
     for value in (date_from, date_to):
         if not valid_yyyymmdd(value):
             raise ProbeError("Date must be YYYYMMDD, got {!r}.".format(value))
-
-    tally_version = args.tally_version
-    if tally_version is None and interactive:
-        tally_version = ask("Tally edition and version (shown in Tally's top bar, optional)", "")
-
+    plan = build_plan(company, date_from, date_to)  # raises if From is after To
+    host, port, work_dir, log, manifest = (session[k] for k in ("host", "port", "work_dir", "log", "manifest"))
+    companies = session["companies"]
     manifest.update({
         "company": company,
         "period": {"from": date_from, "to": date_to},
@@ -590,7 +640,9 @@ def run(args):
         log("WARNING: '{}' is not in Tally's company list. Continuing anyway.".format(company))
 
     log("Exporting '{}' for {} to {}".format(company, date_from, date_to))
-    for name, description, body, encoding in build_plan(company, date_from, date_to):
+    for number, (name, description, body, encoding) in enumerate(plan, 1):
+        if progress:
+            progress(number, len(plan))
         manifest["requests"].append(fetch_one(host, port, name, description, body, work_dir, log, encoding))
         with open(os.path.join(work_dir, "manifest.json"), "w", encoding="utf-8") as handle:
             json.dump(manifest, handle, indent=2)
@@ -604,9 +656,39 @@ def run(args):
         len(manifest["requests"]) - len(failed), len(manifest["requests"])))
     log.close()
 
-    zip_path = os.path.join(args.out, "tally_probe_{}_{}.zip".format(safe_name(company), stamp))
+    zip_path = os.path.join(session["out"], "tally_probe_{}_{}.zip".format(safe_name(company), session["stamp"]))
     zip_dir(work_dir, zip_path)
-    print("\nSend this file back:\n  {}".format(os.path.abspath(zip_path)))
+    return os.path.abspath(zip_path)
+
+
+def run(args):
+    """The terminal flow: questions with input(), or none with --yes."""
+    interactive = not args.yes
+    print("Tally Probe {} - read-only export of raw Tally data".format(PROBE_VERSION))
+    print("Nothing is written to Tally. Nothing is uploaded anywhere.\n")
+    session = open_session(args.host, args.port, args.out)
+    companies = session["companies"]
+
+    company = args.company
+    if not company and interactive:
+        if companies:
+            for i, name in enumerate(companies, 1):
+                print("  {}. {}".format(i, name))
+            choice = ask("Company number or exact name", "1")
+            company = companies[int(choice) - 1] if choice.isdigit() and 0 < int(choice) <= len(companies) else choice
+        else:
+            company = ask("Exact company name as shown in Tally")
+
+    d_from_default, d_to_default = default_period()
+    date_from = args.date_from or (ask("From date YYYYMMDD", d_from_default) if interactive else d_from_default)
+    date_to = args.date_to or (ask("To date YYYYMMDD", d_to_default) if interactive else d_to_default)
+
+    tally_version = args.tally_version
+    if tally_version is None and interactive:
+        tally_version = ask("Tally edition and version (shown in Tally's top bar, optional)", "")
+
+    zip_path = export(session, company, date_from, date_to, tally_version)
+    print("\nSend this file back:\n  {}".format(zip_path))
     return zip_path
 
 
@@ -620,6 +702,7 @@ def parse_args(argv):
     parser.add_argument("--tally-version", help="Tally edition and version, for the manifest")
     parser.add_argument("--out", default=default_out_dir(), help="Folder for the dump and zip")
     parser.add_argument("--yes", action="store_true", help="No prompts; use defaults")
+    parser.add_argument("--console", action="store_true", help="Ask the questions in the terminal, no window")
     return parser.parse_args(argv)
 
 
@@ -631,7 +714,13 @@ def default_out_dir():
 
 
 def main(argv=None):
-    args = parse_args(sys.argv[1:] if argv is None else argv)
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv or argv == ["--selftest"]:  # double-click: the window
+        try:
+            return gui_main(selftest=bool(argv))
+        except ImportError as exc:  # Python built without Tk: fall back to the questions
+            print("The window needs tkinter ({}); asking in the terminal instead.\n".format(exc))
+    args = parse_args(argv)
     code = 0
     try:
         run(args)
@@ -644,6 +733,190 @@ def main(argv=None):
     if not args.yes:
         input("\nPress Enter to close this window...")
     return code
+
+
+# --- Window -------------------------------------------------------------------
+
+def open_folder(path):
+    if hasattr(os, "startfile"):
+        os.startfile(path)  # Windows
+    else:
+        import subprocess
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
+
+
+class ProbeWindow:
+    """Tk front end. Tally calls run on a worker thread; it posts events to a queue the window polls."""
+
+    def __init__(self, root, host=DEFAULT_HOST, port=DEFAULT_PORT, out=None):
+        import queue
+        import tkinter as tk
+        from tkinter import messagebox, ttk
+        from tkinter.scrolledtext import ScrolledText
+
+        self.tk, self.messagebox = tk, messagebox
+        self.root, self.host, self.out = root, host, out or default_out_dir()
+        self.events = queue.Queue()
+        self.session = None
+        self.busy = False
+        self.zip_path = None
+
+        root.title("Tally Probe {}".format(PROBE_VERSION))
+        frame = ttk.Frame(root, padding=12)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(1, weight=1)
+        frame.rowconfigure(8, weight=1)
+        ttk.Label(frame, text="Copies data out of Tally into a zip file. It changes nothing in Tally "
+                              "and uploads nothing.", wraplength=560).grid(row=0, column=0, columnspan=3, sticky="w")
+
+        d_from, d_to = default_period()
+        self.port_var = tk.StringVar(value=str(port))
+        self.company_var = tk.StringVar()
+        self.from_var = tk.StringVar(value=d_from)
+        self.to_var = tk.StringVar(value=d_to)
+        self.version_var = tk.StringVar()
+        self.status_var = tk.StringVar(value="Open Tally and the company, then press Connect.")
+
+        ttk.Label(frame, text="Tally port").grid(row=1, column=0, sticky="w", pady=(10, 2))
+        ttk.Entry(frame, textvariable=self.port_var, width=8).grid(row=1, column=1, sticky="w", pady=(10, 2))
+        self.connect_button = ttk.Button(frame, text="Connect", command=self.on_connect)
+        self.connect_button.grid(row=1, column=2, sticky="e", pady=(10, 2))
+        ttk.Label(frame, text="Company").grid(row=2, column=0, sticky="w", pady=2)
+        self.company_combo = ttk.Combobox(frame, textvariable=self.company_var, state="disabled")
+        self.company_combo.grid(row=2, column=1, columnspan=2, sticky="ew", pady=2)
+        ttk.Label(frame, text="From (YYYYMMDD)").grid(row=3, column=0, sticky="w", pady=2)
+        ttk.Entry(frame, textvariable=self.from_var, width=12).grid(row=3, column=1, sticky="w", pady=2)
+        ttk.Label(frame, text="To (YYYYMMDD)").grid(row=4, column=0, sticky="w", pady=2)
+        ttk.Entry(frame, textvariable=self.to_var, width=12).grid(row=4, column=1, sticky="w", pady=2)
+        ttk.Label(frame, text="Tally edition and version").grid(row=5, column=0, sticky="w", pady=2)
+        ttk.Entry(frame, textvariable=self.version_var).grid(row=5, column=1, columnspan=2, sticky="ew", pady=2)
+        ttk.Label(frame, text="Shown at the top of the Tally window, e.g. TallyPrime 4.1 Silver (optional)",
+                  foreground="gray").grid(row=6, column=1, columnspan=2, sticky="w")
+        self.start_button = ttk.Button(frame, text="Start export", command=self.on_start, state="disabled")
+        self.start_button.grid(row=7, column=0, sticky="w", pady=8)
+        ttk.Label(frame, textvariable=self.status_var).grid(row=7, column=1, columnspan=2, sticky="w", pady=8)
+        self.log_box = ScrolledText(frame, height=16, width=80, state="disabled")
+        self.log_box.grid(row=8, column=0, columnspan=3, sticky="nsew")
+        self.folder_button = ttk.Button(frame, text="Open folder", command=self.on_open_folder, state="disabled")
+        self.folder_button.grid(row=9, column=2, sticky="e", pady=(8, 0))
+
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        root.after(100, self.poll)
+
+    def background(self, work):
+        import threading
+
+        def target():
+            try:
+                work()
+            except ProbeError as exc:
+                self.events.put(("error", str(exc)))
+            except Exception as exc:  # show it; the windowed exe has no console
+                self.events.put(("error", "Unexpected error: {}: {}".format(type(exc).__name__, exc)))
+        self.busy = True
+        threading.Thread(target=target, daemon=True).start()
+
+    def post_log(self, line):
+        self.events.put(("log", line))
+
+    def on_connect(self):
+        try:
+            port = int(self.port_var.get())
+        except ValueError:
+            self.messagebox.showerror("Tally Probe", "The port must be a number, usually 9000.", parent=self.root)
+            return
+        self.connect_button.configure(state="disabled")
+        self.status_var.set("Connecting to Tally ...")
+
+        def work():
+            self.events.put(("connected", open_session(self.host, port, self.out, self.post_log)))
+        self.background(work)
+
+    def on_start(self):
+        company = self.company_var.get().strip()
+        if not company:
+            self.messagebox.showerror("Tally Probe", "Choose the company to export.", parent=self.root)
+            return
+        args = (self.session, company, self.from_var.get().strip(), self.to_var.get().strip(),
+                self.version_var.get().strip())
+        self.start_button.configure(state="disabled")
+        self.company_combo.configure(state="disabled")
+        self.status_var.set("Exporting. Keep Tally open; a large company can take an hour.")
+
+        def work():
+            zip_path = export(*args, progress=lambda n, total: self.events.put(("progress", n, total)))
+            self.events.put(("done", zip_path))
+        self.background(work)
+
+    def handle(self, event):
+        kind = event[0]
+        if kind == "log":
+            self.log_box.configure(state="normal")
+            self.log_box.insert("end", event[1] + "\n")
+            self.log_box.see("end")
+            self.log_box.configure(state="disabled")
+            return
+        if kind == "progress":
+            self.status_var.set("Request {} of {}. Keep Tally open.".format(event[1], event[2]))
+            return
+        self.busy = False
+        if kind == "connected":
+            self.session = event[1]
+            names = self.session["companies"]
+            self.company_combo.configure(state="normal", values=names)
+            if names:
+                self.company_combo.current(0)
+            self.start_button.configure(state="normal")
+            self.status_var.set("Connected. Check the company and dates, then press Start export.")
+        elif kind == "done":
+            self.zip_path = event[1]
+            self.folder_button.configure(state="normal")
+            self.status_var.set("Finished. Send the zip file back.")
+            self.post_log("Send this file back: {}".format(self.zip_path))
+            self.messagebox.showinfo("Tally Probe", "Finished. Send this file back:\n\n{}".format(self.zip_path),
+                                     parent=self.root)
+        elif kind == "error":
+            self.post_log("ERROR: {}".format(event[1]))
+            self.status_var.set("Stopped with an error. See below.")
+            if self.session is None:
+                self.connect_button.configure(state="normal")
+            else:
+                self.start_button.configure(state="normal")
+                self.company_combo.configure(state="normal")
+            self.messagebox.showerror("Tally Probe", event[1], parent=self.root)
+
+    def poll(self):
+        import queue
+        try:
+            while True:
+                self.handle(self.events.get_nowait())
+        except queue.Empty:
+            pass
+        self.root.after(100, self.poll)
+
+    def on_open_folder(self):
+        open_folder(os.path.dirname(self.zip_path))
+
+    def on_close(self):
+        if self.busy and not self.messagebox.askyesno(
+                "Tally Probe", "The probe is still running. Closing now loses this export. Close anyway?",
+                parent=self.root):
+            return
+        self.root.destroy()
+
+
+def gui_main(selftest=False):
+    import tkinter as tk
+    from tkinter import messagebox
+    root = tk.Tk()
+    # The windowed exe has no console, so an error in a callback would otherwise vanish.
+    root.report_callback_exception = lambda kind, value, tb: messagebox.showerror(
+        "Tally Probe", "Unexpected error: {}: {}".format(kind.__name__, value), parent=root)
+    ProbeWindow(root, os.getenv("TALLY_HOST", DEFAULT_HOST), int(os.getenv("TALLY_PORT", DEFAULT_PORT)))
+    if selftest:
+        root.after(500, root.destroy)
+    root.mainloop()
+    return 0
 
 
 if __name__ == "__main__":

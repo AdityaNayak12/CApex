@@ -212,7 +212,7 @@ def test_pack_exports_reuse_readable_formats(session, engagement):
     assert pdf.startswith(b"%PDF")
     assert b"Final audit pack" in pdf
     workbook = load_workbook(io.BytesIO(export_audit_pack(pack, "xlsx")), data_only=True)
-    assert any(cell.value == 1250.5 for row_cells in workbook.active.iter_rows() for cell in row_cells)
+    assert any(cell.value == 1250.5 for sheet in workbook for row_cells in sheet.iter_rows() for cell in row_cells)
     with zipfile.ZipFile(io.BytesIO(export_audit_pack(pack, "zip"))) as archive:
         assert "manifest.json" in archive.namelist()
         manifest = json.loads(archive.read("manifest.json"))
@@ -536,3 +536,17 @@ def test_issue_before_approval_does_not_name_a_role_only_one_of_the_signers_has(
     pack = service.build(row.id, actor=admin)
     with pytest.raises(ValueError, match="Partner or admin approval is required before issuance"):
         service.issue(pack.id, actor=admin)
+
+
+def test_discarded_reconciliation_stays_in_the_pack_lineage_without_blocking_it(session, engagement):
+    from app.audit.reconciliations import Reconciliation
+
+    row, partner, _ = engagement
+    kept = Reconciliation(organization_id=row.organization_id, engagement_id=row.id, entity_id=row.entity_id, kind="gst_2b_purchases", status="exceptions")
+    discarded = Reconciliation(organization_id=row.organization_id, engagement_id=row.id, entity_id=row.entity_id, kind="gst_2b_purchases", status="discarded", discard_reason="No books")
+    session.add_all([kept, discarded])
+    session.flush()
+    pack = AuditPackService(session).build(row.id, actor=partner)
+    assert f"reconciliation_not_approved:{kept.id}" in pack.blocking_reasons_json
+    assert f"reconciliation_not_approved:{discarded.id}" not in pack.blocking_reasons_json
+    assert {item["id"]: item["status"] for item in pack.sections_json["reconciliations"]} == {kept.id: "exceptions", discarded.id: "discarded"}

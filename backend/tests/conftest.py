@@ -25,6 +25,20 @@ else:  # CI's backend-postgres job: the same per-test schema on a real Postgres
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _postgres_schema():
+    # Creating and dropping ~57 tables per test cost ~1 s each on Postgres; build the schema once, truncate per test.
+    if engine.dialect.name == "sqlite":
+        yield
+        return
+    with engine.begin() as conn:
+        Base.metadata.drop_all(bind=conn)
+        Base.metadata.create_all(bind=conn)
+    yield
+    with engine.begin() as conn:
+        Base.metadata.drop_all(bind=conn)
+
+
 @pytest.fixture(autouse=True)
 def db_session_fixture(monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "test-secret-key-for-auth-unit-tests-only-12345")
@@ -34,12 +48,9 @@ def db_session_fixture(monkeypatch):
     if connection.dialect.name == "sqlite":
         connection.execute(text("PRAGMA foreign_keys=ON"))
     TestingSessionLocal.configure(bind=connection)
-    Base.metadata.create_all(bind=connection)
     postgres = connection.dialect.name != "sqlite"
-    if postgres:
-        # Postgres DDL is transactional: commit the schema so a route's db.rollback() cannot drop the tables
-        # (SQLite's driver already commits DDL on its own).
-        connection.commit()
+    if not postgres:
+        Base.metadata.create_all(bind=connection)
 
     def _override_get_db():
         db = TestingSessionLocal()
@@ -53,7 +64,9 @@ def db_session_fixture(monkeypatch):
     app.dependency_overrides.clear()
     if postgres:
         connection.rollback()
-    Base.metadata.drop_all(bind=connection)
-    if postgres:
+        names = ", ".join(f'"{t.name}"' for t in Base.metadata.sorted_tables)
+        connection.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
         connection.commit()
+    else:
+        Base.metadata.drop_all(bind=connection)
     connection.close()

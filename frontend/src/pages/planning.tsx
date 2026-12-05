@@ -268,7 +268,7 @@ export default function PlanningPage() {
       <PageHeader
         eyebrow={engagementCode(activeEngagement.id)}
         title="Engagement planning"
-        desc="Scope, team, materiality and rule-pack selection. These parameters drive scrutiny thresholds and are recorded in the pack manifest."
+        desc="Scope, team, materiality and rule-pack selection. These parameters drive scrutiny thresholds and are recorded in the audit pack."
         actions={
           <Link to="/app/import" className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90">
             Go to import <ArrowRight className="size-4" />

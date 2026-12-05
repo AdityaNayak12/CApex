@@ -48,9 +48,10 @@ import type { ControlInput, ControlTestInput, DeficiencyInput } from "./lib/live
 import { formatErrorDetail } from "./lib/error-detail.ts";
 import type { ReviewPointInput } from "./lib/live/review";
 import type { WorkpaperReadiness } from "./lib/live/workpapers";
+import type { PreviewSheet } from "./lib/preview";
 import { settleJob } from "./lib/live/jobs.ts";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
-import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
+import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsApprovalMeeting, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
 import type { AppNotification } from "./lib/live/notifications";
 import type { SearchResult } from "./lib/live/search";
 
@@ -224,8 +225,8 @@ export function getAnalytics(baseUrl: string, authFetch: AuthFetch, engagementId
   return requestJson<AnalyticsReport>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics`));
 }
 
-export function listReconciliations(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
-  return requestJson<Reconciliation[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations`));
+export function listReconciliations(baseUrl: string, authFetch: AuthFetch, engagementId: number, includeDiscarded = false) {
+  return requestJson<Reconciliation[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations${includeDiscarded ? "?include_discarded=true" : ""}`));
 }
 
 export function listWorkpapers(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
@@ -307,6 +308,11 @@ export async function exportWorkpaper(baseUrl: string, authFetch: AuthFetch, eng
   return response.blob();
 }
 
+export async function previewWorkpaperSheets(baseUrl: string, authFetch: AuthFetch, engagementId: number, workpaperId: number): Promise<PreviewSheet[]> {
+  const body = await requestJson<{ sheets: PreviewSheet[] }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpapers/${workpaperId}/preview/sheets`));
+  return body.sheets;
+}
+
 export function listNotifications(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<{ unread: number; items: AppNotification[] }>(authFetch, endpoint(baseUrl, "/notifications"));
 }
@@ -370,6 +376,16 @@ export function importReconciliation(baseUrl: string, authFetch: AuthFetch, enga
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/import`), { method: "POST", body: form });
 }
 
+export function addReconciliationBooks(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, bookFile: File) {
+  const form = new FormData();
+  form.append("book_file", bookFile);
+  return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}/books`), { method: "POST", body: form });
+}
+
+export function discardReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, reason: string) {
+  return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}/discard`), json({ reason }));
+}
+
 export function transitionReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, status: ReconciliationStatus, note?: string) {
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}`), {
     ...json({ status, note }),
@@ -412,6 +428,29 @@ export function uploadTdsChallans(baseUrl: string, authFetch: AuthFetch, engagem
   const form = new FormData();
   form.append("file", file);
   return requestJson<TdsChallanSource>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/challans`), { method: "POST", body: form });
+}
+
+export type FsPriorYear = { prior_release_version: number | null; uploaded: { filename: string | null; lines: number; uploaded_at: string | null } | null; source: "prior_release" | "signed_statements" | null };
+
+export function getFsPriorYear(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<FsPriorYear>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/prior-year`));
+}
+
+export async function downloadFsPriorYearTemplate(baseUrl: string, authFetch: AuthFetch, engagementId: number): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/financials/prior-year/template`));
+  if (!response.ok) throw new Error(`Download failed (HTTP ${response.status})`);
+  return response.blob();
+}
+
+export function uploadFsPriorYear(baseUrl: string, authFetch: AuthFetch, engagementId: number, file: File) {
+  const form = new FormData();
+  form.append("file", file);
+  return requestJson<FsPriorYear>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/prior-year`), { method: "POST", body: form });
+}
+
+export async function deleteFsPriorYear(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/financials/prior-year`), { method: "DELETE" });
+  if (!response.ok) throw new Error(`Remove failed (HTTP ${response.status})`);
 }
 
 export function listTdsFiles(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: "statements" | "form26as") {
@@ -570,6 +609,24 @@ export function createEvidenceFolder(baseUrl: string, authFetch: AuthFetch, enga
   return requestJson<EvidenceFolder>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/folders`), json(payload));
 }
 
+export async function deleteEvidenceFolder(baseUrl: string, authFetch: AuthFetch, engagementId: number, folderId: number): Promise<void> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/folders/${folderId}`), { method: "DELETE" });
+  if (response.ok) return;
+  throw await failure(response);
+}
+
+export async function removeEvidenceRequestFile(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number): Promise<void> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}/file`), { method: "DELETE" });
+  if (response.ok) return;
+  throw await failure(response);
+}
+
+export async function deleteEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number): Promise<void> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}`), { method: "DELETE" });
+  if (response.ok) return;
+  throw await failure(response);
+}
+
 export function createEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: EvidenceRequestInput) {
   return requestJson<EvidenceRequest>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests`), json(payload));
 }
@@ -691,6 +748,11 @@ export function inspectInvite(baseUrl: string, token: string) {
 
 export function acceptInvite(baseUrl: string, token: string, password: string) {
   return fetch(endpoint(baseUrl, "/auth/invite/accept"), json({ token, password }));
+}
+
+// Public. Answers 202 whether or not the address has an account; 503 when the server has no email set up.
+export function requestPasswordReset(baseUrl: string, email: string) {
+  return fetch(endpoint(baseUrl, "/auth/forgot-password"), json({ email: email.trim() }));
 }
 
 export function listConnectorTokens(baseUrl: string, authFetch: AuthFetch) {
@@ -864,6 +926,15 @@ export function listFsDrafts(baseUrl: string, authFetch: AuthFetch, engagementId
 
 export function compareFsDrafts(baseUrl: string, authFetch: AuthFetch, engagementId: number, fromId: number, toId: number) {
   return requestJson<FsDraftComparison>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/drafts/compare?from=${fromId}&to=${toId}`));
+}
+
+export function recordFsDraftApproval(baseUrl: string, authFetch: AuthFetch, engagementId: number, draftId: number, body: { meeting: FsApprovalMeeting; approved_on: string; approvers: string[]; note?: string }) {
+  return requestJson<FsDraft>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/drafts/${draftId}/approval`), json(body));
+}
+
+export async function withdrawFsDraftApproval(baseUrl: string, authFetch: AuthFetch, engagementId: number, draftId: number) {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/financials/drafts/${draftId}/approval`), { method: "DELETE" });
+  if (!response.ok) throw new Error(`Withdraw failed (HTTP ${response.status})`);
 }
 
 export function releaseFsDraft(baseUrl: string, authFetch: AuthFetch, engagementId: number) {

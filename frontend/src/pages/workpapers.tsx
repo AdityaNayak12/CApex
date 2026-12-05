@@ -4,8 +4,9 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Alert, Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat, Th, Td } from "../components/ui/bits";
-import { addWorkpaperReviewNote, createWorkpaper, exportWorkpaper, getWorkpaperReadiness, listWorkpapers, updateWorkpaper, type WorkpaperExportKind } from "../audit-api";
+import { addWorkpaperReviewNote, createWorkpaper, exportWorkpaper, getWorkpaperReadiness, listWorkpapers, previewWorkpaperSheets, updateWorkpaper, type WorkpaperExportKind } from "../audit-api";
 import { saveBlob } from "../lib/download";
+import { WorkpaperPreview } from "../components/WorkpaperPreview";
 import { stateLabel } from "../lib/live/planning";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
@@ -30,7 +31,7 @@ import {
 } from "../lib/live/workpapers";
 import type { Workpaper } from "../types";
 import { cn } from "@/lib/utils";
-import { ArrowRight, Copy, Download, FilePlus2, GitBranch, Lock, MessageSquare, Plus, Send } from "lucide-react";
+import { ArrowRight, Copy, Download, Eye, FilePlus2, GitBranch, Lock, MessageSquare, Plus, Send } from "lucide-react";
 
 const NA = "Not available from API";
 const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
@@ -54,6 +55,7 @@ export default function WorkpapersPage() {
   const [busy, setBusy] = useState(false);
   const [returning, setReturning] = useState(false);
   const [note, setNote] = useState("");
+  const [previewing, setPreviewing] = useState<{ engagementId: number; workpaper: Workpaper } | null>(null);
   const currentEngagement = useRef<number | null>(engagementId);
   currentEngagement.current = engagementId;
   // True once the user chose a type themselves; a late readiness answer must not overrule that choice.
@@ -166,15 +168,16 @@ export default function WorkpapersPage() {
     }
   };
 
-  const download = async (workpaper: Workpaper, kind: WorkpaperExportKind) => {
-    if (engagementId === null) return;
-    const startedFor = engagementId;
+  // `scope` pins the export to the engagement a preview was opened for, even if the active one changed since.
+  const download = async (workpaper: Workpaper, kind: WorkpaperExportKind, scope?: number) => {
+    const startedFor = scope ?? engagementId;
+    if (startedFor === null) return;
     try {
       const blob = await exportWorkpaper(BASE_URL, authFetch, startedFor, workpaper.id, kind);
-      if (currentEngagement.current !== startedFor) return;
+      if (scope === undefined && currentEngagement.current !== startedFor) return;
       saveBlob(blob, kind === "zip" ? `workpaper-${workpaper.id}-evidence.zip` : `workpaper-${workpaper.id}.${kind}`);
     } catch (err) {
-      if (currentEngagement.current === startedFor) toast("Could not export workpaper", requestErrorMessage(err), "info");
+      if (scope !== undefined || currentEngagement.current === startedFor) toast("Could not export workpaper", requestErrorMessage(err), "info");
     }
   };
 
@@ -437,6 +440,9 @@ export default function WorkpapersPage() {
                     </div>
                   </div>
                 )}
+                <button onClick={() => engagementId !== null && setPreviewing({ engagementId, workpaper: sel })} className="flex items-center justify-center gap-1.5 rounded-md border border-teal/40 px-3 py-1.5 text-[12px] text-teal hover:bg-elevated">
+                  <Eye className="size-3.5" /> Preview
+                </button>
                 {(["pdf", "xlsx", "zip"] as const).map((kind) => (
                   <button key={kind} onClick={() => void download(sel, kind)} className="flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated">
                     <Download className="size-3.5" /> {kind === "zip" ? "Evidence ZIP" : kind.toUpperCase()}
@@ -480,6 +486,15 @@ export default function WorkpapersPage() {
           </Link>
         </div>
       </div>
+      {previewing && (
+        <WorkpaperPreview
+          title={previewing.workpaper.name}
+          loadPdf={() => exportWorkpaper(BASE_URL, authFetch, previewing.engagementId, previewing.workpaper.id, "pdf")}
+          loadSheets={() => previewWorkpaperSheets(BASE_URL, authFetch, previewing.engagementId, previewing.workpaper.id)}
+          onDownload={(kind) => void download(previewing.workpaper, kind, previewing.engagementId)}
+          onClose={() => setPreviewing(null)}
+        />
+      )}
     </Shell>
   );
 }

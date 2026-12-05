@@ -20,11 +20,13 @@ import {
   listFsDrafts,
   getConstitutionSuggestion,
   listFsFormatPacks,
+  recordFsDraftApproval,
   releaseFsDraft,
   saveFsDisclosure,
   setFsMapping,
   updateEntityConstitution,
   updateFsAdjustment,
+  withdrawFsDraftApproval,
 } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
@@ -32,7 +34,9 @@ import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
 import { CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, priorCashFlowAmount, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "../lib/live/financials";
 import type { FsAdjustment, FsAdjustmentKind, FsComparativeDifference, FsDisclosure, FsReclassOverride, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
+import { ApprovalCell } from "./financials-approval";
 import { DraftComparison } from "./financials-compare";
+import { PriorYearFigures } from "./financials-prior-year";
 import { DisclosureEditor, NotesTab } from "./financials-notes";
 import type { DisclosureActions } from "./financials-notes";
 import { AlertTriangle, CheckCheck, Download, Plus, Send } from "lucide-react";
@@ -685,6 +689,7 @@ export default function FinancialsPage() {
               </table>
             </Card>
           )}
+          <PriorYearFigures engagementId={engagementId} authFetch={authFetch} canWrite={canWrite} busy={busy} act={act} />
           <Card className="mt-4" title="Disclosure checklist" pad={false}>
             <table className="w-full">
               <thead><tr className="border-b"><Th>Disclosure</Th><Th>Status</Th></tr></thead>
@@ -708,14 +713,22 @@ export default function FinancialsPage() {
               <div className="p-4 text-[12px] text-muted-foreground">No draft released yet.</div>
             ) : (
               <table className="w-full">
-                <thead><tr className="border-b"><Th>Version</Th><Th>Format pack</Th><Th>Released</Th><Th>Fingerprint</Th><Th /></tr></thead>
+                <thead><tr className="border-b"><Th>Version</Th><Th>Format pack</Th><Th>Released</Th><Th>Management approval</Th><Th /></tr></thead>
                 <tbody>
                   {[...drafts].reverse().map((d) => (
                     <tr key={d.id} className="border-b last:border-0">
                       <Td mono>v{d.version}</Td>
                       <Td>{d.pack}</Td>
                       <Td>{d.created_at ? new Date(d.created_at).toLocaleString() : "—"}</Td>
-                      <Td mono className="text-[11px]">{d.result_fingerprint.slice(0, 12)}</Td>
+                      <Td>
+                        <ApprovalCell
+                          draft={d}
+                          canApprove={canApprove}
+                          busy={busy}
+                          onRecord={(body) => act("Approval recorded", () => recordFsDraftApproval(BASE_URL, authFetch, engagementId, d.id, body))}
+                          onWithdraw={() => void act("Approval withdrawn", () => withdrawFsDraftApproval(BASE_URL, authFetch, engagementId, d.id))}
+                        />
+                      </Td>
                       <Td right>
                         <button onClick={() => download("xlsx", d)} className="text-[12px] text-teal hover:underline">Excel</button>
                         <button onClick={() => download("pdf", d)} className="ml-3 text-[12px] text-teal hover:underline">PDF</button>

@@ -30,18 +30,27 @@ const SOURCE_FILE_LABELS: Record<ReconciliationKind, string> = {
 };
 
 const BOOK_FILE_LABELS: Record<ReconciliationKind, string> = {
-  gst_2b_purchases: "Purchase register (optional)",
-  gstr1_sales: "Sales register (optional)",
-  gstr3b_books: "GST ledger extract (optional)",
-  tds_26as: "TDS ledger extract (optional)",
-  tds_deductor_deductee: "Deductee ledger extract (optional)",
-  pf: "PF challan (optional for PDF evidence)",
-  pt: "PT challan (optional for PDF evidence)",
-  esi: "ESI challan (optional for PDF evidence)",
+  gst_2b_purchases: "Purchase register",
+  gstr1_sales: "Sales register",
+  gstr3b_books: "GST ledger extract",
+  tds_26as: "TDS ledger extract",
+  tds_deductor_deductee: "Deductee ledger extract",
+  pf: "PF challan",
+  pt: "PT challan",
+  esi: "ESI challan",
 };
 
 export const sourceFileLabel = (kind: ReconciliationKind): string => SOURCE_FILE_LABELS[kind];
 export const bookFileLabel = (kind: ReconciliationKind): string => BOOK_FILE_LABELS[kind];
+
+// A CSV/XLSX source has rows to match, so the books file is required; a PDF source is kept as evidence only.
+export const booksFileRequired = (sourceFileName: string | null | undefined): boolean => !!sourceFileName && !/\.pdf$/i.test(sourceFileName);
+
+// A reconciliation imported without books reports every source row as missing until the books file is added.
+export function needsBooksFile(r: Reconciliation): boolean {
+  const statutory = r.sources.find((s) => s.source_role === "statutory");
+  return r.status !== "approved" && r.status !== "discarded" && !r.sources.some((s) => s.source_role === "book") && !!statutory && statutory.row_count > 0 && statutory.validation_status !== "evidence_only";
+}
 
 export function reconCode(id: number): string {
   return `RC-${String(id).padStart(2, "0")}`;
@@ -99,7 +108,8 @@ export function groupReconRows(recons: readonly Reconciliation[]): Array<{ label
   return GROUPS.map((g) => ({ label: g.label, rows: recons.filter((r) => g.kinds.includes(r.kind)).map(reconRow) }));
 }
 
-export function reconStats(recons: readonly Reconciliation[]) {
+export function reconStats(all: readonly Reconciliation[]) {
+  const recons = all.filter((r) => r.status !== "discarded");
   const rows = recons.map(reconRow);
   const denom = rows.reduce((a, r) => a + Math.max(r.books, r.source), 0);
   const matched = rows.reduce((a, r) => a + r.matched, 0);
@@ -120,7 +130,11 @@ const NEXT: Record<ReconciliationStatus, ReconciliationStatus[]> = {
   exceptions: ["reviewed"],
   reviewed: ["approved"],
   approved: [],
+  discarded: [],
 };
+
+// Mirrors the server: only a reconciliation nobody has signed off can be discarded.
+export const canDiscardRecon = (status: ReconciliationStatus): boolean => ["not_started", "imported", "matched", "exceptions"].includes(status);
 
 export const nextReconStatuses = (status: ReconciliationStatus): ReconciliationStatus[] => NEXT[status] ?? [];
 

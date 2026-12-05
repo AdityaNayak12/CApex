@@ -1,0 +1,19 @@
+{
+  "pack": "schedule_iii_div1",
+  "ledgers": [
+    {"name": "Share Capital",     "line_code": "BS.SF.SC",   "prior_closing": "-100000", "opening": "-100000", "closing": "-100000"},
+    {"name": "Profit & Loss A/c", "line_code": "BS.SF.RS",   "prior_closing": "-12000",  "opening": "-20000",  "closing": "-20000"},
+    {"name": "Furniture",         "line_code": "BS.NCA.PPE", "prior_closing": "20000",   "opening": "20000",   "closing": "20000"},
+    {"name": "HDFC Bank",         "line_code": "BS.CA.CCE",  "prior_closing": "70000",   "opening": "70000",   "closing": "90000"},
+    {"name": "Customer X",        "line_code": "BS.CA.TR",   "prior_closing": "40000",   "opening": "40000",   "closing": "40000"},
+    {"name": "Advance to Beta",   "line_code": "BS.CA.STLA", "prior_closing": null,      "opening": "0",       "closing": "5000"},
+    {"name": "Acme Supplies",     "line_code": "BS.CL.TP",   "prior_closing": "-10000",  "opening": "-10000",  "closing": "-30000"},
+    {"name": "Sales",             "line_code": "PL.IN.REV",  "prior_closing": "-150000", "opening": "0",       "closing": "-200000"},
+    {"name": "Purchases",         "line_code": "PL.EX.PUR",  "prior_closing": "100000",  "opening": "0",       "closing": "120000"},
+    {"name": "Salaries",          "line_code": "PL.EX.EMP",  "prior_closing": "42000",   "opening": "0",       "closing": "60000"},
+    {"name": "Rent",              "line_code": "PL.EX.OEX",  "prior_closing": null,      "opening": "0",       "closing": "15000"}
+  ],
+  "adjustments": [
+    {"kind": "agreed", "narration": "Audit fee provision", "lines": [{"line_code": "PL.EX.OEX", "debit": "2000"}, {"line_code": "BS.CL.STP", "credit": "2000"}]}
+  ]
+}

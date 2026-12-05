@@ -293,7 +293,8 @@ class AuditPackService:
         unresolved_review = [item for item in review_points if item.status not in {"resolved", "waived"}]
         blocking_review = [item for item in unresolved_review if item.blocking]
         reconciliations = self.db.scalars(select(Reconciliation).where(Reconciliation.organization_id == engagement.organization_id, Reconciliation.engagement_id == engagement.id, Reconciliation.entity_id == engagement.entity_id).order_by(Reconciliation.id)).all()
-        unresolved_reconciliations = [item for item in reconciliations if item.status != "approved"]
+        # Discarded ones stay in the lineage for traceability but do not block the pack.
+        unresolved_reconciliations = [item for item in reconciliations if item.status not in {"approved", "discarded"}]
         questionnaires = self.db.scalars(select(ControlQuestionnaire).where(ControlQuestionnaire.organization_id == engagement.organization_id, ControlQuestionnaire.engagement_id == engagement.id).order_by(ControlQuestionnaire.id)).all()
         controls = self.db.scalars(select(Control).where(Control.organization_id == engagement.organization_id, Control.engagement_id == engagement.id).order_by(Control.id)).all()
         control_tests = self.db.scalars(select(ControlTest).where(ControlTest.organization_id == engagement.organization_id, ControlTest.engagement_id == engagement.id).order_by(ControlTest.id)).all()

@@ -90,8 +90,11 @@ def _table(rows: list[list[Any]], widths: list[float], bold_rows: tuple[int, ...
     return table
 
 
-def _face(tree: list[Mapping[str, Any]], refs: Mapping[str, int], units: _Units, has_prior: bool, rounded: bool) -> tuple[list[list[Any]], list[int]]:
-    rows: list[list[Any]] = [["Particulars", "Note", "Current year", *(["Previous year"] if has_prior else [])]]
+def _face(
+    tree: list[Mapping[str, Any]], refs: Mapping[str, int], units: _Units, has_prior: bool, rounded: bool,
+    heads: tuple[str, str] = ("Current year", "Previous year"), splits: Mapping[str, list[tuple[str, Decimal, Decimal | None]]] | None = None,
+) -> tuple[list[list[Any]], list[int]]:
+    rows: list[list[Any]] = [["Particulars", "Note", heads[0], *([heads[1]] if has_prior else [])]]
     bold = []
     for node in tree:
         if not node["lines"] and not node["groups"]:
@@ -103,6 +106,8 @@ def _face(tree: list[Mapping[str, Any]], refs: Mapping[str, int], units: _Units,
                 rows.append([f"  {group['label']}", "", "", *([""] if has_prior else [])])
             for line in group["lines"]:
                 rows.append([_p(f"&nbsp;&nbsp;&nbsp;&nbsp;{_esc(line['label'])}", markup=True), refs.get(line["code"], ""), units.show(line["current"], rounded), *([units.show(line["prior"], rounded)] if has_prior else [])])
+                for label, current, prior in (splits or {}).get(line["code"], ()):
+                    rows.append([_p(f"{'&nbsp;' * 10}{_esc(label)}", SMALL, markup=True), "", units.show(current, True), *([units.show(prior, True)] if has_prior else [])])
         rows.append([f"Total {node['label'].lower()}", "", units.show(node["current"], rounded), *([units.show(node["prior"], rounded)] if has_prior else [])])
         bold.append(len(rows) - 1)
     return rows, bold
@@ -264,6 +269,43 @@ def _face_lines(trees: list[list[Mapping[str, Any]]]) -> dict[str, Mapping[str, 
     return {line["code"]: line for tree in trees for node in tree for line in [*node["lines"], *(l for g in node["groups"] for l in g["lines"])]}
 
 
+def _face_splits(statements: Mapping[str, Any], trees: list[list[Mapping[str, Any]]], units: _Units, rounded: bool, has_prior: bool) -> dict[str, list[tuple[str, Decimal, Decimal | None]]]:
+    """Lines the face shows in two parts (trade payables: micro and small enterprises, and others).
+
+    The second part is the line less the first, so the two always add up to the line as printed.
+    """
+    lines = _face_lines(trees)
+    scaled = lambda value: _d(value) if rounded else units.value(value)
+    out = {}
+    for note in statements.get("notes", ()):
+        split = note.get("split")
+        if not (note.get("face_split") and split and note["lines"] and note["lines"][0]["code"] in lines):
+            continue
+        line = lines[note["lines"][0]["code"]]
+        first = units.value(split["in_total"])
+        first_prior = units.value(split["in_prior"]) if has_prior and split["in_prior"] is not None and line["prior"] is not None else None
+        out[line["code"]] = [
+            (split["in_label"], first, first_prior),
+            (split["out_label"], scaled(line["current"]) - first, scaled(line["prior"]) - first_prior if first_prior is not None else None),
+        ]
+    return out
+
+
+def _prior_end(day: date) -> date:
+    try:
+        return day.replace(year=day.year - 1)
+    except ValueError:  # 29 February
+        return day.replace(year=day.year - 1, day=28)
+
+
+def _entity_header(meta: Mapping[str, Any], sign: Mapping[str, Any]) -> list[Any]:
+    lines = [_p(meta["entity"], ParagraphStyle("entity", parent=HEAD, alignment=1, spaceBefore=0, spaceAfter=1))]
+    for text in (f"Regd. office: {sign['registered_office']}" if sign.get("registered_office") else None, f"CIN: {sign['cin']}" if sign.get("cin") else None):
+        if text:
+            lines.append(_p(text, ParagraphStyle("entity_sub", parent=SMALL, alignment=1)))
+    return lines
+
+
 def to_pdf(statements: Mapping[str, Any], meta: Mapping[str, Any], forms: Mapping[str, Any]) -> bytes:
     """Render the draft. `meta` holds entity, constitution, period_end and an optional version label."""
     rounding = statements.get("rounding")
@@ -291,18 +333,22 @@ def to_pdf(statements: Mapping[str, Any], meta: Mapping[str, Any], forms: Mappin
     story: list[Any] = [Spacer(1, 50 * mm), _p(meta["entity"], TITLE), _p(f"Financial statements for the year ended {year_end}", STYLES["Heading2"])]
     story += [Spacer(1, 6), _p(statements["pack"]["title"], BODY), _p(f"Draft {meta.get('version') or 'preview (not released)'}", BODY), Spacer(1, 12), _p(BANNER, SMALL), PageBreak()]
 
-    for title, tree, extra in (
-        (f"Balance Sheet as at {year_end}", bs, []),
+    prior_end = _prior_end(period_end)
+    prior_year_end = f"{prior_end.day} {prior_end.strftime('%B %Y')}"
+    sign = statements.get("presentation") or {}
+    splits = _face_splits(statements, [bs, pl], units, rounding is not None, has_prior)
+    for title, tree, extra, heads in (
+        (f"Balance Sheet as at {year_end}", bs, [], (f"As at {year_end}", f"As at {prior_year_end}")),
         (f"Statement of Profit and Loss for the year ended {year_end}", pl, [
             ("Profit before exceptional and extraordinary items and tax", "profit_before_exceptional_and_tax"),
             ("Profit (loss) for the year", "profit_for_the_year"),
-        ]),
+        ], (f"Year ended {year_end}", f"Year ended {prior_year_end}")),
     ):
-        rows, bold = _face(tree, refs, units, has_prior, rounding is not None)
+        rows, bold = _face(tree, refs, units, has_prior, rounding is not None, heads, splits)
         for label, key in extra:
             rows.append([label, "", units.show(profit[key], rounding is not None), *([units.show((prior_profit or {}).get(key), rounding is not None)] if has_prior else [])])
             bold.append(len(rows) - 1)
-        story += [_p(title, HEAD), _p(units.caption, SMALL), Spacer(1, 4), _table(rows, [100 * mm, 14 * mm, 28 * mm, 28 * mm][: len(rows[0])], tuple(bold))]
+        story += [*_entity_header(meta, sign), _p(title, ParagraphStyle("statement_title", parent=HEAD, alignment=1)), _p(units.caption, SMALL), Spacer(1, 4), _table(rows, [100 * mm, 14 * mm, 28 * mm, 28 * mm][: len(rows[0])], tuple(bold))]
         story += [Spacer(1, 4), _p("The accompanying notes form an integral part of the financial statements.", SMALL), Spacer(1, 14), _signatures(statements, meta), PageBreak()]
 
     flow = statements.get("cash_flow")

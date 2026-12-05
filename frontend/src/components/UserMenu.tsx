@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
-import { ChevronsUpDown, LogOut, Settings, UserRound } from "lucide-react";
+import { ChevronsUpDown, Keyboard, LogOut, Settings, UserRound } from "lucide-react";
 import { useSession } from "./session";
 import { useToast } from "./toast";
 import { AccountDialog } from "./AccountDialog";
@@ -13,7 +13,7 @@ const roleLabel = (role?: string) => (role ? role.charAt(0).toUpperCase() + role
 const itemCls = "flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] hover:bg-elevated";
 
 /** The sidebar's signed-in user block; opens a menu with the account dialog, settings and sign-out. */
-export function UserMenu() {
+export function UserMenu({ onShortcuts }: { onShortcuts: () => void }) {
   const { user, logout, authFetch } = useSession();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
@@ -54,6 +54,9 @@ export function UserMenu() {
           <Link to="/app/settings" role="menuitem" className={itemCls} onClick={() => setOpen(false)}>
             <Settings className="size-4 text-muted-foreground" /> Settings
           </Link>
+          <button role="menuitem" className={itemCls} onClick={() => { setOpen(false); onShortcuts(); }}>
+            <Keyboard className="size-4 text-muted-foreground" /> Keyboard shortcuts
+          </button>
           <div className="my-1 border-t" />
           <button role="menuitem" className={itemCls} onClick={() => void signOutEverywhere()}>
             <LogOut className="size-4 text-muted-foreground" /> Sign out everywhere

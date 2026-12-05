@@ -362,6 +362,19 @@ def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_f
     assert refreshed.status_code == 200
     assert refreshed.json()["balance_sheet"][0]["closing_balance"] == 120.0
 
+    # A repeat visit has nothing new to persist, so it must not write.
+    from conftest import engine
+    from sqlalchemy import event
+
+    statements = []
+    record = lambda conn, cursor, statement, *args: statements.append(statement)  # noqa: E731
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        assert client.get(f"/engagements/{engagement.id}/analytics", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert not [q for q in statements if q.lstrip().upper().startswith(("INSERT", "UPDATE"))]
+
 def test_opening_balance_continuity_mismatch_in_analytics(dataset):
     dataset["prior_snapshots"] = [
         {

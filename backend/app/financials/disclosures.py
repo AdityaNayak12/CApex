@@ -160,6 +160,8 @@ CROSS_CHECKS: dict[str, Callable[[Mapping[str, Any]], list[str]]] = {
 def _regulatory_gaps(payload: Mapping[str, Any]) -> list[str]:
     """A "no" or a difference that Schedule III asks to be explained must come with its details."""
     gaps = []
+    if payload.get("assets_realisable") == "no" and not payload.get("assets_shortfall"):
+        gaps.append("Say which assets are worth less than stated on realisation, and by how much")
     if payload.get("title_deeds_in_company_name") == "no" and not payload.get("title_deeds"):
         gaps.append("List the properties whose title deeds are not in the company's name")
     for row in payload.get("quarterly_returns") or ():

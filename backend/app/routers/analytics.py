@@ -3,12 +3,13 @@ from __future__ import annotations
 from datetime import date
 import hashlib
 import json
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_role, get_engagement
 from app.audit.immutability import require_mutable_engagement
@@ -21,11 +22,13 @@ from app.db.models import (
     Entity,
     ImportBatch,
     JournalEntry,
+    JournalLine,
     LedgerAccount,
     TrialBalanceSnapshot,
     User,
 )
 from app.db.session import get_db
+from app.financials import formatpack
 from app.ingestion.datasets import resolve_active_dataset
 
 
@@ -154,45 +157,45 @@ def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, An
         for account in accounts
     ]
 
-    entry_query = select(JournalEntry).options(joinedload(JournalEntry.lines)).where(JournalEntry.entity_id == engagement.entity_id)
-    if active_ids:
-        entry_query = entry_query.where(JournalEntry.import_batch_id.in_(active_ids))
+    # Column query, not ORM entities: analytics only reads these fields, and one join beats loading every line object.
+    line_query = (
+        select(
+            JournalEntry.id, JournalEntry.source_document_id, JournalEntry.posting_date, JournalEntry.document_date,
+            JournalLine.id, JournalLine.ledger_account_id, JournalLine.amount, JournalLine.side,
+            JournalLine.customer, JournalLine.supplier, JournalLine.dimensions, JournalLine.source_metadata,
+        )
+        .outerjoin(JournalLine, JournalLine.journal_entry_id == JournalEntry.id)
+        .where(JournalEntry.entity_id == engagement.entity_id, JournalEntry.import_batch_id.in_(active_ids))
+        .order_by(JournalEntry.posting_date, JournalEntry.id, JournalLine.id)
+    )
     if engagement.period_start is not None:
-        entry_query = entry_query.where(JournalEntry.posting_date >= engagement.period_start)
+        line_query = line_query.where(JournalEntry.posting_date >= engagement.period_start)
     if engagement.period_end is not None:
-        entry_query = entry_query.where(JournalEntry.posting_date <= engagement.period_end)
-    entries = db.scalars(entry_query.order_by(JournalEntry.posting_date, JournalEntry.id)).unique().all() if active_ids else []
+        line_query = line_query.where(JournalEntry.posting_date <= engagement.period_end)
     account_by_id = {account.id: account for account in accounts}
-    journal_payload = [
-        {
-            "id": entry.id,
-            "source_document_id": entry.source_document_id,
-            "posting_date": entry.posting_date,
-            "document_date": entry.document_date,
-            "lines": [
-                {
-                    "id": line.id,
-                    "ledger_account_id": line.ledger_account_id,
-                    "amount": line.amount,
-                    "side": line.side,
-                    "customer": line.customer,
-                    "supplier": line.supplier,
-                    "dimensions": line.dimensions or {},
-                    "source_metadata": line.source_metadata or {},
-                    "due_date": _line_due_date(line),
-                    "account_name": getattr(account_by_id.get(line.ledger_account_id), "name", None),
-                    "account_group": getattr(account_by_id.get(line.ledger_account_id), "group_name", None),
-                    "source_ref": {
-                        "journal_entry_id": entry.id,
-                        "journal_line_id": line.id,
-                        "source_document_id": entry.source_document_id,
-                    },
-                }
-                for line in entry.lines
-            ],
-        }
-        for entry in entries
-    ]
+    entries_by_id: dict[int, dict[str, Any]] = {}
+    for entry_id, document_id, posting_date, document_date, line_id, account_id, amount, side, customer, supplier, dimensions, metadata in (db.execute(line_query) if active_ids else ()):
+        entry = entries_by_id.get(entry_id)
+        if entry is None:
+            entry = entries_by_id[entry_id] = {"id": entry_id, "source_document_id": document_id, "posting_date": posting_date, "document_date": document_date, "lines": []}
+        if line_id is None:  # an entry without lines stays in the payload, as before
+            continue
+        account = account_by_id.get(account_id)
+        entry["lines"].append({
+            "id": line_id,
+            "ledger_account_id": account_id,
+            "amount": amount,
+            "side": side,
+            "customer": customer,
+            "supplier": supplier,
+            "dimensions": dimensions or {},
+            "source_metadata": metadata or {},
+            "due_date": _line_due_date(SimpleNamespace(dimensions=dimensions, source_metadata=metadata)),
+            "account_name": getattr(account, "name", None),
+            "account_group": getattr(account, "group_name", None),
+            "source_ref": {"journal_entry_id": entry_id, "journal_line_id": line_id, "source_document_id": document_id},
+        })
+    journal_payload = list(entries_by_id.values())
 
     start, end = _period_bounds(engagement, {"financial_year": year, "snapshots": [_snapshot_payload(row) for row in snapshots]})
     prior_start = start.replace(year=start.year - 1)
@@ -241,11 +244,13 @@ def _persist_findings(db: Session, engagement: Engagement, report: dict[str, Any
     start = engagement.period_start or date(int(report.get("financial_year") or date.today().year), 4, 1)
     end = engagement.period_end or date(start.year + 1, 3, 31)
     findings = [*report.get("mapping_exceptions", ()), *report.get("variance_findings", ())]
-    for finding in findings:
-        fingerprint = _finding_fingerprint(finding)
-        existing = db.scalar(select(AuditException).where(AuditException.engagement_id == engagement.id, AuditException.fingerprint == fingerprint))
-        if existing is not None:
+    fingerprints = [_finding_fingerprint(finding) for finding in findings]
+    # One lookup for every fingerprint instead of one SELECT per finding.
+    seen = set(db.scalars(select(AuditException.fingerprint).where(AuditException.engagement_id == engagement.id, AuditException.fingerprint.in_(fingerprints))).all()) if fingerprints else set()
+    for finding, fingerprint in zip(findings, fingerprints):
+        if fingerprint in seen:
             continue
+        seen.add(fingerprint)
         db.add(AuditException(
             fingerprint=fingerprint,
             rule_version="analytics-v1",
@@ -270,7 +275,8 @@ def _report(db: Session, engagement: Engagement) -> dict[str, Any]:
     dataset = _dataset_for_engagement(db, engagement)
     report = build_schedule_iii(dataset, entity_id=engagement.entity_id)
     _persist_findings(db, engagement, report)
-    db.commit()
+    if db.new:  # a repeat visit finds nothing new, so skip the write
+        db.commit()
     return report
 
 
@@ -330,6 +336,24 @@ def get_variance_findings(engagement_id: int, current_user: User = Depends(get_c
     return report["variance_findings"]
 
 
+def _resolve_line_item(db: Session, engagement: Engagement, line_item: str | None) -> tuple[str | None, str | None]:
+    """(line code, statement) for a head, once the entity's constitution has chosen a statement format.
+
+    With a format, a head must be one of its line labels; free text is how mappings
+    used to split from the Financial statements screen. Without one there is nothing to match.
+    """
+    if not line_item or not line_item.strip():
+        return None, None
+    try:
+        pack = formatpack.pack_for(db.scalar(select(Entity.constitution).where(Entity.id == engagement.entity_id)))
+    except formatpack.FormatPackError:
+        return None, None
+    for code, item in pack.line_items.items():
+        if item["label"] == line_item.strip():
+            return code, item["statement"]
+    raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"'{line_item.strip()}' is not a line item of {pack.title}. Choose the head on the Financial statements mapping tab.")
+
+
 @router.get("/engagements/{engagement_id}/analytics/mappings", response_model=list[AccountMappingResponse])
 def list_mappings(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     engagement = get_engagement(db, engagement_id, current_user)
@@ -357,6 +381,7 @@ def save_mapping(
     if account is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ledger account not found")
     year = _financial_year(engagement)
+    line_code, statement = _resolve_line_item(db, engagement, payload.line_item)
     mapping = db.scalar(select(AccountMapping).where(
         AccountMapping.entity_id == engagement.entity_id,
         AccountMapping.ledger_account_id == account.id,
@@ -368,6 +393,9 @@ def save_mapping(
         db.add(mapping)
     for key, value in payload.model_dump().items():
         setattr(mapping, key, value)
+    mapping.line_code = line_code
+    if line_code:
+        mapping.line_item, mapping.statement_section = payload.line_item.strip(), statement
     mapping.reviewed_by_user_id = current_user.id if payload.review_state.upper() in {"APPROVED", "REJECTED"} else None
     db.flush()
     append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="analytics.mapping_saved", object_type="account_mapping", object_id=mapping.id, metadata={"review_state": mapping.review_state})
@@ -390,8 +418,13 @@ def patch_mapping(
     mapping = db.scalar(select(AccountMapping).where(AccountMapping.id == mapping_id, AccountMapping.entity_id == engagement.entity_id, AccountMapping.engagement_id == engagement.id))
     if mapping is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account mapping not found")
+    line_code, statement = _resolve_line_item(db, engagement, payload.line_item) if "line_item" in payload.model_fields_set else (None, None)
     for key, value in payload.model_dump(exclude_unset=True).items():
         setattr(mapping, key, value)
+    if "line_item" in payload.model_fields_set:
+        mapping.line_code = line_code
+        if line_code:
+            mapping.line_item, mapping.statement_section = payload.line_item.strip(), statement
     if "review_state" in payload.model_fields_set and payload.review_state and payload.review_state.upper() in {"APPROVED", "REJECTED"}:
         mapping.reviewed_by_user_id = current_user.id
     append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="analytics.mapping_updated", object_type="account_mapping", object_id=mapping.id, metadata={"fields": sorted(payload.model_fields_set)})

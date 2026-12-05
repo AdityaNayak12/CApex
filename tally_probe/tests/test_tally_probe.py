@@ -111,9 +111,9 @@ def test_dump_saves_raw_bytes_untouched(fake_tally, tmp_path):
         assert archive.read(companies) == COMPANIES_XML
         assert any(n.endswith("probe.log") for n in names)
     manifest = read_manifest(zip_path)
-    assert manifest["probe_version"] == "0.4.0"
+    assert manifest["probe_version"] == "0.5.0"
     assert manifest["company"] == "ABC & Sons Pvt Ltd"
-    assert manifest["companies_seen"] == ["ABC &amp; Sons Pvt Ltd"]
+    assert manifest["companies_seen"] == ["ABC & Sons Pvt Ltd"]
     assert manifest["tally_banner"] == "<RESPONSE>TallyPrime Server is Running</RESPONSE>"
     v = {e["name"]: e for e in manifest["requests"]}["filter_longdates_202504"]
     assert v["encoding"].startswith("utf-16")
@@ -345,3 +345,169 @@ def test_run_registers_bill_requests_and_survives_their_failure(fake_tally, tmp_
     by_name = {e["name"]: e for e in manifest["requests"]}
     assert "response_file" in by_name["bills_collection"]
     assert "response_file" in by_name["ledger_bills_request"]
+
+
+FULL_YEAR = tally_probe.build_plan("X", "20250401", "20260331")
+PLAN = {name: body for name, _, body, _ in FULL_YEAR}
+
+
+def static_dates(body):
+    return re.findall(r'TYPE="Date">([^<]+)<', body)
+
+
+def test_february_gets_the_three_filter_experiments():
+    for variant in ("isbetween", "longdates", "literals"):
+        assert "filter_{}_202602".format(variant) in PLAN
+    assert static_dates(PLAN["filter_longdates_202602"]) == ["1-Feb-2026", "28-Feb-2026"]
+    assert static_dates(PLAN["filter_isbetween_202602"]) == ["20260201", "20260228"]
+    names = [n for n, *_ in FULL_YEAR if n.startswith("filter_")]
+    assert len(names) == 12 and names[-3:] == ["filter_isbetween_202602", "filter_longdates_202602",
+                                               "filter_literals_202602"]
+
+
+def test_core_requests_are_the_planned_profile_with_each_filter():
+    formulas = {"isbetween": ISBETWEEN, "longdates": IN_PERIOD,
+                "literals": '$Date &gt;= $$Date:"1-Apr-2025" AND $Date &lt;= $$Date:"30-Jun-2025"'}
+    for variant, formula in formulas.items():
+        body = PLAN["core_" + variant]
+        tally_probe.assert_read_only(body)
+        root = ET.fromstring(body)
+        assert static_dates(body) == ["1-Apr-2025", "30-Jun-2025"]
+        collections = {c.get("NAME"): c for c in root.iter("COLLECTION") if c.get("NAME")}
+        vouchers = collections["LedgerScrutinyVouchers"]
+        assert vouchers.find("FETCH").text == tally_probe.CORE_VOUCHER_FETCH
+        assert vouchers.find("FILTER").text == "LedgerScrutinyVouchersFilter"
+        assert collections["LedgerScrutinyLedgers"].find("FILTER") is None
+        assert root.find(".//SYSTEM[@NAME='LedgerScrutinyVouchersFilter']").text == formula.replace(
+            "&gt;", ">").replace("&lt;", "<")
+    assert "BillAllocations" not in tally_probe.CORE_VOUCHER_FETCH
+    assert "AllLedgerEntries.*" not in tally_probe.CORE_VOUCHER_FETCH
+    assert "AllLedgerEntries.LedgerName" in tally_probe.CORE_VOUCHER_FETCH
+
+
+def test_gst_request_filters_by_date_and_voucher_type():
+    body = PLAN["gst_vouchers_202505"]  # first 31-day month: the 0.2 date filter worked there
+    tally_probe.assert_read_only(body)
+    root = ET.fromstring(body)
+    assert static_dates(body) == ["20250501", "20250531"]
+    assert root.find(".//COLLECTION/FILTER").text == "ProbeGstVouchersFilter, ProbeGstVouchersFilter1"
+    systems = {s.get("NAME"): s.text for s in root.iter("SYSTEM")}
+    assert systems["ProbeGstVouchersFilter"] == IN_PERIOD.replace("&gt;", ">").replace("&lt;", "<")
+    assert systems["ProbeGstVouchersFilter1"] == tally_probe.GST_TYPE_FORMULA
+    assert "PartyGSTIN" in root.find(".//COLLECTION/FETCH").text
+
+
+def test_ledger_balance_requests_cover_three_periods():
+    assert static_dates(PLAN["ledger_balances_fullperiod"]) == ["1-Apr-2025", "31-Mar-2026"]
+    assert static_dates(PLAN["ledger_balances_partyear"]) == ["1-Apr-2025", "30-Jun-2025"]
+    assert static_dates(PLAN["ledger_balances_prior_year"]) == ["1-Apr-2024", "31-Mar-2025"]
+    assert tally_probe.year_earlier("20240229") == "20230228"
+
+
+def test_design_requests_run_before_the_heavy_full_period_pulls():
+    names = [n for n, *_ in FULL_YEAR]
+    heavy = names.index("backend_ledger_request")
+    assert names[heavy:] == ["backend_ledger_request", "slim_ledger_request", "bills_collection",
+                             "ledger_bills_request", "vouchers_fullperiod_unfiltered"]
+    for name in ("core_literals", "gst_vouchers_202505", "ledger_balances_prior_year", "filter_literals_202602"):
+        assert names.index(name) < heavy
+
+
+def test_summary_counts_voucher_types(tmp_path):
+    path = tmp_path / "r.xml"
+    path.write_bytes(b'<E><VOUCHERTYPENAME TYPE="String">Sales</VOUCHERTYPENAME><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>'
+                     b'<VOUCHERTYPENAME TYPE="String">Sales &amp; Returns</VOUCHERTYPENAME></E>')
+    assert tally_probe.summarize(str(path))["voucher_types"] == {"Sales": 2, "Sales & Returns": 1}
+
+
+def test_logger_works_without_a_console(tmp_path, monkeypatch):
+    # The windowed exe has sys.stdout = None; print() is then a no-op, so lines still reach the file and sink.
+    monkeypatch.setattr(sys, "stdout", None)
+    lines = []
+    log = tally_probe.Logger(str(tmp_path / "probe.log"), lines.append)
+    log("hello")
+    log.close()
+    assert lines and lines[0].endswith("hello")
+    assert (tmp_path / "probe.log").read_text().strip().endswith("hello")
+
+
+def test_no_arguments_opens_the_window(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tally_probe, "gui_main", lambda selftest=False: calls.append(selftest) or 0)
+    assert tally_probe.main([]) == 0
+    assert tally_probe.main(["--selftest"]) == 0
+    assert calls == [False, True]
+
+
+@pytest.fixture(scope="module")
+def tk_root():
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()  # one per process: a second Tk() after destroy() hangs on macOS
+    except tk.TclError as exc:
+        pytest.skip("no display: {}".format(exc))
+    root.withdraw()
+    yield root
+    root.destroy()
+
+
+@pytest.fixture
+def window(tk_root, tmp_path):
+    import tkinter as tk
+    top = tk.Toplevel(tk_root)
+    win = tally_probe.ProbeWindow(top, "127.0.0.1", out=str(tmp_path))
+    shown = []
+    win.messagebox = type("Box", (), {
+        "showinfo": staticmethod(lambda *a, **k: shown.append(("info", a[1]))),
+        "showerror": staticmethod(lambda *a, **k: shown.append(("error", a[1]))),
+        "askyesno": staticmethod(lambda *a, **k: True)})
+    win.shown = shown
+    yield win
+    top.destroy()
+
+
+def pump(win, until, seconds=30):
+    import time
+    deadline = time.time() + seconds
+    while not until() and time.time() < deadline:
+        win.root.update()
+        time.sleep(0.02)
+    assert until(), "window did not reach the expected state"
+
+
+def test_window_connects_exports_and_shows_the_zip(window, fake_tally, tmp_path):
+    window.port_var.set(str(fake_tally))
+    window.on_connect()
+    pump(window, lambda: window.session is not None)
+    assert window.company_var.get() == "ABC & Sons Pvt Ltd"
+    assert str(window.start_button["state"]) == "normal"
+    window.from_var.set("20250401")
+    window.to_var.set("20250630")
+    window.version_var.set("TallyPrime 4.1 Silver")
+    window.on_start()
+    pump(window, lambda: window.zip_path is not None)
+    manifest = read_manifest(window.zip_path)
+    assert manifest["company"] == "ABC & Sons Pvt Ltd"
+    assert manifest["tally_version_reported_by_user"] == "TallyPrime 4.1 Silver"
+    assert window.shown[-1][0] == "info" and window.zip_path in window.shown[-1][1]
+    assert "Send this file back" in window.log_box.get("1.0", "end")
+    assert not window.busy
+
+
+def test_window_shows_the_connectivity_fix_when_tally_is_closed(window):
+    window.port_var.set(str(free_port()))
+    window.on_connect()
+    pump(window, lambda: window.shown)
+    assert window.shown[0][0] == "error" and "Settings > Connectivity" in window.shown[0][1]
+    assert str(window.connect_button["state"]) == "normal" and window.session is None
+
+
+def test_window_rejects_bad_dates_without_losing_the_session(window, fake_tally):
+    window.port_var.set(str(fake_tally))
+    window.on_connect()
+    pump(window, lambda: window.session is not None)
+    window.from_var.set("2025-04-01")
+    window.on_start()
+    pump(window, lambda: window.shown)
+    assert "YYYYMMDD" in window.shown[0][1]
+    assert str(window.start_button["state"]) == "normal"

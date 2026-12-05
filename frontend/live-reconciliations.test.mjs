@@ -14,6 +14,10 @@ import {
   reconStats,
   reconTransitionAllowed,
   sourceFileLabel,
+  bookFileLabel,
+  booksFileRequired,
+  needsBooksFile,
+  canDiscardRecon,
 } from "./src/lib/live/reconciliations.ts";
 
 const source = (role, rows, extra = {}) => ({
@@ -132,4 +136,29 @@ test("parseRowsJson validates an array of objects", () => {
   assert.equal(parseRowsJson('{"a":1}').ok, false);
   assert.equal(parseRowsJson("[1]").ok, false);
   assert.equal(parseRowsJson('[{"amount":1}]').ok, true);
+});
+
+test("books file is required for a CSV or XLSX source and optional only for a PDF source", () => {
+  assert.equal(bookFileLabel("gst_2b_purchases"), "Purchase register");
+  assert.equal(booksFileRequired("GSTR2B_012026.xlsx"), true);
+  assert.equal(booksFileRequired("2b.csv"), true);
+  assert.equal(booksFileRequired("GSTR3B.PDF"), false);
+  assert.equal(booksFileRequired(null), false);
+});
+
+test("needsBooksFile flags a matchable reconciliation that has no books source", () => {
+  const statutory = source("statutory", [{ row_id: "s1" }]);
+  assert.equal(needsBooksFile(recon({ sources: [statutory] })), true);
+  assert.equal(needsBooksFile(recon({ sources: [statutory, source("book", [{ row_id: "b1" }])] })), false);
+  assert.equal(needsBooksFile(recon({ sources: [source("statutory", [], { validation_status: "evidence_only" })] })), false);
+  assert.equal(needsBooksFile(recon({ status: "approved", sources: [statutory] })), false);
+});
+
+test("discarded reconciliations drop out of stats and actions", () => {
+  const s = reconStats([recon(), recon({ id: 6, status: "discarded" })]);
+  assert.equal(s.count, 1);
+  assert.equal(s.openExceptions, 1);
+  assert.deepEqual(nextReconStatuses("discarded"), []);
+  assert.equal(needsBooksFile(recon({ status: "discarded", sources: recon().sources.filter((x) => x.source_role !== "book") })), false);
+  assert.deepEqual(["not_started", "imported", "matched", "exceptions", "reviewed", "approved", "discarded"].filter(canDiscardRecon), ["not_started", "imported", "matched", "exceptions"]);
 });

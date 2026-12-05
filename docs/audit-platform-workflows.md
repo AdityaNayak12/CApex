@@ -118,7 +118,17 @@ All routes require the existing bearer-token authentication unless noted.
   `/engagements/{id}/analytics/mappings`.
 - Reconciliation create/import/read/run/transition routes are under
   `/engagements/{id}/reconciliations`; exception review is nested below a
-  reconciliation.
+  reconciliation. A file import whose source has rows (CSV/XLSX) needs a
+  `book_file`; only a PDF source, kept as evidence, may be imported alone. A
+  reconciliation created without books takes them later, once, through
+  `POST /engagements/{id}/reconciliations/{reconciliation_id}/books`, which
+  re-matches it.
+  A mistaken reconciliation (wrong file, wrong kind, duplicate) is set aside
+  with `POST /engagements/{id}/reconciliations/{reconciliation_id}/discard`
+  and a reason, until it is reviewed. Nothing is deleted: the sources,
+  matches and exceptions stay in the audit-pack lineage, but a discarded
+  reconciliation no longer blocks the pack, is hidden from the list unless
+  `include_discarded=true`, and frees its idempotency key.
 
 ### Workpapers, controls, and packs
 
@@ -150,8 +160,15 @@ All routes require the existing bearer-token authentication unless noted.
   unsupported MIME types are rejected and raw bytes are retained only as the
   immutable evidence version behind the generated key.
 - Reconciliation imports accept UTF-8 CSV, XLSX, or signed PDF evidence. PDF
-  uploads require a `%PDF-` signature, are retained as opaque evidence with
-  `extraction: not_performed`, and produce no synthetic rows. XLSM is rejected;
+  uploads require a `%PDF-` signature, are retained as evidence, and produce no
+  synthetic rows. A GSTR-3B or GSTR-1 PDF downloaded from the GST portal has its
+  return tables read into the evidence reference (`extraction: gstr3b` /
+  `gstr1`, or `failed` with the reason when the layout is not recognised); any
+  other PDF records `extraction: not_performed`. A GSTR-2B Excel downloaded
+  from the portal is recognised by its sheets and becomes one row per B2B
+  invoice, credit/debit note and IMS-rejected invoice; the file is rejected if
+  a column is missing, another section holds rows, or the invoices do not add
+  up to the portal's own ITC Available summary. XLSM is rejected;
   the frontend does not advertise it. CSV/XLSX parsing applies the backend
   row, cell, field, and aggregate limits before validated rows are persisted.
 - Identity, state, scope, links, and query-critical fields are relational.
@@ -195,9 +212,10 @@ workpaper_summary
 - Zoho, SAP, government, GST, income-tax, PF, PT, and ESI live portal/API
   integrations and background sync are not implemented. Use the documented
   file contracts.
-- Arbitrary PDF table extraction/OCR is not implemented. A PDF upload is
-  retained as opaque evidence; reconciliation import records
-  `extraction: not_performed` and no synthetic rows are created.
+- Arbitrary PDF table extraction/OCR is not implemented. Only text-based
+  GSTR-3B and GSTR-1 portal PDFs are read, and only into the evidence
+  reference; scanned PDFs and every other PDF stay opaque evidence with no
+  synthetic rows.
 - The system does not use LLM/ML decisions, infer an unmodified opinion, or
   fabricate missing schedules. Opinion text and statutory metadata are
   explicitly authored and approved by a partner.

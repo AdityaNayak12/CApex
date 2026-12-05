@@ -10,7 +10,8 @@ test("CSP allows only self, the API origin and Google Sign-In for scripts and re
   assert.deepEqual(csp["script-src"], ["'self'", "https://accounts.google.com/gsi/client"]);
   assert.ok(csp["connect-src"].includes("https://api.example.com"));
   assert.ok(!csp["script-src"].includes("'unsafe-inline'"));
-  assert.deepEqual(csp["object-src"], ["'none'"]);
+  assert.deepEqual(csp["object-src"], ["blob:"]);
+  assert.deepEqual(csp["frame-src"], ["https://accounts.google.com/gsi/", "blob:"]);
 });
 
 test("index.html has no inline script the CSP would block", () => {

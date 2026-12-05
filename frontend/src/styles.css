@@ -151,6 +151,22 @@
   }
 }
 
+/* Chrome/Safari autofill paints its own light background; keep the field on-theme so icons and text stay readable. */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--foreground);
+  box-shadow: 0 0 0 1000px var(--background) inset;
+  caret-color: var(--foreground);
+}
+/* Autofilled fields: draw the teal focus ring (same as focus:ring-2 ring-teal/50) as an outline. Chrome overrides
+   box-shadow on autofill and otherwise falls back to its own white focus outline. */
+input:-webkit-autofill:focus,
+input:-webkit-autofill:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-teal) 50%, transparent);
+  outline-offset: 0;
+}
+
 /* Branded <select>. Unlayered on purpose: wins over per-page utility classes so every dropdown looks the same;
    sizing (padding, font-size, width) still comes from each page's classes. */
 select {
