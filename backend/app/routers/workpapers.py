@@ -215,7 +215,7 @@ def _source_data(db: Session, engagement: Engagement, workpaper_type: str, cache
             "source_batch_ids": built[0].get("source_batch_ids", []),
         }
     if workpaper_type == "bank_reconciliation":
-        rows = db.scalars(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind == "bank").order_by(Reconciliation.id)).all()
+        rows = db.scalars(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind == "bank", Reconciliation.status != "discarded").order_by(Reconciliation.id)).all()
         if not rows:
             return None
         statements = [{"reconciliation_id": row.id, "status": row.status, **bank_summary(row)} for row in rows]  # one per bank account
