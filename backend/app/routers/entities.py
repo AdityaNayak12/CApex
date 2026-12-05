@@ -7,7 +7,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import select
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.db.session import get_db
 from app.audit.activity import append_activity, require_auditor, require_role
@@ -40,6 +40,8 @@ class EntityCreate(BaseModel):
 class EntityUpdate(BaseModel):
     """Only the fields sent are changed; an explicit null clears gstin, sector, rule_pack or constitution."""
     name: Optional[str] = None
+    # Used by scrutiny only when the engagement has no planning materiality.
+    materiality_threshold: Optional[Decimal] = Field(None, ge=0, max_digits=15, decimal_places=2)
     gstin: Optional[str] = None
     sector: Optional[str] = None
     rule_pack: Optional[str] = None
@@ -151,7 +153,7 @@ def update_entity(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Edit the entity's name, GSTIN, sector, scrutiny rule pack or constitution (the constitution picks its statement format)."""
+    """Edit the entity's name, materiality, GSTIN, sector, scrutiny rule pack or constitution (the constitution picks its statement format)."""
     require_auditor(current_user)
     entity = db.execute(
         select(Entity).where(Entity.id == entity_id, Entity.organization_id == current_user.organization_id)
@@ -163,6 +165,8 @@ def update_entity(
         if not (changes["name"] or "").strip():
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Entity name is required.")
         changes["name"] = changes["name"].strip()
+    if "materiality_threshold" in changes and changes["materiality_threshold"] is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Materiality cannot be cleared.")
     if "gstin" in changes:
         try:
             changes["gstin"] = parse_gstin(changes["gstin"])["gstin"] if changes["gstin"] and changes["gstin"].strip() else None
@@ -182,6 +186,8 @@ def update_entity(
         if before == after:
             continue
         setattr(entity, field, after)
+        if isinstance(after, Decimal):  # activity metadata is JSON
+            before, after = format(before, "f"), format(after, "f")
         append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=entity.id, engagement_id=None, action=f"entity.{field}.updated", object_type="entity", object_id=entity.id, metadata={"before": before, "after": after})
     db.commit()
     db.refresh(entity)

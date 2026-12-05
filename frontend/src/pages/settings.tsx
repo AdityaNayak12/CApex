@@ -9,7 +9,7 @@ import TeamSettings from "../components/TeamSettings";
 import { canManageTeam } from "../lib/live/team";
 import { canWriteAudit } from "../permissions";
 import { updateEntity } from "../audit-api";
-import { RULE_PACKS, rulePackError } from "../lib/live/setup";
+import { RULE_PACKS, parseMateriality, rulePackError } from "../lib/live/setup";
 import { useToast } from "../components/toast";
 import { BASE_URL, requestErrorMessage } from "../utils";
 
@@ -29,6 +29,29 @@ export default function SettingsPage() {
       toast("Could not change the rule pack", requestErrorMessage(err), "info");
     } finally {
       setSavingPack(false);
+    }
+  };
+  // The draft is kept per entity so switching client shows that client's saved value.
+  const [materialityDraft, setMaterialityDraft] = useState<{ entityId: number; text: string } | null>(null);
+  const [savingMateriality, setSavingMateriality] = useState(false);
+  const materialityText = activeEntity && materialityDraft?.entityId === activeEntity.id ? materialityDraft.text : String(activeEntity?.materiality_threshold ?? "");
+  const saveMateriality = async () => {
+    if (!activeEntity) return;
+    const value = parseMateriality(materialityText);
+    if (value === null) {
+      toast("Check the materiality", "Enter an amount in ₹, for example 250000.", "info");
+      return;
+    }
+    setSavingMateriality(true);
+    try {
+      await updateEntity(BASE_URL, authFetch, activeEntity.id, { materiality_threshold: value });
+      await refresh();
+      setMaterialityDraft(null);
+      toast("Materiality saved", activeEntity.name);
+    } catch (err: unknown) {
+      toast("Could not change the materiality", requestErrorMessage(err), "info");
+    } finally {
+      setSavingMateriality(false);
     }
   };
   const role = user?.role ?? null;
@@ -63,6 +86,36 @@ export default function SettingsPage() {
               ))}
             </select>
             <p className="mt-2 text-[12px] text-muted-foreground">An engagement keeps the pack pinned when it was created; new engagements use this one. Manufacturing needs the Manufacturing sector.</p>
+          </Card>
+        )}
+        {activeEntity && (
+          <Card title="Client materiality">
+            <label htmlFor="settings-materiality" className="caps">{activeEntity.name}</label>
+            <form
+              className="mt-1 flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void saveMateriality();
+              }}
+            >
+              <input
+                id="settings-materiality"
+                inputMode="decimal"
+                value={materialityText}
+                onChange={(e) => setMaterialityDraft({ entityId: activeEntity.id, text: e.target.value })}
+                disabled={!canWriteAudit(role) || savingMateriality}
+                placeholder="Amount in ₹"
+                className="mono w-full rounded-md border bg-background px-3 py-2 text-sm disabled:opacity-60"
+              />
+              <button
+                type="submit"
+                disabled={!canWriteAudit(role) || savingMateriality || materialityDraft?.entityId !== activeEntity.id}
+                className="rounded-md border px-3 py-2 text-[13px] font-semibold hover:bg-elevated disabled:opacity-60"
+              >
+                Save
+              </button>
+            </form>
+            <p className="mt-2 text-[12px] text-muted-foreground">Scrutiny uses the engagement's performance materiality from Planning. This amount applies only when Planning has none.</p>
           </Card>
         )}
       </div>

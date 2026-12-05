@@ -147,3 +147,37 @@ export function buildTaskPayload(form: typeof initialTask) {
 export const memberLabel = (member: { user_id: number; role: string }) => `User #${member.user_id} (${member.role})`;
 
 export const memberPillState = (role: string) => (role === "partner" ? "ink" : role === "client" ? "low" : "teal");
+
+// ---- materiality applied to findings ----
+type PlannedMateriality = { overall_materiality: string | null; performance_materiality: string | null; trivial_error: string | null } | null | undefined;
+
+const money = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+};
+
+/** The threshold scrutiny applies, as backend/app/routers/scrutiny.py _run_materiality picks it. */
+export function scrutinyMateriality(planned: PlannedMateriality, entityThreshold: unknown): string | null {
+  const performance = money(planned?.performance_materiality);
+  if (performance !== null) return `Performance materiality ${inr(performance)}`;
+  const overall = money(planned?.overall_materiality);
+  if (overall !== null) return `Overall materiality ${inr(overall)}`;
+  const entity = money(entityThreshold);
+  return entity === null ? null : `Client materiality ${inr(entity)}`;
+}
+
+/** Where an amount sits against the engagement's planned materiality; the client threshold stands in when none is planned. */
+export function materialityBand(amount: number, planned: PlannedMateriality, entityThreshold: unknown): string | null {
+  const a = Math.abs(amount);
+  const overall = money(planned?.overall_materiality);
+  if (overall === null) {
+    const entity = money(entityThreshold);
+    if (entity === null) return null;
+    return a >= entity ? "Above materiality" : "Below materiality";
+  }
+  if (a >= overall) return "Above materiality";
+  if (a >= (money(planned?.performance_materiality) ?? overall)) return "Above performance materiality";
+  if (a >= (money(planned?.trivial_error) ?? 0)) return "Above clearly trivial threshold";
+  return "Clearly trivial";
+}

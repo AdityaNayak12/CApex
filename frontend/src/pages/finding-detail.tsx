@@ -6,10 +6,12 @@ import { useToast } from "../components/toast";
 import { useFindingsData } from "../components/use-findings";
 import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, StateFlow, Th, Td, SegTabs } from "../components/ui/bits";
 import { inr } from "../lib/format";
-import { getFinding, updateException, updateFinding } from "../audit-api";
+import { getFinding, getMateriality, updateException, updateFinding } from "../audit-api";
+import type { MaterialityAssessment } from "../types";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, formatSeverity, requestErrorMessage, ruleLabel } from "../utils";
 import { allowedTransitions, appendNote, parseNotes, toFindingView, type FindingView } from "../lib/live/findings";
+import { materialityBand, scrutinyMateriality } from "../lib/live/planning";
 import { cn } from "@/lib/utils";
 import { ArrowLeft, Check, FileText, Link2, MessageSquare, Paperclip, Send, ShieldAlert, UserPlus } from "lucide-react";
 
@@ -45,6 +47,18 @@ export default function FindingDetailPage() {
       live = false;
     };
   }, [authFetch, engagementId, wantFetch, params.id]);
+  const [planned, setPlanned] = useState<{ engagementId: number; value: MaterialityAssessment | null } | null>(null);
+  useEffect(() => {
+    if (engagementId === null) return;
+    let live = true;
+    getMateriality(BASE_URL, authFetch, engagementId)
+      .then((value) => live && setPlanned({ engagementId, value }))
+      .catch(() => live && setPlanned({ engagementId, value: null })); // the client threshold stands in
+    return () => {
+      live = false;
+    };
+  }, [authFetch, engagementId]);
+  const plannedMateriality = planned?.engagementId === engagementId ? planned.value : null;
   const got = fetched?.id === params.id ? fetched.view : null;
   const f = row ? (got ? { ...row, explanation: got.explanation, action: got.action, voucher: got.voucher } : row) : (got ?? undefined);
   const fetchPending = wantFetch && fetched?.id !== params.id;
@@ -158,7 +172,7 @@ export default function FindingDetailPage() {
         <div className="text-right">
           <div className="caps">Amount</div>
           <div className="mono text-2xl font-semibold">{f.amount === null ? "—" : inr(f.amount)}</div>
-          {f.amount !== null && <div className="text-[11px] text-muted-foreground">{f.amount >= 1250000 ? "Above materiality" : f.amount >= 937500 ? "Above performance materiality" : "Above trivial threshold"}</div>}
+          {f.amount !== null && <div className="text-[11px] text-muted-foreground">{materialityBand(f.amount, plannedMateriality, activeEntity?.materiality_threshold)}</div>}
         </div>
       </div>
 
@@ -225,7 +239,7 @@ export default function FindingDetailPage() {
               </div>
               <div>
                 <div className="caps">Thresholds applied</div>
-                <div className="mt-0.5 text-foreground">{activeEntity ? `Materiality ${inr(activeEntity.materiality_threshold)}` : "—"}</div>
+                <div className="mt-0.5 text-foreground">{scrutinyMateriality(plannedMateriality, activeEntity?.materiality_threshold) ?? "—"}</div>
               </div>
               <div>
                 <div className="caps">Pack version</div>
