@@ -131,6 +131,11 @@ def cors_origins() -> list[str]:
     return _list("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
 
 
+def registration_enabled() -> bool:
+    """Open by default. ALLOW_REGISTRATION=0 stops anyone creating a new firm (by password or Google); invites still work."""
+    return os.getenv("ALLOW_REGISTRATION", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
 def api_docs_enabled() -> bool:
     """Interactive docs and the schema map every endpoint, so they are off unless ENABLE_API_DOCS=1."""
     return os.getenv("ENABLE_API_DOCS") == "1"
