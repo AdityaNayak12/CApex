@@ -35,16 +35,7 @@ import { engagementCode } from "../lib/live/session";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { cn } from "@/lib/utils";
 import type { AuditTask, PlanningChecklistItem, PlanningResponse, PlanningRole } from "../types";
-import { ArrowRight, CalendarDays, Check } from "lucide-react";
-
-const milestones = [
-  { m: "Engagement acceptance & independence", d: "05 Sep 2026", s: "done" },
-  { m: "Planning memo & materiality (WP A-1..A-3)", d: "14 Sep 2026", s: "done" },
-  { m: "Data import & readiness", d: "24 Sep 2026", s: "done" },
-  { m: "Scrutiny, findings, evidence", d: "05 Oct 2026", s: "current" },
-  { m: "Analytics, recons, workpapers", d: "12 Oct 2026", s: "todo" },
-  { m: "Partner review & pack", d: "20 Oct 2026", s: "todo" },
-];
+import { ArrowRight } from "lucide-react";
 
 const inputCls = "mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal/50";
 const primaryBtn = "flex items-center justify-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50";
@@ -284,19 +275,6 @@ export default function PlanningPage() {
       </div>
       <div className="mt-4 grid gap-4 xl:grid-cols-3">
         <div className="space-y-4">
-        <Card title="Timeline" pad={false}>
-          <ul>
-            {milestones.map((x) => (
-              <li key={x.m} className="flex items-center gap-3 border-b px-4 py-3 text-[13px] last:border-0">
-                <span className={x.s === "done" ? "flex size-5 items-center justify-center rounded-full bg-success/20 text-success" : x.s === "current" ? "size-5 rounded-full border-2 border-teal" : "size-5 rounded-full border border-dashed"}>{x.s === "done" && <Check className="size-3" />}</span>
-                <span className="flex-1">{x.m}</span>
-                <span className="mono flex items-center gap-1 text-[11px] text-muted-foreground">
-                  <CalendarDays className="size-3" /> {x.d}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </Card>
         <Card title="Checklist" action={<span className="text-[12px] text-muted-foreground">{progress.done}/{progress.total} complete</span>}>
           <fieldset disabled={!canWrite} className="contents">
             {planning.checklist.length === 0 ? (

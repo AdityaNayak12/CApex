@@ -112,6 +112,22 @@ def test_signed_credit_line_drives_negative_debit_balance(entity):
     assert "FOR-NEGATIVE-BALANCE" in rules
 
 
+def test_credit_balance_on_credit_normal_account_is_not_flagged(entity):
+    row = entry(1, date(2025, 5, 1), amount="45000", side="credit", account_name="Sales Account")
+    row.lines[0].ledger_account.normal_balance = "credit"
+    rules = {finding.rule_name for finding in run_case(entity, [row])}
+    assert not rules & {"FOR-NEGATIVE-BALANCE", "FOR-ABNORMAL-BALANCE"}
+
+
+def test_balance_checks_use_trial_balance_closing_over_period_movement(entity):
+    # A debtor collected more than it was billed this year but still owes money at year end.
+    collected = entry(1, date(2025, 5, 1), amount="80000", side="credit", account_name="Debtor")
+    clean = run_forensic_checks(entity, [collected], START, END, {}, closing_balances={1: Decimal("20000")})
+    assert not {f.rule_name for f in clean} & {"FOR-NEGATIVE-BALANCE", "FOR-ABNORMAL-BALANCE"}
+    overdrawn = run_forensic_checks(entity, [collected], START, END, {}, closing_balances={1: Decimal("-5000")})
+    assert {"FOR-NEGATIVE-BALANCE", "FOR-ABNORMAL-BALANCE"} <= {f.rule_name for f in overdrawn}
+
+
 def test_period_end_window_includes_configured_boundary(entity):
     row = entry(1, END - timedelta(days=3))
     rules = {finding.rule_name for finding in run_case(entity, [row], {"period_end_days": 3})}

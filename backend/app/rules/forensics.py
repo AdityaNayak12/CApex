@@ -221,8 +221,12 @@ def _setting(settings: dict[str, Any], key: str) -> Any:
     return DEFAULT_FORENSIC_SETTINGS[key] if value is None and key not in {"high_value_threshold", "account_movement_threshold"} else value
 
 
-def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: date, period_end: date, settings: dict[str, Any] | None = None) -> list[AuditException]:
-    """Run the versioned forensic pack with explicit deterministic thresholds."""
+def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: date, period_end: date, settings: dict[str, Any] | None = None, closing_balances: dict[Any, Decimal] | None = None) -> list[AuditException]:
+    """Run the versioned forensic pack with explicit deterministic thresholds.
+
+    closing_balances maps ledger account id to its signed (debit-positive) trial balance closing; the balance
+    checks use it when given, because the period's movement alone ignores the opening balance.
+    """
     configured = dict(DEFAULT_FORENSIC_SETTINGS)
     configured.update(getattr(entity, "forensic_settings", {}) or {})
     configured.update(settings or {})
@@ -407,11 +411,14 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
             amount = _decimal(_value(line, "amount")).copy_abs()
             balances[account_id] += amount if str(_value(line, "side", "debit")).lower() == "debit" else -amount
             balance_rows[account_id] = (row, account, line)
+    closing = {str(key): _decimal(value) for key, value in (closing_balances or {}).items()}
     for account_id, balance in sorted(balances.items()):
+        balance = closing.get(account_id, balance)
         row, account, line = balance_rows[account_id]
         normal = str(_value(account, "normal_balance", _value(line, "normal_balance", "")) or "").lower()
         abnormal = balance < 0 if normal == "debit" else balance > 0 if normal == "credit" else False
-        if balance < 0:
+        # A credit balance is the normal state of income, liability and capital accounts, not a finding.
+        if balance < 0 and normal not in ("credit", "any"):
             findings.append(_finding(entity, "FOR-NEGATIVE-BALANCE", row, period_start, period_end, f"Account '{_account_name(line) or account_id}' has a negative signed balance of {balance:.2f}.", action="Reconcile the negative balance and confirm whether the account classification is correct.", account_id=_account_id(line), key=("negative", account_id, str(balance))))
         if abnormal or (balance < 0 and not normal):
             findings.append(_finding(entity, "FOR-ABNORMAL-BALANCE", row, period_start, period_end, f"Account '{_account_name(line) or account_id}' has an abnormal signed balance of {balance:.2f}.", action="Reconcile account classification and supporting ledger entries.", account_id=_account_id(line), key=("balance", account_id, str(balance))))
