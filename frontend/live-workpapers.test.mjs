@@ -13,6 +13,7 @@ import {
   filterWorkpapers,
   nextWorkpaperStates,
   unlinkedOptions,
+  linkedFileId,
   workpaperContents,
   workpaperCounts,
   workpaperRef,
@@ -143,4 +144,10 @@ test("pickers offer only what is not yet linked to the current version", () => {
   const files = [{ id: 1 }, { id: 2 }, { id: 3 }];
   const links = [{ version_id: 7, evidence_file_id: 1 }, { version_id: 6, evidence_file_id: 2 }];
   assert.deepEqual(unlinkedOptions(files, links, 7, (l) => l.evidence_file_id).map((f) => f.id), [2, 3]);
+
+  // A version-only link still takes its file out of the picker.
+  const versioned = [{ id: 1, versions: [{ id: 10 }] }, { id: 2, versions: [{ id: 20 }, { id: 21 }] }];
+  const versionLinks = [{ version_id: 7, evidence_file_id: null, evidence_version_id: 21 }];
+  assert.equal(linkedFileId(versionLinks[0], versioned), 2);
+  assert.deepEqual(unlinkedOptions(versioned, versionLinks, 7, (l) => linkedFileId(l, versioned)).map((f) => f.id), [1]);
 });

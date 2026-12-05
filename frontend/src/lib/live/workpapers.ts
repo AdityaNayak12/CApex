@@ -213,6 +213,15 @@ export function findingLinkLabel(exceptionId: number, findings: ReadonlyArray<Fi
 }
 
 /** Options not yet linked to this workpaper version, so the picker never offers a duplicate the server refuses. */
+/** The evidence file a link points at; a version-only link names the file through that version. */
+export function linkedFileId(
+  link: { evidence_file_id: number | null; evidence_version_id: number | null },
+  files: ReadonlyArray<{ id: number; versions?: ReadonlyArray<{ id: number }> }>,
+): number | null {
+  if (link.evidence_file_id !== null) return link.evidence_file_id;
+  return files.find((f) => f.versions?.some((v) => v.id === link.evidence_version_id))?.id ?? null;
+}
+
 export function unlinkedOptions<T extends { id: number }, L extends { version_id: number | null }>(
   options: ReadonlyArray<T>,
   links: ReadonlyArray<L>,
