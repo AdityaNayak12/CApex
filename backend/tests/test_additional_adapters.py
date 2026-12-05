@@ -358,3 +358,27 @@ def test_zoho_materialization_is_idempotent_and_keeps_import_batch_lineage():
             assert len(session.scalars(select(JournalLine)).all()) == 2
     finally:
         Base.metadata.drop_all(engine)
+
+
+def test_bank_statement_reads_indian_bank_export_layouts():
+    hdfc = parse_bank_statement(
+        b"HDFC BANK Ltd.,,,,,,\n"
+        b"Account No : 50100123456789,,,,,,\n"
+        b"Date,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance\n"
+        b"********,********,********,********,********,********,********\n"
+        b'01/04/25,NEFT CR-ACME LTD,N091250123,01/04/25,,"1,00,000.00","1,50,000.00"\n'
+        b'05/04/25,SERVICE CHARGES,,05/04/25,118.00,,"1,49,882.00"\n',
+        "hdfc.csv",
+    )
+    rows = list(hdfc.source_rows)
+    assert [(row["date"], row["amount"], row["source_reference"]) for row in rows] == [("2025-04-01", "-100000.00", "N091250123"), ("2025-04-05", "118.00", None)]
+    assert rows[1]["row_id"] == "bank_statement:6"  # no reference: the file row number identifies it
+    assert hdfc.skipped_rows == 1  # the ******** separator
+
+    workbook = openpyxl.Workbook()
+    for line in (["State Bank of India"], ["Txn Date", "Description", "Ref No./Cheque No.", "Debit", "Credit", "Balance"], ["1 Apr 2025", "TRANSFER", None, None, 500, 1500]):
+        workbook.active.append(line)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    sbi = list(parse_bank_statement(buffer.getvalue(), "sbi.xlsx").source_rows)
+    assert (sbi[0]["date"], sbi[0]["amount"], sbi[0]["row_id"]) == ("2025-04-01", "-500", "bank_statement:3")

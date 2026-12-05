@@ -128,7 +128,8 @@ def _date(value: Any, *, row_number: int, label: str, required: bool = True) -> 
         if required:
             raise AdapterValidationError(f"Row {row_number}: {label} is required.", row_number=row_number)
         return None
-    for pattern in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%m/%d/%Y", "%Y/%m/%d"):
+    # Two-digit years and month names are how Indian bank exports write dates (01/04/25, 01-Apr-2025).
+    for pattern in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%m/%d/%Y", "%Y/%m/%d", "%d/%m/%y", "%d-%m-%y", "%d-%b-%Y", "%d %b %Y", "%d-%b-%y", "%d %b %y"):
         try:
             return datetime.strptime(text, pattern).date()
         except ValueError:
@@ -173,8 +174,19 @@ def _pick(row: Mapping[str, Any], aliases: Iterable[str]) -> Any:
     return None
 
 
-def read_tabular(content: bytes, filename: str | None = None) -> tuple[list[tuple[int, dict[str, Any]]], int, int, str]:
-    """Read CSV/XLSX with source row numbers; reject malformed containers."""
+def _header_index(rows: list[Any], header_aliases: Iterable[str] | None) -> int:
+    """Index of the header row: the first row, or with aliases the first row naming one (bank exports put titles above the table)."""
+    if header_aliases is None:
+        return 0
+    wanted = {_header_key(alias) for alias in header_aliases}
+    for index, row in enumerate(rows):
+        if any(_header_key(cell) in wanted for cell in row or ()):
+            return index
+    raise AdapterValidationError("No header row with a date column was found.")
+
+
+def read_tabular(content: bytes, filename: str | None = None, *, header_aliases: Iterable[str] | None = None) -> tuple[list[tuple[int, dict[str, Any]]], int, int, str]:
+    """Read CSV/XLSX with source row numbers; reject malformed containers. Rows above the header are not input rows."""
     content = bytes(content)
     suffix = PurePath(filename or "").suffix.casefold()
     if suffix == ".xlsm":
@@ -197,9 +209,10 @@ def read_tabular(content: bytes, filename: str | None = None) -> tuple[list[tupl
         finally:
             workbook.close()
         media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        if not values or not values[0]:
+        first = _header_index(values, header_aliases) if values else 0
+        if not values or not values[first]:
             raise AdapterValidationError("XLSX must include a non-empty header row.")
-        raw_headers = list(values[0])
+        raw_headers = list(values[first])
         non_empty_headers = [index for index, value in enumerate(raw_headers) if _text(value)]
         if not non_empty_headers:
             raise AdapterValidationError("XLSX must include a non-empty header row.")
@@ -211,29 +224,36 @@ def read_tabular(content: bytes, filename: str | None = None) -> tuple[list[tupl
             raise AdapterValidationError("XLSX headers must be unique.")
         result = []
         skipped = 0
-        for row_number, values_row in enumerate(values[1:], 2):
+        for row_number, values_row in enumerate(values[first + 1:], first + 2):
             row = {headers[index]: value for index, value in enumerate(values_row[:len(headers)])}
             if any(_text(value) for value in values_row[len(headers):]):
                 raise AdapterValidationError(
                     f"Row {row_number}: too many columns.",
-                    input_rows=len(values) - 1,
+                    input_rows=len(values) - first - 1,
                     row_number=row_number,
                 )
             if not any(value not in (None, "") for value in row.values()):
                 skipped += 1
                 continue
             result.append((row_number, row))
-        return result, len(values) - 1, skipped, media_type
+        return result, len(values) - first - 1, skipped, media_type
 
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise AdapterValidationError("CSV must be UTF-8 encoded.") from exc
     reader = csv.reader(io.StringIO(text), strict=True)
+    first = 0
+    wanted = None if header_aliases is None else {_header_key(alias) for alias in header_aliases}
     try:
         headers = next(reader)
+        while wanted is not None and not any(_header_key(cell) in wanted for cell in headers):
+            headers = next(reader)
+            first += 1
     except StopIteration as exc:
-        raise AdapterValidationError("CSV must include a non-empty header row.") from exc
+        raise AdapterValidationError("CSV must include a non-empty header row." if header_aliases is None else "No header row with a date column was found.") from exc
+    except csv.Error as exc:
+        raise AdapterValidationError("CSV has malformed quoting or field structure.") from exc
     headers = [str(value).strip() for value in headers]
     if not headers or any(not value for value in headers):
         raise AdapterValidationError("CSV must include a non-empty header row.")
@@ -243,7 +263,7 @@ def read_tabular(content: bytes, filename: str | None = None) -> tuple[list[tupl
     skipped = 0
     input_rows = 0
     try:
-        for row_number, values_row in enumerate(reader, 2):
+        for row_number, values_row in enumerate(reader, first + 2):
             input_rows += 1
             if not any(_text(value) for value in values_row):
                 skipped += 1
@@ -261,8 +281,8 @@ def read_tabular(content: bytes, filename: str | None = None) -> tuple[list[tupl
 
 def _amount(row: Mapping[str, Any], *, row_number: int) -> Decimal:
     signed = _pick(row, ("Amount", "Amount in local currency", "Signed Amount", "Net Amount", "Transaction Amount"))
-    debit = _pick(row, ("Debit", "Debit Amount", "Withdrawal", "Withdrawals"))
-    credit = _pick(row, ("Credit", "Credit Amount", "Deposit", "Deposits"))
+    debit = _pick(row, ("Debit", "Debit Amount", "Withdrawal", "Withdrawals", "Withdrawal Amt.", "Withdrawal Amount", "Withdrawal Amount (INR)", "Dr Amount"))
+    credit = _pick(row, ("Credit", "Credit Amount", "Deposit", "Deposits", "Deposit Amt.", "Deposit Amount", "Deposit Amount (INR)", "Cr Amount"))
     if signed not in (None, ""):
         return _decimal(signed, row_number=row_number, label="amount") or Decimal("0")
     if debit in (None, "") and credit in (None, ""):
@@ -349,6 +369,20 @@ def parse_journal_file(
     return JournalAdapterResult(source_family=SourceFamily(source_family), rows=tuple(rows), entries=tuple(canonical), input_rows=input_rows, accepted_rows=len(rows), skipped_rows=skipped_rows, coverage_start=min(dates) if dates else start, coverage_end=max(dates) if dates else end, requested_period_start=start, requested_period_end=end, content_sha256=hashlib.sha256(bytes(content)).hexdigest())
 
 
+def _is_decoration(row: Mapping[str, Any], date_aliases: Iterable[str]) -> bool:
+    """A separator or footer line in a bank export: no readable date and no readable amount."""
+    try:
+        if _date(_pick(row, date_aliases), row_number=0, label="date", required=False) is not None:
+            return False
+    except AdapterValidationError:
+        pass
+    try:
+        _amount(row, row_number=0)
+    except AdapterValidationError:
+        return True
+    return False
+
+
 def parse_reconciliation_source(
     content: bytes,
     *,
@@ -360,8 +394,11 @@ def parse_reconciliation_source(
     semantic_fields: Mapping[str, Iterable[str]] | None = None,
     target_period_start: Any = None,
     target_period_end: Any = None,
+    id_required: bool = True,
+    statement_layout: bool = False,
 ) -> ReconciliationSourceResult:
-    source_rows, input_rows, skipped_rows, media_type = read_tabular(content, filename)
+    """statement_layout: find the header below title lines and skip rows with neither a date nor an amount (separators, footers)."""
+    source_rows, input_rows, skipped_rows, media_type = read_tabular(content, filename, header_aliases=required_date_aliases if statement_layout else None)
     start = _date(target_period_start, row_number=0, label="target period start") if target_period_start is not None else None
     end = _date(target_period_end, row_number=0, label="target period end") if target_period_end is not None else None
     if (start is None) != (end is None):
@@ -372,17 +409,20 @@ def parse_reconciliation_source(
     for source_row_number, raw in source_rows:
         try:
             row = {str(key).strip(): value for key, value in raw.items()}
+            if statement_layout and _is_decoration(row, required_date_aliases):
+                skipped_rows += 1
+                continue
             source_id = _text(_pick(row, required_id_aliases))
-            if not source_id:
+            if not source_id and id_required:
                 raise AdapterValidationError(f"Row {source_row_number}: source identifier is required.", input_rows=input_rows, skipped_rows=skipped_rows, row_number=source_row_number)
             parsed_date = _date(_pick(row, required_date_aliases), row_number=source_row_number, label="date")
             assert parsed_date is not None
             if start is not None and not start <= parsed_date <= end:
                 raise AdapterValidationError(f"Row {source_row_number}: date is outside declared coverage.", input_rows=input_rows, skipped_rows=skipped_rows, row_number=source_row_number)
             amount = _amount(row, row_number=source_row_number)
-            source_row_id = f"{adapter_key}:{source_row_number}:{source_id}"
+            source_row_id = f"{adapter_key}:{source_row_number}:{source_id}" if source_id else f"{adapter_key}:{source_row_number}"
             normalized = _json_safe(dict(row))
-            normalized.update({"row_id": source_row_id, "source_row_id": source_row_id, "source_reference": source_id, "source_row_number": source_row_number, "date": parsed_date.isoformat(), "amount": format(amount, "f"), "source_adapter": adapter_key})
+            normalized.update({"row_id": source_row_id, "source_row_id": source_row_id, "source_reference": source_id or None, "source_row_number": source_row_number, "date": parsed_date.isoformat(), "amount": format(amount, "f"), "source_adapter": adapter_key})
             for field_name, aliases in (semantic_fields or {}).items():
                 value = _pick(row, aliases)
                 if value not in (None, ""):
