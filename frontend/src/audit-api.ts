@@ -176,12 +176,12 @@ export function createEntity(
   return requestJson<Entity>(authFetch, endpoint(baseUrl, "/entities"), json(payload));
 }
 
-// Only the fields sent change; null clears gstin, sector, rule_pack or constitution.
+// Only the fields sent change; null clears gstin, sector, rule_pack or constitution (never materiality).
 export function updateEntity(
   baseUrl: string,
   authFetch: AuthFetch,
   entityId: number,
-  payload: { name?: string; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null },
+  payload: { name?: string; materiality_threshold?: number; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null },
 ) {
   return requestJson<Entity>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json(payload), method: "PATCH" });
 }
@@ -576,6 +576,10 @@ export function saveChecklist(baseUrl: string, authFetch: AuthFetch, engagementI
 
 export function saveRisk(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: Record<string, unknown>) {
   return requestJson<RiskAssessment>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/risks`), json(payload));
+}
+
+export function getMateriality(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<MaterialityAssessment | null>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/materiality`));
 }
 
 export function saveMateriality(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: Record<string, unknown>) {

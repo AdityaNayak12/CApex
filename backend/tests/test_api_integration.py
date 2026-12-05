@@ -1021,7 +1021,7 @@ def test_api_preserve_notes_multiple_exceptions_for_same_account(monkeypatch):
 
     from app.db.models import AuditException
 
-    def mock_run_scrutiny(entity, accounts, snapshots, period_start, period_end, rule_pack=None):
+    def mock_run_scrutiny(entity, accounts, snapshots, period_start, period_end, rule_pack=None, *, materiality=None):
         del snapshots, period_start, period_end, rule_pack
         cash_acc = next(a for a in accounts if a.name == "Cash-in-hand")
         return [
@@ -1096,7 +1096,7 @@ def test_forensic_rerun_preserves_finding_workflow_metadata(monkeypatch):
     )
     assert upload_response.status_code == 200
 
-    def mock_run_scrutiny(entity, accounts, snapshots, period_start, period_end, rule_pack=None, *, entries=None, settings=None):
+    def mock_run_scrutiny(entity, accounts, snapshots, period_start, period_end, rule_pack=None, *, entries=None, settings=None, materiality=None):
         del accounts, snapshots, rule_pack, entries, settings
         return [AuditException(
             entity_id=entity.id,

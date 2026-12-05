@@ -66,6 +66,14 @@ def test_fixture_exceptions_matching_requirements():
         assert "Petty Cash Variance" in exc_names_low
         assert len(exceptions_low_materiality) == 5
 
+        # Case C: a run-level materiality overrides the entity's without writing it
+        entity.materiality_threshold = Decimal("5000.00")
+        session.commit()
+        overridden = run_scrutiny(entity, accounts, snapshots, parsed_data["entity"]["financial_year_start"], parsed_data["entity"]["financial_year_end"], materiality=Decimal("0.00"))
+        assert len(overridden) == 5
+        assert entity.materiality_threshold == Decimal("5000.00")
+        assert not session.dirty
+
     finally:
         session.close()
         Base.metadata.drop_all(engine)

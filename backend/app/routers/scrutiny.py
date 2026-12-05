@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.db.session import get_db
 from app import jobs
-from app.audit.planning import Engagement
+from app.audit.planning import Engagement, MaterialityAssessment
 from app.audit.activity import append_activity, require_auditor
 from app.audit.immutability import require_mutable_engagement
 from app.db.models import AuditException, Entity, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount, ReviewAction, ScrutinyRun, TrialBalanceSnapshot, User
@@ -322,6 +322,18 @@ def _scrutiny_target(
     return target_engagement_id, pack
 
 
+def _run_materiality(db: Session, entity: Entity, engagement_id: int | None) -> tuple[Decimal, str]:
+    """The threshold a run applies: the engagement's planned performance materiality, else its overall, else the entity's."""
+    planned = db.scalar(
+        select(MaterialityAssessment).where(MaterialityAssessment.engagement_id == engagement_id).order_by(MaterialityAssessment.id.desc())
+    ) if engagement_id is not None else None
+    if planned is not None and planned.performance_materiality is not None:
+        return planned.performance_materiality, "planning_performance"
+    if planned is not None and planned.overall_materiality is not None:
+        return planned.overall_materiality, "planning_overall"
+    return entity.materiality_threshold, "entity"
+
+
 def execute_scrutiny_run(
     db: Session,
     entity: Entity,
@@ -419,13 +431,14 @@ def execute_scrutiny_run(
     )
     db.add(scrutiny_run)
     db.flush()
+    materiality, materiality_source = _run_materiality(db, entity, target_engagement_id)
     if pack_needs_entries:
         exceptions = run_scrutiny(
             entity, accounts, snapshots, period_start, period_end, pack,
-            entries=entries, settings=getattr(entity, "forensic_settings", None),
+            entries=entries, settings=getattr(entity, "forensic_settings", None), materiality=materiality,
         )
     else:
-        exceptions = run_scrutiny(entity, accounts, snapshots, period_start, period_end, pack)
+        exceptions = run_scrutiny(entity, accounts, snapshots, period_start, period_end, pack, materiality=materiality)
 
     for exc in exceptions:
         exc.period_start = period_start
@@ -458,6 +471,8 @@ def execute_scrutiny_run(
         "dataset_fingerprint": dataset["dataset_fingerprint"],
         "source_batch_ids": dataset["source_batch_ids"],
         "engagement_id": target_engagement_id,
+        "materiality_used": format(materiality, "f"),
+        "materiality_source": materiality_source,
     }
     db.commit()
 

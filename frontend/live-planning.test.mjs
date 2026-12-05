@@ -12,10 +12,12 @@ import {
   initialMateriality,
   initialSampling,
   materialityAmount,
+  materialityBand,
   memberLabel,
   memberPillState,
   replaceById,
   riskBarValue,
+  scrutinyMateriality,
   stateLabel,
   transitionLabel,
   transitionNoteError,
@@ -126,4 +128,22 @@ test("member helpers", () => {
   assert.equal(memberPillState("partner"), "ink");
   assert.equal(memberPillState("client"), "low");
   assert.equal(memberPillState("preparer"), "teal");
+});
+
+test("findings are banded against planned materiality, else the client threshold", () => {
+  const planned = { overall_materiality: "10000.00", performance_materiality: "7500.00", trivial_error: "500.00" };
+  assert.equal(materialityBand(10000, planned, "1000"), "Above materiality");
+  assert.equal(materialityBand(-8000, planned, "1000"), "Above performance materiality");
+  assert.equal(materialityBand(500, planned, "1000"), "Above clearly trivial threshold");
+  assert.equal(materialityBand(499, planned, "1000"), "Clearly trivial");
+  assert.equal(materialityBand(1000, null, "1000.00"), "Above materiality");
+  assert.equal(materialityBand(999, { overall_materiality: null, performance_materiality: null, trivial_error: null }, "1000.00"), "Below materiality");
+  assert.equal(materialityBand(999, null, undefined), null);
+});
+
+test("the threshold shown is the one scrutiny applies", () => {
+  assert.equal(scrutinyMateriality({ overall_materiality: "10000", performance_materiality: "7500", trivial_error: null }, "1000"), "Performance materiality ₹7,500");
+  assert.equal(scrutinyMateriality({ overall_materiality: "10000", performance_materiality: null, trivial_error: null }, "1000"), "Overall materiality ₹10,000");
+  assert.equal(scrutinyMateriality(null, "1000.00"), "Client materiality ₹1,000");
+  assert.equal(scrutinyMateriality(null, null), null);
 });
