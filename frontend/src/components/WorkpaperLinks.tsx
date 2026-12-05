@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { addWorkpaperEvidenceLink, addWorkpaperFindingLink, getEvidence, listFindings, type AuthFetch } from "../audit-api";
 import { useToast } from "./toast";
 import { BASE_URL, requestErrorMessage } from "../utils";
-import { evidenceLinkLabel, findingLinkLabel, findingOptionLabel, unlinkedOptions } from "../lib/live/workpapers";
+import { evidenceLinkLabel, findingLinkLabel, findingOptionLabel, linkedFileId, unlinkedOptions } from "../lib/live/workpapers";
 import type { EvidenceFile, Finding, Workpaper } from "../types";
 import { Link2, Plus } from "lucide-react";
 
@@ -18,7 +18,8 @@ export function WorkpaperLinks({ authFetch, engagementId, workpaper, canWrite, o
   onLinked: () => void;
 }) {
   const { toast } = useToast();
-  const [options, setOptions] = useState<{ engagementId: number; files: EvidenceFile[]; findings: Finding[] } | null>(null);
+  // null marks a list that failed to load, so it is not shown as an empty engagement.
+  const [options, setOptions] = useState<{ engagementId: number; files: EvidenceFile[] | null; findings: Finding[] | null } | null>(null);
   const [fileId, setFileId] = useState("");
   const [findingId, setFindingId] = useState("");
   const [busy, setBusy] = useState(false);
@@ -30,8 +31,8 @@ export function WorkpaperLinks({ authFetch, engagementId, workpaper, canWrite, o
       if (!live) return;
       setOptions({
         engagementId,
-        files: evidence.status === "fulfilled" ? evidence.value.files : [],
-        findings: findings.status === "fulfilled" ? findings.value.rows : [],
+        files: evidence.status === "fulfilled" ? evidence.value.files : null,
+        findings: findings.status === "fulfilled" ? findings.value.rows : null,
       });
     });
     return () => {
@@ -40,13 +41,15 @@ export function WorkpaperLinks({ authFetch, engagementId, workpaper, canWrite, o
   }, [authFetch, engagementId]);
 
   const loaded = options?.engagementId === engagementId ? options : null;
+  const filesFailed = loaded !== null && loaded.files === null;
+  const findingsFailed = loaded !== null && loaded.findings === null;
   const files = loaded?.files ?? [];
   const findings = loaded?.findings ?? [];
   const evidenceLinks = workpaper.evidence_links ?? [];
   const findingLinks = workpaper.finding_links ?? [];
   const versionId = workpaper.versions?.at(-1)?.id ?? null;
   const locked = workpaper.status === "locked";
-  const freeFiles = unlinkedOptions(files, evidenceLinks, versionId, (l) => l.evidence_file_id);
+  const freeFiles = unlinkedOptions(files, evidenceLinks, versionId, (l) => linkedFileId(l, files));
   const freeFindings = unlinkedOptions(findings, findingLinks, versionId, (l) => l.exception_id);
   const editable = canWrite && !locked;
 
@@ -84,7 +87,7 @@ export function WorkpaperLinks({ authFetch, engagementId, workpaper, canWrite, o
         {editable && (
           <div className="mt-2 flex gap-2">
             <select aria-label="Evidence to link" value={fileId} onChange={(e) => setFileId(e.target.value)} disabled={busy || freeFiles.length === 0} className={selectCls}>
-              <option value="">{loaded && freeFiles.length === 0 ? "No unlinked evidence files" : "Choose an evidence file…"}</option>
+              <option value="">{filesFailed ? "Could not load evidence files: reload to retry" : loaded && freeFiles.length === 0 ? "No unlinked evidence files" : "Choose an evidence file…"}</option>
               {freeFiles.map((f) => (
                 <option key={f.id} value={f.id}>{f.name}</option>
               ))}
@@ -111,7 +114,7 @@ export function WorkpaperLinks({ authFetch, engagementId, workpaper, canWrite, o
         {editable && (
           <div className="mt-2 flex gap-2">
             <select aria-label="Finding to link" value={findingId} onChange={(e) => setFindingId(e.target.value)} disabled={busy || freeFindings.length === 0} className={selectCls}>
-              <option value="">{loaded && freeFindings.length === 0 ? "No unlinked findings" : "Choose a finding…"}</option>
+              <option value="">{findingsFailed ? "Could not load findings: reload to retry" : loaded && freeFindings.length === 0 ? "No unlinked findings" : "Choose a finding…"}</option>
               {freeFindings.map((f) => (
                 <option key={f.id} value={f.id}>{findingOptionLabel(f)}</option>
               ))}
