@@ -32,6 +32,7 @@ import {
   upsertChecklist,
 } from "../lib/live/planning";
 import { engagementCode } from "../lib/live/session";
+import { PlanningHistory } from "../components/PlanningHistory";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { cn } from "@/lib/utils";
 import type { AuditTask, PlanningChecklistItem, PlanningResponse, PlanningRole } from "../types";
@@ -416,6 +417,7 @@ export default function PlanningPage() {
               </form>
             </fieldset>
           </Card>
+          {engagementId !== null && <PlanningHistory authFetch={authFetch} engagementId={engagementId} version={planning} />}
         </div>
       </div>
 

@@ -40,6 +40,10 @@ WORKPAPER_TRANSITION_ROLES: dict[str, tuple[str, ...]] = {
 }
 
 
+class AlreadyLinked(ValueError):
+    """The evidence or finding is already linked to this workpaper version."""
+
+
 @dataclass(frozen=True)
 class WorkpaperSpec:
     key: str
@@ -594,6 +598,13 @@ class WorkpaperService:
             )
             if has_version is None:
                 raise ValueError("Evidence file has no version to export")
+        if self.db.scalar(select(WorkpaperEvidenceLink.id).where(
+            WorkpaperEvidenceLink.workpaper_id == workpaper.id,
+            WorkpaperEvidenceLink.version_id.is_(None) if version_id is None else WorkpaperEvidenceLink.version_id == version_id,
+            WorkpaperEvidenceLink.evidence_file_id.is_(None) if evidence_file_id is None else WorkpaperEvidenceLink.evidence_file_id == evidence_file_id,
+            WorkpaperEvidenceLink.evidence_version_id.is_(None) if evidence_version_id is None else WorkpaperEvidenceLink.evidence_version_id == evidence_version_id,
+        )) is not None:
+            raise AlreadyLinked("This evidence is already linked to the workpaper")
         link = WorkpaperEvidenceLink(workpaper_id=workpaper.id, version_id=version_id, evidence_file_id=evidence_file_id, evidence_version_id=evidence_version_id, link_role=link_role)
         if workpaper.version >= 2 and self.db.get(Engagement, workpaper.engagement_id).status == "locked":
             link._allow_locked_successor_mutation = True
@@ -609,6 +620,12 @@ class WorkpaperService:
         engagement = workpaper.engagement
         if finding is None or not scoped_to_engagement(self.db, finding, engagement):
             raise ValueError("Finding is outside the workpaper engagement period or scope")
+        if self.db.scalar(select(WorkpaperFindingLink.id).where(
+            WorkpaperFindingLink.workpaper_id == workpaper.id,
+            WorkpaperFindingLink.version_id.is_(None) if version_id is None else WorkpaperFindingLink.version_id == version_id,
+            WorkpaperFindingLink.exception_id == exception_id,
+        )) is not None:
+            raise AlreadyLinked("This finding is already linked to the workpaper")
         link = WorkpaperFindingLink(workpaper_id=workpaper.id, version_id=version_id, exception_id=exception_id, link_role=link_role)
         if workpaper.version >= 2 and self.db.get(Engagement, workpaper.engagement_id).status == "locked":
             link._allow_locked_successor_mutation = True

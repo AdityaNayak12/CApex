@@ -30,7 +30,10 @@ import type {
   ReconciliationException,
   ReconciliationKind,
   ReconciliationStatus,
+  EngagementActivity,
   Workpaper,
+  WorkpaperEvidenceLink,
+  WorkpaperFindingLink,
   WorkpaperGenerationResult,
   AuditPack,
   ReviewPoint,
@@ -290,6 +293,22 @@ export function createWorkpaper(baseUrl: string, authFetch: AuthFetch, engagemen
 
 export function updateWorkpaper(baseUrl: string, authFetch: AuthFetch, engagementId: number, workpaperId: number, payload: { status?: string; name?: string; commentary?: string }) {
   return requestJson<Workpaper>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpapers/${workpaperId}`), { ...json(payload), method: "PATCH" });
+}
+
+export function addWorkpaperEvidenceLink(baseUrl: string, authFetch: AuthFetch, engagementId: number, workpaperId: number, evidenceFileId: number, versionId?: number) {
+  return requestJson<WorkpaperEvidenceLink>(
+    authFetch,
+    endpoint(baseUrl, `/engagements/${engagementId}/workpapers/${workpaperId}/evidence-links`),
+    json({ evidence_file_id: evidenceFileId, version_id: versionId ?? null }),
+  );
+}
+
+export function addWorkpaperFindingLink(baseUrl: string, authFetch: AuthFetch, engagementId: number, workpaperId: number, exceptionId: number, versionId?: number) {
+  return requestJson<WorkpaperFindingLink>(
+    authFetch,
+    endpoint(baseUrl, `/engagements/${engagementId}/workpapers/${workpaperId}/finding-links`),
+    json({ exception_id: exceptionId, version_id: versionId ?? null }),
+  );
 }
 
 export function addWorkpaperReviewNote(baseUrl: string, authFetch: AuthFetch, engagementId: number, workpaperId: number, body: string, versionId?: number) {
@@ -567,6 +586,10 @@ export function addMember(baseUrl: string, authFetch: AuthFetch, engagementId: n
 
 export function getPlanning(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
   return requestJson<PlanningResponse>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning`));
+}
+
+export function getPlanningHistory(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<EngagementActivity[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/history`));
 }
 
 export function transitionPlanning(baseUrl: string, authFetch: AuthFetch, engagementId: number, target: PlanningStatus, note?: string) {

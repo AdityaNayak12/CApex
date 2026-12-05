@@ -183,3 +183,31 @@ export function materialityBand(amount: number, planned: PlannedMateriality, ent
   if (a >= (money(planned?.trivial_error) ?? 0)) return "Above clearly trivial threshold";
   return "Clearly trivial";
 }
+
+// ---- planning history ----
+const HISTORY_LABELS: Record<string, string> = {
+  "engagement.created": "Engagement created",
+  "engagement.updated": "Engagement details changed",
+  "engagement.member_added": "Team member added",
+  "planning.checklist_updated": "Checklist updated",
+  "planning.materiality_saved": "Materiality saved",
+  "planning.risk_added": "Risk added",
+  "planning.sampling_saved": "Sampling plan saved",
+  "planning.task_created": "Task created",
+  "planning.task_updated": "Task updated",
+};
+
+/** The history endpoint returns all engagement activity; the Planning page shows only its own. */
+export const isPlanningActivity = (action: string) => action.startsWith("planning.") || action.startsWith("engagement.");
+
+export function historyLabel(action: string): string {
+  if (HISTORY_LABELS[action]) return HISTORY_LABELS[action];
+  const status = /^engagement\.planning_(.+)$/.exec(action)?.[1];
+  if (status === "draft") return "Planning returned to draft";
+  if (status) return `Planning ${stateLabel(status)}`;
+  const text = action.replace(/[._]/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** Activity timestamps are naive UTC; read them as UTC, not local time. */
+export const utcDate = (iso: string) => new Date(/(Z|[+-]\d\d:\d\d)$/i.test(iso) ? iso : `${iso}Z`);

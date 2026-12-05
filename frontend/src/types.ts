@@ -504,6 +504,33 @@ export interface Workpaper {
   source_references: Record<string, unknown>;
   professional_references: string[];
   versions?: Array<{ id: number; version_number: number; status: string; created_at: string }>;
+  evidence_links?: WorkpaperEvidenceLink[];
+  finding_links?: WorkpaperFindingLink[];
+}
+
+export interface EngagementActivity {
+  id: number;
+  actor_id: number | null;
+  action: string;
+  object_type: string;
+  object_id: number;
+  metadata_json: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface WorkpaperEvidenceLink {
+  id: number;
+  version_id: number | null;
+  evidence_file_id: number | null;
+  evidence_version_id: number | null;
+  link_role: string;
+}
+
+export interface WorkpaperFindingLink {
+  id: number;
+  version_id: number | null;
+  exception_id: number;
+  link_role: string;
 }
 
 export interface WorkpaperGenerationResult {
