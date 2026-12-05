@@ -111,6 +111,7 @@ export function missingInputHint(source: string): string {
   if (source === "analytics.related_party") return "Fill the related party disclosure in Financial statements.";
   if (source === "analytics.contingent_liabilities") return "Fill the contingent liabilities disclosure in Financial statements, or mark it not applicable.";
   if (source === "analytics.loans_advances") return "Import Tally books with ledgers under Loans & Advances (Asset).";
+  if (source === "analytics.bank_reconciliation") return "Run a bank reconciliation on the Reconciliations page.";
   if (source.startsWith("analytics.")) return "Import a ledger and baseline for this period first.";
   if (source.startsWith("financial_statements")) return "Release a financial statement draft with notes.";
   if (source === "findings") return "Run scrutiny for this period.";
