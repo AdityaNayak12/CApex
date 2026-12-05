@@ -192,6 +192,9 @@ def _source_data(db: Session, engagement: Engagement, workpaper_type: str, cache
             schedule = {"not_applicable": row.reason or "Marked not applicable in Financial statements."}
         elif row is not None and row.payload:
             schedule = _disclosure_schedule(db, engagement, workpaper_type, row.payload)
+            if row.status == "confirmed" and not any(schedule.values()):
+                # A confirmed form with no rows is a nil return, not a missing input.
+                schedule["none_reported"] = "Confirmed in Financial statements with no entries."
         else:
             return None
         return {
