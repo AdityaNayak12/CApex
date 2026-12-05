@@ -107,6 +107,10 @@ export function missingInputHint(source: string): string {
   if (source.startsWith("planning.risks")) return "Add risks on the Planning page.";
   if (source.startsWith("planning.materiality")) return "Record materiality on the Planning page.";
   if (source.startsWith("planning.sampling")) return "Record a sampling plan on the Planning page.";
+  if (source === "analytics.fixed_assets") return "Fill the PPE movement disclosure in Financial statements.";
+  if (source === "analytics.related_party") return "Fill the related party disclosure in Financial statements.";
+  if (source === "analytics.contingent_liabilities") return "Fill the contingent liabilities disclosure in Financial statements, or mark it not applicable.";
+  if (source === "analytics.loans_advances") return "Import Tally books with ledgers under Loans & Advances (Asset).";
   if (source.startsWith("analytics.")) return "Import a ledger and baseline for this period first.";
   if (source.startsWith("financial_statements")) return "Release a financial statement draft with notes.";
   if (source === "findings") return "Run scrutiny for this period.";

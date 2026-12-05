@@ -36,6 +36,9 @@ test("readinessByType indexes rows by type", () => {
 test("missingInputHint names the next action for known sources and falls back to the raw key", () => {
   assert.match(missingInputHint("planning.risks"), /Planning/);
   assert.match(missingInputHint("analytics.balance_sheet"), /Import a ledger/);
+  assert.match(missingInputHint("analytics.fixed_assets"), /PPE movement disclosure/);
+  assert.match(missingInputHint("analytics.contingent_liabilities"), /not applicable/);
+  assert.match(missingInputHint("analytics.loans_advances"), /Loans & Advances \(Asset\)/);
   assert.match(missingInputHint("reconciliations.gst_2b_purchases"), /reconciliation/);
   assert.match(missingInputHint("tds.clause34"), /TDS/);
   assert.equal(missingInputHint("findings"), "Run scrutiny for this period.");
