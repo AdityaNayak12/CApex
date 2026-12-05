@@ -14,6 +14,7 @@ from app.audit.evidence import EvidenceFile, EvidenceVersion
 from app.audit.exports import export_evidence_zip
 from app.audit.workpapers import (
     WORKPAPER_REGISTRY,
+    AlreadyLinked,
     Workpaper,
     WorkpaperVersion,
     WorkpaperService,
@@ -334,6 +335,10 @@ def test_scoped_link_service_preserves_version_ids(session, engagement):
         WorkpaperService(session).add_finding_link(workpaper.id, version_id=version.id, exception_id=outside_finding.id, actor_id=user.id)
     note = WorkpaperService(session).add_review_note(workpaper.id, version_id=version.id, body="Reviewed", actor_id=user.id)
     assert (evidence.version_id, finding_link.version_id, note.version_id) == (version.id, version.id, version.id)
+    with pytest.raises(AlreadyLinked):
+        WorkpaperService(session).add_evidence_link(workpaper.id, version_id=version.id, evidence_version_id=evidence_version.id, actor_id=user.id)
+    with pytest.raises(AlreadyLinked):
+        WorkpaperService(session).add_finding_link(workpaper.id, version_id=version.id, exception_id=finding.id, actor_id=user.id)
 
 
 def test_file_only_evidence_link_resolves_latest_version_for_export(session, engagement, monkeypatch, tmp_path):

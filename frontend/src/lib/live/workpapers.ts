@@ -171,11 +171,7 @@ export function coveredTypes(rows: ReadonlyArray<Pick<WorkpaperRow, "type">>): S
   return new Set(rows.map((r) => r.type));
 }
 
-type WorkpaperDetail = Workpaper & {
-  evidence_links?: unknown[];
-  finding_links?: unknown[];
-  review_notes?: unknown[];
-};
+type WorkpaperDetail = Workpaper & { review_notes?: unknown[] };
 
 // Real fields only; counts appear when the API supplied the list.
 export function workpaperContents(w: WorkpaperDetail): string[] {
@@ -189,4 +185,40 @@ export function workpaperContents(w: WorkpaperDetail): string[] {
   if (w.finding_links) lines.push(`Finding links: ${w.finding_links.length}`);
   if (w.review_notes) lines.push(`Review notes: ${w.review_notes.length}`);
   return lines;
+}
+
+// ---- evidence and finding links ----
+type EvidenceFileOption = { id: number; name: string; versions?: ReadonlyArray<{ id: number; version_number: number }> };
+type FindingOption = { id: number; rule_name: string; message: string };
+
+/** The file name a link points at; a version-only link names its file and version. */
+export function evidenceLinkLabel(link: { evidence_file_id: number | null; evidence_version_id: number | null }, files: ReadonlyArray<EvidenceFileOption>): string {
+  const byFile = files.find((f) => f.id === link.evidence_file_id);
+  if (byFile) return byFile.name;
+  for (const file of files) {
+    const version = file.versions?.find((v) => v.id === link.evidence_version_id);
+    if (version) return `${file.name} (v${version.version_number})`;
+  }
+  return `Evidence #${link.evidence_file_id ?? link.evidence_version_id}`;
+}
+
+export function findingOptionLabel(finding: FindingOption): string {
+  const text = `${finding.rule_name}: ${finding.message}`;
+  return text.length > 90 ? `${text.slice(0, 89)}…` : text;
+}
+
+export function findingLinkLabel(exceptionId: number, findings: ReadonlyArray<FindingOption>): string {
+  const finding = findings.find((f) => f.id === exceptionId);
+  return finding ? findingOptionLabel(finding) : `Finding #${exceptionId}`;
+}
+
+/** Options not yet linked to this workpaper version, so the picker never offers a duplicate the server refuses. */
+export function unlinkedOptions<T extends { id: number }, L extends { version_id: number | null }>(
+  options: ReadonlyArray<T>,
+  links: ReadonlyArray<L>,
+  versionId: number | null,
+  linkedId: (link: L) => number | null,
+): T[] {
+  const taken = new Set(links.filter((l) => l.version_id === versionId).map(linkedId));
+  return options.filter((o) => !taken.has(o.id));
 }

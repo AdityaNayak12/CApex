@@ -7,6 +7,7 @@ import { Alert, Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat, 
 import { addWorkpaperReviewNote, createWorkpaper, exportWorkpaper, getWorkpaperReadiness, listWorkpapers, previewWorkpaperSheets, updateWorkpaper, type WorkpaperExportKind } from "../audit-api";
 import { saveBlob } from "../lib/download";
 import { WorkpaperPreview } from "../components/WorkpaperPreview";
+import { WorkpaperLinks } from "../components/WorkpaperLinks";
 import { stateLabel } from "../lib/live/planning";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
@@ -394,6 +395,7 @@ export default function WorkpapersPage() {
                   ))}
                 </ul>
               </div>
+              {engagementId !== null && <WorkpaperLinks authFetch={authFetch} engagementId={engagementId} workpaper={sel} canWrite={canWrite} onLinked={() => void load(engagementId)} />}
               <div className="mt-4 grid grid-cols-2 gap-2">
                 {nextStates
                   .filter((target) => target !== WORKPAPER_RETURN_STATE)

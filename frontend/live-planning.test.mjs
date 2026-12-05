@@ -9,8 +9,10 @@ import {
   checklistProgress,
   formStateFromMateriality,
   formStateFromSampling,
+  historyLabel,
   initialMateriality,
   initialSampling,
+  isPlanningActivity,
   materialityAmount,
   materialityBand,
   memberLabel,
@@ -22,6 +24,7 @@ import {
   transitionLabel,
   transitionNoteError,
   upsertChecklist,
+  utcDate,
 } from "./src/lib/live/planning.ts";
 
 test("stateLabel and transitionLabel match the old workspace wording", () => {
@@ -150,4 +153,19 @@ test("the threshold shown is the one scrutiny applies", () => {
   assert.equal(scrutinyMateriality({ overall_materiality: "10000", performance_materiality: null, trivial_error: null }, "1000"), "Overall materiality ₹10,000");
   assert.equal(scrutinyMateriality(null, "1000.00"), "Client materiality ₹1,000");
   assert.equal(scrutinyMateriality(null, null), null);
+});
+
+test("planning history labels every recorded action and keeps only planning activity", () => {
+  assert.equal(historyLabel("planning.materiality_saved"), "Materiality saved");
+  assert.equal(historyLabel("engagement.planning_approved"), "Planning approved");
+  assert.equal(historyLabel("engagement.planning_under_review"), "Planning under review");
+  assert.equal(historyLabel("engagement.planning_draft"), "Planning returned to draft");
+  assert.equal(historyLabel("planning.something_new"), "Planning something new");
+  assert.equal(isPlanningActivity("planning.risk_added"), true);
+  assert.equal(isPlanningActivity("workpaper.evidence_linked"), false);
+});
+
+test("naive activity timestamps are read as UTC", () => {
+  assert.equal(utcDate("2026-12-05T10:00:00").toISOString(), "2026-12-05T10:00:00.000Z");
+  assert.equal(utcDate("2026-12-05T10:00:00+05:30").toISOString(), "2026-12-05T04:30:00.000Z");
 });

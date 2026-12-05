@@ -20,6 +20,7 @@ from app.audit.planning import Engagement
 from app.audit.reconciliations import Reconciliation
 from app.audit.workpapers import (
     WORKPAPER_REGISTRY,
+    AlreadyLinked,
     Workpaper,
     WorkpaperService,
     WorkpaperVersion,
@@ -57,13 +58,13 @@ class EvidenceLinkInput(BaseModel):
     version_id: int | None = None
     evidence_file_id: int | None = None
     evidence_version_id: int | None = None
-    link_role: str = "supporting"
+    link_role: str = Field(default="supporting", max_length=50)
 
 
 class FindingLinkInput(BaseModel):
     version_id: int | None = None
     exception_id: int
-    link_role: str = "addressed"
+    link_role: str = Field(default="addressed", max_length=50)
 
 
 class ReviewNoteInput(BaseModel):
@@ -391,6 +392,8 @@ def add_evidence_link(engagement_id: int, workpaper_id: int, payload: EvidenceLi
     row = _workpaper(db, engagement, workpaper_id)
     try:
         link = WorkpaperService(db).add_evidence_link(workpaper_id, version_id=payload.version_id, evidence_file_id=payload.evidence_file_id, evidence_version_id=payload.evidence_version_id, link_role=payload.link_role, actor_id=current_user.id)
+    except AlreadyLinked as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=public_detail(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=public_detail(exc)) from exc
     db.commit()
@@ -405,6 +408,8 @@ def add_finding_link(engagement_id: int, workpaper_id: int, payload: FindingLink
     row = _workpaper(db, engagement, workpaper_id)
     try:
         link = WorkpaperService(db).add_finding_link(workpaper_id, version_id=payload.version_id, exception_id=payload.exception_id, link_role=payload.link_role, actor_id=current_user.id)
+    except AlreadyLinked as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=public_detail(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=public_detail(exc)) from exc
     db.commit()
