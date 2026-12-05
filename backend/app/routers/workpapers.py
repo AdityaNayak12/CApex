@@ -17,7 +17,7 @@ from app.audit.evidence import EvidenceFile, EvidenceVersion
 from app.audit.immutability import require_mutable_engagement
 from app.audit.findings import engagement_finding_scope
 from app.audit.planning import Engagement
-from app.audit.reconciliations import Reconciliation
+from app.audit.reconciliations import Reconciliation, bank_summary
 from app.audit.workpapers import (
     WORKPAPER_REGISTRY,
     AlreadyLinked,
@@ -85,8 +85,8 @@ def _workpaper(db: Session, engagement: Engagement, workpaper_id: int) -> Workpa
     return row
 
 
-# No import produces a bank statement match yet. shortcut: static list, drop the entry when bank reconciliation exists.
-NO_SOURCE_YET = frozenset({"bank_reconciliation"})
+# Types no import can supply yet; none today. Readiness reports them as not obtainable rather than "run something".
+NO_SOURCE_YET: frozenset[str] = frozenset()
 # The books do not carry these schedules; the Financial statements disclosure forms collect them.
 DISCLOSURE_SOURCES = {"fixed_assets": "ppe_movement", "related_party": "related_parties", "contingent_liabilities": "contingencies"}
 LOANS_GROUP = "Loans & Advances (Asset)"
@@ -214,6 +214,12 @@ def _source_data(db: Session, engagement: Engagement, workpaper_type: str, cache
             "dataset_fingerprint": built[0].get("dataset_fingerprint"),
             "source_batch_ids": built[0].get("source_batch_ids", []),
         }
+    if workpaper_type == "bank_reconciliation":
+        rows = db.scalars(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind == "bank").order_by(Reconciliation.id)).all()
+        if not rows:
+            return None
+        statements = [{"reconciliation_id": row.id, "status": row.status, **bank_summary(row)} for row in rows]  # one per bank account
+        return {**source, "analytics": {"bank_reconciliation": {"status": "ready", "statements": statements}}, "source_references": {"reconciliation_ids": [row.id for row in rows]}}
     recon_types = {key.removesuffix("_reconciliation") for key in ("gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee", "pf_reconciliation", "pt_reconciliation", "esi_reconciliation")}
     recon_kind = workpaper_type.removesuffix("_reconciliation")
     if workpaper_type in recon_types or recon_kind in {"gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee", "pf", "pt", "esi"}:

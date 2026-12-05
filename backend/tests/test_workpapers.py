@@ -448,9 +448,10 @@ def test_workpaper_readiness_lists_every_type_and_saves_nothing():
     assert by_type["risk_assessment"]["status"] == "missing_inputs"
     assert by_type["risk_assessment"]["missing_inputs"] == ["planning.risks"]
     assert by_type["risk_assessment"]["obtainable"] is True
-    # Bank reconciliation needs a bank statement match no import produces: not obtainable, not "run something".
+    # Every type has a source path now: none is reported as not obtainable.
     no_source = {key for key, row in by_type.items() if not row["obtainable"]}
-    assert no_source == {"bank_reconciliation"}
+    assert no_source == set()
+    assert by_type["bank_reconciliation"]["missing_inputs"] == ["analytics.bank_reconciliation"]
     assert client.get(f"/engagements/{engagement_id}/workpapers", headers=owner).json() == []
 
     # Readiness follows the data: with one workpaper saved, the summary schedule becomes ready.

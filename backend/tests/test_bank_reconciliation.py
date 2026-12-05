@@ -89,5 +89,9 @@ def test_bank_reconciliation_from_the_imported_bank_ledger():
     assert (summary["ledger_name"], summary["book_closing_balance"], summary["bank_debits_not_in_books"]) == ("110000", "1000.00", "50.00")
     assert (summary["expected_bank_balance"], summary["statement_closing_balance"], summary["difference"]) == ("950.00", "950.00", "0.00")
 
+    workpaper = client.post(f"/engagements/{engagement_id}/workpapers", headers=headers, json={"workpaper_type": "bank_reconciliation"})
+    assert workpaper.status_code == 201, workpaper.text
+    assert workpaper.json()["payload"]["statements"][0]["difference"] == "0.00"
+
     not_bank = client.post(f"/engagements/{engagement_id}/reconciliations/import", headers=headers, data={**form, "kind": "pf"}, files={"source_file": ("statement.csv", statement, "text/csv")})
     assert not_bank.status_code == 422
