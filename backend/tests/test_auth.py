@@ -397,3 +397,29 @@ def test_password_hashing_uses_cost_12_unless_overridden(monkeypatch):
     monkeypatch.delenv("BCRYPT_ROUNDS", raising=False)
     hashed = hash_password("a-long-enough-password")
     assert hashed.startswith("$2b$12$") and verify_password("a-long-enough-password", hashed)
+
+
+def test_closed_signup_blocks_new_firms_but_not_invites_or_existing_users(monkeypatch):
+    from unittest.mock import patch
+
+    payload = {"organization_name": "Open Firm", "email": "admin@openfirm.com", "password": "long-enough-password"}
+    admin = client.post("/auth/register", json=payload).json()
+    headers = {"Authorization": f"Bearer {admin['access_token']}"}
+    invite = client.post("/org/invites", headers=headers, json={"email": "invited@openfirm.com", "role": "preparer"}).json()
+
+    monkeypatch.setenv("ALLOW_REGISTRATION", "0")
+
+    closed = client.post("/auth/register", json={**payload, "email": "late@newfirm.com"})
+    assert closed.status_code == 403
+    assert "closed" in closed.json()["detail"]
+    assert client.post("/auth/login", json={"email": "late@newfirm.com", "password": payload["password"]}).status_code == 401
+
+    with patch("google.oauth2.id_token.verify_oauth2_token") as mock_verify:
+        mock_verify.return_value = {"email": "stranger@gmail.com", "email_verified": True, "sub": "sub-stranger"}
+        assert client.post("/auth/google", json={"id_token": "t"}).status_code == 403
+        assert client.post("/auth/google", json={"id_token": "t", "organization_name": "Nope"}).status_code == 403
+
+    assert client.post("/auth/login", json={"email": payload["email"], "password": payload["password"]}).status_code == 200
+    joined = client.post("/auth/invite/accept", json={"token": invite["token"], "password": "long-enough-password"})
+    assert joined.status_code == 200
+    assert joined.json()["organization_id"] == admin["organization_id"]

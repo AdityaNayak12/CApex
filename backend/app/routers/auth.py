@@ -106,8 +106,14 @@ def _token_response(db: Session, user: User, auth_time: int | None = None) -> To
     )
 
 
+def _require_open_signup() -> None:
+    if not settings.registration_enabled():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sign-up is closed. Ask your firm admin for an invite link.")
+
+
 def _new_org_admin(db: Session, *, organization_name: str, email: str, **user_fields) -> User:
     """Self sign-up creates a firm, and its creator administers it."""
+    _require_open_signup()
     org = Organization(name=organization_name)
     db.add(org)
     db.flush()
@@ -252,6 +258,7 @@ def auth_google(req: GoogleAuthRequest, request: Request, db: Session = Depends(
         db.refresh(user)
         return _token_response(db, user)
 
+    _require_open_signup()  # before asking for a firm name that would be refused anyway
     if not req.organization_name or not req.organization_name.strip():
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

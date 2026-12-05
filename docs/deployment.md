@@ -43,6 +43,7 @@ All of these except `FORWARDED_ALLOW_IPS` (read by uvicorn) are read in `backend
 | `EVIDENCE_STORAGE_ROOT` | no | Defaults to `/data/evidence`; mount a persistent volume there |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | no | Default 5 and 10 |
 | `ENABLE_API_DOCS` | no | `1` serves `/docs`; leave unset in production |
+| `ALLOW_REGISTRATION` | no | Default open: anyone with the URL can create a firm. `0` closes it (`/auth/register` and new-firm Google sign-up answer 403); invite links still work. Create the first admin first, then set `0`. |
 | `LOG_LEVEL` | no | Default `INFO`. Each line carries the request ID, also returned as `X-Request-ID` |
 | `EVIDENCE_MAX_UPLOAD_BYTES` | no | One evidence upload; default 32 MiB |
 | `EVIDENCE_MAX_FILE_BYTES`, `EVIDENCE_MAX_ORG_BYTES` | no | Retained evidence per file and per firm; default 128 MiB and 512 MiB |
