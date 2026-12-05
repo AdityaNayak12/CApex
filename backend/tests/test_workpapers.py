@@ -443,9 +443,9 @@ def test_workpaper_readiness_lists_every_type_and_saves_nothing():
     assert by_type["risk_assessment"]["status"] == "missing_inputs"
     assert by_type["risk_assessment"]["missing_inputs"] == ["planning.risks"]
     assert by_type["risk_assessment"]["obtainable"] is True
-    # Five types need fields no import produces: they must be reported as not obtainable, not as "run something".
+    # Bank reconciliation needs a bank statement match no import produces: not obtainable, not "run something".
     no_source = {key for key, row in by_type.items() if not row["obtainable"]}
-    assert no_source == {"fixed_assets", "bank_reconciliation", "related_party", "loans_advances", "contingent_liabilities"}
+    assert no_source == {"bank_reconciliation"}
     assert client.get(f"/engagements/{engagement_id}/workpapers", headers=owner).json() == []
 
     # Readiness follows the data: with one workpaper saved, the summary schedule becomes ready.
@@ -455,3 +455,61 @@ def test_workpaper_readiness_lists_every_type_and_saves_nothing():
     assert after["workpaper_summary"]["status"] == "ready"
 
     assert client.get(f"/engagements/{engagement_id}/workpaper-readiness", headers=_headers()).status_code == 404
+
+
+def test_disclosure_backed_workpapers_generate_from_financial_statement_forms():
+    owner = _headers()
+    engagement_id = _api_engagement(owner)
+    readiness = {row["workpaper_type"]: row for row in client.get(f"/engagements/{engagement_id}/workpaper-readiness", headers=owner).json()}
+    for key in ("fixed_assets", "related_party", "contingent_liabilities"):
+        assert readiness[key]["status"] == "missing_inputs"
+    entity_id = client.get(f"/engagements/{engagement_id}", headers=owner).json()["entity_id"]
+    assert client.patch(f"/entities/{entity_id}", headers=owner, json={"constitution": "company"}).status_code == 200  # picks the statement format
+
+    forms = {
+        "ppe_movement": {"assets": [{"asset_class": "Plant", "kind": "tangible", "gross_opening": "1000", "additions": "500", "disposals": "100", "dep_opening": "200", "dep_for_year": "150", "dep_on_disposals": "50"}]},
+        "related_parties": {"parties": [{"name": "Holdco Ltd", "relationship": "Holding company"}], "transactions": [{"party": "Holdco Ltd", "nature": "Loan taken", "amount": "25000"}]},
+    }
+    for code, payload in forms.items():
+        saved = client.put(f"/engagements/{engagement_id}/financials/disclosures/{code}", headers=owner, json={"payload": payload})
+        assert saved.status_code == 200, saved.text
+    not_applicable = client.post(
+        f"/engagements/{engagement_id}/financials/disclosures/contingencies/confirm",
+        headers=owner,
+        json={"status": "not_applicable", "reason": "No contingent liabilities or commitments at year end."},
+    )
+    assert not_applicable.status_code == 200, not_applicable.text
+
+    fixed = client.post(f"/engagements/{engagement_id}/workpapers", headers=owner, json={"workpaper_type": "fixed_assets"})
+    assert fixed.status_code == 201, fixed.text
+    assert fixed.json()["status"] == "draft"
+    asset = fixed.json()["payload"]["assets"][0]
+    assert (asset["gross_closing"], asset["dep_closing"], asset["net_block"]) == ("1400", "300", "1100")
+    assert fixed.json()["source_references"]["source_references"]["form_code"] == "ppe_movement"
+
+    related = client.post(f"/engagements/{engagement_id}/workpapers", headers=owner, json={"workpaper_type": "related_party"}).json()
+    assert related["payload"]["transactions"] == [{"party": "Holdco Ltd", "nature": "Loan taken", "amount": "25000"}]
+    contingent = client.post(f"/engagements/{engagement_id}/workpapers", headers=owner, json={"workpaper_type": "contingent_liabilities"}).json()
+    assert contingent["payload"]["not_applicable"] == "No contingent liabilities or commitments at year end."
+
+
+def test_loans_advances_come_from_ledgers_under_the_loans_group(session, engagement, monkeypatch):
+    from app.db.models import LedgerAccount
+
+    row, _ = engagement
+    loan = LedgerAccount(entity_id=row.entity_id, name="Staff loan - R Mehta", group_name="Staff Advances",
+                         group_path=[{"name": "Staff Advances", "reserved_name": None}, {"name": "Loans & Advances (Asset)", "reserved_name": "Loans & Advances (Asset)"}])
+    other = LedgerAccount(entity_id=row.entity_id, name="Sales", group_name="Sales Accounts")
+    session.add_all([loan, other])
+    session.flush()
+    snapshot = {"opening_balance": Decimal("0"), "total_debits": Decimal("5000"), "total_credits": Decimal("1000"), "closing_balance": Decimal("4000")}
+    dataset = {"dataset_fingerprint": "fp", "source_batch_ids": [7], "snapshots": [{"ledger_account_id": loan.id, **snapshot}, {"ledger_account_id": other.id, **snapshot}]}
+
+    monkeypatch.setattr(workpaper_router, "_schedule_iii", lambda *_: None)
+    assert workpaper_router._source_data(session, row, "loans_advances") is None
+    monkeypatch.setattr(workpaper_router, "_schedule_iii", lambda *_: (dataset, {}))
+    source = workpaper_router._source_data(session, row, "loans_advances")
+    result = generate_workpaper(row, "loans_advances", source)
+    assert result.status == "ready"
+    assert [item["counterparty"] for item in result.payload["loans_and_advances"]] == ["Staff loan - R Mehta"]
+    assert result.source_references["dataset_fingerprint"] == "fp"
