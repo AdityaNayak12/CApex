@@ -484,7 +484,27 @@ export interface AnalyticsReport {
   contingent_liabilities: Record<string, unknown>;
 }
 
-export type ReconciliationKind = "gst_2b_purchases" | "gstr1_sales" | "gstr3b_books" | "tds_26as" | "tds_deductor_deductee" | "pf" | "pt" | "esi";
+export type ReconciliationKind = "gst_2b_purchases" | "gstr1_sales" | "gstr3b_books" | "tds_26as" | "tds_deductor_deductee" | "pf" | "pt" | "esi" | "bank";
+
+// Bank reconciliation statement; amounts are decimal strings, null when the input that gives them is missing.
+export interface BankSummary {
+  ledger_account_id: number | null;
+  ledger_name: string | null;
+  book_closing_balance: string | null;
+  cheques_not_presented: string | null;
+  deposits_not_credited: string | null;
+  bank_credits_not_in_books: string | null;
+  bank_debits_not_in_books: string | null;
+  expected_bank_balance: string | null;
+  statement_closing_balance: string | null;
+  difference: string | null;
+}
+
+export interface BankLedger {
+  id: number;
+  name: string;
+  group_name: string | null;
+}
 export type ReconciliationStatus = "not_started" | "imported" | "matched" | "exceptions" | "reviewed" | "approved" | "discarded";
 
 export interface Workpaper {
@@ -655,6 +675,7 @@ export interface Reconciliation {
   sources: ReconciliationSource[];
   matches: ReconciliationMatch[];
   exceptions: ReconciliationException[];
+  bank_summary?: BankSummary | null;
 }
 
 export interface ConnectorToken {

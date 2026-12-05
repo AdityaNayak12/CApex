@@ -18,6 +18,7 @@ import {
   booksFileRequired,
   needsBooksFile,
   canDiscardRecon,
+  bankStatementLines,
 } from "./src/lib/live/reconciliations.ts";
 
 const source = (role, rows, extra = {}) => ({
@@ -46,7 +47,7 @@ const recon = (extra = {}) => ({
 });
 
 test("kind options cover all backend kinds with labels", () => {
-  assert.equal(RECON_KIND_OPTIONS.length, 8);
+  assert.equal(RECON_KIND_OPTIONS.length, 9);
   assert.equal(reconKindLabel("gstr1_sales"), "GSTR-1 sales vs books");
   assert.equal(reconKindLabel("weird"), "weird");
   assert.match(sourceFileLabel("tds_26as"), /26AS/);
@@ -75,6 +76,7 @@ test("groupReconRows buckets by kind and keeps empty groups", () => {
   const groups = groupReconRows([recon({ id: 1 }), recon({ id: 2, kind: "pf" }), recon({ id: 3, kind: "tds_26as" })]);
   assert.deepEqual(groups.map((g) => g.label), ["GST", "TDS & statutory", "Bank"]);
   assert.deepEqual(groups.map((g) => g.rows.length), [1, 2, 0]);
+  assert.deepEqual(groupReconRows([recon({ kind: "bank" })]).map((g) => g.rows.length), [0, 0, 1]);
 });
 
 test("reconStats aggregates", () => {
@@ -161,4 +163,23 @@ test("discarded reconciliations drop out of stats and actions", () => {
   assert.deepEqual(nextReconStatuses("discarded"), []);
   assert.equal(needsBooksFile(recon({ status: "discarded", sources: recon().sources.filter((x) => x.source_role !== "book") })), false);
   assert.deepEqual(["not_started", "imported", "matched", "exceptions", "reviewed", "approved", "discarded"].filter(canDiscardRecon), ["not_started", "imported", "matched", "exceptions"]);
+});
+
+test("bank exceptions put books-only items in the books column and the statement in the right order", () => {
+  const r = recon({
+    kind: "bank",
+    sources: [source("book", [{ row_id: "ledger:7", voucher: "PMT-9", date: "2026-03-30", credit: "40000.00" }])],
+    exceptions: [
+      exception(1, { code: "BOOKS_ONLY", book_row_ids: ["ledger:7"], source_amount: "-40000.00" }),
+      exception(2, { code: "BANK_ONLY", book_row_ids: [], source_row_ids: ["bank:2"], source_amount: "-118.00" }),
+    ],
+  });
+  const [booksOnly, bankOnly] = exceptionRows(r);
+  assert.deepEqual([booksOnly.ref, booksOnly.books, booksOnly.source], ["PMT-9", -40000, null]);
+  assert.deepEqual([bankOnly.books, bankOnly.source], [null, -118]);
+  assert.equal(sourceFileLabel("bank"), "Bank statement (CSV or XLSX)");
+
+  const lines = bankStatementLines({ ledger_account_id: 1, ledger_name: "HDFC", book_closing_balance: "1000.00", cheques_not_presented: "0.00", deposits_not_credited: "0.00", bank_credits_not_in_books: "0.00", bank_debits_not_in_books: "50.00", expected_bank_balance: "950.00", statement_closing_balance: "950.00", difference: "0.00" });
+  assert.equal(lines[0].label, "Balance as per books (HDFC)");
+  assert.deepEqual(lines.at(-1), { label: "Unexplained difference", value: "0.00", total: true });
 });
