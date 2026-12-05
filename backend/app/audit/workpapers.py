@@ -14,7 +14,7 @@ from app.audit.activity import append_activity
 from app.audit.evidence import EvidenceFile, EvidenceVersion
 from app.audit.planning import Engagement
 from app.audit.lineage import scoped_to_engagement
-from app.db.base import Base
+from app.db.base import Base, lock_row
 from app.db.models import AuditException, User
 from app.clock import utcnow
 
@@ -598,6 +598,7 @@ class WorkpaperService:
             )
             if has_version is None:
                 raise ValueError("Evidence file has no version to export")
+        lock_row(self.db, Workpaper, workpaper.id)  # serialises link creation so two requests cannot both pass the duplicate check
         if self.db.scalar(select(WorkpaperEvidenceLink.id).where(
             WorkpaperEvidenceLink.workpaper_id == workpaper.id,
             WorkpaperEvidenceLink.version_id.is_(None) if version_id is None else WorkpaperEvidenceLink.version_id == version_id,
@@ -620,6 +621,7 @@ class WorkpaperService:
         engagement = workpaper.engagement
         if finding is None or not scoped_to_engagement(self.db, finding, engagement):
             raise ValueError("Finding is outside the workpaper engagement period or scope")
+        lock_row(self.db, Workpaper, workpaper.id)  # serialises link creation so two requests cannot both pass the duplicate check
         if self.db.scalar(select(WorkpaperFindingLink.id).where(
             WorkpaperFindingLink.workpaper_id == workpaper.id,
             WorkpaperFindingLink.version_id.is_(None) if version_id is None else WorkpaperFindingLink.version_id == version_id,
