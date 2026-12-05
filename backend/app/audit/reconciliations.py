@@ -653,6 +653,59 @@ def match_bank(source_rows: Iterable[Mapping[str, Any]], book_rows: Iterable[Map
     return ReconciliationResult(ReconciliationKind.BANK.value, source_total, matched_total, exception_total, "net_flow_into_account", tuple(matches), tuple(exceptions), "exceptions" if exceptions else "matched")
 
 
+def _balance(value: Any) -> Decimal | None:
+    """A running balance as banks print it: 1,09,882.00, or with a Cr/Dr suffix (Dr is overdrawn)."""
+    text = _text(value).upper().replace(" ", "")
+    if not text:
+        return None
+    sign = Decimal("-1") if text.endswith("DR") else Decimal("1")
+    try:
+        return _decimal(text.removesuffix("CR").removesuffix("DR")) * sign
+    except ValueError:
+        return None
+
+
+def _money_text(value: Decimal | None) -> str | None:
+    return None if value is None else format(value.quantize(Decimal("0.01")), "f")
+
+
+def bank_summary(reconciliation: Any) -> dict[str, Any]:
+    """Bank reconciliation statement from a bank reconciliation's stored rows and open items.
+
+    Balance per bank = balance per books - items only in the books + items only in the bank. What is left
+    against the statement's closing balance is unexplained; it includes items open at the start of the period.
+    """
+    statement = [row for source in reconciliation.sources if source.source_role == "statutory" for row in source.rows]
+    book_source = next((source for source in reconciliation.sources if source.source_role == "book"), None)
+    meta = (book_source.evidence_reference or {}) if book_source is not None else {}
+    book_closing = _decimal(meta["book_closing_balance"]) if meta.get("book_closing_balance") not in (None, "") else None
+    with_balance = [row for row in statement if _balance(row.get("balance")) is not None and _bank_date(row) is not None]
+    statement_closing = None
+    if with_balance:
+        # Some banks list newest first: then the closing balance is on the first row, not the last.
+        newest_first = _bank_date(with_balance[0]) > _bank_date(with_balance[-1])
+        statement_closing = _balance((with_balance[0] if newest_first else with_balance[-1]).get("balance"))
+
+    def total(code: str, positive: bool) -> Decimal:
+        return sum((item.source_amount for item in reconciliation.exceptions if item.code == code and (item.source_amount > 0) == positive), Decimal("0"))
+
+    books_only = total(BOOKS_ONLY, True) + total(BOOKS_ONLY, False)
+    bank_only = total(BANK_ONLY, True) + total(BANK_ONLY, False)
+    expected = None if book_closing is None else book_closing - books_only + bank_only
+    return {
+        "ledger_account_id": meta.get("ledger_account_id"),
+        "ledger_name": meta.get("ledger_name"),
+        "book_closing_balance": _money_text(book_closing),
+        "cheques_not_presented": _money_text(-total(BOOKS_ONLY, False)),
+        "deposits_not_credited": _money_text(total(BOOKS_ONLY, True)),
+        "bank_credits_not_in_books": _money_text(total(BANK_ONLY, True)),
+        "bank_debits_not_in_books": _money_text(-total(BANK_ONLY, False)),
+        "expected_bank_balance": _money_text(expected),
+        "statement_closing_balance": _money_text(statement_closing),
+        "difference": _money_text(statement_closing - expected) if statement_closing is not None and expected is not None else None,
+    }
+
+
 def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[str, Any]], str, str, dict[str, Any], bytes | None]:
     """Validate CSV/XLSX rows; retain PDFs as opaque evidence only."""
     suffix = PurePath(filename).suffix.lower()

@@ -62,3 +62,32 @@ def test_outside_the_date_window_does_not_match():
     result = result_for_kind("bank", statement, [_book("late", "2025-04-20", debit="500.00")], date_tolerance_days=3)
     assert result.matches == ()
     assert sorted(e.code for e in result.exceptions) == [BANK_ONLY, BOOKS_ONLY]
+
+
+def test_bank_reconciliation_from_the_imported_bank_ledger():
+    from pathlib import Path
+
+    from test_engagement_api import _engagement, _entity, _register, client
+
+    headers = _register()
+    entity_id = _entity(headers)
+    engagement_id = _engagement(headers, entity_id)["id"]
+    tally = (Path(__file__).parent / "fixtures" / "golden_tally.xml").read_bytes().replace(b"<PARENT>Cash-in-hand</PARENT>", b"<PARENT>Bank Accounts</PARENT>")
+    assert client.post(f"/entities/{entity_id}/upload", headers=headers, files={"file": ("books.xml", tally, "text/xml")}).status_code == 200
+
+    ledgers = client.get(f"/engagements/{engagement_id}/reconciliations/bank-ledgers", headers=headers).json()
+    assert [ledger["name"] for ledger in ledgers] == ["110000"]
+
+    statement = b"Date,Narration,Chq./Ref.No.,Withdrawal Amt.,Deposit Amt.,Closing Balance\n02/04/25,CASH DEPOSIT,,,1000.00,1000.00\n30/04/25,SERVICE CHARGES,,50.00,,950.00\n"
+    form = {"kind": "bank", "adapter": "bank_statement", "book_ledger_id": str(ledgers[0]["id"]), "date_tolerance_days": "3"}
+    response = client.post(f"/engagements/{engagement_id}/reconciliations/import", headers=headers, data=form, files={"source_file": ("statement.csv", statement, "text/csv")})
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert len(body["matches"]) == 1 and body["matches"][0]["journal_line_id"] is not None
+    assert [(e["code"], e["source_amount"]) for e in body["exceptions"]] == [("BANK_ONLY", "-50.00")]
+    summary = body["bank_summary"]
+    assert (summary["ledger_name"], summary["book_closing_balance"], summary["bank_debits_not_in_books"]) == ("110000", "1000.00", "50.00")
+    assert (summary["expected_bank_balance"], summary["statement_closing_balance"], summary["difference"]) == ("950.00", "950.00", "0.00")
+
+    not_bank = client.post(f"/engagements/{engagement_id}/reconciliations/import", headers=headers, data={**form, "kind": "pf"}, files={"source_file": ("statement.csv", statement, "text/csv")})
+    assert not_bank.status_code == 422
