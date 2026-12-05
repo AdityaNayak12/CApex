@@ -171,13 +171,15 @@ export function scrutinyMateriality(planned: PlannedMateriality, entityThreshold
 export function materialityBand(amount: number, planned: PlannedMateriality, entityThreshold: unknown): string | null {
   const a = Math.abs(amount);
   const overall = money(planned?.overall_materiality);
-  if (overall === null) {
+  const performance = money(planned?.performance_materiality);
+  if (overall === null && performance === null) {
     const entity = money(entityThreshold);
     if (entity === null) return null;
     return a >= entity ? "Above materiality" : "Below materiality";
   }
-  if (a >= overall) return "Above materiality";
-  if (a >= (money(planned?.performance_materiality) ?? overall)) return "Above performance materiality";
+  if (overall !== null && a >= overall) return "Above materiality";
+  // Performance-only planning still bands against it, as scrutiny applies it.
+  if (a >= (performance ?? overall ?? 0)) return "Above performance materiality";
   if (a >= (money(planned?.trivial_error) ?? 0)) return "Above clearly trivial threshold";
   return "Clearly trivial";
 }

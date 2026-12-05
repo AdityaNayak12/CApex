@@ -139,6 +139,10 @@ test("findings are banded against planned materiality, else the client threshold
   assert.equal(materialityBand(1000, null, "1000.00"), "Above materiality");
   assert.equal(materialityBand(999, { overall_materiality: null, performance_materiality: null, trivial_error: null }, "1000.00"), "Below materiality");
   assert.equal(materialityBand(999, null, undefined), null);
+  // Performance materiality alone: scrutiny applies it, so the band uses it, not the client threshold.
+  const performanceOnly = { overall_materiality: null, performance_materiality: "7500.00", trivial_error: null };
+  assert.equal(materialityBand(7500, performanceOnly, "100000"), "Above performance materiality");
+  assert.equal(materialityBand(7000, performanceOnly, "1000"), "Above clearly trivial threshold");
 });
 
 test("the threshold shown is the one scrutiny applies", () => {
