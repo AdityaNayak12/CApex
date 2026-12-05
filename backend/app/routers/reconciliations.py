@@ -18,6 +18,7 @@ from app.audit.lineage import journal_line_scoped
 from app.audit.planning import Engagement
 from app.audit.reconciliations import (
     DISCARDABLE_STATES,
+    bank_summary,
     Reconciliation,
     ReconciliationException,
     ReconciliationMatch,
@@ -30,12 +31,15 @@ from app.audit.reconciliations import (
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.db.base import lock_row
-from app.db.models import Entity, JournalEntry, JournalLine, User
+from app.db.models import Entity, JournalEntry, JournalLine, LedgerAccount, TrialBalanceSnapshot, User
 from app.db.session import get_db
 from app.ingestion.bank_statement import parse_bank_statement
 from app.ingestion.challan import parse_challan
 from app.ingestion.limits import MAX_UPLOAD_BYTES, read_upload_limited
 from app.errors import public_detail
+from app.ingestion.datasets import resolve_active_dataset
+from app.routers.analytics import _financial_year
+from app.rules.account_groups import account_in_group
 from app.clock import utcnow
 
 
@@ -159,6 +163,7 @@ class ReconciliationResponse(BaseModel):
     sources: list[SourceResponse] = []
     matches: list[MatchResponse] = []
     exceptions: list[ExceptionResponse] = []
+    bank_summary: dict[str, Any] | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -166,6 +171,7 @@ class ReconciliationResponse(BaseModel):
     def from_row(cls, row: Reconciliation) -> "ReconciliationResponse":
         payload = cls.model_validate(row)
         payload.conservation_ok = row.source_total == row.matched_total + row.exception_total
+        payload.bank_summary = bank_summary(row) if row.kind == "bank" else None
         return payload
 
 
@@ -301,7 +307,51 @@ def _response(row: Reconciliation) -> ReconciliationResponse:
         sources=list(row.sources),
         matches=list(row.matches),
         exceptions=list(row.exceptions),
+        bank_summary=bank_summary(row) if row.kind == "bank" else None,
     )
+
+
+BANK_GROUPS = ("Bank Accounts", "Bank OD A/c")
+
+
+def _ledger_books(db: Session, engagement: Engagement, ledger_id: int) -> tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]:
+    """A bank ledger's journal lines in the engagement period, from the active imports, as books rows."""
+    account = db.scalar(select(LedgerAccount).where(LedgerAccount.id == ledger_id, LedgerAccount.entity_id == engagement.entity_id))
+    if account is None:
+        raise HTTPException(status_code=422, detail="That ledger does not belong to this engagement's client.")
+    resolution = resolve_active_dataset(db, engagement.entity_id, _financial_year(engagement))
+    active = set(resolution.get("active_batch_ids", ()))
+    query = (
+        select(JournalLine, JournalEntry)
+        .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
+        .where(JournalLine.ledger_account_id == account.id, JournalEntry.import_batch_id.in_(active or {-1}))
+        .order_by(JournalEntry.posting_date, JournalLine.id)
+    )
+    if engagement.period_start is not None:
+        query = query.where(JournalEntry.posting_date >= engagement.period_start)
+    if engagement.period_end is not None:
+        query = query.where(JournalEntry.posting_date <= engagement.period_end)
+    rows = []
+    for line, entry in db.execute(query).all():
+        amount = format(abs(line.amount), "f")
+        debit = str(line.side).lower().endswith("debit")
+        rows.append({"row_id": f"ledger:{line.id}", "journal_line_id": line.id, "date": entry.posting_date.isoformat(), "voucher": entry.source_document_id, "narration": entry.narration, "debit": amount if debit else "", "credit": "" if debit else amount})
+    closing = db.scalar(
+        select(TrialBalanceSnapshot.closing_balance).where(
+            TrialBalanceSnapshot.ledger_account_id == account.id,
+            TrialBalanceSnapshot.import_batch_id.in_((active | set(resolution.get("baseline_batch_ids", ()))) or {-1}),
+            TrialBalanceSnapshot.period_start == engagement.period_start,
+            TrialBalanceSnapshot.period_end == engagement.period_end,
+        ).order_by(TrialBalanceSnapshot.id.desc()).limit(1)
+    )
+    metadata = {
+        "validation_status": "validated",
+        "row_count": len(rows),
+        "ledger_account_id": account.id,
+        "ledger_name": account.name,
+        "book_closing_balance": format(closing, "f") if closing is not None else None,
+    }
+    return rows, (f"{account.name} (books).json", "application/json", metadata, None)
 
 
 def _create(db: Session, engagement: Engagement, user: User, payload: ReconciliationInput, *, source_rows: list[dict[str, Any]] | None = None, book_rows: list[dict[str, Any]] | None = None, source_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, book_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, response: Response | None = None) -> Reconciliation:
@@ -441,6 +491,7 @@ def import_reconciliation(
     book_file: UploadFile | None = File(None),
     book: UploadFile | None = File(None),
     books: UploadFile | None = File(None),
+    book_ledger_id: int | None = Form(None),
     idempotency_key: str | None = Form(None),
     amount_tolerance: Decimal = Form(Decimal("0.01")),
     date_tolerance_days: int = Form(0),
@@ -475,14 +526,29 @@ def import_reconciliation(
     book_data = None
     book_rows: list[dict[str, Any]] = []
     selected_book = book_file or book or books
-    if selected_book is None and source_rows and source_status != "evidence_only":
+    engagement = _engagement(db, engagement_id, current_user)
+    if book_ledger_id is not None:
+        if normalized_kind != "bank":
+            raise HTTPException(status_code=422, detail="Books from a ledger are only for bank reconciliations.")
+        if selected_book is not None:
+            raise HTTPException(status_code=422, detail="Send either a books file or a bank ledger, not both.")
+        book_rows, book_data = _ledger_books(db, engagement, book_ledger_id)
+    elif selected_book is None and source_rows and source_status != "evidence_only":
         # Without books every source row would be reported MISSING; a PDF source is evidence only and needs none.
         raise HTTPException(status_code=422, detail="A books file (book_file) is required to reconcile the source rows.")
     if selected_book is not None:
         book_rows, book_data = _read_book_file(selected_book)
     payload = ReconciliationInput(kind=normalized_kind, amount_tolerance=amount_tolerance, date_tolerance_days=date_tolerance_days, idempotency_key=idempotency_key, evidence_reference={"source_sha256": hashlib.sha256(source_evidence).hexdigest() if source_evidence else None})
-    row = _create(db, _engagement(db, engagement_id, current_user), current_user, payload, source_rows=source_rows, book_rows=book_rows, source_file=(selected_source.filename or "source", source_media, {**source_metadata, "validation_status": source_status}, source_evidence), book_file=book_data, response=response)
+    row = _create(db, engagement, current_user, payload, source_rows=source_rows, book_rows=book_rows, source_file=(selected_source.filename or "source", source_media, {**source_metadata, "validation_status": source_status}, source_evidence), book_file=book_data, response=response)
     return _response(row)
+
+
+@router.get("/engagements/{engagement_id}/reconciliations/bank-ledgers")
+def list_bank_ledgers(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Ledgers under Bank Accounts or Bank OD A/c, to use as the books side of a bank reconciliation."""
+    engagement = _engagement(db, engagement_id, current_user)
+    accounts = db.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id).order_by(LedgerAccount.name)).all()
+    return [{"id": account.id, "name": account.name, "group_name": account.group_name} for account in accounts if account_in_group(account, *BANK_GROUPS)]
 
 
 @router.get("/engagements/{engagement_id}/reconciliations/{reconciliation_id}", response_model=ReconciliationResponse)
