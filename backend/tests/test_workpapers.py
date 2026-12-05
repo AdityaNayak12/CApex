@@ -492,6 +492,16 @@ def test_disclosure_backed_workpapers_generate_from_financial_statement_forms():
     contingent = client.post(f"/engagements/{engagement_id}/workpapers", headers=owner, json={"workpaper_type": "contingent_liabilities"}).json()
     assert contingent["payload"]["not_applicable"] == "No contingent liabilities or commitments at year end."
 
+    # Confirmed with both tables empty: a nil statement, not missing inputs. An unconfirmed empty draft stays missing.
+    nil = client.post(f"/engagements/{engagement_id}/financials/disclosures/contingencies/confirm", headers=owner, json={"status": "confirmed", "payload": {"contingent": [], "commitments": []}})
+    assert nil.status_code == 200, nil.text
+    contingent = client.post(f"/engagements/{engagement_id}/workpapers", headers=owner, json={"workpaper_type": "contingent_liabilities"})
+    assert contingent.status_code == 201, contingent.text
+    assert contingent.json()["payload"]["none_reported"]
+    assert client.put(f"/engagements/{engagement_id}/financials/disclosures/contingencies", headers=owner, json={"payload": {"contingent": [], "commitments": []}}).status_code == 200
+    readiness = {row["workpaper_type"]: row for row in client.get(f"/engagements/{engagement_id}/workpaper-readiness", headers=owner).json()}
+    assert readiness["contingent_liabilities"]["status"] == "missing_inputs"
+
 
 def test_loans_advances_come_from_ledgers_under_the_loans_group(session, engagement, monkeypatch):
     from app.db.models import LedgerAccount
