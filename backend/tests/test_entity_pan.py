@@ -9,15 +9,15 @@ from sqlalchemy import select
 from app.db.models import AuditActivity
 from app.ingestion.tally_parser import parse_tally_xml
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
 GSTIN = "27AAPFU0939F1ZV"  # PAN AAPFU0939F
 
 
 def _headers() -> dict[str, str]:
-    response = client.post("/auth/register", json={"organization_name": f"Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!"})
-    assert response.status_code == 201, response.text
+    response = sign_up(client, {"organization_name": f"Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!"})
+    assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 
@@ -67,7 +67,7 @@ def test_entity_pan_migration_backfills_from_gstin(tmp_path):
     from test_connector_tokens import _alembic
 
     db_path = tmp_path / "m.db"
-    assert _alembic(db_path, "upgrade", "20261203_reconciliation_discard").returncode == 0
+    assert _alembic(db_path, "upgrade", "20261206_email_verification").returncode == 0
     engine = create_engine(f"sqlite:///{db_path}")
     with engine.begin() as conn:
         conn.execute(text("INSERT INTO organizations (id, name) VALUES (1, 'Firm')"))
@@ -76,6 +76,6 @@ def test_entity_pan_migration_backfills_from_gstin(tmp_path):
     assert up.returncode == 0, up.stderr
     with engine.connect() as conn:
         assert dict(conn.execute(text("SELECT id, pan FROM entities ORDER BY id")).all()) == {1: "AAPFU0939F", 2: None}
-    down = _alembic(db_path, "downgrade", "20261203_reconciliation_discard")
+    down = _alembic(db_path, "downgrade", "20261206_email_verification")
     assert down.returncode == 0, down.stderr
     assert "pan" not in {c["name"] for c in inspect(create_engine(f"sqlite:///{db_path}")).get_columns("entities")}

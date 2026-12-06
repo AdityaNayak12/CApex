@@ -12,6 +12,7 @@ from ais_fixtures import PAGES, PAN, make_pdf
 from app.ais.parsers.pdf_parser import parse_ais_pdf, parse_text
 from app.ingestion.source_common import AdapterValidationError
 from app.main import app
+from conftest import sign_up
 
 client = TestClient(app)
 PASSWORD = PAN.lower() + "01042001"
@@ -93,7 +94,7 @@ def test_pdf_password_is_required_and_checked():
 
 
 def _engagement(pan=PAN, period=("2025-04-01", "2026-03-31")):
-    response = client.post("/auth/register", json={"organization_name": f"Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!"})
+    response = sign_up(client, {"organization_name": f"Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!"})
     headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
     entity = client.post("/entities", headers=headers, json={"name": "AIS Client", "materiality_threshold": "1000.00", **({"pan": pan} if pan else {})}).json()
     engagement = client.post("/engagements", headers=headers, json={"entity_id": entity["id"], "name": "FY26", "period_start": period[0], "period_end": period[1]}).json()

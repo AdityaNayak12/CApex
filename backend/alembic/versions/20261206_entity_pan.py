@@ -5,7 +5,7 @@ import sqlalchemy as sa
 
 
 revision = "20261206_entity_pan"
-down_revision = "20261203_reconciliation_discard"
+down_revision = "20261206_email_verification"
 branch_labels = None
 depends_on = None
 

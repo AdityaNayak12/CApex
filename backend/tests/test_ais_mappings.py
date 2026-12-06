@@ -10,7 +10,7 @@ from app.ais import parties
 from app.audit.planning import Engagement
 from app.db.models import AuditActivity, LedgerAccount
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
 PASSWORD = PAN.lower() + "01042001"
@@ -70,7 +70,7 @@ def test_resolution_order():
 
 
 def _engagement_with_ais():
-    response = client.post("/auth/register", json={"organization_name": f"Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!"})
+    response = sign_up(client, {"organization_name": f"Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!"})
     headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
     entity = client.post("/entities", headers=headers, json={"name": "AIS Client", "materiality_threshold": "1000.00", "pan": PAN}).json()
     engagement_id = client.post("/engagements", headers=headers, json={"entity_id": entity["id"], "name": "FY26", "period_start": "2025-04-01", "period_end": "2026-03-31"}).json()["id"]
