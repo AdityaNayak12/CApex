@@ -16,7 +16,7 @@ from app.audit.evidence import (
 )
 from app.db.models import AuditActivity, User
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 from fastapi.testclient import TestClient
 
 
@@ -31,15 +31,13 @@ def _env(monkeypatch, tmp_path):
 
 
 def _register(role: str = "preparer") -> dict[str, str]:
-    response = client.post(
-        "/auth/register",
-        json={
+    response = sign_up(client, {
             "organization_name": f"Firm {uuid.uuid4().hex}",
             "email": f"{uuid.uuid4().hex}@example.com",
             "password": "Password123!",
         },
     )
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
     if role != "preparer":
         with TestingSessionLocal() as db:

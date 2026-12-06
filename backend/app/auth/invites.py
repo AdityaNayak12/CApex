@@ -1,4 +1,4 @@
-"""One-time links for joining an organization and for admin-issued password resets."""
+"""One-time links: joining an organization, password resets, and confirming a sign-up email address."""
 import hashlib
 import secrets
 from datetime import datetime, timedelta
@@ -12,6 +12,7 @@ from app.clock import utcnow
 
 INVITE_TTL = timedelta(days=7)
 RESET_TTL = timedelta(hours=24)
+VERIFY_TTL = timedelta(hours=24)
 INVALID_LINK = "This link is invalid, expired or already used. Ask your administrator for a new one."
 
 
@@ -27,7 +28,7 @@ def _issue(db: Session, *, kind: str, organization_id: int, email: str, actor: U
            role: str | None = None, user_id: int | None = None) -> tuple[UserInvite, str]:
     """Revoke any open link of the same kind for this person, then mint a new one."""
     now = utcnow()
-    target = UserInvite.user_id == user_id if kind == "password_reset" else UserInvite.email == email.strip().lower()
+    target = UserInvite.user_id == user_id if user_id is not None else UserInvite.email == email.strip().lower()
     for old in db.scalars(_open(select(UserInvite).where(
         UserInvite.organization_id == organization_id, UserInvite.kind == kind, target,
     ), now)):
@@ -51,12 +52,17 @@ def issue_password_reset(db: Session, actor: User, user: User) -> tuple[UserInvi
                   ttl=RESET_TTL, user_id=user.id)
 
 
+def issue_email_verification(db: Session, user: User) -> tuple[UserInvite, str]:
+    return _issue(db, kind="email_verification", organization_id=user.organization_id, email=user.email, actor=user,
+                  ttl=VERIFY_TTL, user_id=user.id)
+
+
 def redeemable(db: Session, token: str) -> UserInvite:
     """The open link for this token, or 400. Every failure gets the same message."""
     row = db.scalar(_open(select(UserInvite).where(UserInvite.token_hash == _hash(token)), utcnow()))
     if row is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=INVALID_LINK)
-    if row.kind == "password_reset":
+    if row.kind != "invite":  # a reset or a verification: the account must still be usable
         user = db.get(User, row.user_id) if row.user_id is not None else None
         if user is None or not user.is_active or user.organization_id != row.organization_id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=INVALID_LINK)

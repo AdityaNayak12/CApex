@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { ArrowRight, Lock, Moon, Sun } from "lucide-react";
 import type { AuthUser } from "../types";
-import { requestPasswordReset } from "../audit-api";
+import { requestPasswordReset, resendVerification } from "../audit-api";
 import { requestErrorMessage, responseError } from "../utils";
 import PasswordInput from "./ui/PasswordInput";
 import { useTheme } from "./theme";
@@ -77,8 +77,9 @@ export default function AuthScreen({
   baseUrl: string;
   onSuccess: (token: string, user: AuthUser) => void;
 }) {
-  const [mode, setMode] = useState<"login" | "register" | "forgot">("login");
+  const [mode, setMode] = useState<"login" | "register" | "forgot" | "verify">("login");
   const [resetSent, setResetSent] = useState(false);
+  const [resent, setResent] = useState(false);
   const [organizationName, setOrganizationName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -243,6 +244,11 @@ export default function AuthScreen({
       if (res.status === 401) {
         throw await responseError(res, "Invalid credentials");
       }
+      if (res.status === 403) {
+        // Right password, address not confirmed yet.
+        showMode("verify");
+        return;
+      }
 
       if (!res.ok) {
         throw await responseError(res, "Login failed");
@@ -276,10 +282,25 @@ export default function AuthScreen({
     }
   };
 
-  const showMode = (next: "login" | "register" | "forgot") => {
+  const handleResend = async () => {
+    setAuthError(null);
+    setIsSubmitting(true);
+    try {
+      const res = await resendVerification(baseUrl, email);
+      if (!res.ok) throw await responseError(res, "Could not send a new link");
+      setResent(true);
+    } catch (err: unknown) {
+      setAuthError(requestErrorMessage(err));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const showMode = (next: "login" | "register" | "forgot" | "verify") => {
     setMode(next);
     setAuthError(null);
     setResetSent(false);
+    setResent(false);
   };
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
@@ -311,13 +332,10 @@ export default function AuthScreen({
       if (!res.ok) {
         throw await responseError(res, "Registration failed");
       }
-
-      const data = await res.json();
-      onSuccess(data.access_token, {
-        email: data.email,
-        organization_name: data.organization_name,
-        role: data.role,
-      });
+      // No session yet: the account works once the emailed link is opened.
+      setPassword("");
+      setConfirmPassword("");
+      showMode("verify");
     } catch (err: unknown) {
       setAuthError(requestErrorMessage(err));
     } finally {
@@ -365,6 +383,35 @@ export default function AuthScreen({
             </button>
           </div>
         </form>
+      </AuthLayout>
+    );
+  }
+
+  if (mode === "verify") {
+    return (
+      <AuthLayout>
+        <div className="caps mb-1">Confirm your email</div>
+        <h2 className="text-xl font-bold">Check your inbox</h2>
+        <p role="status" className="mt-2 text-sm text-muted-foreground">
+          We sent a confirmation link to {email.trim()}. Open it to finish signing up. It works once and expires in 24 hours.
+        </p>
+        <AuthError message={authError} />
+        {resent && (
+          <p role="status" className="mt-3 text-sm text-muted-foreground">
+            If {email.trim()} still needs confirming, a new link is on its way.
+          </p>
+        )}
+        <button
+          type="button"
+          onClick={() => void handleResend()}
+          disabled={isSubmitting}
+          className="mt-5 flex w-full items-center justify-center gap-2 rounded-md border bg-card px-4 py-2.5 text-sm font-medium hover:bg-elevated disabled:opacity-60"
+        >
+          {isSubmitting ? "Sending…" : "Send a new link"}
+        </button>
+        <button type="button" onClick={() => showMode("login")} className="mt-4 text-[12px] text-teal hover:underline">
+          Back to sign in
+        </button>
       </AuthLayout>
     );
   }

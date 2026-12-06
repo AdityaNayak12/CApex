@@ -24,6 +24,7 @@ from app.db.base import Base
 from app.db.models import AuditActivity, AuditException, Entity, Organization, User
 from app.main import app
 from app.routers import workpapers as workpaper_router
+from conftest import sign_up
 
 
 client = TestClient(app)
@@ -362,11 +363,9 @@ def test_file_only_evidence_link_resolves_latest_version_for_export(session, eng
 
 
 def _headers() -> dict[str, str]:
-    response = client.post(
-        "/auth/register",
-        json={"organization_name": f"Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!"},
+    response = sign_up(client, {"organization_name": f"Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!"},
     )
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 

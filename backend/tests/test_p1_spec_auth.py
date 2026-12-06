@@ -14,7 +14,7 @@ from app.auth.security import hash_password
 from app.db.models import User
 from app.main import app
 from app.routers import auth as auth_router
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 PASSWORD = "Password123!"
 WRONG = "Wrong-password-123"
@@ -29,12 +29,12 @@ admin_client = TestClient(app)
 
 def _register(email: str | None = None) -> tuple[str, int]:
     email = email or f"{uuid.uuid4().hex}@example.com"
-    response = admin_client.post("/auth/register", json={
+    response = sign_up(admin_client, {
         "organization_name": f"H8 Firm {uuid.uuid4().hex}",
         "email": email,
         "password": PASSWORD,
     })
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     with TestingSessionLocal() as db:
         org_id = db.scalar(select(User.organization_id).where(User.email == email.lower()))
     return email, org_id
@@ -234,11 +234,11 @@ def test_every_failure_costs_one_password_check_including_unknown_and_google_onl
 def test_register_allows_five_per_address_per_hour_then_429():
     register_ip = TestClient(app, client=("192.0.2.250", 40000))
     for _ in range(5):
-        response = register_ip.post("/auth/register", json={
+        response = sign_up(register_ip, {
             "organization_name": "Reg Firm", "email": f"{uuid.uuid4().hex}@example.com", "password": PASSWORD,
         })
-        assert response.status_code == 201, response.text
-    limited = register_ip.post("/auth/register", json={
+        assert response.status_code == 200, response.text
+    limited = sign_up(register_ip, {
         "organization_name": "Reg Firm", "email": f"{uuid.uuid4().hex}@example.com", "password": PASSWORD,
     })
     assert limited.status_code == 429, limited.text
@@ -250,21 +250,21 @@ def test_failed_logins_do_not_use_up_the_register_allowance():
     email, _ = _register()
     register_ip = "192.0.2.251"
     _fail(register_ip, email, 5)
-    response = TestClient(app, client=(register_ip, 40000)).post("/auth/register", json={
+    response = sign_up(TestClient(app, client=(register_ip, 40000)), {
         "organization_name": "Still Open", "email": f"{uuid.uuid4().hex}@example.com", "password": PASSWORD,
     })
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
 
 
 def test_register_duplicate_email_is_still_400_with_the_same_message():
     email, _ = _register()
-    response = admin_client.post("/auth/register", json={"organization_name": "Dup", "email": email, "password": PASSWORD})
+    response = sign_up(admin_client, {"organization_name": "Dup", "email": email, "password": PASSWORD})
     assert response.status_code == 400, response.text
     assert response.json() == {"detail": "User with this email already exists"}
 
 
 def test_register_password_policy_is_unchanged():
-    response = TestClient(app, client=("192.0.2.252", 40000)).post("/auth/register", json={
+    response = sign_up(TestClient(app, client=("192.0.2.252", 40000)), {
         "organization_name": "Short", "email": f"{uuid.uuid4().hex}@example.com", "password": "short1",
     })
     assert response.status_code == 422, response.text

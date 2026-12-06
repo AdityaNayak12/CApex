@@ -13,7 +13,7 @@ from app.db.base import Base
 from app.db.models import AuditActivity
 from app.db.session import get_db
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 from test_connector_upload import _batches, _setup, _upload, _xml
 from test_p0_spec_acceptance import _engagement, _entity, _insert_engagement, _register, _user
 
@@ -171,12 +171,12 @@ def own_db(tmp_path):
 
 
 def _own_register():
-    response = client.post("/auth/register", json={
+    response = sign_up(client, {
         "organization_name": f"H7 Firm {uuid.uuid4().hex}",
         "email": f"{uuid.uuid4().hex}@example.com",
         "password": PASSWORD,
     })
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 
@@ -255,7 +255,7 @@ def _login_from(ip: str, email: str, password: str):
 
 def test_h8_attacker_ip_is_locked_but_owner_can_still_sign_in_elsewhere():
     email = f"{uuid.uuid4().hex}@firm.com"
-    assert client.post("/auth/register", json={"organization_name": "Lock Firm", "email": email, "password": PASSWORD}).status_code == 201
+    assert sign_up(client, {"organization_name": "Lock Firm", "email": email, "password": PASSWORD}).status_code == 200
     for _ in range(5):
         assert _login_from("203.0.113.9", email, "wrong").status_code == 401
 
@@ -270,7 +270,7 @@ def test_h8_attacker_ip_is_locked_but_owner_can_still_sign_in_elsewhere():
 
 def test_h8_success_clears_the_pair_counter():
     email = f"{uuid.uuid4().hex}@firm.com"
-    assert client.post("/auth/register", json={"organization_name": "Reset Firm", "email": email, "password": PASSWORD}).status_code == 201
+    assert sign_up(client, {"organization_name": "Reset Firm", "email": email, "password": PASSWORD}).status_code == 200
     for _ in range(4):
         assert _login_from("192.0.2.1", email, "wrong").status_code == 401
     assert _login_from("192.0.2.1", email, PASSWORD).status_code == 200

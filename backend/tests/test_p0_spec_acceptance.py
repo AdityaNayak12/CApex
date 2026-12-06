@@ -28,7 +28,7 @@ from app.ingestion import connector_upload
 from app.ingestion.pipeline import _ensure_entity_mutable
 from app.main import app
 from app.rules.engine import check_normal_balance
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 from test_api_integration import _baseline_bytes, _gl_bytes, _strict_fixture_bytes
 from test_connector_upload import _setup, _upload
 
@@ -48,12 +48,12 @@ def _env(monkeypatch, tmp_path):
 
 
 def _register():
-    response = client.post("/auth/register", json={
+    response = sign_up(client, {
         "organization_name": f"Spec Firm {uuid.uuid4().hex}",
         "email": f"{uuid.uuid4().hex}@example.com",
         "password": PASSWORD,
     })
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     with TestingSessionLocal() as db:
         org_id = db.scalar(select(User.organization_id).where(User.email == response.json()["email"]))
     return {"Authorization": f"Bearer {response.json()['access_token']}"}, org_id

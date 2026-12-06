@@ -33,6 +33,8 @@ export default defineConfig({
         ALLOWED_HOSTS: "127.0.0.1,localhost",
         CORS_ORIGINS: WEB,
         BCRYPT_ROUNDS: "4",
+        APP_BASE_URL: WEB,
+        EMAIL_OUTBOX_DIR: ".e2e/outbox", // sign-up confirmation links land here; e2e/journey.spec.ts opens them
       },
     },
     {

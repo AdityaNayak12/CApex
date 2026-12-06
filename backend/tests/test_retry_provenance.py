@@ -11,7 +11,7 @@ from app.auth.security import hash_password
 from app.db.models import Entity, ImportBatch, Organization, User
 from app.ingestion.batches import create_import_batch, fail_import_batch, retry_failed_import_batch
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
 GOLDEN = (Path(__file__).parent / "fixtures" / "golden_tally.xml").read_bytes()
@@ -30,10 +30,10 @@ def _failed_batch(db, entity_id: int, user_id: int, contents: bytes, *, source: 
 
 
 def test_web_upload_retrying_a_connector_failed_batch_is_attributed_to_the_web_upload():
-    register = client.post("/auth/register", json={
+    register = sign_up(client, {
         "organization_name": f"Retry {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!",
     })
-    assert register.status_code == 201, register.text
+    assert register.status_code == 200, register.text
     headers = {"Authorization": f"Bearer {register.json()['access_token']}"}
     entity_id = client.post("/entities", headers=headers, json={"name": "Retry Client", "materiality_threshold": "100.00"}).json()["id"]
     with TestingSessionLocal() as db:

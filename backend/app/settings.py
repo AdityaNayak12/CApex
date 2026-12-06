@@ -86,13 +86,20 @@ def smtp_from() -> str | None:
 
 
 def app_base_url() -> str | None:
-    """Public address of the web app; reset links in emails point at it."""
+    """Public address of the web app; links in emails point at it."""
     return (os.getenv("APP_BASE_URL") or "").rstrip("/") or None
 
 
-def password_reset_email_enabled() -> bool:
-    """Self-serve "Forgot password" needs somewhere to send from and a link target; otherwise admins issue reset links."""
-    return bool(smtp_host() and smtp_from() and app_base_url())
+def email_outbox_dir() -> Path | None:
+    """Development and end-to-end tests only: write each email as a file here instead of sending it."""
+    value = os.getenv("EMAIL_OUTBOX_DIR", "").strip()
+    return Path(value).expanduser().resolve() if value else None
+
+
+def email_enabled() -> bool:
+    """Outgoing email needs somewhere to send from and a link target. Without it there is no password sign-up
+    (it needs a verification link) and no self-serve "Forgot password" (admins issue reset links)."""
+    return bool(app_base_url() and (email_outbox_dir() or (smtp_host() and smtp_from())))
 
 
 # --- Database ---

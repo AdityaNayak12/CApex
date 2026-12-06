@@ -29,6 +29,7 @@ from app.jobs.models import BackgroundJob
 from app.main import app
 from app.routers import uploads as uploads_router
 from test_api_integration import _gl_bytes
+from conftest import sign_up
 
 client = TestClient(app)
 PASSWORD = "Password123!"
@@ -89,8 +90,8 @@ def redis_mode(monkeypatch, own_db):
 
 def _register(own_db) -> tuple[dict[str, str], int]:
     email = f"{uuid.uuid4().hex}@example.com"
-    response = client.post("/auth/register", json={"organization_name": f"Jobs {uuid.uuid4().hex}", "email": email, "password": PASSWORD})
-    assert response.status_code == 201, response.text
+    response = sign_up(client, {"organization_name": f"Jobs {uuid.uuid4().hex}", "email": email, "password": PASSWORD})
+    assert response.status_code == 200, response.text
     with own_db() as db:
         org_id = db.scalar(select(User.organization_id).where(User.email == email))
     return {"Authorization": f"Bearer {response.json()['access_token']}"}, org_id
