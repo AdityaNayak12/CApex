@@ -89,10 +89,11 @@ def test_patch_sets_each_field_and_writes_one_before_after_activity_per_field():
 
     activities = {row.action: row for row in _activities(entity_id)}
     assert set(activities) == {
-        "entity.name.updated", "entity.gstin.updated", "entity.sector.updated", "entity.rule_pack.updated", "entity.constitution.updated",
+        "entity.name.updated", "entity.gstin.updated", "entity.pan.updated", "entity.sector.updated", "entity.rule_pack.updated", "entity.constitution.updated",
     }
     assert activities["entity.name.updated"].metadata_json == {"before": "H2 Client", "after": "Renamed Ltd"}
     assert activities["entity.gstin.updated"].metadata_json == {"before": None, "after": gstin}
+    assert activities["entity.pan.updated"].metadata_json == {"before": None, "after": f"{gstin[2:7]}****{gstin[11]}"}  # follows the GSTIN, masked
     assert activities["entity.sector.updated"].metadata_json == {"before": None, "after": "trading"}
     assert activities["entity.rule_pack.updated"].metadata_json == {"before": None, "after": "forensic_v1"}
     assert activities["entity.constitution.updated"].metadata_json == {"before": None, "after": "llp"}

@@ -5,6 +5,7 @@ export interface Entity {
   financial_year_end: string;
   materiality_threshold: number;
   gstin?: string | null;
+  pan?: string | null;
   sector?: string | null;
   rule_pack?: string | null;
   constitution?: string | null;

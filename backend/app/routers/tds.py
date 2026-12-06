@@ -32,6 +32,7 @@ from app.tds.form26as import parse_form26as
 from app.tds.statement import parse_statement
 from app.tds.models import TdsException, TdsNatureMapping, TdsRun, TdsSource
 from app.errors import public_detail
+from app.gstin import mask_pan
 from app.clock import utcnow
 
 router = APIRouter(tags=["tds"])
@@ -61,10 +62,6 @@ def _jsonable(value: Any) -> Any:
 
 def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(_jsonable(value), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def mask_pan(pan: str | None) -> str | None:
-    return f"{pan[:5]}****{pan[-1]}" if pan else None
 
 
 def _pack(engagement: Engagement) -> rulepack.RulePack:

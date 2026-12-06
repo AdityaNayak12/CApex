@@ -66,6 +66,7 @@ export const WORKPAPER_TYPES: ReadonlyArray<{ key: string; title: string }> = [
   { key: "tds_26as", title: "TDS 26AS reconciliation" },
   { key: "tds_deductor_deductee", title: "TDS deductor-deductee reconciliation" },
   { key: "tds_clause34", title: "TDS reconciliation and Clause 34" },
+  { key: "ais_reconciliation", title: "AIS reconciliation" },
   { key: "pf_reconciliation", title: "PF reconciliation" },
   { key: "pt_reconciliation", title: "PT reconciliation" },
   { key: "esi_reconciliation", title: "ESI reconciliation" },

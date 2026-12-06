@@ -17,6 +17,7 @@ import EvidencePage from "./pages/evidence";
 import ReconciliationsPage, { ReconDetailPage } from "./pages/reconciliations";
 import AnalyticsPage from "./pages/analytics";
 import TdsPage from "./pages/tds";
+import AisPage from "./pages/ais";
 import FinancialsPage from "./pages/financials";
 import WorkpapersPage from "./pages/workpapers";
 import ReviewPage from "./pages/review";
@@ -66,6 +67,7 @@ function Routes() {
       <Route path="/app/reconciliations/:id" component={ReconDetailPage} />
       <Route path="/app/analytics" component={AnalyticsPage} />
       <Route path="/app/tds" component={TdsPage} />
+      <Route path="/app/ais" component={AisPage} />
       <Route path="/app/financials" component={FinancialsPage} />
       <Route path="/app/workpapers" component={WorkpapersPage} />
       <Route path="/app/review" component={ReviewPage} />
