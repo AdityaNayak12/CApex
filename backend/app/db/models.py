@@ -117,6 +117,8 @@ class Entity(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     materiality_threshold: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
     gstin: Mapped[Optional[str]] = mapped_column(String(15), nullable=True)
+    # Checked against the PAN on statutory statements (AIS); defaults to the PAN inside the GSTIN.
+    pan: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     sector: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     rule_pack: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     # company | partnership | proprietorship | llp | trust | aop; picks the financial statement format pack.

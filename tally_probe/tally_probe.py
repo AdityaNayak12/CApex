@@ -171,7 +171,7 @@ def backend_ledger_request(company, date_from, date_to):
       </COLLECTION>
       <COLLECTION NAME="LedgerScrutinyLedgers" ISINITIALIZE="Yes">
         <TYPE>Ledger</TYPE>
-        <FETCH>Name, GUID, MasterID, Parent, OpeningBalance, ClosingBalance, IncomeTaxNumber, IsTDSApplicable, TDSApplicable, TDSRateName, TDSDeducteeType, TaxType, TDSDeducteeIsSpecialRate, TDSDeducteeSpecialRate</FETCH>
+        <FETCH>Name, GUID, MasterID, Parent, OpeningBalance, ClosingBalance, IncomeTaxNumber, IsTDSApplicable, TDSApplicable, TDSRateName, TDSDeducteeType, TaxType, TDSDeducteeIsSpecialRate, TDSDeducteeSpecialRate, PartyGSTIN</FETCH>
       </COLLECTION>
       <COLLECTION NAME="LedgerScrutinyVouchers" ISINITIALIZE="Yes">
         <TYPE>Voucher</TYPE>
