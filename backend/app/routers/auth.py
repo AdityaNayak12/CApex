@@ -15,7 +15,7 @@ from google.auth.transport import requests as google_requests
 from app import mailer, settings
 from app.audit.activity import append_activity
 from app.db.session import get_db
-from app.db.models import Organization, User
+from app.db.models import Entity, Organization, User
 from app.auth import invites
 from app.auth.rate_limit import LOGIN_EMAIL_MAX_FAILURES, LOGIN_LOCKOUT_SECONDS, LOGIN_MAX_FAILURES, client_ip, limiter
 from app.auth.security import (
@@ -27,6 +27,9 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 INVALID_CREDENTIALS = "Invalid credentials. If you signed up with Google, use Continue with Google."
 DEACTIVATED = "This account has been deactivated. Contact your firm's administrator."
+EMAIL_NOT_VERIFIED = "Confirm your email address first: open the link we emailed you, or ask for a new one."
+NO_EMAIL_SIGNUP = "Password sign-up is not available here. Continue with Google, or ask your firm's administrator for an invite."
+VERIFICATION_SENT = "If that address has an unconfirmed account, a confirmation link is on its way."
 # Checked when there is no stored hash, so every failed login pays the same bcrypt cost.
 _DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(16))
 
@@ -65,6 +68,10 @@ class GoogleAuthRequest(BaseModel):
 
 
 class ForgotPasswordRequest(BaseModel):
+    email: NormalizedEmail
+
+
+class ResendVerificationRequest(BaseModel):
     email: NormalizedEmail
 
 
@@ -124,8 +131,18 @@ def _new_org_admin(db: Session, *, organization_name: str, email: str, **user_fi
     return user
 
 
-@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-def register(req: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+def _send_verification(db: Session, user: User, background: BackgroundTasks) -> None:
+    _row, token = invites.issue_email_verification(db, user)
+    db.commit()
+    background.add_task(mailer.send_email_verification, user.email, f"{settings.app_base_url()}/invite?token={quote(token)}")
+
+
+@router.post("/register", status_code=status.HTTP_202_ACCEPTED)
+def register(req: RegisterRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
+    """Create the firm and its admin, then email a link that confirms the address. No session until it is confirmed:
+    otherwise anyone could sign up with someone else's address and set up the firm its owner later lands in."""
+    if not settings.email_enabled():
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=NO_EMAIL_SIGNUP)
     limiter.hit(f"register:ip:{client_ip(request)}", limit=5, window_seconds=3600)
     existing_user = db.query(User).filter(User.email == req.email).first()
     if existing_user:
@@ -134,6 +151,35 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
             detail="User with this email already exists"
         )
     user = _new_org_admin(db, organization_name=req.organization_name, email=req.email, hashed_password=hash_password(req.password))
+    _send_verification(db, user, background)
+    return {"detail": "Check your email: open the link we sent to finish signing up."}
+
+
+@router.post("/resend-verification", status_code=status.HTTP_202_ACCEPTED)
+def resend_verification(req: ResendVerificationRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
+    """Email a new confirmation link. The answer is the same whether or not the address has an unconfirmed account."""
+    if not settings.email_enabled():
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=NO_EMAIL_SIGNUP)
+    limiter.hit(f"verify:ip:{client_ip(request)}", limit=10, window_seconds=3600)
+    limiter.hit(f"verify:email:{req.email}", limit=3, window_seconds=3600)  # stops mailbombing one address
+    user = db.query(User).filter(User.email == req.email).first()
+    if user is not None and user.is_active and not user.email_verified:
+        _send_verification(db, user, background)
+    return {"detail": VERIFICATION_SENT}
+
+
+@router.post("/verify-email", response_model=TokenResponse)
+def verify_email(req: InviteTokenRequest, request: Request, db: Session = Depends(get_db)):
+    """Redeem a confirmation link: the address is proven, so the account can sign in. Signs this browser in."""
+    limiter.hit(f"invite:ip:{client_ip(request)}", limit=30, window_seconds=600)
+    row = invites.redeemable(db, req.token)
+    if row.kind != "email_verification":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=invites.INVALID_LINK)
+    user = db.get(User, row.user_id)
+    user.email_verified = True
+    invites.mark_used(row)
+    db.commit()
+    db.refresh(user)
     return _token_response(db, user)
 
 
@@ -165,6 +211,9 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
 
     for failures_key in failure_limits:
         limiter.clear(failures_key)
+    # After the password check, so this reveals nothing to someone without the password.
+    if not user.email_verified:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=EMAIL_NOT_VERIFIED)
     return _token_response(db, user)
 
 
@@ -186,6 +235,17 @@ def refresh_token(
     if time.time() - auth_time > MAX_SESSION_HOURS * 3600:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your session has reached its maximum length. Please sign in again.")
     return _token_response(db, user, auth_time=auth_time)
+
+
+def _discard_unconfirmed_signup(db: Session, user: User) -> None:
+    org = db.get(Organization, user.organization_id)
+    in_use = db.query(User).filter(User.organization_id == org.id, User.id != user.id).first() is not None or \
+        db.query(Entity).filter(Entity.organization_id == org.id).first() is not None
+    if in_use:  # cannot happen without a session; refuse rather than delete someone's work
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="This address has an unconfirmed account in use. Contact support.")
+    db.delete(org)  # cascades to the user and its links
+    db.commit()
 
 
 @router.post("/google", response_model=TokenResponse)
@@ -233,14 +293,15 @@ def auth_google(req: GoogleAuthRequest, request: Request, db: Session = Depends(
                     detail="Google account does not match existing user"
                 )
 
-            user.google_sub = google_sub
             if not user.email_verified:
-                # Password registration has no email-verification flow yet.
-                user.hashed_password = None
-                revoke_sessions(user)  # whoever registered this address with a password is signed out
-            user.email_verified = True
-            db.commit()
-            db.refresh(user)
+                # A password sign-up nobody confirmed never had a session; Google proves this person owns the
+                # address, so the unconfirmed sign-up and its firm go, and this becomes a fresh sign-up below.
+                _discard_unconfirmed_signup(db, user)
+                user = None
+            else:
+                user.google_sub = google_sub
+                db.commit()
+                db.refresh(user)
 
     if user:
         if not user.is_active:
@@ -283,15 +344,18 @@ def accept_invite(req: InviteAcceptRequest, request: Request, db: Session = Depe
     """Redeem an invite (creates the account) or a password reset (sets a new password)."""
     limiter.hit(f"invite:ip:{client_ip(request)}", limit=30, window_seconds=600)
     row = invites.redeemable(db, req.token)
+    if row.kind == "email_verification":  # confirmed through /auth/verify-email; it must not set a password
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=invites.INVALID_LINK)
     if row.kind == "password_reset":
         user = db.get(User, row.user_id)
         user.hashed_password = hash_password(req.password)
+        user.email_verified = True  # a reset link proves the address as well as a confirmation link does
         revoke_sessions(user)
     else:
         if db.query(User).filter(User.email == row.email).first() is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account with this email already exists. Sign in instead.")
         user = User(organization_id=row.organization_id, email=row.email, role=row.role or "preparer",
-                    hashed_password=hash_password(req.password))
+                    hashed_password=hash_password(req.password), email_verified=True)  # the invite went to this address
         db.add(user)
     invites.mark_used(row)
     db.commit()
@@ -305,7 +369,7 @@ def accept_invite(req: InviteAcceptRequest, request: Request, db: Session = Depe
 @router.post("/forgot-password", status_code=status.HTTP_202_ACCEPTED)
 def forgot_password(req: ForgotPasswordRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
     """Email a one-time reset link. The answer is the same whether or not the address has an account."""
-    if not settings.password_reset_email_enabled():
+    if not settings.email_enabled():
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail="Email reset is not set up. Ask your firm's administrator for a reset link.")
     limiter.hit(f"forgot:ip:{client_ip(request)}", limit=10, window_seconds=3600)
@@ -313,8 +377,9 @@ def forgot_password(req: ForgotPasswordRequest, request: Request, background: Ba
     user = db.query(User).filter(User.email == req.email).first()
     if user is not None and user.is_active:
         row, token = invites.issue_password_reset(db, user, user)
-        append_activity(db, actor_id=user.id, organization_id=user.organization_id, action="user.password_reset_requested",
-                        object_type="user", object_id=user.id, metadata={"expires_at": row.expires_at.isoformat()})
+        if user.email_verified:  # activity rows are immutable and would stop a Google sign-in discarding an unconfirmed sign-up
+            append_activity(db, actor_id=user.id, organization_id=user.organization_id, action="user.password_reset_requested",
+                            object_type="user", object_id=user.id, metadata={"expires_at": row.expires_at.isoformat()})
         db.commit()
         background.add_task(mailer.send_password_reset, user.email, f"{settings.app_base_url()}/invite?token={quote(token)}")
     return {"detail": "If that address has an account, a reset link is on its way."}

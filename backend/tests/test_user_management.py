@@ -7,14 +7,14 @@ from fastapi.testclient import TestClient
 from app.db.models import UserInvite
 from app.main import app
 from app.routers.auth import INVALID_CREDENTIALS
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
 PASSWORD = "CorrectPassword"
 
 
 def _register() -> tuple[dict[str, str], dict]:
-    body = client.post("/auth/register", json={
+    body = sign_up(client, {
         "organization_name": f"Firm {uuid.uuid4().hex[:6]}", "email": f"{uuid.uuid4().hex}@firm.com", "password": PASSWORD,
     }).json()
     return {"Authorization": f"Bearer {body['access_token']}"}, body

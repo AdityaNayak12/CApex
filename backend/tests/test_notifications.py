@@ -9,15 +9,15 @@ from app.auth.security import create_access_token, hash_password
 from app.clock import utcnow
 from app.db.models import AuditActivity, User
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
 PASSWORD = "Password123!"
 
 
 def _register():
-    response = client.post("/auth/register", json={"organization_name": f"Notify Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex[:8]}@example.com", "password": PASSWORD})
-    assert response.status_code == 201, response.text
+    response = sign_up(client, {"organization_name": f"Notify Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex[:8]}@example.com", "password": PASSWORD})
+    assert response.status_code == 200, response.text
     with TestingSessionLocal() as db:
         user = db.scalar(select(User).where(User.email == response.json()["email"]))
         return {"Authorization": f"Bearer {response.json()['access_token']}"}, user.organization_id, user.id

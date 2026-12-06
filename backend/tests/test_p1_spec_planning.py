@@ -13,19 +13,19 @@ from app.audit.planning import Engagement
 from app.auth.security import create_access_token, hash_password
 from app.db.models import AuditActivity, User
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
 PASSWORD = "Password123!"
 
 
 def _register():
-    response = client.post("/auth/register", json={
+    response = sign_up(client, {
         "organization_name": f"H4 Firm {uuid.uuid4().hex}",
         "email": f"{uuid.uuid4().hex}@example.com",
         "password": PASSWORD,
     })
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     with TestingSessionLocal() as db:
         org_id = db.scalar(select(User.organization_id).where(User.email == response.json()["email"]))
     return {"Authorization": f"Bearer {response.json()['access_token']}"}, org_id

@@ -7,22 +7,20 @@ from sqlalchemy import select
 from app.auth.security import create_access_token
 from app.db.models import User
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 
 client = TestClient(app)
 
 
 def _register(role: str = "preparer") -> dict[str, str]:
-    response = client.post(
-        "/auth/register",
-        json={
+    response = sign_up(client, {
             "organization_name": f"Firm {uuid.uuid4().hex}",
             "email": f"{uuid.uuid4().hex}@example.com",
             "password": "Password123!",
         },
     )
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
     with TestingSessionLocal() as db:
         user = db.scalar(select(User).where(User.email == response.json()["email"]))

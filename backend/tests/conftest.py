@@ -9,6 +9,9 @@ os.environ.setdefault("BCRYPT_ROUNDS", "4")
 # The startup cleanup of orphaned evidence files has its own test; elsewhere it would only race the fixtures.
 os.environ.setdefault("EVIDENCE_GC_ON_START", "0")
 
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
+
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
@@ -17,6 +20,23 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.auth.rate_limit import limiter
 from app.main import app
+from app import mailer
+
+EMAIL_ENV = {"SMTP_HOST": "smtp.test", "SMTP_FROM": "noreply@capex.test", "APP_BASE_URL": "https://app.capex.test"}
+
+
+def sign_up(client, json, **kwargs):
+    """Password sign-up as a person does it: register, then open the emailed confirmation link.
+
+    Returns the confirmation response (200 with the session token), or the register response if that failed.
+    """
+    links = []
+    with mock.patch.dict(os.environ, EMAIL_ENV), mock.patch.object(mailer, "send_email_verification", lambda to, link: links.append(link)):
+        res = client.post("/auth/register", json=json, **kwargs)
+    if res.status_code != 202:
+        return res
+    token = parse_qs(urlsplit(links[-1]).query)["token"][0]
+    return client.post("/auth/verify-email", json={"token": token}, **kwargs)
 
 if os.environ["DATABASE_URL"].startswith("sqlite"):
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})

@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from app.auth.security import create_access_token, hash_password
 from app.db.models import User
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 from test_api_integration import _strict_fixture_bytes
 
 
@@ -13,15 +13,13 @@ client = TestClient(app)
 
 
 def _register(role: str = "preparer") -> tuple[dict[str, str], dict]:
-    response = client.post(
-        "/auth/register",
-        json={
+    response = sign_up(client, {
             "organization_name": f"Journey Firm {uuid.uuid4().hex}",
             "email": f"{uuid.uuid4().hex}@example.com",
             "password": "Password123!",
         },
     )
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     body = response.json()
     headers = {"Authorization": f"Bearer {body['access_token']}"}
     with TestingSessionLocal() as db:
