@@ -15,6 +15,7 @@ python-dotenv
 python-multipart
 redis  # RQ broker for background jobs
 reportlab
+sentry-sdk  # error reporting, on only when SENTRY_DSN is set (app.observability)
 requests  # google-auth's transport for verifying Google ID tokens
 rq  # background job queue (app.jobs)
 sqlalchemy>=2.0

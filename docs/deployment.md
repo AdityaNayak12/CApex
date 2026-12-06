@@ -51,6 +51,7 @@ All of these except `FORWARDED_ALLOW_IPS` (read by uvicorn) are read in `backend
 | `MAX_CONNECTOR_XML_BYTES` | no | Decompressed Tally connector upload; default 32 MiB |
 | `SMTP_HOST`, `SMTP_FROM`, `APP_BASE_URL` | no | Together they turn on the "Forgot password" email. `APP_BASE_URL` is the public web app address the link points at (e.g. `https://app.example.com`). Also `SMTP_PORT` (default 587, STARTTLS; 465 uses implicit TLS), `SMTP_USER`, `SMTP_PASSWORD`. Unset: the endpoint answers 503 and users ask an admin for a reset link |
 | `REDIS_URL` | no | e.g. `redis://redis:6379/0`. Set: slow work goes to the worker (see below). Unset: it runs inside the request |
+| `SENTRY_DSN` | no | Set on the API and the worker: unhandled request errors, failed background jobs and every other `ERROR` log line go to Sentry as issues. Unset: errors stay in the container logs only. Only the error type, stack frames, method and path are sent: exception messages (they can quote client ledger data), query strings, headers, cookies, bodies, user details, SQL parameters, job arguments and local variables are not. Also `SENTRY_ENVIRONMENT` (default `production`) and `SENTRY_RELEASE`. In Sentry, add an alert rule "a new issue is created → email" so someone hears about failures |
 
 ## Background jobs (Redis + worker)
 

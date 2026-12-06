@@ -52,6 +52,8 @@ services:
       APP_BASE_URL: ${APP_BASE_URL:-}
       EVIDENCE_STORAGE_ROOT: /data/evidence
       REDIS_URL: redis://redis:6379/0
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
     ports:
       - "127.0.0.1:8000:8000"
     # Local development: reload on code changes. The image's own command is the production one.
@@ -78,6 +80,8 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       EVIDENCE_STORAGE_ROOT: /data/evidence
       REDIS_URL: redis://redis:6379/0
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
     command: ["python", "-m", "app.jobs.worker"]
     healthcheck:
       disable: true  # the image's check probes the API port, which the worker does not serve

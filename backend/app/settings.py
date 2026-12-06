@@ -148,6 +148,11 @@ def log_level() -> str:
     return level
 
 
+def sentry_dsn() -> str | None:
+    """Errors go to Sentry only when SENTRY_DSN is set. The SDK reads SENTRY_ENVIRONMENT and SENTRY_RELEASE itself."""
+    return os.getenv("SENTRY_DSN", "").strip() or None
+
+
 # --- Uploads and evidence storage ---
 
 def evidence_storage_root() -> Path:
