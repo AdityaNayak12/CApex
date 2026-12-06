@@ -4,18 +4,31 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Stat, Th, Td } from "../components/ui/bits";
-import { getAisMappings, getAisPartyLinks, listAisSources, setAisMappings, setAisPartyLinks, updateEntity, uploadAisSource } from "../audit-api";
+import {
+  createAisRun,
+  getAisMappings,
+  getAisPartyLinks,
+  getAisRun,
+  listAisRuns,
+  listAisSources,
+  setAisMappings,
+  setAisPartyLinks,
+  updateAisException,
+  updateEntity,
+  uploadAisSource,
+} from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
 import { money } from "../lib/live/tds";
-import { METHOD_LABEL } from "../lib/live/ais";
-import type { AisMappings, AisPartyLinks, AisSource } from "../lib/live/ais";
-import { AlertTriangle, Upload } from "lucide-react";
+import { CODE_LABEL, METHOD_LABEL } from "../lib/live/ais";
+import type { AisExceptionState, AisMappings, AisPartyLinks, AisRun, AisSource } from "../lib/live/ais";
+import { AlertTriangle, Play, Upload } from "lucide-react";
 
 const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const buttonCls = "rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50";
 const NONE = "none";
+const STATES: AisExceptionState[] = ["open", "reviewed", "resolved", "accepted"];
 
 const statusPill = (status: string) => (status === "confirmed" ? "pass" : status === "suggested" ? "warn" : "draft");
 
@@ -28,6 +41,8 @@ export default function AisPage() {
   const [sources, setSources] = useState<AisSource[]>([]);
   const [mappings, setMappings] = useState<AisMappings | null>(null);
   const [links, setLinks] = useState<AisPartyLinks | null>(null);
+  const [run, setRun] = useState<AisRun | null>(null);
+  const [disposition, setDisposition] = useState<{ id: number; value: string; rationale: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [pan, setPan] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -45,13 +60,15 @@ export default function AisPage() {
     if (engagementId === null) return;
     try {
       const sourceRows = await listAisSources(BASE_URL, authFetch, engagementId);
-      const [mappingData, linkData] = sourceRows.length
-        ? await Promise.all([getAisMappings(BASE_URL, authFetch, engagementId), getAisPartyLinks(BASE_URL, authFetch, engagementId)])
-        : [null, null];
+      const [mappingData, linkData, runs] = sourceRows.length
+        ? await Promise.all([getAisMappings(BASE_URL, authFetch, engagementId), getAisPartyLinks(BASE_URL, authFetch, engagementId), listAisRuns(BASE_URL, authFetch, engagementId)])
+        : [null, null, []];
+      const latest = runs[0] ? await getAisRun(BASE_URL, authFetch, engagementId, runs[0].id) : null;
       if (requestId !== sequence.current) return;
       setSources(sourceRows);
       setMappings(mappingData);
       setLinks(linkData);
+      setRun(latest);
       setCategoryDraft(Object.fromEntries((mappingData?.categories ?? []).map((c) => [c.category, c.ledger_account_ids])));
       setPartyDraft(Object.fromEntries((linkData?.counterparties ?? []).filter((c) => !c.confirmed).map((c) => [c.counterparty_id, c.ledger_id ? String(c.ledger_id) : ""])));
     } catch (err: unknown) {
@@ -125,6 +142,13 @@ export default function AisPage() {
       }),
     ).then((ok) => ok && setMappingRationale(""));
 
+  const saveDisposition = () => {
+    if (!disposition || disposition.rationale.trim().length < 3) return;
+    void act("Exception updated", () =>
+      updateAisException(BASE_URL, authFetch, engagementId, disposition.id, { state: disposition.value as AisExceptionState, rationale: disposition.rationale.trim() }),
+    ).then((ok) => ok && setDisposition(null));
+  };
+
   const confirmLinks = () =>
     void act("Party links confirmed", () =>
       setAisPartyLinks(BASE_URL, authFetch, engagementId, {
@@ -139,7 +163,17 @@ export default function AisPage() {
       <PageHeader
         eyebrow="Direct tax"
         title="AIS reconciliation"
-        desc="Upload the client's Annual Information Statement (PDF from the Compliance Portal), map each AIS category to the books ledgers once, and link every reporting party to its ledger. Mappings and links carry to the next year."
+        desc="Upload the client's Annual Information Statement (PDF from the Compliance Portal), map each AIS category to the books ledgers once, and link every reporting party to its ledger. Mappings and links carry to the next year. The run matches each category and party against the books, with rounding, GST and year-end cut-off explained."
+        actions={
+          <button
+            onClick={() => void act("AIS run complete", () => createAisRun(BASE_URL, authFetch, engagementId))}
+            disabled={!canWrite || busy || !latest}
+            title={canWrite ? undefined : "This role has read-only access to the AIS"}
+            className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Play className="size-4" /> Run AIS reconciliation
+          </button>
+        }
       />
 
       {activeEntity && !activeEntity.pan && (
@@ -154,10 +188,11 @@ export default function AisPage() {
         </Card>
       )}
 
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <Stat label="AIS rows" value={latest ? latest.row_count : "—"} sub={latest ? `FY ${latest.fy} · as of ${latest.as_of.slice(0, 10)}` : "Upload to start"} />
         <Stat label="Categories to confirm" value={mappings ? reconcilable.filter((c) => c.status !== "confirmed").length : "—"} tone="high" />
         <Stat label="Parties to confirm" value={links ? pending.length : "—"} tone="high" sub={links ? `${links.counterparties.length} reporting parties` : undefined} />
+        <Stat label="Open exceptions" value={run ? run.open_exceptions : "—"} tone="high" sub={run ? `run #${run.id} · ${run.rule_version}` : "Run to match"} />
       </div>
 
       <Card className="mt-4" title="AIS file">
@@ -344,6 +379,110 @@ export default function AisPage() {
             </div>
           )}
         </Card>
+      )}
+      {run && (
+        <>
+          <Card className="mt-4" title="Results by category" action={<Chip>run #{run.id} · {run.created_at.slice(0, 10)}</Chip>} pad={false}>
+            <div className="overflow-x-auto">
+              <table className="w-full">
+                <thead>
+                  <tr className="border-b">
+                    <Th>Category</Th>
+                    <Th right>AIS</Th>
+                    <Th right>Books</Th>
+                    <Th right>Matched AIS value</Th>
+                    <Th right>Open</Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(run.summary).map(([category, s]) => (
+                    <tr key={category} className="border-b last:border-0">
+                      <Td>{s.label}</Td>
+                      <Td right mono>{inr(money(s.ais_total))}</Td>
+                      <Td right mono>{inr(money(s.books_total))}</Td>
+                      <Td right mono>{inr(money(s.matched_ais_value))}</Td>
+                      <Td right mono>{s.exceptions}</Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="border-t p-3 text-[11px] text-muted-foreground">
+              Rounding tolerance {inr(money(run.config.rounding_tolerance))}, cut-off window {run.config.cutoff_days} days ({run.config.version}). Fingerprint <span className="mono">{run.result_fingerprint.slice(0, 12)}</span>.
+            </p>
+          </Card>
+
+          <Card className="mt-4" title="Exceptions" pad={false}>
+            {(run.exceptions ?? []).length === 0 ? (
+              <div className="p-4 text-[12px] text-muted-foreground">No exceptions: every mapped category and party agrees with the books.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b">
+                      <Th>Code</Th>
+                      <Th>Category / party</Th>
+                      <Th right>AIS</Th>
+                      <Th right>Books</Th>
+                      <Th right>Amount</Th>
+                      <Th>Explanation</Th>
+                      <Th>State</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(run.exceptions ?? []).map((e) => (
+                      <tr key={e.id} className="border-b align-top last:border-0">
+                        <Td>
+                          <div className="font-medium">{CODE_LABEL[e.code] ?? e.code}</div>
+                          <div className="mono text-[11px] text-muted-foreground">{e.rule_id} · owner: {e.owner}</div>
+                        </Td>
+                        <Td>
+                          <div>{e.party}</div>
+                          <div className="text-[11px] text-muted-foreground">{e.category_label}</div>
+                        </Td>
+                        <Td right mono>{inr(money(e.ais_total))}</Td>
+                        <Td right mono>{inr(money(e.books_total))}</Td>
+                        <Td right mono>{inr(money(e.amount))}</Td>
+                        <Td className="max-w-md text-[12px] text-muted-foreground">
+                          {e.explanation}
+                          <div className="mono mt-1 text-[11px]">{e.lineage.ais_row_ids.length} AIS rows · {e.lineage.journal_line_ids.length} journal lines</div>
+                          {e.rationale && <div className="mt-1 text-foreground">Disposition: {e.rationale}</div>}
+                        </Td>
+                        <Td>
+                          {disposition?.id === e.id ? (
+                            <div className="flex min-w-56 flex-col gap-1">
+                              <label className="sr-only" htmlFor={`ais-state-${e.id}`}>State</label>
+                              <select id={`ais-state-${e.id}`} value={disposition.value} onChange={(ev) => setDisposition({ ...disposition, value: ev.target.value })} className={inputCls}>
+                                {STATES.map((state) => (
+                                  <option key={state} value={state}>{state}</option>
+                                ))}
+                              </select>
+                              <label className="sr-only" htmlFor={`ais-rationale-${e.id}`}>Rationale</label>
+                              <input id={`ais-rationale-${e.id}`} value={disposition.rationale} onChange={(ev) => setDisposition({ ...disposition, rationale: ev.target.value })} placeholder="Rationale (required)" className={inputCls} />
+                              <div className="flex gap-2">
+                                <button onClick={saveDisposition} disabled={busy || disposition.rationale.trim().length < 3} className="text-[12px] font-semibold text-teal disabled:opacity-50">Save</button>
+                                <button onClick={() => setDisposition(null)} className="text-[12px] text-muted-foreground">Cancel</button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex flex-col items-start gap-1">
+                              <Pill state={e.state} />
+                              {canWrite && (
+                                <button onClick={() => setDisposition({ id: e.id, value: e.state, rationale: "" })} className="text-[12px] text-teal hover:underline">
+                                  Disposition
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </>
       )}
     </Shell>
   );

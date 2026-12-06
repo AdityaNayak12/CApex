@@ -1,4 +1,4 @@
-"""AIS reconciliation API (engagement-scoped). M1: upload and list AIS files."""
+"""AIS reconciliation API (engagement-scoped): upload (M1), mapping and party links (M2), runs and exceptions (M4)."""
 
 from __future__ import annotations
 
@@ -6,22 +6,23 @@ import hashlib
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.ais import parties
-from app.ais.models import AisCategoryMapping, AisPartyLink, AisSource
+from app.ais import classify, parties, service
+from app.ais.matching import _canonical, load_config, reconcile
+from app.ais.models import AisCategoryMapping, AisException, AisPartyLink, AisRun, AisSource
 from app.ais.parsers.pdf_parser import parse_ais_pdf
 from app.audit.activity import append_activity, require_role
 from app.audit.immutability import require_mutable_engagement
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.clock import utcnow
-from app.db.models import Entity, LedgerAccount, User
+from app.db.models import AuditException, Entity, LedgerAccount, User
 from app.db.session import get_db
 from app.errors import public_detail
 from app.financials.engine import jsonable
@@ -257,3 +258,166 @@ def put_party_links(engagement_id: int, payload: PartyLinkInput, db: Session = D
                         metadata={"counterparty": item.counterparty_id, "before": before, "after": item.ledger_account_id, "rationale": payload.rationale})
     db.commit()
     return get_party_links(engagement_id, db, current_user)
+
+
+# --- M4: runs ----------------------------------------------------------------------------------
+
+# Differences a reviewer must see in the findings list, not only on the AIS page.
+FINDING_CODES = {"NOT_IN_BOOKS": "error", "AMOUNT_DIFF": "warning"}
+
+
+def _exception_payload(row: AisException) -> dict[str, Any]:
+    return jsonable({
+        "id": row.id, "run_id": row.run_id, "code": row.code, "owner": row.owner, "rule_id": row.rule_id, "category": row.category,
+        "category_label": parties.category_spec(row.category)["label"], "party": row.party, "party_account_id": row.party_account_id,
+        "amount": row.amount, "ais_total": row.ais_total, "books_total": row.books_total, "explanation": row.explanation,
+        "lineage": row.lineage, "state": row.state, "rationale": row.rationale, "updated_at": row.updated_at,
+    })
+
+
+def _run_payload(row: AisRun, *, with_details: bool = True) -> dict[str, Any]:
+    payload = jsonable({
+        "id": row.id, "engagement_id": row.engagement_id, "source_id": row.source_id, "rule_version": row.rule_version,
+        "config": row.config, "config_hash": row.config_hash, "input_fingerprint": row.input_fingerprint,
+        "result_fingerprint": row.result_fingerprint, "summary": row.summary, "created_at": row.created_at,
+        "open_exceptions": sum(1 for item in row.exceptions if item.state == "open"),
+    })
+    if with_details:
+        payload["matches"] = row.matches
+        payload["exceptions"] = [_exception_payload(item) for item in row.exceptions]
+    return payload
+
+
+def _money_text(value: Decimal) -> str:
+    return f"₹{value:,.2f}"
+
+
+@router.post("/engagements/{engagement_id}/ais/runs", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
+def create_run(engagement_id: int, response: Response, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Match the latest AIS against the books through the confirmed mappings and links."""
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    if engagement.period_start is None or engagement.period_end is None:
+        raise HTTPException(status_code=422, detail="Set the engagement period before running the AIS reconciliation")
+    start, end = engagement.period_start, engagement.period_end
+    source = _latest_source(db, engagement)
+    config = load_config()
+    ledgers = _ledgers(db, engagement)
+    mappings = {
+        row.category: row.ledger_account_ids
+        for row in db.scalars(select(AisCategoryMapping).where(AisCategoryMapping.entity_id == engagement.entity_id).order_by(AisCategoryMapping.category))
+        if parties.category_spec(row.category)["reconcile"]
+    }
+    links = {key: {"ledger_id": row.ledger_account_id, "method": row.method} for key, row in _links(db, engagement).items()}
+    rows = service.ais_rows(source.rows, confirmed=set(mappings), keys=service.party_keys(source.rows, ledgers, links))
+    entries = service.load_entries(db, engagement.entity_id, start, end, config["cutoff_days"])
+    lines = service.book_lines(entries, mappings=mappings, party_ids=service.party_ledger_ids(ledgers), gst_ids=service.gst_ledger_ids(ledgers))
+    fingerprint = hashlib.sha256(_canonical({"source": source.content_sha256, "config": config, "rows": rows, "lines": lines}).encode()).hexdigest()
+    existing = db.scalar(select(AisRun).where(AisRun.engagement_id == engagement.id, AisRun.input_fingerprint == fingerprint))
+    if existing is not None:
+        response.status_code = status.HTTP_200_OK
+        return _run_payload(existing)
+
+    result = reconcile(rows, lines, fy_start=start, fy_end=end, config=config)
+    ledger_names = {l.id: l.name for l in ledgers}
+    ais_names = service.ais_names(source.rows)
+    for group in result["matches"]:
+        spec = parties.category_spec(group["category"])
+        group["category_label"] = spec["label"]
+        group["party"] = service.party_label(group["key"], group["source_key"], ledger_names=ledger_names, ais_names=ais_names, grain=spec["grain"])
+        group["key"] = service.group_key(group["key"], group["source_key"])
+        group.pop("source_key")
+    for category, totals in result["summary"].items():
+        totals["label"] = parties.category_spec(category)["label"]
+
+    previous = db.scalar(select(AisRun).where(AisRun.engagement_id == engagement.id).order_by(AisRun.id.desc()))
+    carried = {
+        (item.code, item.category, item.group_key, item.amount): item
+        for item in (previous.exceptions if previous else ()) if item.state != classify.initial_state(item.code) and item.rationale
+    }
+    run = AisRun(
+        organization_id=current_user.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, source_id=source.id,
+        rule_version=result["rule_version"], config=jsonable(config), config_hash=result["config_hash"], input_fingerprint=fingerprint,
+        result_fingerprint=result["fingerprint"], summary=jsonable(result["summary"]), matches=jsonable(result["matches"]), created_by_user_id=current_user.id,
+    )
+    db.add(run)
+    db.flush()
+    for group in (g for g in result["matches"] if g["code"] is not None):
+        code = group["code"]
+        amount = abs(group["delta"]) if code in {"AMOUNT_DIFF", "ROUNDING", "TIMING"} else group["ais_total"] if code in {"NOT_IN_BOOKS", "NEEDS_REVIEW"} else group["books_gst"] if code == "GST_COMPONENT" else group["books_total"]
+        explanation = (f"{group['category_label']}, {group['party']}: AIS {_money_text(group['ais_total'])} against books {_money_text(group['books_total'])}"
+                       f" (difference {_money_text(group['delta'])}). {classify.VARIANCE_CODES[code][1]}")
+        before = carried.get((code, group["category"], group["key"], amount.quantize(Decimal("0.01"))))
+        db.add(AisException(
+            run_id=run.id, organization_id=run.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id,
+            code=code, owner=classify.owner(code), rule_id=group["rule_id"], category=group["category"], group_key=group["key"][:80],
+            party=group["party"][:255], party_account_id=int(group["key"]) if group["key"].isdigit() else None,
+            amount=amount, ais_total=group["ais_total"], books_total=group["books_total"], explanation=explanation[:2000],
+            lineage={"ais_source_id": source.id, "ais_row_ids": group["ais_row_ids"], "journal_line_ids": group["journal_line_ids"]},
+            state=before.state if before else classify.initial_state(code),
+            rationale=f"Carried from run {previous.id}: {before.rationale}"[:2000] if before else None,
+        ))
+        if code in FINDING_CODES:
+            _mirror_finding(db, engagement, group, code, explanation)
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id,
+                    action="ais.run.created", object_type="ais_run", object_id=run.id,
+                    metadata={"source_id": source.id, "rule_version": result["rule_version"], "config_hash": result["config_hash"], "input_fingerprint": fingerprint,
+                              "exceptions": sum(1 for g in result["matches"] if g["code"] is not None)})
+    db.commit()
+    db.refresh(run)
+    return _run_payload(run)
+
+
+def _mirror_finding(db: Session, engagement, group: dict[str, Any], code: str, explanation: str) -> None:
+    """One finding per difference; a re-run with the same difference keeps the existing finding and its review state."""
+    fingerprint = hashlib.sha256(f"ais|{code}|{group['category']}|{group['key']}".encode()).hexdigest()
+    if db.scalar(select(AuditException.id).where(AuditException.engagement_id == engagement.id, AuditException.fingerprint == fingerprint)) is not None:
+        return
+    db.add(AuditException(
+        fingerprint=fingerprint, rule_version=classify.RULE_VERSION, engagement_id=engagement.id, entity_id=engagement.entity_id,
+        period_start=engagement.period_start, period_end=engagement.period_end, rule_name=f"ais_{code.lower()}", rule_id=f"AIS-{code}",
+        ledger_account_id=int(group["key"]) if group["key"].isdigit() else None, severity=FINDING_CODES[code], message=explanation[:1000],
+        status="open", professional_reference="Annual Information Statement (Rule 114-I)", journal_refs=group["journal_line_ids"],
+        source_reference={"ais_code": code, "category": group["category"], "ais_row_ids": group["ais_row_ids"]},
+    ))
+
+
+def _run_or_404(db: Session, engagement, run_id: int) -> AisRun:
+    row = db.scalar(select(AisRun).where(AisRun.id == run_id, AisRun.engagement_id == engagement.id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="AIS run not found")
+    return row
+
+
+@router.get("/engagements/{engagement_id}/ais/runs")
+def list_runs(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    return [_run_payload(row, with_details=False) for row in db.scalars(select(AisRun).where(AisRun.engagement_id == engagement.id).order_by(AisRun.id.desc()))]
+
+
+@router.get("/engagements/{engagement_id}/ais/runs/{run_id}")
+def get_run(engagement_id: int, run_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return _run_payload(_run_or_404(db, _engagement(db, engagement_id, current_user), run_id))
+
+
+class ExceptionUpdate(BaseModel):
+    state: Literal["open", "reviewed", "resolved", "accepted"]
+    rationale: str = Field(min_length=3, max_length=2000)
+
+
+@router.patch("/engagements/{engagement_id}/ais/exceptions/{exception_id}")
+def update_exception(engagement_id: int, exception_id: int, payload: ExceptionUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    row = db.scalar(select(AisException).where(AisException.id == exception_id, AisException.engagement_id == engagement.id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="AIS exception not found")
+    before = row.state
+    row.state, row.rationale, row.updated_by_user_id, row.updated_at = payload.state, payload.rationale, current_user.id, utcnow()
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id,
+                    action="ais.exception.dispositioned", object_type="ais_exception", object_id=row.id,
+                    metadata={"code": row.code, "before": before, "after": payload.state, "rationale": payload.rationale})
+    db.commit()
+    return _exception_payload(row)

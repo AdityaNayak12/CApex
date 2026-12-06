@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -43,16 +44,21 @@ def _get(ledger: Any, key: str) -> Any:
     return ledger.get(key) if isinstance(ledger, Mapping) else getattr(ledger, key, None)
 
 
+def _normalise_name(name: str) -> str:
+    """'Int. on FDR - SBI' -> 'int on fdr sbi', so patterns can match words, not punctuation."""
+    return " ".join(re.sub(r"[^0-9a-z]+", " ", name.casefold()).split())
+
+
 def suggest_ledgers(category: str, ledgers: Iterable[Any]) -> list[int]:
     """Ledger ids the category's versioned defaults point at, by group and name."""
     spec = category_spec(category)
     groups = spec.get("suggest_groups") or []
-    names = [n.casefold() for n in spec.get("names") or []]
-    excluded = [n.casefold() for n in spec.get("exclude_names") or []]
+    names = [re.compile(n) for n in spec.get("names") or []]
+    excluded = [re.compile(n) for n in spec.get("exclude_names") or []]
     picked = []
     for ledger in ledgers:
-        name = str(_get(ledger, "name") or "").casefold()
-        if groups and account_in_group(ledger, *groups) and (not names or any(n in name for n in names)) and not any(n in name for n in excluded):
+        name = _normalise_name(str(_get(ledger, "name") or ""))
+        if groups and account_in_group(ledger, *groups) and (not names or any(n.search(name) for n in names)) and not any(n.search(name) for n in excluded):
             picked.append(_get(ledger, "id"))
     return sorted(picked)
 

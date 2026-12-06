@@ -186,6 +186,18 @@ def _source_data(db: Session, engagement: Engagement, workpaper_type: str, cache
 
         run = db.scalar(select(TdsRun).where(TdsRun.engagement_id == engagement.id).order_by(TdsRun.id.desc()))
         return {**source, "tds": {"run_id": run.id, "pack": f"{run.pack_id} {run.pack_version}", "clause34": clause34_schedule(run)}} if run else None
+    if workpaper_type == "ais_reconciliation":
+        from app.ais.models import AisRun
+        from app.routers.ais import _run_payload
+
+        run = db.scalar(select(AisRun).where(AisRun.engagement_id == engagement.id).order_by(AisRun.id.desc()))
+        if run is None:
+            return None
+        payload = _run_payload(run)
+        return {**source, "ais": {"reconciliation": {
+            "run_id": run.id, "source_id": run.source_id, "rule_version": run.rule_version, "config": run.config,
+            "result_fingerprint": run.result_fingerprint, "summary": payload["summary"], "exceptions": payload["exceptions"],
+        }}}
     if workpaper_type in DISCLOSURE_SOURCES:
         form_code = DISCLOSURE_SOURCES[workpaper_type]
         row = db.scalar(select(Disclosure).where(Disclosure.engagement_id == engagement.id, Disclosure.form_code == form_code))

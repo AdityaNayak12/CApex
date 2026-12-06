@@ -53,4 +53,55 @@ export type AisCounterparty = {
 
 export type AisPartyLinks = { source_id: number; counterparties: AisCounterparty[]; ledgers: AisLedger[] };
 
+export type AisExceptionState = "open" | "reviewed" | "resolved" | "accepted";
+
+export type AisException = {
+  id: number;
+  run_id: number;
+  code: string;
+  owner: string;
+  rule_id: string;
+  category: string;
+  category_label: string;
+  party: string;
+  party_account_id: number | null;
+  amount: string;
+  ais_total: string;
+  books_total: string;
+  explanation: string;
+  lineage: { ais_source_id: number; ais_row_ids: string[]; journal_line_ids: number[] };
+  state: AisExceptionState;
+  rationale: string | null;
+  updated_at: string | null;
+};
+
+export type AisCategorySummary = { label: string; groups: number; ais_total: string; books_total: string; matched_ais_value: string; exceptions: number };
+
+export type AisRun = {
+  id: number;
+  source_id: number;
+  rule_version: string;
+  config: { version: string; rounding_tolerance: string; cutoff_days: number };
+  config_hash: string;
+  input_fingerprint: string;
+  result_fingerprint: string;
+  summary: Record<string, AisCategorySummary>;
+  created_at: string;
+  open_exceptions: number;
+  exceptions?: AisException[];
+};
+
+export const CODE_LABEL: Record<string, string> = {
+  NOT_IN_BOOKS: "Not in books",
+  NOT_IN_AIS: "Not in AIS",
+  AMOUNT_DIFF: "Amount differs",
+  TIMING: "Cut-off timing",
+  GST_COMPONENT: "GST in AIS amount",
+  ROUNDING: "Rounding",
+  NEEDS_REVIEW: "Needs mapping",
+  WRONG_PAN: "Other taxpayer",
+  AIS_DUPLICATE: "Duplicate in AIS",
+  AIS_26AS_DIFF: "AIS vs 26AS",
+};
+
 export const METHOD_LABEL: Record<string, string> = { pan: "PAN on ledger", gstin: "PAN in ledger GSTIN", manual: "Confirmed link", name: "Name match (review)" };

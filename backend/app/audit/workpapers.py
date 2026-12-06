@@ -82,6 +82,7 @@ _SPECS = (
     ("tds_26as", "TDS 26AS reconciliation", ("reconciliations.tds_26as",)),
     ("tds_deductor_deductee", "TDS deductor-deductee reconciliation", ("reconciliations.tds_deductor_deductee",)),
     ("tds_clause34", "TDS reconciliation and Clause 34", ("tds.clause34",)),
+    ("ais_reconciliation", "AIS reconciliation", ("ais.reconciliation",)),
     ("pf_reconciliation", "PF reconciliation", ("reconciliations.pf",)),
     ("pt_reconciliation", "PT reconciliation", ("reconciliations.pt",)),
     ("esi_reconciliation", "ESI reconciliation", ("reconciliations.esi",)),

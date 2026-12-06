@@ -54,7 +54,7 @@ import type { ReviewPointInput } from "./lib/live/review";
 import type { WorkpaperReadiness } from "./lib/live/workpapers";
 import type { PreviewSheet } from "./lib/preview";
 import { settleJob } from "./lib/live/jobs.ts";
-import type { AisMappings, AisPartyLinks, AisSource } from "./lib/live/ais";
+import type { AisException, AisExceptionState, AisMappings, AisPartyLinks, AisRun, AisSource } from "./lib/live/ais";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
 import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsApprovalMeeting, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
 import type { AppNotification } from "./lib/live/notifications";
@@ -1014,4 +1014,20 @@ export function getAisPartyLinks(baseUrl: string, authFetch: AuthFetch, engageme
 
 export function setAisPartyLinks(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { links: Array<{ counterparty_id: string; ledger_account_id: number | null }>; rationale: string }) {
   return requestJson<AisPartyLinks>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/party-links`), { ...json(payload), method: "PUT" });
+}
+
+export function listAisRuns(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AisRun[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/runs`));
+}
+
+export function getAisRun(baseUrl: string, authFetch: AuthFetch, engagementId: number, runId: number) {
+  return requestJson<AisRun>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/runs/${runId}`));
+}
+
+export function createAisRun(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AisRun>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/runs`), { method: "POST" });
+}
+
+export function updateAisException(baseUrl: string, authFetch: AuthFetch, engagementId: number, exceptionId: number, payload: { state: AisExceptionState; rationale: string }) {
+  return requestJson<AisException>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/exceptions/${exceptionId}`), { ...json(payload), method: "PATCH" });
 }
