@@ -7,6 +7,8 @@ from app.main import app
 from app.observability import error_origin
 
 client = TestClient(app)
+# Away from the raising line, so Sentry's source context of that line cannot carry it.
+CLIENT_ROW = "Row 4: ACME Traders balance 12,34,567"
 
 
 def test_every_response_gets_a_request_id_and_one_access_line(caplog):
@@ -50,3 +52,49 @@ def test_error_origin_names_the_raising_line_without_the_message():
         described = error_origin(exc)
     assert described.startswith("ValueError at test_observability.py:")
     assert "ACME" not in described
+
+
+def test_errors_reach_sentry_scrubbed_only_when_a_dsn_is_set(monkeypatch):
+    import sentry_sdk
+    from sentry_sdk.transport import Transport
+
+    from app import observability
+
+    monkeypatch.delenv("SENTRY_DSN", raising=False)
+    observability._init_error_reporting()
+    assert not sentry_sdk.get_client().is_active()
+
+    sent = []
+
+    class Capture(Transport):
+        def capture_envelope(self, envelope):
+            sent.extend(item.payload.json for item in envelope.items if item.type == "event")
+
+    real_init = sentry_sdk.init
+    monkeypatch.setenv("SENTRY_DSN", "https://key@o0.ingest.sentry.io/1")
+    monkeypatch.setattr(sentry_sdk, "init", lambda **kw: real_init(transport=Capture(), **kw))
+
+    def broken_db():
+        raise RuntimeError(CLIENT_ROW)
+        yield
+
+    app.dependency_overrides[get_db] = broken_db
+    try:
+        observability._init_error_reporting()
+        res = client.post(
+            "/auth/login?token=invite-secret",
+            headers={"Authorization": "Bearer header-secret", "Cookie": "session=cookie-secret"},
+            json={"email": "a@example.com", "password": "body-secret-password"},
+        )
+        sentry_sdk.flush()
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        sentry_sdk.get_client().close()
+    assert res.status_code == 500
+    assert len(sent) == 1
+    event = sent[0]
+    assert event["exception"]["values"][-1]["type"] == "RuntimeError"
+    assert event["exception"]["values"][-1]["stacktrace"]["frames"]
+    text = str(event)
+    for secret in ("ACME", "invite-secret", "header-secret", "cookie-secret", "body-secret-password", "a@example.com"):
+        assert secret not in text
