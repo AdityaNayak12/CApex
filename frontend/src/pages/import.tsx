@@ -4,7 +4,8 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Td, Th, SegTabs } from "../components/ui/bits";
-import { uploadErpExport, uploadTallyXml, uploadXlsxBaseline, uploadXlsxGl } from "../audit-api";
+import { downloadTallyConnector, uploadErpExport, uploadTallyXml, uploadXlsxBaseline, uploadXlsxGl } from "../audit-api";
+import { saveBlob } from "../lib/download";
 import { buildImportRows, defaultPeriodRange, isValidPeriodRange, periodKey, summarizeIngestion } from "../lib/live/dataset";
 import { canManageConnector, canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage, responseError } from "../utils";
@@ -13,7 +14,7 @@ import { cn } from "@/lib/utils";
 import EntityTallyBinding from "../components/EntityTallyBinding";
 import ConnectorSettings from "../components/ConnectorSettings";
 import { setupSteps } from "../lib/live/connector";
-import { AlertTriangle, ArrowRight, CheckCircle2, FileSpreadsheet, FileText, Landmark, Laptop, RefreshCw, UploadCloud, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Download, FileSpreadsheet, FileText, Landmark, Laptop, RefreshCw, UploadCloud, X } from "lucide-react";
 
 const sources = [
   { key: "tally-connector", label: "Tally Connector", icon: Laptop, desc: "Sync from TallyPrime with the desktop app", family: "TALLY" },
@@ -47,6 +48,7 @@ export default function ImportPage() {
   const [sel, setSel] = useState<number | null>(null);
   const [erpAdapter, setErpAdapter] = useState<"zoho" | "sap">("zoho");
   const [signedPdf, setSignedPdf] = useState<File | null>(null);
+  const [downloading, setDownloading] = useState(false);
   const [fileInfo, setFileInfo] = useState<{ name: string; meta: string } | null>(null);
   const [uploadMeta, setUploadMeta] = useState<UploadMeta | null>(null);
   const initialRange = activePeriod ? { start: activePeriod.period_start, end: activePeriod.period_end } : defaultPeriodRange(new Date());
@@ -70,6 +72,17 @@ export default function ImportPage() {
     setSignedPdf(null);
   }, [entityId]);
   const canUpload = canWriteAudit(user?.role ?? null) && entityId !== null;
+
+  const downloadConnector = async () => {
+    setDownloading(true);
+    try {
+      saveBlob(await downloadTallyConnector(BASE_URL, authFetch), "TallyConnector.exe");
+    } catch (err) {
+      toast("Download failed", requestErrorMessage(err), "info");
+    } finally {
+      setDownloading(false);
+    }
+  };
   const rows = useMemo(
     () => buildImportRows(periods, lastIngestion).map((r) => (uploadMeta && r.key === uploadMeta.key ? { ...r, file: uploadMeta.file, uploadedBy: uploadMeta.by, at: uploadMeta.at } : r)),
     [periods, lastIngestion, uploadMeta],
@@ -216,6 +229,16 @@ export default function ImportPage() {
                   <span className="text-muted-foreground">This client:</span>
                   {activeEntity ? <EntityTallyBinding entity={activeEntity} /> : <span className="text-muted-foreground">No client selected</span>}
                 </div>
+                {canWriteAudit(user?.role ?? null) && (
+                  <button
+                    type="button"
+                    onClick={() => void downloadConnector()}
+                    disabled={downloading}
+                    className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50"
+                  >
+                    <Download className="size-4" /> {downloading ? "Downloading…" : "Download TallyConnector.exe"}
+                  </button>
+                )}
                 <ol className="list-decimal space-y-1 rounded-md border p-3 pl-8 text-[12px]">
                   {setupSteps.map((step) => <li key={step}>{step}</li>)}
                 </ol>

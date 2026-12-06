@@ -11,6 +11,8 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 30
+    permissions:
+      contents: write  # publish the exe to the tally-connector release
     steps:
       - uses: actions/checkout@v4
 
@@ -69,3 +71,19 @@ jobs:
             dist/TallyConnector.exe
             dist/TallyConnectorCli.exe
             tally_connector/README.md
+
+      # The CAPEX app downloads TallyConnector.exe from this release (GET /connector/download).
+      - name: Publish to the tally-connector release (main only)
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view tally-connector *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create tally-connector --title "Tally Connector" --latest=false --target $env:GITHUB_SHA --notes "Latest Windows build of the Tally Connector, served to CAPEX users by GET /connector/download. Updated on every push to main that changes tally_connector/."
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          }
+          gh release upload tally-connector dist/TallyConnector.exe dist/TallyConnectorCli.exe --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+          exit 0

@@ -1,10 +1,15 @@
+import logging
 from datetime import datetime
 from typing import Optional
 
+import requests
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from app import settings
+from app.audit.activity import require_auditor
 from app.auth.connector_auth import get_connector_token, mint_token, require_token_manager
 from app.auth.security import get_current_user
 from app.db.models import ConnectorToken, Entity, Organization, User
@@ -13,6 +18,13 @@ from app.ingestion import connector_upload
 from app.clock import utcnow
 
 MIN_CONNECTOR_VERSION = "0.1.0"
+# GitHub Release the Windows build workflow publishes TallyConnector.exe to.
+CONNECTOR_RELEASE_TAG = "tally-connector"
+CONNECTOR_EXE = "TallyConnector.exe"
+DOWNLOAD_NOT_SET_UP = "The Tally Connector download is not set up on this server yet. Ask your administrator."
+DOWNLOAD_UNREACHABLE = "Could not fetch the Tally Connector right now. Try again in a minute."
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/connector", tags=["connector"])
 
@@ -207,3 +219,47 @@ def upload_export(
     db: Session = Depends(get_db),
 ):
     return connector_upload.process_upload(db, token=token, file=file, metadata_raw=metadata)
+
+
+@router.get("/download")
+def download_connector(current_user: User = Depends(get_current_user)):
+    """Stream TallyConnector.exe from the private repo's release, so staff never need GitHub access."""
+    require_auditor(current_user)
+    token = settings.connector_github_token()
+    if not token:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=DOWNLOAD_NOT_SET_UP)
+    api = f"https://api.github.com/repos/{settings.connector_release_repo()}"
+    headers = {"Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2022-11-28"}
+    try:
+        release = requests.get(f"{api}/releases/tags/{CONNECTOR_RELEASE_TAG}", headers=headers, timeout=10)
+        if not release.ok:
+            logger.warning("connector release lookup failed: HTTP %s", release.status_code)
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=DOWNLOAD_NOT_SET_UP)
+        asset = next((a for a in release.json().get("assets", []) if a.get("name") == CONNECTOR_EXE), None)
+        if asset is None:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=DOWNLOAD_NOT_SET_UP)
+        # requests drops the Authorization header when GitHub redirects to its storage host.
+        upstream = requests.get(
+            f"{api}/releases/assets/{asset['id']}",
+            headers={**headers, "Accept": "application/octet-stream"},
+            stream=True,
+            timeout=30,
+        )
+    except requests.RequestException as exc:
+        logger.warning("connector download failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=DOWNLOAD_UNREACHABLE)
+    if not upstream.ok:
+        logger.warning("connector asset fetch failed: HTTP %s", upstream.status_code)
+        upstream.close()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=DOWNLOAD_UNREACHABLE)
+
+    def body():
+        try:
+            yield from upstream.iter_content(chunk_size=64 * 1024)
+        finally:
+            upstream.close()
+
+    response_headers = {"Content-Disposition": f'attachment; filename="{CONNECTOR_EXE}"'}
+    if upstream.headers.get("Content-Length"):
+        response_headers["Content-Length"] = upstream.headers["Content-Length"]
+    return StreamingResponse(body(), media_type="application/octet-stream", headers=response_headers)

@@ -160,6 +160,17 @@ def sentry_dsn() -> str | None:
     return os.getenv("SENTRY_DSN", "").strip() or None
 
 
+# --- Tally Connector download ---
+
+def connector_github_token() -> str | None:
+    # Read-only token for the private repo's GitHub Release that holds TallyConnector.exe; unset turns the download off.
+    return os.getenv("CONNECTOR_GITHUB_TOKEN") or None
+
+
+def connector_release_repo() -> str:
+    return os.getenv("CONNECTOR_RELEASE_REPO", "AdityaNayak12/CApex")
+
+
 # --- Uploads and evidence storage ---
 
 def evidence_storage_root() -> Path:
