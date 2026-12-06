@@ -11,7 +11,7 @@ first one it passes:
 
 Inputs are already resolved (category mapping and party resolution happen before this):
 
-  ais_rows:   {row_id, category, key, source_key, txn_date, quarter, reported_value, modified_value}
+  ais_rows:   {row_id, category, key, source_key, txn_date, quarter, reported_value, modified_value, status}
               key is the confirmed party/ledger key, or None when unresolved. category "UNMAPPED"
               marks an information code with no category.
   book_lines: {journal_line_id, category, key, posting_date, amount, gst_amount}
@@ -142,6 +142,8 @@ def reconcile(ais_rows: Iterable[Mapping[str, Any]], book_lines: Iterable[Mappin
     resolved: dict[tuple[str, Any], list[Mapping[str, Any]]] = defaultdict(list)
     unresolved: dict[tuple[str, str], list[Mapping[str, Any]]] = defaultdict(list)
     for row in ais_rows:
+        if row.get("status", "Active") != "Active":
+            continue  # the AIS itself marks superseded lines Inactive; they never count
         if row["category"] == "UNMAPPED" or row.get("key") is None:
             unresolved[(row["category"], str(row.get("source_key") or ""))].append(row)
         else:

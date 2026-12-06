@@ -24,7 +24,7 @@ Three schema gaps also need closing first (entity PAN, ledger GSTIN, an AIS sour
 - **A2 (new): plain JSON, optional.** Accept a JSON file only if it is already plain JSON (for example, exported by a tool the firm runs itself). Reject an encrypted file with a clear message. No decryption code in CAPEX.
 - The PRD's acceptance line "both formats of the same AIS give identical rows" becomes a P1 check that runs only when a plain JSON is available.
 
-The PDF's figures are formatted for display, so the PRD's concern about rounding still applies. AIS PDFs show amounts to the rupee and paise in the tables we have seen described, but **confirm on a real file**. If they are rounded, AIS-M002's ₹10 tolerance absorbs it.
+The PDF's figures are formatted for display, so the PRD's concern about rounding still applies. A real file (section 1.5) confirmed it: rows are shown rounded to the rupee and block totals are not.
 
 ### 1.2 AIS law references (answers open question 4)
 
@@ -39,10 +39,26 @@ The PDF's figures are formatted for display, so the PRD's concern about rounding
 - GST turnover appears under code `EXC-GSTR3B` in the "Other information" part. [AIS FAQ](https://www.incometax.gov.in/iec/foportal/ais-faq)
 - TDS and TCS lines use codes of the form `TDS-194C`, `TDS-194Q`, `TCS-206C…`. SFT lines use `SFT-0xx` codes.
 - No authoritative public list of every code came up. Seed `ais_codes_v1.json` from the pilot clients' real files, as the PRD already says, and keep `UNMAPPED → NEEDS_REVIEW` as the safety net.
+- The real file (section 1.5) had `TDS-194`, `TDS-194A`, `TDS-194C`, `TDS-194H`, `TDS-194J`, `SFT-005`, `SFT-015`, `SFT-016(TD)`, `EXC-GSTR3B` and `EXC-GSTR1(P)`, plus the Part B3 tax-payment and Part B4 refund tables. These seed `backend/app/ais/mappings/ais_codes_v1.json`.
 
 ### 1.4 GST in AIS amounts (affects AIS-M003)
 
 TDS under 194C/194J and friends is deducted on the amount excluding GST when the invoice shows GST separately (CBDT Circular 23/2017), and 194Q follows the same rule (Circular 13/2021). So most AIS TDS lines are **net of GST**, matching books revenue directly. AIS is gross only when a deductor deducted on the gross amount. AIS-M003 must therefore test "AIS = books net + GST on the same vouchers", per party. The books side has to collect the GST ledger lines from the same vouchers as the revenue lines, which the journal model supports.
+
+### 1.5 What a real AIS PDF showed (added 6 Dec 2026)
+
+A real FY 2025-26 AIS for a company client (32 pages; generated June 2026) was parsed locally to build M1. Neither the file nor its data is in the repo; tests use a synthetic file laid out the same way.
+
+- **Password:** the PAN in **lower case** plus the date of incorporation (DDMMYYYY). This contradicts the official guide's upper-case example, so the upload form should say lower case.
+- **Text extraction works.** `pypdf` decrypts it and returns clean lines, with no OCR needed. 348 information blocks became 1,357 rows.
+- **Structure:** each block is a header line (code, description, source with TAN or PAN, count, amount) and a detail table. There are six detail layouts, which depend on the code, and two plain tables (B3 tax payments, B4 refunds). Text order is not visual order: Part A prints after the first block, category labels print after a block's table, and page headers can fall inside a table.
+- **Active and Inactive rows.** Every detail row has a status. The block count and amount cover only Active rows (19 Inactive rows in this file, mostly superseded TDS lines). Matching must ignore Inactive rows.
+- **Counts always tie; amounts don't always.** Every block's count equalled its Active rows. GST blocks were off by ₹1–2 because each row is rounded to the rupee for display; the parser allows 50 paise per row. One SFT-016 block's header showed a different total from its rows, matching the TDS-194A total for the same bank, which suggests a processed value. The parser records SFT differences as warnings and rejects any other difference.
+- **TDS and SFT report the same income twice.** The bank's deposit interest appears under TDS-194A and again under SFT-016, and dividends under TDS-194 and SFT-015. The PRD's `INTEREST` category ("TDS + SFT") would double count. Fix: SFT codes get their own categories (`INTEREST_SFT`, `DIVIDEND_SFT`), each reconciled against the same ledgers. That is a second independent check, not a duplicate. In this file the SFT dividends included one payer with no TDS line.
+- **SFT rows have no transaction date,** only the date the reporter filed (after the year end). Quarter and cut-off checks can't use them; matching for SFT categories is FY-level only.
+- **GST purchases are big.** `EXC-GSTR1(P)` (purchases from suppliers' GSTR-1) made up 322 of the 348 blocks and 1,126 rows. It is not in the PRD's category list. It is mapped to a new `PURCHASE_GST` category, keyed by supplier PAN and GSTIN, which party resolution can link by the PAN inside a ledger's GSTIN (M0).
+- **No feedback columns appeared** because this client had given no feedback. How the PDF shows modified values is still unknown. A new column layout makes the parser reject the file, so the first AIS with feedback will need a parser update.
+- **`TAX-PAYMENT` mixes heads.** Part B3 listed commodities transaction tax paid as a broker, not advance tax. The category `TAX_PAID` needs the major/minor head (kept in the row) to tell them apart.
 
 ## 2. Gaps found in the codebase
 
@@ -83,7 +99,7 @@ Same order as the PRD's milestones, with the changes above. Each milestone ships
 | # | Work | Files | Blocked on |
 |---|---|---|---|
 | M0 | G1 entity PAN, G2 ledger GSTIN, Alembic migration | `db/models.py`, `ingestion/tally_parser.py`, `alembic/versions/` | Nothing |
-| M1 | `ais_source`, `AisRow`, PDF parser (password at upload, in memory), plain-JSON parser, PAN check, FY and `as_of` | `app/ais/{canonical,service}.py`, `app/ais/parsers/`, `routers/ais.py` | **A real AIS PDF** (redacted is fine) to build against. Without one the parser is guesswork, as the 26AS parser's own comment admits |
+| M1 | `ais_sources`, canonical rows, PDF parser (password at upload, in memory), PAN and FY checks, `as_of` | `app/ais/{canonical,models}.py`, `app/ais/parsers/pdf_parser.py`, `routers/ais.py` | **Done.** Built against a real AIS PDF. The plain-JSON parser was dropped, since there is no sample of decrypted JSON |
 | M2 | `ais_codes_v1.json`, category mapping, party resolution with bulk confirm, UI step | `app/ais/{mappings,parties}.py`, `frontend/src/pages/ais.tsx` | Code list from pilot files (can start from synthetic fixtures) |
 | M3 | Matching passes, variance codes, run fingerprint | `app/ais/{matching,classify}.py` | Nothing; pure functions on fixtures |
 | M4 | Findings mirror, `ais_reconciliation` workpaper | `app/ais/service.py`, `audit/workpapers.py`, `routers/workpapers.py` | Nothing |
@@ -93,7 +109,7 @@ Same order as the PRD's milestones, with the changes above. Each milestone ships
 
 ## 6. Open questions that remain
 
-1. Can the firm supply one or two real AIS PDFs (any client, redacted) for M1? This is the critical path.
+1. ~~Real AIS PDF for M1~~ Answered with one company AIS. Still needed: an AIS where the client has given feedback (to see how modified values print), and an individual's AIS (other codes).
 2. Is the firm comfortable keeping JSON decryption out of CAPEX permanently, or should v2 revisit it, ideally through an ERI API instead (PRD open question 3)?
 3. `NOT_IN_AIS` default: informational or a low-severity finding (PRD open question 5). Still needs a pilot partner.
 4. Do the portal's feedback options differ by information category? The five in the PRD match public guides, but confirm them on the live portal before the export ships.

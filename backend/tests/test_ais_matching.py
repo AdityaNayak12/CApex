@@ -111,3 +111,10 @@ def test_rerun_gives_identical_fingerprint_in_any_input_order():
     again = reconcile(list(reversed(ais)), list(reversed(books)), config=load_config(), **FY)
     assert first["fingerprint"] == again["fingerprint"]
     assert first["fingerprint"] != reconcile(ais, books, config=load_config({"rounding_tolerance": "20"}), **FY)["fingerprint"]
+
+
+def test_inactive_ais_rows_never_count():
+    inactive = {**_ais("a2", "p", "500"), "status": "Inactive"}
+    result = reconcile([_ais("a1", "p", "100"), inactive], [_book(1, "p", "100")], config=load_config(), **FY)
+    match = _by_key(result)[("RECEIPT_TDS", "p")]
+    assert (match["code"], match["ais_row_ids"]) == (None, ["a1"])
