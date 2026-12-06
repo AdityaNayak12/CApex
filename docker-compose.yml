@@ -51,6 +51,7 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       APP_BASE_URL: ${APP_BASE_URL:-}
       EVIDENCE_STORAGE_ROOT: /data/evidence
+      EVIDENCE_GC_ON_START: ${EVIDENCE_GC_ON_START:-1}  # 0 for the first start after a restore (docs/deployment.md)
       REDIS_URL: redis://redis:6379/0
       SENTRY_DSN: ${SENTRY_DSN:-}
       SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
