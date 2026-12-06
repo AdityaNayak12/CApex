@@ -16,7 +16,7 @@ from app.ingestion.batches import stage_import_batch
 from app.ingestion.xlsx_normalizer import normalize_gl_xlsx, normalize_xlsx_confirm, parse_gl_xlsx
 from app.rules.account_groups import get_normal_balance
 import app.ingestion.limits as limits
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
 
@@ -649,12 +649,12 @@ def test_fixed_gl_parser_rejects_numeric_quantity_precision_beyond_numeric_20_4(
 
 @pytest.fixture
 def auth_headers():
-    res = client.post("/auth/register", json={
+    res = sign_up(client, {
         "organization_name": "XLSX Test Firm",
         "email": f"xlsx.auditor.{os.urandom(4).hex()}@firm.com",
         "password": "Password123!"
     })
-    assert res.status_code == 201
+    assert res.status_code == 200
     token = res.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
 

@@ -13,7 +13,7 @@ from app.ingestion.tally_http import TallyConnectorError
 from app.ingestion.tally_parser import parse_tally_amount, parse_tally_xml
 from app.ingestion.tally_normalizer import normalize_tally_data
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 
 client = TestClient(app)
@@ -629,12 +629,12 @@ def test_tally_normalizer_rejects_empty_vouchers_for_canonical_batch_before_writ
 
 
 def _create_upload_entity(name: str) -> tuple[dict[str, str], int]:
-    registration = client.post("/auth/register", json={
+    registration = sign_up(client, {
         "organization_name": f"{name} Org",
         "email": f"{name.lower().replace(' ', '-')}.{os.urandom(4).hex()}@integration.com",
         "password": "Password1234",
     })
-    assert registration.status_code == 201, registration.text
+    assert registration.status_code == 200, registration.text
     headers = {"Authorization": f"Bearer {registration.json()['access_token']}"}
     entity = client.post(
         "/entities",

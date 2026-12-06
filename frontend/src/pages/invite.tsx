@@ -3,7 +3,7 @@ import { Link, useLocation } from "wouter";
 import { AuthLayout } from "../components/AuthScreen";
 import PasswordInput from "../components/ui/PasswordInput";
 import { useSession } from "../components/session";
-import { acceptInvite, inspectInvite } from "../audit-api";
+import { acceptInvite, inspectInvite, verifyEmail } from "../audit-api";
 import { readInviteToken } from "../lib/live/team";
 import type { InviteInfo } from "../types";
 import { BASE_URL, requestErrorMessage, responseError } from "../utils";
@@ -61,10 +61,28 @@ export default function InvitePage() {
     }
   };
 
+  const confirmEmail = async () => {
+    if (!token) return;
+    setFormError(null);
+    setSubmitting(true);
+    try {
+      const res = await verifyEmail(BASE_URL, token);
+      if (!res.ok) throw await responseError(res, "Could not confirm your email");
+      const data = await res.json();
+      login(data.access_token, { email: data.email, organization_name: data.organization_name, role: data.role });
+      navigate("/");
+    } catch (err: unknown) {
+      setFormError(requestErrorMessage(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const isReset = info?.kind === "password_reset";
+  const isVerification = info?.kind === "email_verification";
   return (
     <AuthLayout>
-      <div className="caps mb-1">{isReset ? "Password reset" : "Invitation"}</div>
+      <div className="caps mb-1">{isVerification ? "Email confirmation" : isReset ? "Password reset" : "Invitation"}</div>
       {loadError ? (
         <>
           <h2 className="text-xl font-bold">Link unavailable</h2>
@@ -79,6 +97,26 @@ export default function InvitePage() {
         <p role="status" className="text-sm text-muted-foreground">
           Checking your link…
         </p>
+      ) : isVerification ? (
+        <>
+          <h2 className="text-xl font-bold">Confirm your email</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Confirm {info.email} to finish setting up {info.organization_name}. If you did not sign up, close this page.
+          </p>
+          {formError && (
+            <p role="alert" className="mt-3 text-sm text-rose-400">
+              {formError}
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={() => void confirmEmail()}
+            disabled={submitting}
+            className="mt-5 flex w-full items-center justify-center rounded-md bg-teal px-4 py-2.5 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-60"
+          >
+            {submitting ? "Confirming…" : "Confirm email and sign in"}
+          </button>
+        </>
       ) : (
         <>
           <h2 className="text-xl font-bold">{isReset ? "Choose a new password" : `Join ${info.organization_name}`}</h2>

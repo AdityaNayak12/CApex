@@ -14,7 +14,7 @@ from app.audit.planning import Engagement
 from app.db.models import AccountMapping, User, FinancialPeriod, ImportBatch, LedgerAccount, TrialBalanceSnapshot
 from app.financials import engine, formatpack
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
 PACK = formatpack.load("schedule_iii_div1")
@@ -42,8 +42,8 @@ LEDGERS = {
 
 def _register(role="preparer"):
     email = f"{uuid.uuid4().hex}@example.com"
-    response = client.post("/auth/register", json={"organization_name": f"Firm {uuid.uuid4().hex}", "email": email, "password": "Password123!"})
-    assert response.status_code == 201, response.text
+    response = sign_up(client, {"organization_name": f"Firm {uuid.uuid4().hex}", "email": email, "password": "Password123!"})
+    assert response.status_code == 200, response.text
     if role:
         _set_role(email, role)
     return {"Authorization": f"Bearer {response.json()['access_token']}", "X-Test-Email": email}

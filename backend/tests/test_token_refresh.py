@@ -10,15 +10,15 @@ from sqlalchemy import select
 from app.auth.security import ACCESS_TOKEN_EXPIRE_MINUTES, ALGORITHM, MAX_SESSION_HOURS, create_access_token, get_secret_key
 from app.db.models import User
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
 
 
 def _register():
     email = f"{uuid.uuid4().hex}@example.com"
-    response = client.post("/auth/register", json={"organization_name": f"Firm {uuid.uuid4().hex}", "email": email, "password": "Password123!"})
-    assert response.status_code == 201, response.text
+    response = sign_up(client, {"organization_name": f"Firm {uuid.uuid4().hex}", "email": email, "password": "Password123!"})
+    assert response.status_code == 200, response.text
     return response.json()["access_token"], email
 
 

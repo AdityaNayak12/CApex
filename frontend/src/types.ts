@@ -725,7 +725,7 @@ export interface IssuedLink {
 }
 
 export interface InviteInfo {
-  kind: "invite" | "password_reset";
+  kind: "invite" | "password_reset" | "email_verification";
   email: string;
   role: PlanningRole | null;
   organization_name: string;

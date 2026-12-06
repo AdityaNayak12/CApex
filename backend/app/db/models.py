@@ -74,13 +74,13 @@ class User(Base):
 
 
 class UserInvite(Base):
-    """One-time link: an invite to join an organization, or an admin-issued password reset.
+    """One-time link: an invite to join an organization, a password reset, or a sign-up email verification.
 
     Only the sha256 of the token is stored; the plaintext is shown once to the admin.
     """
     __tablename__ = "user_invites"
     __table_args__ = (
-        CheckConstraint("kind IN ('invite', 'password_reset')", name="ck_user_invites_kind"),
+        CheckConstraint("kind IN ('invite', 'password_reset', 'email_verification')", name="ck_user_invites_kind"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)

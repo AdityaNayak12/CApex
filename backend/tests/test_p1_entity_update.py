@@ -7,18 +7,18 @@ from sqlalchemy import select
 
 from app.db.models import AuditActivity
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
 
 
 def _register() -> dict[str, str]:
-    response = client.post("/auth/register", json={
+    response = sign_up(client, {
         "organization_name": f"Firm {uuid.uuid4().hex}",
         "email": f"{uuid.uuid4().hex}@example.com",
         "password": "Password123!",
     })
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 

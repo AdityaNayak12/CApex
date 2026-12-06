@@ -794,6 +794,14 @@ export function requestPasswordReset(baseUrl: string, email: string) {
   return fetch(endpoint(baseUrl, "/auth/forgot-password"), json({ email: email.trim() }));
 }
 
+export function resendVerification(baseUrl: string, email: string) {
+  return fetch(endpoint(baseUrl, "/auth/resend-verification"), json({ email: email.trim() }));
+}
+
+export function verifyEmail(baseUrl: string, token: string) {
+  return fetch(endpoint(baseUrl, "/auth/verify-email"), json({ token }));
+}
+
 export function listConnectorTokens(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<ConnectorToken[]>(authFetch, endpoint(baseUrl, "/connector/tokens"));
 }

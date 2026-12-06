@@ -43,13 +43,16 @@ All of these except `FORWARDED_ALLOW_IPS` (read by uvicorn) are read in `backend
 | `EVIDENCE_STORAGE_ROOT` | no | Defaults to `/data/evidence`; mount a persistent volume there |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | no | Default 5 and 10 |
 | `ENABLE_API_DOCS` | no | `1` serves `/docs`; leave unset in production |
+| `ALLOW_REGISTRATION` | no | Default open: anyone with the URL can create a firm. `0` closes it (`/auth/register` and new-firm Google sign-up answer 403); invite links still work. Create the first admin first, then set `0`. |
 | `LOG_LEVEL` | no | Default `INFO`. Each line carries the request ID, also returned as `X-Request-ID` |
 | `EVIDENCE_MAX_UPLOAD_BYTES` | no | One evidence upload; default 32 MiB |
 | `EVIDENCE_MAX_FILE_BYTES`, `EVIDENCE_MAX_ORG_BYTES` | no | Retained evidence per file and per firm; default 128 MiB and 512 MiB |
-| `EVIDENCE_GC_ON_START` | no | Default on. When the API starts it removes evidence files no version points to, but only ones older than 24 hours that are named like a storage key, and never when more than half of the stored files would go (that points at the wrong database: it logs a warning instead). `0` turns it off; `python -m app.audit.evidence_gc [--dry-run] [--force]` runs it by hand or from cron. After restoring a database backup, restore it before starting the API: files uploaded after the backup are orphans to it |
+| `EVIDENCE_GC_ON_START` | no | Default on. When the API starts it removes evidence files no version points to, but only ones older than 24 hours that are named like a storage key, and never when more than half of the stored files would go (that points at the wrong database: it logs a warning instead). `0` turns it off; `python -m app.audit.evidence_gc [--dry-run] [--force]` runs it by hand or from cron. Set it to `0` for the first start after a restore (see [Backup and restore](#backup-and-restore)) |
 | `MAX_CONNECTOR_XML_BYTES` | no | Decompressed Tally connector upload; default 32 MiB |
-| `SMTP_HOST`, `SMTP_FROM`, `APP_BASE_URL` | no | Together they turn on the "Forgot password" email. `APP_BASE_URL` is the public web app address the link points at (e.g. `https://app.example.com`). Also `SMTP_PORT` (default 587, STARTTLS; 465 uses implicit TLS), `SMTP_USER`, `SMTP_PASSWORD`. Unset: the endpoint answers 503 and users ask an admin for a reset link |
+| `SMTP_HOST`, `SMTP_FROM`, `APP_BASE_URL` | for password sign-up | Together they turn on email: the sign-up confirmation link and the "Forgot password" email. `APP_BASE_URL` is the public web app address the links point at (e.g. `https://app.example.com`). Also `SMTP_PORT` (default 587, STARTTLS; 465 uses implicit TLS), `SMTP_USER`, `SMTP_PASSWORD`. A password sign-up cannot sign in until its address is confirmed. Unset: password sign-up answers 503 (people sign up with Google or join by invite), and "Forgot password" answers 503 (an admin issues a reset link) |
+| `EMAIL_OUTBOX_DIR` | no | Development and end-to-end tests only: each email is written to a text file in this directory instead of being sent, and counts as email being set up (with `APP_BASE_URL`). Never set it in production |
 | `REDIS_URL` | no | e.g. `redis://redis:6379/0`. Set: slow work goes to the worker (see below). Unset: it runs inside the request |
+| `SENTRY_DSN` | no | Set on the API and the worker: unhandled request errors, failed background jobs and every other `ERROR` log line go to Sentry as issues. Unset: errors stay in the container logs only. Only the error type, stack frames, method and path are sent: exception messages (they can quote client ledger data), query strings, headers, cookies, bodies, user details, SQL parameters, job arguments and local variables are not. Also `SENTRY_ENVIRONMENT` (default `production`) and `SENTRY_RELEASE`. In Sentry, add an alert rule "a new issue is created → email" so someone hears about failures |
 
 ## Background jobs (Redis + worker)
 
@@ -86,7 +89,73 @@ write to it. Fix the ownership once (safe to run before or after rebuilding):
 docker compose run --rm --user root backend chown -R 10001:10001 /data/evidence
 ```
 
+## Backup and restore
+
+Two things hold data: the Postgres database (everything except file contents) and the evidence volume
+(`EVIDENCE_STORAGE_ROOT`, `/data/evidence`), which holds uploaded evidence files. Back up both, together.
+Redis needs no backup: it only queues job ids, the jobs themselves are rows in Postgres, and the worker marks any
+stuck job failed when it starts. Keep `SECRET_KEY` and the other settings in your secret store; losing
+`SECRET_KEY` only signs everyone out.
+
+The commands below are for the `docker compose` stack and run from the directory with `docker-compose.yml`. On
+another host, run the same `pg_dump`, `pg_restore` and `tar` against your database and evidence directory. They
+were checked by a drill on the production backend image: a database restored to an earlier point with the volume
+kept, and a restore after losing both volumes.
+
+### Back up
+
+Dump the database first, then copy the evidence files. A file is written before its row is committed and never
+changes afterwards, so every file the dump points at is already on disk when the copy runs.
+
+```bash
+STAMP=$(date +%Y%m%d-%H%M)
+mkdir -p backups
+docker compose exec -T db pg_dump -U postgres -Fc ledger_scrutiny > backups/db-$STAMP.dump
+docker compose run --rm --no-deps --user root -v "$PWD/backups:/backups" backend \
+  tar -C /data/evidence -czf /backups/evidence-$STAMP.tar.gz .
+```
+
+Run it daily, keep at least 14 days, and copy `backups/` off the host. Managed Postgres with point-in-time
+recovery can replace the dump; the evidence copy is still needed.
+
+### Restore
+
+Order matters. When the API starts it deletes evidence files that no row in its database points to (once they are
+over 24 hours old). Against a database restored to an earlier point, every file uploaded after that point looks
+like such an orphan. So restore the database before the API starts, and start it the first time with that cleanup
+turned off, until you have looked at what it would remove.
+
+1. Stop the API and the worker, so nothing writes while you restore:
+   ```bash
+   docker compose stop backend worker
+   ```
+   After losing the database volume, start only the database instead: `docker compose up -d --wait db`.
+2. Replace the database with the backup (`STAMP` is the backup to restore, e.g. `20261206-1418`):
+   ```bash
+   docker compose exec -T db dropdb -U postgres --force ledger_scrutiny
+   docker compose exec -T db createdb -U postgres ledger_scrutiny
+   docker compose exec -T db pg_restore -U postgres -d ledger_scrutiny --no-owner < backups/db-$STAMP.dump
+   ```
+3. Put the evidence files back. This adds the backed-up files and keeps any newer ones:
+   ```bash
+   docker compose run --rm --no-deps --user root -v "$PWD/backups:/backups:ro" backend \
+     sh -c "tar -C /data/evidence -xzf /backups/evidence-$STAMP.tar.gz && chown -R 10001:10001 /data/evidence"
+   ```
+4. Start with the evidence cleanup off. The API runs `alembic upgrade head` first, so an older backup is brought up
+   to the current schema:
+   ```bash
+   EVIDENCE_GC_ON_START=0 docker compose up -d --wait backend worker
+   ```
+5. Check it: `GET /health/ready` answers ok, you can sign in, and an evidence file downloads. Then list the files
+   the restored database does not know (uploaded after the backup):
+   ```bash
+   docker compose exec backend python -m app.audit.evidence_gc --dry-run --min-age-hours 0
+   ```
+   Keep them while anyone might still need them: they are the only copy of what was uploaded after the backup.
+6. Turn the cleanup back on by restarting the API without the override: `docker compose up -d --wait backend`.
+   It then removes orphans older than 24 hours on each start.
+
 ## Still to decide with the host
 
 - An HTTPS proxy or load balancer in front of both containers. Neither image terminates TLS.
-- Backups for Postgres and the evidence volume.
+- Where backups are stored and how they are scheduled (see [Backup and restore](#backup-and-restore)).
