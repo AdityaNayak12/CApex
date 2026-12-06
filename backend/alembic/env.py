@@ -11,10 +11,16 @@ config.set_main_option("sqlalchemy.url", database_url())
 if config.config_file_name:
     fileConfig(config.config_file_name)
 target_metadata = Base.metadata
+# Created by migrations, not models (the audit-pack transition triggers read it): autogenerate must not drop it.
+MIGRATION_ONLY_TABLES = {"audit_pack_transition_tokens"}
+
+
+def include_name(name, type_, parent_names) -> bool:
+    return not (type_ == "table" and name in MIGRATION_ONLY_TABLES)
 
 
 def run_migrations_offline() -> None:
-    context.configure(url=config.get_main_option("sqlalchemy.url"), target_metadata=target_metadata, literal_binds=True)
+    context.configure(url=config.get_main_option("sqlalchemy.url"), target_metadata=target_metadata, literal_binds=True, include_name=include_name)
     with context.begin_transaction():
         context.run_migrations()
 
@@ -27,7 +33,7 @@ def run_migrations_online() -> None:
             connection.exec_driver_sql("CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(255) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))")
             connection.exec_driver_sql("ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(255)")
             connection.commit()
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(connection=connection, target_metadata=target_metadata, include_name=include_name)
         with context.begin_transaction():
             context.run_migrations()
 
