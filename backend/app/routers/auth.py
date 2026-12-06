@@ -141,6 +141,7 @@ def _send_verification(db: Session, user: User, background: BackgroundTasks) -> 
 def register(req: RegisterRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
     """Create the firm and its admin, then email a link that confirms the address. No session until it is confirmed:
     otherwise anyone could sign up with someone else's address and set up the firm its owner later lands in."""
+    _require_open_signup()  # before the email check: "closed" is the answer that holds even once email is set up
     if not settings.email_enabled():
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=NO_EMAIL_SIGNUP)
     limiter.hit(f"register:ip:{client_ip(request)}", limit=5, window_seconds=3600)

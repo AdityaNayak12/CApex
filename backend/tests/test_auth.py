@@ -378,7 +378,7 @@ def test_closed_signup_blocks_new_firms_but_not_invites_or_existing_users(monkey
     from unittest.mock import patch
 
     payload = {"organization_name": "Open Firm", "email": "admin@openfirm.com", "password": "long-enough-password"}
-    admin = client.post("/auth/register", json=payload).json()
+    admin = sign_up(client, payload).json()
     headers = {"Authorization": f"Bearer {admin['access_token']}"}
     invite = client.post("/org/invites", headers=headers, json={"email": "invited@openfirm.com", "role": "preparer"}).json()
 
