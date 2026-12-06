@@ -28,6 +28,10 @@ PyInstaller 6.11.1 and uploads them as artifact `TallyConnector-windows`:
 - `TallyConnector.exe`: the window (`--windowed`). `--selftest` builds the window and exits 0.
 - `TallyConnectorCli.exe`: the command line (`--console`). With no arguments it prints help.
 
+On `main` the workflow also uploads both files to the GitHub release tagged `tally-connector`. Users
+download the GUI from the app (Import data > Tally Connector), which the backend serves from that release
+when `CONNECTOR_GITHUB_TOKEN` is set (see docs/deployment.md).
+
 Local build, from the repo root (the `--paths .` makes the package importable):
 
     pyinstaller --onefile --windowed --paths . --name TallyConnector tally_connector/build/entry_gui.py

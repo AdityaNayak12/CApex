@@ -709,6 +709,12 @@ export function commentOnEvidenceRequest(baseUrl: string, authFetch: AuthFetch, 
   return requestJson<EvidenceComment>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}/comments`), json({ body }));
 }
 
+export async function downloadTallyConnector(baseUrl: string, authFetch: AuthFetch): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, "/connector/download"));
+  if (!response.ok) throw await failure(response);
+  return response.blob();
+}
+
 export async function downloadEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, fileId: number): Promise<Blob> {
   const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/files/${fileId}/download`));
   if (!response.ok) {
