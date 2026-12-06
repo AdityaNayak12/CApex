@@ -1,0 +1,5 @@
+{
+  "version": "ais-config-v1",
+  "rounding_tolerance": "10.00",
+  "cutoff_days": 15
+}
