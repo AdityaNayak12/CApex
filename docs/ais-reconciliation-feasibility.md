@@ -100,7 +100,7 @@ Same order as the PRD's milestones, with the changes above. Each milestone ships
 |---|---|---|---|
 | M0 | G1 entity PAN, G2 ledger GSTIN, Alembic migration | `db/models.py`, `ingestion/tally_parser.py`, `alembic/versions/` | Nothing |
 | M1 | `ais_sources`, canonical rows, PDF parser (password at upload, in memory), PAN and FY checks, `as_of` | `app/ais/{canonical,models}.py`, `app/ais/parsers/pdf_parser.py`, `routers/ais.py` | **Done.** Built against a real AIS PDF. The plain-JSON parser was dropped, since there is no sample of decrypted JSON |
-| M2 | `ais_codes_v1.json`, category mapping, party resolution with bulk confirm, UI step | `app/ais/{mappings,parties}.py`, `frontend/src/pages/ais.tsx` | Code list from pilot files (can start from synthetic fixtures) |
+| M2 | `ais_codes_v1.json`, category mapping, party resolution with bulk confirm, UI step | `app/ais/{parties,models}.py`, `app/ais/mappings/categories_v1.json`, `routers/ais.py`, `frontend/src/pages/ais.tsx` | **Done.** Mappings and party links are entity-scoped, so they carry to the next year. A party resolves by PAN on the ledger, then the PAN inside the ledger's GSTIN, then a confirmed link. A name match of 0.90 or more is only proposed. The API uses a hash of the PAN or TAN, never the number itself. Suggestions still need checking on a pilot client's Tally groups |
 | M3 | Matching passes, variance codes, run fingerprint | `app/ais/{matching,classify}.py` | Nothing; pure functions on fixtures |
 | M4 | Findings mirror, `ais_reconciliation` workpaper | `app/ais/service.py`, `audit/workpapers.py`, `routers/workpapers.py` | Nothing |
 | M5 | Feedback export, 26AS and GST cross-checks | `app/ais/feedback.py` | A second AIS download after feedback, to prove the exceptions clear |

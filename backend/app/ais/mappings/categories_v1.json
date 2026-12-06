@@ -1,0 +1,23 @@
+{
+  "version": "ais-categories-v1",
+  "note": "Books side of each AIS category. grain: party = matched per linked party ledger, category = matched as one total. side: the journal side that increases the books amount. reconcile false = parsed and totalled only in v1. A ledger is suggested when it sits in one of suggest_groups (Tally reserved group names) and, if names is set, its name contains one of them; exclude_names drops it.",
+  "categories": {
+    "RECEIPT_TDS": {"label": "Receipts with TDS (contract, professional, commission, rent)", "grain": "party", "side": "credit", "reconcile": true, "suggest_groups": ["Sales Accounts", "Direct Incomes", "Indirect Incomes"], "exclude_names": ["interest", "dividend"]},
+    "SALE_TCS_194Q": {"label": "Sales reported with TCS / 194Q", "grain": "party", "side": "credit", "reconcile": true, "suggest_groups": ["Sales Accounts"]},
+    "PURCHASE_194Q": {"label": "Purchases reported by sellers (TCS / 194Q)", "grain": "party", "side": "debit", "reconcile": true, "suggest_groups": ["Purchase Accounts"]},
+    "PURCHASE_GST": {"label": "Purchases reported in sellers' GSTR-1", "grain": "party", "side": "debit", "reconcile": true, "suggest_groups": ["Purchase Accounts", "Direct Expenses", "Indirect Expenses"]},
+    "INTEREST": {"label": "Interest (TDS-reported)", "grain": "category", "side": "credit", "reconcile": true, "suggest_groups": ["Direct Incomes", "Indirect Incomes"], "names": ["interest"]},
+    "INTEREST_SFT": {"label": "Interest (SFT-reported)", "grain": "category", "side": "credit", "reconcile": true, "suggest_groups": ["Direct Incomes", "Indirect Incomes"], "names": ["interest"]},
+    "DIVIDEND": {"label": "Dividends (TDS-reported)", "grain": "category", "side": "credit", "reconcile": true, "suggest_groups": ["Direct Incomes", "Indirect Incomes"], "names": ["dividend"]},
+    "DIVIDEND_SFT": {"label": "Dividends (SFT-reported)", "grain": "category", "side": "credit", "reconcile": true, "suggest_groups": ["Direct Incomes", "Indirect Incomes"], "names": ["dividend"]},
+    "TAX_PAID": {"label": "Taxes paid (Part B3)", "grain": "category", "side": "debit", "reconcile": true, "suggest_groups": ["Loans & Advances (Asset)", "Current Assets", "Duties & Taxes"], "names": ["advance tax", "self assessment", "income tax"]},
+    "REFUND": {"label": "Income-tax refunds (Part B4)", "grain": "category", "side": "credit", "reconcile": true, "suggest_groups": ["Loans & Advances (Asset)", "Current Assets"], "names": ["refund", "income tax"]},
+    "GST_TURNOVER": {"label": "GSTR-3B turnover", "grain": "category", "side": "credit", "reconcile": false, "suggest_groups": ["Sales Accounts"]},
+    "DEPOSITS": {"label": "Time deposits", "grain": "category", "side": "debit", "reconcile": false, "suggest_groups": ["Investments", "Deposits (Asset)"]},
+    "SECURITIES": {"label": "Securities bought or sold", "grain": "category", "side": "debit", "reconcile": false, "suggest_groups": ["Investments"]},
+    "PROPERTY": {"label": "Immovable property bought or sold", "grain": "category", "side": "debit", "reconcile": false, "suggest_groups": ["Fixed Assets"]},
+    "CASH": {"label": "Cash deposits and withdrawals", "grain": "category", "side": "debit", "reconcile": false, "suggest_groups": ["Bank Accounts"]},
+    "FOREIGN_REMIT": {"label": "Foreign remittances (Form 15CC)", "grain": "party", "side": "debit", "reconcile": false, "suggest_groups": []},
+    "UNMAPPED": {"label": "Information codes without a category", "grain": "category", "side": "credit", "reconcile": false, "suggest_groups": []}
+  }
+}

@@ -54,6 +54,7 @@ import type { ReviewPointInput } from "./lib/live/review";
 import type { WorkpaperReadiness } from "./lib/live/workpapers";
 import type { PreviewSheet } from "./lib/preview";
 import { settleJob } from "./lib/live/jobs.ts";
+import type { AisMappings, AisPartyLinks, AisSource } from "./lib/live/ais";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
 import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsApprovalMeeting, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
 import type { AppNotification } from "./lib/live/notifications";
@@ -185,7 +186,7 @@ export function updateEntity(
   baseUrl: string,
   authFetch: AuthFetch,
   entityId: number,
-  payload: { name?: string; materiality_threshold?: number; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null },
+  payload: { name?: string; materiality_threshold?: number; pan?: string | null; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null },
 ) {
   return requestJson<Entity>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json(payload), method: "PATCH" });
 }
@@ -977,4 +978,32 @@ export async function withdrawFsDraftApproval(baseUrl: string, authFetch: AuthFe
 
 export function releaseFsDraft(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
   return requestJson<FsDraft>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/drafts`), { method: "POST" });
+}
+
+// AIS reconciliation. The PDF password is sent once with the upload and never stored.
+export function listAisSources(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AisSource[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/sources`));
+}
+
+export function uploadAisSource(baseUrl: string, authFetch: AuthFetch, engagementId: number, file: File, password: string) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("password", password);
+  return requestJson<AisSource>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/sources`), { method: "POST", body: form });
+}
+
+export function getAisMappings(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AisMappings>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/mappings`));
+}
+
+export function setAisMappings(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { mappings: Array<{ category: string; ledger_account_ids: number[] }>; rationale: string }) {
+  return requestJson<AisMappings>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/mappings`), { ...json(payload), method: "PUT" });
+}
+
+export function getAisPartyLinks(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AisPartyLinks>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/party-links`));
+}
+
+export function setAisPartyLinks(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { links: Array<{ counterparty_id: string; ledger_account_id: number | null }>; rationale: string }) {
+  return requestJson<AisPartyLinks>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/party-links`), { ...json(payload), method: "PUT" });
 }

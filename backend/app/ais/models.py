@@ -34,3 +34,39 @@ class AisSource(Base):
     raw_evidence: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
     uploaded_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+
+
+class AisCategoryMapping(Base):
+    """User-confirmed books ledgers for an AIS category; entity-scoped so it carries to the next year."""
+
+    __tablename__ = "ais_category_mappings"
+    __table_args__ = (UniqueConstraint("entity_id", "category", name="uq_ais_category_mapping"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    category: Mapped[str] = mapped_column(String(40), nullable=False)
+    # An empty list is a confirmed "no ledger in the books for this category".
+    ledger_account_ids: Mapped[list[int]] = mapped_column(JSON, nullable=False, default=list)
+    rationale: Mapped[str] = mapped_column(String(2000), nullable=False)
+    confirmed_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+
+
+class AisPartyLink(Base):
+    """A confirmed link from an AIS counterparty (PAN or TAN) to a party ledger; carries to the next year."""
+
+    __tablename__ = "ais_party_links"
+    __table_args__ = (UniqueConstraint("entity_id", "counterparty_key", name="uq_ais_party_link"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    # "PAN:<pan>" or "TAN:<tan>"; never sent to the browser (the API uses a hash of it).
+    counterparty_key: Mapped[str] = mapped_column(String(20), nullable=False)
+    # None is a confirmed "no ledger in the books for this counterparty".
+    ledger_account_id: Mapped[Optional[int]] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="CASCADE"), nullable=True)
+    method: Mapped[str] = mapped_column(String(20), nullable=False)
+    rationale: Mapped[str] = mapped_column(String(2000), nullable=False)
+    confirmed_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
