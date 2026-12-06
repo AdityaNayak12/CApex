@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 
+from decimal import Decimal
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -16,9 +17,10 @@ from app.audit.evidence import EvidenceFile, EvidenceVersion
 from app.audit.immutability import require_mutable_engagement
 from app.audit.findings import engagement_finding_scope
 from app.audit.planning import Engagement
-from app.audit.reconciliations import Reconciliation
+from app.audit.reconciliations import Reconciliation, bank_summary
 from app.audit.workpapers import (
     WORKPAPER_REGISTRY,
+    AlreadyLinked,
     Workpaper,
     WorkpaperService,
     WorkpaperVersion,
@@ -27,10 +29,12 @@ from app.audit.workpapers import (
 )
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
-from app.db.models import AuditActivity, AuditException, User
+from app.db.models import AuditActivity, AuditException, LedgerAccount, User
 from app.db.session import get_db
 from app.routers.analytics import _dataset_for_engagement
 from app.errors import public_detail
+from app.financials.models import Disclosure
+from app.rules.account_groups import account_in_group
 
 
 router = APIRouter(tags=["workpapers"])
@@ -54,13 +58,13 @@ class EvidenceLinkInput(BaseModel):
     version_id: int | None = None
     evidence_file_id: int | None = None
     evidence_version_id: int | None = None
-    link_role: str = "supporting"
+    link_role: str = Field(default="supporting", max_length=50)
 
 
 class FindingLinkInput(BaseModel):
     version_id: int | None = None
     exception_id: int
-    link_role: str = "addressed"
+    link_role: str = Field(default="addressed", max_length=50)
 
 
 class ReviewNoteInput(BaseModel):
@@ -81,9 +85,64 @@ def _workpaper(db: Session, engagement: Engagement, workpaper_id: int) -> Workpa
     return row
 
 
-# No import produces the fields these schedules need (asset register, bank statement, related-party dimension,
-# counterparty and due dates, contingency register). shortcut: static list, drop an entry when a path supplies its inputs.
-NO_SOURCE_YET = frozenset({"fixed_assets", "bank_reconciliation", "related_party", "loans_advances", "contingent_liabilities"})
+# Types no import can supply yet; none today. Readiness reports them as not obtainable rather than "run something".
+NO_SOURCE_YET: frozenset[str] = frozenset()
+# The books do not carry these schedules; the Financial statements disclosure forms collect them.
+DISCLOSURE_SOURCES = {"fixed_assets": "ppe_movement", "related_party": "related_parties", "contingent_liabilities": "contingencies"}
+LOANS_GROUP = "Loans & Advances (Asset)"
+
+
+def _amount(value: Any) -> Decimal:
+    return Decimal(str(value)) if value not in (None, "") else Decimal("0")
+
+
+def _disclosure_schedule(db: Session, engagement: Engagement, workpaper_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if workpaper_type == "fixed_assets":
+        assets = []
+        for row in payload.get("assets") or ():
+            gross = _amount(row.get("gross_opening")) + _amount(row.get("additions")) - _amount(row.get("disposals"))
+            depreciation = _amount(row.get("dep_opening")) + _amount(row.get("dep_for_year")) - _amount(row.get("dep_on_disposals"))
+            assets.append({**row, "gross_closing": format(gross, "f"), "dep_closing": format(depreciation, "f"), "net_block": format(gross - depreciation, "f")})
+        return {"assets": assets}
+    if workpaper_type == "related_party":
+        names = dict(db.execute(select(LedgerAccount.id, LedgerAccount.name).where(LedgerAccount.entity_id == engagement.entity_id)).all())
+        parties = [{**row, "ledger": names.get(row.get("ledger"), row.get("ledger"))} for row in payload.get("parties") or ()]
+        return {"parties": parties, "transactions": list(payload.get("transactions") or ())}
+    return {"contingent": list(payload.get("contingent") or ()), "commitments": list(payload.get("commitments") or ())}
+
+
+def _loans_schedule(db: Session, engagement: Engagement, dataset: dict[str, Any]) -> list[dict[str, Any]]:
+    """Balances of ledgers under Loans & Advances (Asset); the ledger name stands in for the counterparty."""
+    accounts = db.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id)).all()
+    loans = {account.id: account for account in accounts if account_in_group(account, LOANS_GROUP)}
+    return [
+        {
+            "counterparty": loans[row["ledger_account_id"]].name,
+            "group": loans[row["ledger_account_id"]].group_name,
+            "opening_balance": row["opening_balance"],
+            "total_debits": row["total_debits"],
+            "total_credits": row["total_credits"],
+            "closing_balance": row["closing_balance"],
+            "due_date": None,  # not held in the books
+        }
+        for row in dataset.get("snapshots") or ()
+        if row["ledger_account_id"] in loans
+    ]
+
+
+def _schedule_iii(db: Session, engagement: Engagement, cache: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """(dataset, Schedule III report) for the engagement, or None without data; `cache` shares it across types."""
+    if cache is not None and "schedule_iii" in cache:
+        return cache["schedule_iii"]
+    try:
+        dataset = _dataset_for_engagement(db, engagement)
+        built = None if not dataset.get("snapshots") and not dataset.get("journal_entries") else (dataset, build_schedule_iii(dataset, entity_id=engagement.entity_id))
+    except Exception:
+        logger.warning("Could not resolve workpaper source dataset", exc_info=True)
+        built = None
+    if cache is not None:
+        cache["schedule_iii"] = built
+    return built
 
 
 def _source_data(db: Session, engagement: Engagement, workpaper_type: str, cache: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -127,6 +186,52 @@ def _source_data(db: Session, engagement: Engagement, workpaper_type: str, cache
 
         run = db.scalar(select(TdsRun).where(TdsRun.engagement_id == engagement.id).order_by(TdsRun.id.desc()))
         return {**source, "tds": {"run_id": run.id, "pack": f"{run.pack_id} {run.pack_version}", "clause34": clause34_schedule(run)}} if run else None
+    if workpaper_type == "ais_reconciliation":
+        from app.ais.models import AisRun
+        from app.routers.ais import _run_payload
+
+        run = db.scalar(select(AisRun).where(AisRun.engagement_id == engagement.id).order_by(AisRun.id.desc()))
+        if run is None:
+            return None
+        payload = _run_payload(run)
+        return {**source, "ais": {"reconciliation": {
+            "run_id": run.id, "source_id": run.source_id, "rule_version": run.rule_version, "config": run.config,
+            "result_fingerprint": run.result_fingerprint, "summary": payload["summary"], "exceptions": payload["exceptions"],
+        }}}
+    if workpaper_type in DISCLOSURE_SOURCES:
+        form_code = DISCLOSURE_SOURCES[workpaper_type]
+        row = db.scalar(select(Disclosure).where(Disclosure.engagement_id == engagement.id, Disclosure.form_code == form_code))
+        if row is not None and row.status == "not_applicable":
+            schedule = {"not_applicable": row.reason or "Marked not applicable in Financial statements."}
+        elif row is not None and row.payload:
+            schedule = _disclosure_schedule(db, engagement, workpaper_type, row.payload)
+            if row.status == "confirmed" and not any(schedule.values()):
+                # A confirmed form with no rows is a nil return, not a missing input.
+                schedule["none_reported"] = "Confirmed in Financial statements with no entries."
+        else:
+            return None
+        return {
+            **source,
+            "analytics": {workpaper_type: {"status": "ready", **schedule}},
+            "source_references": {"fs_disclosure_id": row.id, "form_code": form_code, "disclosure_status": row.status},
+        }
+    if workpaper_type == "loans_advances":
+        built = _schedule_iii(db, engagement, cache)
+        loans = _loans_schedule(db, engagement, built[0]) if built else []
+        if not loans:
+            return None
+        return {
+            **source,
+            "analytics": {"loans_advances": {"status": "ready", "loans_and_advances": loans}},
+            "dataset_fingerprint": built[0].get("dataset_fingerprint"),
+            "source_batch_ids": built[0].get("source_batch_ids", []),
+        }
+    if workpaper_type == "bank_reconciliation":
+        rows = db.scalars(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind == "bank", Reconciliation.status != "discarded").order_by(Reconciliation.id)).all()
+        if not rows:
+            return None
+        statements = [{"reconciliation_id": row.id, "status": row.status, **bank_summary(row)} for row in rows]  # one per bank account
+        return {**source, "analytics": {"bank_reconciliation": {"status": "ready", "statements": statements}}, "source_references": {"reconciliation_ids": [row.id for row in rows]}}
     recon_types = {key.removesuffix("_reconciliation") for key in ("gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee", "pf_reconciliation", "pt_reconciliation", "esi_reconciliation")}
     recon_kind = workpaper_type.removesuffix("_reconciliation")
     if workpaper_type in recon_types or recon_kind in {"gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee", "pf", "pt", "esi"}:
@@ -147,26 +252,14 @@ def _source_data(db: Session, engagement: Engagement, workpaper_type: str, cache
             }
         if workpaper_type == "financial_statements_notes":
             return None
-    try:
-        if cache is not None and "schedule_iii" in cache:
-            built = cache["schedule_iii"]
-        else:
-            dataset = _dataset_for_engagement(db, engagement)
-            built = None if not dataset.get("snapshots") and not dataset.get("journal_entries") else (dataset, build_schedule_iii(dataset, entity_id=engagement.entity_id))
-            if cache is not None:
-                cache["schedule_iii"] = built
-        if built is None:
-            return None
-        dataset, report = built
-        source["analytics"] = report
-        source["dataset_fingerprint"] = dataset.get("dataset_fingerprint")
-        source["source_batch_ids"] = dataset.get("source_batch_ids", [])
-        return source
-    except Exception:
-        logger.warning("Could not resolve workpaper source dataset", exc_info=True)
-        if cache is not None:
-            cache["schedule_iii"] = None
+    built = _schedule_iii(db, engagement, cache)
+    if built is None:
         return None
+    dataset, report = built
+    source["analytics"] = report
+    source["dataset_fingerprint"] = dataset.get("dataset_fingerprint")
+    source["source_batch_ids"] = dataset.get("source_batch_ids", [])
+    return source
 
 
 def _serialize(row: Workpaper) -> dict[str, Any]:
@@ -317,6 +410,8 @@ def add_evidence_link(engagement_id: int, workpaper_id: int, payload: EvidenceLi
     row = _workpaper(db, engagement, workpaper_id)
     try:
         link = WorkpaperService(db).add_evidence_link(workpaper_id, version_id=payload.version_id, evidence_file_id=payload.evidence_file_id, evidence_version_id=payload.evidence_version_id, link_role=payload.link_role, actor_id=current_user.id)
+    except AlreadyLinked as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=public_detail(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=public_detail(exc)) from exc
     db.commit()
@@ -331,6 +426,8 @@ def add_finding_link(engagement_id: int, workpaper_id: int, payload: FindingLink
     row = _workpaper(db, engagement, workpaper_id)
     try:
         link = WorkpaperService(db).add_finding_link(workpaper_id, version_id=payload.version_id, exception_id=payload.exception_id, link_role=payload.link_role, actor_id=current_user.id)
+    except AlreadyLinked as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=public_detail(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=public_detail(exc)) from exc
     db.commit()

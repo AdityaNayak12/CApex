@@ -33,6 +33,42 @@ def configure_logging() -> None:
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s [%(request_id)s] %(message)s"))
     app_logger.addHandler(handler)
     app_logger.setLevel(settings.log_level())
+    _init_error_reporting()
+
+
+def _scrub_event(event: dict, _hint: dict) -> dict:
+    """Blank exception messages: upload errors can quote client ledger data. Type and stack frames stay."""
+    for exc in (event.get("exception") or {}).get("values") or []:
+        exc["value"] = ""
+    return event
+
+
+def _init_error_reporting() -> None:
+    """Send ERROR logs and unhandled errors to Sentry, when SENTRY_DSN is set. Errors only, no tracing."""
+    dsn = settings.sentry_dsn()
+    if dsn is None:
+        return
+    import sentry_sdk
+    from sentry_sdk.integrations.logging import LoggingIntegration
+
+    sentry_sdk.init(
+        dsn=dsn,
+        before_send=_scrub_event,
+        # Unhandled request and job errors reach Sentry through logger.exception; SDK 3 sends no log events by default.
+        integrations=[LoggingIntegration(level=None, event_level=logging.ERROR)],
+        # Nothing from the request or the job beyond method, path and stack: no user, cookies, headers,
+        # query strings (invite and reset tokens), bodies, SQL parameters, job arguments or frame locals.
+        data_collection={
+            "user_info": False,
+            "cookies": {"mode": "off"},
+            "http_headers": {"request": {"mode": "off"}},
+            "http_bodies": [],
+            "url_query_params": {"mode": "off"},
+            "database_query_data": False,
+            "queues": False,
+            "stack_frame_variables": False,
+        },
+    )
 
 
 async def request_context(request: Request, call_next):

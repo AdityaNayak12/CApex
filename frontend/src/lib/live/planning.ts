@@ -147,3 +147,67 @@ export function buildTaskPayload(form: typeof initialTask) {
 export const memberLabel = (member: { user_id: number; role: string }) => `User #${member.user_id} (${member.role})`;
 
 export const memberPillState = (role: string) => (role === "partner" ? "ink" : role === "client" ? "low" : "teal");
+
+// ---- materiality applied to findings ----
+type PlannedMateriality = { overall_materiality: string | null; performance_materiality: string | null; trivial_error: string | null } | null | undefined;
+
+const money = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+};
+
+/** The threshold scrutiny applies, as backend/app/routers/scrutiny.py _run_materiality picks it. */
+export function scrutinyMateriality(planned: PlannedMateriality, entityThreshold: unknown): string | null {
+  const performance = money(planned?.performance_materiality);
+  if (performance !== null) return `Performance materiality ${inr(performance)}`;
+  const overall = money(planned?.overall_materiality);
+  if (overall !== null) return `Overall materiality ${inr(overall)}`;
+  const entity = money(entityThreshold);
+  return entity === null ? null : `Client materiality ${inr(entity)}`;
+}
+
+/** Where an amount sits against the engagement's planned materiality; the client threshold stands in when none is planned. */
+export function materialityBand(amount: number, planned: PlannedMateriality, entityThreshold: unknown): string | null {
+  const a = Math.abs(amount);
+  const overall = money(planned?.overall_materiality);
+  const performance = money(planned?.performance_materiality);
+  if (overall === null && performance === null) {
+    const entity = money(entityThreshold);
+    if (entity === null) return null;
+    return a >= entity ? "Above materiality" : "Below materiality";
+  }
+  if (overall !== null && a >= overall) return "Above materiality";
+  // Performance-only planning still bands against it, as scrutiny applies it.
+  if (a >= (performance ?? overall ?? 0)) return "Above performance materiality";
+  if (a >= (money(planned?.trivial_error) ?? 0)) return "Above clearly trivial threshold";
+  return "Clearly trivial";
+}
+
+// ---- planning history ----
+const HISTORY_LABELS: Record<string, string> = {
+  "engagement.created": "Engagement created",
+  "engagement.updated": "Engagement details changed",
+  "engagement.member_added": "Team member added",
+  "planning.checklist_updated": "Checklist updated",
+  "planning.materiality_saved": "Materiality saved",
+  "planning.risk_added": "Risk added",
+  "planning.sampling_saved": "Sampling plan saved",
+  "planning.task_created": "Task created",
+  "planning.task_updated": "Task updated",
+};
+
+/** The history endpoint returns all engagement activity; the Planning page shows only its own. */
+export const isPlanningActivity = (action: string) => action.startsWith("planning.") || action.startsWith("engagement.");
+
+export function historyLabel(action: string): string {
+  if (HISTORY_LABELS[action]) return HISTORY_LABELS[action];
+  const status = /^engagement\.planning_(.+)$/.exec(action)?.[1];
+  if (status === "draft") return "Planning returned to draft";
+  if (status) return `Planning ${stateLabel(status)}`;
+  const text = action.replace(/[._]/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** Activity timestamps are naive UTC; read them as UTC, not local time. */
+export const utcDate = (iso: string) => new Date(/(Z|[+-]\d\d:\d\d)$/i.test(iso) ? iso : `${iso}Z`);

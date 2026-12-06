@@ -118,3 +118,12 @@ test("ConnectorSettings disables the create form while the show-once token is vi
   assert.match(source, /formatServerTimestamp\(token\.created_at\)/);
   assert.doesNotMatch(source, /new Date\(value\)\.toLocaleString/);
 });
+
+test("Import offers the connector download to staff roles through the authenticated API", () => {
+  const importPage = readFileSync(new URL("./src/pages/import.tsx", import.meta.url), "utf8");
+  assert.match(importPage, /canWriteAudit\(user\?\.role \?\? null\) && \(\s*<button[\s\S]*?downloadConnector\(\)/);
+  assert.match(importPage, /saveBlob\(await downloadTallyConnector\(BASE_URL, authFetch\), "TallyConnector\.exe"\)/);
+  const api = readFileSync(new URL("./src/audit-api.ts", import.meta.url), "utf8");
+  assert.match(api, /endpoint\(baseUrl, "\/connector\/download"\)/);
+  assert.match(setupSteps[0], /Download TallyConnector\.exe/);
+});

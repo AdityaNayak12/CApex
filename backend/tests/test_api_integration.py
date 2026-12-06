@@ -33,7 +33,7 @@ from app.ingestion import baseline as baseline_module
 from app.ingestion.datasets import resolve_active_dataset
 from app.ingestion.tally_parser import parse_tally_amount
 from app.ingestion.xlsx_normalizer import validate_gl_xlsx_replay
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
 
@@ -280,7 +280,7 @@ def _batch_child_snapshot(session, batch_id):
 
 
 def get_auth_headers():
-    res = client.post("/auth/register", json={
+    res = sign_up(client, {
         "organization_name": "Integration Test Firm",
         "email": f"test.{os.urandom(4).hex()}@integration.com",
         "password": "Password1234"
@@ -502,12 +502,12 @@ def test_api_entities_lifecycle_flow():
 
 
 def test_duplicate_tally_upload_is_idempotent_for_child_records():
-    registration = client.post("/auth/register", json={
+    registration = sign_up(client, {
         "organization_name": "Duplicate Import Firm",
         "email": f"duplicate.{os.urandom(4).hex()}@integration.com",
         "password": "Password1234",
     })
-    assert registration.status_code == 201
+    assert registration.status_code == 200
     headers = {"Authorization": f"Bearer {registration.json()['access_token']}"}
     entity = client.post(
         "/entities",
@@ -717,12 +717,12 @@ def test_tally_duplicate_replay_rejects_foreign_account_child_without_mutating_a
 
 
 def test_duplicate_tally_upload_of_failed_batch_is_rejected_without_new_rows():
-    registration = client.post("/auth/register", json={
+    registration = sign_up(client, {
         "organization_name": "Failed Duplicate Firm",
         "email": f"failed-duplicate.{os.urandom(4).hex()}@integration.com",
         "password": "Password1234",
     })
-    assert registration.status_code == 201
+    assert registration.status_code == 200
     headers = {"Authorization": f"Bearer {registration.json()['access_token']}"}
     entity = client.post(
         "/entities",
@@ -1021,7 +1021,7 @@ def test_api_preserve_notes_multiple_exceptions_for_same_account(monkeypatch):
 
     from app.db.models import AuditException
 
-    def mock_run_scrutiny(entity, accounts, snapshots, period_start, period_end, rule_pack=None):
+    def mock_run_scrutiny(entity, accounts, snapshots, period_start, period_end, rule_pack=None, *, materiality=None):
         del snapshots, period_start, period_end, rule_pack
         cash_acc = next(a for a in accounts if a.name == "Cash-in-hand")
         return [
@@ -1096,7 +1096,7 @@ def test_forensic_rerun_preserves_finding_workflow_metadata(monkeypatch):
     )
     assert upload_response.status_code == 200
 
-    def mock_run_scrutiny(entity, accounts, snapshots, period_start, period_end, rule_pack=None, *, entries=None, settings=None):
+    def mock_run_scrutiny(entity, accounts, snapshots, period_start, period_end, rule_pack=None, *, entries=None, settings=None, materiality=None):
         del accounts, snapshots, rule_pack, entries, settings
         return [AuditException(
             entity_id=entity.id,

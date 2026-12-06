@@ -1,4 +1,5 @@
 import type {
+  BankLedger,
   AccountDetails,
   AuditTask,
   AccountMapping,
@@ -30,7 +31,10 @@ import type {
   ReconciliationException,
   ReconciliationKind,
   ReconciliationStatus,
+  EngagementActivity,
   Workpaper,
+  WorkpaperEvidenceLink,
+  WorkpaperFindingLink,
   WorkpaperGenerationResult,
   AuditPack,
   ReviewPoint,
@@ -50,6 +54,7 @@ import type { ReviewPointInput } from "./lib/live/review";
 import type { WorkpaperReadiness } from "./lib/live/workpapers";
 import type { PreviewSheet } from "./lib/preview";
 import { settleJob } from "./lib/live/jobs.ts";
+import type { AisException, AisExceptionState, AisMappings, AisPartyLinks, AisRun, AisSource } from "./lib/live/ais";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
 import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsApprovalMeeting, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
 import type { AppNotification } from "./lib/live/notifications";
@@ -59,7 +64,7 @@ export type AuthFetch = (url: string, options?: RequestInit) => Promise<Response
 
 const RECONCILIATION_KINDS: readonly ReconciliationKind[] = [
   "gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as",
-  "tds_deductor_deductee", "pf", "pt", "esi",
+  "tds_deductor_deductee", "pf", "pt", "esi", "bank",
 ];
 
 export const isReconciliationKind = (value: string): value is ReconciliationKind =>
@@ -176,12 +181,12 @@ export function createEntity(
   return requestJson<Entity>(authFetch, endpoint(baseUrl, "/entities"), json(payload));
 }
 
-// Only the fields sent change; null clears gstin, sector, rule_pack or constitution.
+// Only the fields sent change; null clears gstin, sector, rule_pack or constitution (never materiality).
 export function updateEntity(
   baseUrl: string,
   authFetch: AuthFetch,
   entityId: number,
-  payload: { name?: string; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null },
+  payload: { name?: string; materiality_threshold?: number; pan?: string | null; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null },
 ) {
   return requestJson<Entity>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json(payload), method: "PATCH" });
 }
@@ -292,6 +297,22 @@ export function updateWorkpaper(baseUrl: string, authFetch: AuthFetch, engagemen
   return requestJson<Workpaper>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/workpapers/${workpaperId}`), { ...json(payload), method: "PATCH" });
 }
 
+export function addWorkpaperEvidenceLink(baseUrl: string, authFetch: AuthFetch, engagementId: number, workpaperId: number, evidenceFileId: number, versionId?: number) {
+  return requestJson<WorkpaperEvidenceLink>(
+    authFetch,
+    endpoint(baseUrl, `/engagements/${engagementId}/workpapers/${workpaperId}/evidence-links`),
+    json({ evidence_file_id: evidenceFileId, version_id: versionId ?? null }),
+  );
+}
+
+export function addWorkpaperFindingLink(baseUrl: string, authFetch: AuthFetch, engagementId: number, workpaperId: number, exceptionId: number, versionId?: number) {
+  return requestJson<WorkpaperFindingLink>(
+    authFetch,
+    endpoint(baseUrl, `/engagements/${engagementId}/workpapers/${workpaperId}/finding-links`),
+    json({ exception_id: exceptionId, version_id: versionId ?? null }),
+  );
+}
+
 export function addWorkpaperReviewNote(baseUrl: string, authFetch: AuthFetch, engagementId: number, workpaperId: number, body: string, versionId?: number) {
   return requestJson<{ id: number; workpaper_id: number; version_id: number | null; author_user_id: number; body: string; created_at: string }>(
     authFetch,
@@ -367,13 +388,23 @@ export function createReconciliation(baseUrl: string, authFetch: AuthFetch, enga
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations`), json(payload));
 }
 
-export function importReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: ReconciliationKind, sourceFile: File, bookFile?: File | null, idempotencyKey?: string) {
+export function importReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: ReconciliationKind, sourceFile: File, bookFile?: File | null, idempotencyKey?: string, bookLedgerId?: number | null) {
   const form = new FormData();
   form.append("kind", kind);
   form.append("file", sourceFile);
+  if (kind === "bank") {
+    form.append("adapter", "bank_statement");
+    // Bank and books dates differ by clearing time; 3 days covers cheques and NEFT.
+    form.append("date_tolerance_days", "3");
+    if (bookLedgerId != null) form.append("book_ledger_id", String(bookLedgerId));
+  }
   if (bookFile) form.append("book_file", bookFile);
   if (idempotencyKey?.trim()) form.append("idempotency_key", idempotencyKey.trim());
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/import`), { method: "POST", body: form });
+}
+
+export function listBankLedgers(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<BankLedger[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/bank-ledgers`));
 }
 
 export function addReconciliationBooks(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, bookFile: File) {
@@ -569,6 +600,10 @@ export function getPlanning(baseUrl: string, authFetch: AuthFetch, engagementId:
   return requestJson<PlanningResponse>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning`));
 }
 
+export function getPlanningHistory(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<EngagementActivity[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/history`));
+}
+
 export function transitionPlanning(baseUrl: string, authFetch: AuthFetch, engagementId: number, target: PlanningStatus, note?: string) {
   const path = planningActionPath(target);
   return requestJson<Engagement>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/${path}`), json(note ? { note } : {}));
@@ -580,6 +615,10 @@ export function saveChecklist(baseUrl: string, authFetch: AuthFetch, engagementI
 
 export function saveRisk(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: Record<string, unknown>) {
   return requestJson<RiskAssessment>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/risks`), json(payload));
+}
+
+export function getMateriality(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<MaterialityAssessment | null>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/materiality`));
 }
 
 export function saveMateriality(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: Record<string, unknown>) {
@@ -671,6 +710,12 @@ export function commentOnEvidenceRequest(baseUrl: string, authFetch: AuthFetch, 
   return requestJson<EvidenceComment>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}/comments`), json({ body }));
 }
 
+export async function downloadTallyConnector(baseUrl: string, authFetch: AuthFetch): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, "/connector/download"));
+  if (!response.ok) throw await failure(response);
+  return response.blob();
+}
+
 export async function downloadEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, fileId: number): Promise<Blob> {
   const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/files/${fileId}/download`));
   if (!response.ok) {
@@ -753,6 +798,14 @@ export function acceptInvite(baseUrl: string, token: string, password: string) {
 // Public. Answers 202 whether or not the address has an account; 503 when the server has no email set up.
 export function requestPasswordReset(baseUrl: string, email: string) {
   return fetch(endpoint(baseUrl, "/auth/forgot-password"), json({ email: email.trim() }));
+}
+
+export function resendVerification(baseUrl: string, email: string) {
+  return fetch(endpoint(baseUrl, "/auth/resend-verification"), json({ email: email.trim() }));
+}
+
+export function verifyEmail(baseUrl: string, token: string) {
+  return fetch(endpoint(baseUrl, "/auth/verify-email"), json({ token }));
 }
 
 export function listConnectorTokens(baseUrl: string, authFetch: AuthFetch) {
@@ -939,4 +992,48 @@ export async function withdrawFsDraftApproval(baseUrl: string, authFetch: AuthFe
 
 export function releaseFsDraft(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
   return requestJson<FsDraft>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/drafts`), { method: "POST" });
+}
+
+// AIS reconciliation. The PDF password is sent once with the upload and never stored.
+export function listAisSources(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AisSource[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/sources`));
+}
+
+export function uploadAisSource(baseUrl: string, authFetch: AuthFetch, engagementId: number, file: File, password: string) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("password", password);
+  return requestJson<AisSource>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/sources`), { method: "POST", body: form });
+}
+
+export function getAisMappings(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AisMappings>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/mappings`));
+}
+
+export function setAisMappings(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { mappings: Array<{ category: string; ledger_account_ids: number[] }>; rationale: string }) {
+  return requestJson<AisMappings>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/mappings`), { ...json(payload), method: "PUT" });
+}
+
+export function getAisPartyLinks(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AisPartyLinks>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/party-links`));
+}
+
+export function setAisPartyLinks(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { links: Array<{ counterparty_id: string; ledger_account_id: number | null }>; rationale: string }) {
+  return requestJson<AisPartyLinks>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/party-links`), { ...json(payload), method: "PUT" });
+}
+
+export function listAisRuns(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AisRun[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/runs`));
+}
+
+export function getAisRun(baseUrl: string, authFetch: AuthFetch, engagementId: number, runId: number) {
+  return requestJson<AisRun>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/runs/${runId}`));
+}
+
+export function createAisRun(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<AisRun>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/runs`), { method: "POST" });
+}
+
+export function updateAisException(baseUrl: string, authFetch: AuthFetch, engagementId: number, exceptionId: number, payload: { state: AisExceptionState; rationale: string }) {
+  return requestJson<AisException>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/ais/exceptions/${exceptionId}`), { ...json(payload), method: "PATCH" });
 }

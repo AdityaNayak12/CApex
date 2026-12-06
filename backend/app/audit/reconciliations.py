@@ -39,6 +39,7 @@ class ReconciliationKind(str, Enum):
     PF = "pf"
     PT = "pt"
     ESI = "esi"
+    BANK = "bank"
 
 
 RECONCILIATION_KINDS = tuple(item.value for item in ReconciliationKind)
@@ -59,6 +60,9 @@ _KIND_ALIASES = {
     "pf": ReconciliationKind.PF.value,
     "pt": ReconciliationKind.PT.value,
     "esi": ReconciliationKind.ESI.value,
+    "bank": ReconciliationKind.BANK.value,
+    "bank_reconciliation": ReconciliationKind.BANK.value,
+    "brs": ReconciliationKind.BANK.value,
 }
 
 _NUMERIC_FIELDS = (
@@ -308,7 +312,7 @@ def _parse_date(value: Any) -> date | None:
     text = _text(value)
     if not text:
         return None
-    for pattern in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%m/%d/%Y", "%Y/%m/%d"):
+    for pattern in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%m/%d/%Y", "%Y/%m/%d", "%d/%m/%y", "%d-%m-%y", "%d-%b-%Y", "%d %b %Y", "%d-%b-%y", "%d %b %y"):
         try:
             return datetime.strptime(text, pattern).date()
         except ValueError:
@@ -586,6 +590,122 @@ def match_payroll_challan(payroll_rows: Iterable[Mapping[str, Any]] | None = Non
     return _reconcile(left, right, normalize_kind(kind), amount_tolerance=_decimal(amount_tolerance), date_tolerance_days=date_tolerance if date_tolerance is not None else date_tolerance_days, evidence_reference=evidence_reference)
 
 
+BANK_ONLY = "BANK_ONLY"
+BOOKS_ONLY = "BOOKS_ONLY"
+
+
+def _bank_flow(row: Mapping[str, Any], role: str) -> Decimal:
+    """Money into the account is positive: a statement credit, or a debit to the bank ledger in the books."""
+    if role == "source" and row.get("amount") not in (None, ""):
+        return -_decimal(row["amount"])  # the bank adapter's amount is debit (withdrawal) positive
+    if row.get("debit") not in (None, "") or row.get("credit") not in (None, ""):
+        books_flow = _decimal(row.get("debit")) - _decimal(row.get("credit"))
+        return -books_flow if role == "source" else books_flow
+    return _decimal(row.get("amount"))  # a books file's signed amount: receipts positive
+
+
+def _bank_date(row: Mapping[str, Any]) -> date | None:
+    # The bank adapter writes "date" as ISO; "transaction_date" keeps the export's own text.
+    return _parse_date(row.get("date") or row.get("transaction_date") or row.get("value_date") or row.get("posting_date"))
+
+
+def _cheque(row: Mapping[str, Any]) -> str:
+    return _norm(row.get("cheque_number") or row.get("cheque_no") or row.get("reference"))
+
+
+def match_bank(source_rows: Iterable[Mapping[str, Any]], book_rows: Iterable[Mapping[str, Any]], *, amount_tolerance: Decimal | str = Decimal("0.01"), date_tolerance_days: int = 0, evidence_reference: Mapping[str, Any] | None = None, **_: Any) -> ReconciliationResult:
+    """Pair statement and bank-ledger rows by amount within tolerance and date within the window.
+
+    Same-amount rows are common (charges, EMIs), so ties go to the same cheque number, then the nearest date;
+    they are not duplicates. Rows never pair by position. Totals are net flows into the account.
+    """
+    tolerance = _decimal(amount_tolerance)
+    statement = [_canonical_row(row, index, "source") for index, row in enumerate(source_rows)]
+    books = [_canonical_row(row, index, "book") for index, row in enumerate(book_rows)]
+    for row in (*statement, *books):
+        _validate_numeric_fields(row)
+    book_flows = [_bank_flow(row, "book") for row in books]
+    book_dates = [_bank_date(row) for row in books]
+    evidence = dict(evidence_reference or {})
+    consumed: set[int] = set()
+    matches: list[MatchItem] = []
+    exceptions: list[ExceptionItem] = []
+    source_total = matched_total = exception_total = Decimal("0")
+    for row in statement:
+        flow = _bank_flow(row, "source")
+        when = _bank_date(row)
+        source_total += flow
+        gaps = {j: (abs((when - book_dates[j]).days) if when and book_dates[j] else None) for j in range(len(books)) if j not in consumed and abs(flow - book_flows[j]) <= tolerance}
+        candidates = [j for j, gap in gaps.items() if gap is None or gap <= date_tolerance_days]
+        if not candidates:
+            exceptions.append(ExceptionItem(BANK_ONLY, (row["row_id"],), (), flow, "In the bank statement but not in the books: bank charges, interest, or receipts and payments not yet recorded.", evidence))
+            exception_total += flow
+            continue
+        cheque = _cheque(row)
+        best = min(candidates, key=lambda j: (not (cheque and cheque == _cheque(books[j])), gaps[j] if gaps[j] is not None else date_tolerance_days + 1, j))
+        consumed.add(best)
+        matches.append(MatchItem((row["row_id"],), (books[best]["row_id"],), flow, book_flows[best], flow - book_flows[best], {"identity": "cheque" if cheque and cheque == _cheque(books[best]) else "amount_date", "date_gap_days": gaps[best]}, journal_line_id=_journal_line_id(books[best])))
+        matched_total += flow
+    for index, row in enumerate(books):
+        if index not in consumed:
+            # source_amount carries the signed books amount for the reconciliation statement; it is not part of exception_total.
+            exceptions.append(ExceptionItem(BOOKS_ONLY, (), (row["row_id"],), book_flows[index], "In the books but not in the bank statement: cheques issued not yet presented, or deposits not yet credited.", evidence, journal_line_id=_journal_line_id(row)))
+    return ReconciliationResult(ReconciliationKind.BANK.value, source_total, matched_total, exception_total, "net_flow_into_account", tuple(matches), tuple(exceptions), "exceptions" if exceptions else "matched")
+
+
+def _balance(value: Any) -> Decimal | None:
+    """A running balance as banks print it: 1,09,882.00, or with a Cr/Dr suffix (Dr is overdrawn)."""
+    text = _text(value).upper().replace(" ", "")
+    if not text:
+        return None
+    sign = Decimal("-1") if text.endswith("DR") else Decimal("1")
+    try:
+        return _decimal(text.removesuffix("CR").removesuffix("DR")) * sign
+    except ValueError:
+        return None
+
+
+def _money_text(value: Decimal | None) -> str | None:
+    return None if value is None else format(value.quantize(Decimal("0.01")), "f")
+
+
+def bank_summary(reconciliation: Any) -> dict[str, Any]:
+    """Bank reconciliation statement from a bank reconciliation's stored rows and open items.
+
+    Balance per bank = balance per books - items only in the books + items only in the bank. What is left
+    against the statement's closing balance is unexplained; it includes items open at the start of the period.
+    """
+    statement = [row for source in reconciliation.sources if source.source_role == "statutory" for row in source.rows]
+    book_source = next((source for source in reconciliation.sources if source.source_role == "book"), None)
+    meta = (book_source.evidence_reference or {}) if book_source is not None else {}
+    book_closing = _decimal(meta["book_closing_balance"]) if meta.get("book_closing_balance") not in (None, "") else None
+    with_balance = [row for row in statement if _balance(row.get("balance")) is not None and _bank_date(row) is not None]
+    statement_closing = None
+    if with_balance:
+        # Some banks list newest first: then the closing balance is on the first row, not the last.
+        newest_first = _bank_date(with_balance[0]) > _bank_date(with_balance[-1])
+        statement_closing = _balance((with_balance[0] if newest_first else with_balance[-1]).get("balance"))
+
+    def total(code: str, positive: bool) -> Decimal:
+        return sum((item.source_amount for item in reconciliation.exceptions if item.code == code and (item.source_amount > 0) == positive), Decimal("0"))
+
+    books_only = total(BOOKS_ONLY, True) + total(BOOKS_ONLY, False)
+    bank_only = total(BANK_ONLY, True) + total(BANK_ONLY, False)
+    expected = None if book_closing is None else book_closing - books_only + bank_only
+    return {
+        "ledger_account_id": meta.get("ledger_account_id"),
+        "ledger_name": meta.get("ledger_name"),
+        "book_closing_balance": _money_text(book_closing),
+        "cheques_not_presented": _money_text(-total(BOOKS_ONLY, False)),
+        "deposits_not_credited": _money_text(total(BOOKS_ONLY, True)),
+        "bank_credits_not_in_books": _money_text(total(BANK_ONLY, True)),
+        "bank_debits_not_in_books": _money_text(-total(BANK_ONLY, False)),
+        "expected_bank_balance": _money_text(expected),
+        "statement_closing_balance": _money_text(statement_closing),
+        "difference": _money_text(statement_closing - expected) if statement_closing is not None and expected is not None else None,
+    }
+
+
 def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[str, Any]], str, str, dict[str, Any], bytes | None]:
     """Validate CSV/XLSX rows; retain PDFs as opaque evidence only."""
     suffix = PurePath(filename).suffix.lower()
@@ -675,6 +795,8 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
 
 def result_for_kind(kind: str, source_rows: Iterable[Mapping[str, Any]], book_rows: Iterable[Mapping[str, Any]], **options: Any) -> ReconciliationResult:
     normalized = normalize_kind(kind)
+    if normalized == ReconciliationKind.BANK.value:
+        return match_bank(source_rows, book_rows, **options)
     if normalized.startswith("gst") or normalized.startswith("gstr"):
         return match_gst(source_rows, book_rows, kind=normalized, **options)
     if normalized.startswith("tds"):

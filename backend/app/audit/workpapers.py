@@ -14,7 +14,7 @@ from app.audit.activity import append_activity
 from app.audit.evidence import EvidenceFile, EvidenceVersion
 from app.audit.planning import Engagement
 from app.audit.lineage import scoped_to_engagement
-from app.db.base import Base
+from app.db.base import Base, lock_row
 from app.db.models import AuditException, User
 from app.clock import utcnow
 
@@ -38,6 +38,10 @@ WORKPAPER_TRANSITION_ROLES: dict[str, tuple[str, ...]] = {
     "locked": ("admin", "partner"),
     "draft": ("admin", "partner", "manager"),
 }
+
+
+class AlreadyLinked(ValueError):
+    """The evidence or finding is already linked to this workpaper version."""
 
 
 @dataclass(frozen=True)
@@ -78,6 +82,7 @@ _SPECS = (
     ("tds_26as", "TDS 26AS reconciliation", ("reconciliations.tds_26as",)),
     ("tds_deductor_deductee", "TDS deductor-deductee reconciliation", ("reconciliations.tds_deductor_deductee",)),
     ("tds_clause34", "TDS reconciliation and Clause 34", ("tds.clause34",)),
+    ("ais_reconciliation", "AIS reconciliation", ("ais.reconciliation",)),
     ("pf_reconciliation", "PF reconciliation", ("reconciliations.pf",)),
     ("pt_reconciliation", "PT reconciliation", ("reconciliations.pt",)),
     ("esi_reconciliation", "ESI reconciliation", ("reconciliations.esi",)),
@@ -594,6 +599,14 @@ class WorkpaperService:
             )
             if has_version is None:
                 raise ValueError("Evidence file has no version to export")
+        lock_row(self.db, Workpaper, workpaper.id)  # serialises link creation so two requests cannot both pass the duplicate check
+        if self.db.scalar(select(WorkpaperEvidenceLink.id).where(
+            WorkpaperEvidenceLink.workpaper_id == workpaper.id,
+            WorkpaperEvidenceLink.version_id.is_(None) if version_id is None else WorkpaperEvidenceLink.version_id == version_id,
+            WorkpaperEvidenceLink.evidence_file_id.is_(None) if evidence_file_id is None else WorkpaperEvidenceLink.evidence_file_id == evidence_file_id,
+            WorkpaperEvidenceLink.evidence_version_id.is_(None) if evidence_version_id is None else WorkpaperEvidenceLink.evidence_version_id == evidence_version_id,
+        )) is not None:
+            raise AlreadyLinked("This evidence is already linked to the workpaper")
         link = WorkpaperEvidenceLink(workpaper_id=workpaper.id, version_id=version_id, evidence_file_id=evidence_file_id, evidence_version_id=evidence_version_id, link_role=link_role)
         if workpaper.version >= 2 and self.db.get(Engagement, workpaper.engagement_id).status == "locked":
             link._allow_locked_successor_mutation = True
@@ -609,6 +622,13 @@ class WorkpaperService:
         engagement = workpaper.engagement
         if finding is None or not scoped_to_engagement(self.db, finding, engagement):
             raise ValueError("Finding is outside the workpaper engagement period or scope")
+        lock_row(self.db, Workpaper, workpaper.id)  # serialises link creation so two requests cannot both pass the duplicate check
+        if self.db.scalar(select(WorkpaperFindingLink.id).where(
+            WorkpaperFindingLink.workpaper_id == workpaper.id,
+            WorkpaperFindingLink.version_id.is_(None) if version_id is None else WorkpaperFindingLink.version_id == version_id,
+            WorkpaperFindingLink.exception_id == exception_id,
+        )) is not None:
+            raise AlreadyLinked("This finding is already linked to the workpaper")
         link = WorkpaperFindingLink(workpaper_id=workpaper.id, version_id=version_id, exception_id=exception_id, link_role=link_role)
         if workpaper.version >= 2 and self.db.get(Engagement, workpaper.engagement_id).status == "locked":
             link._allow_locked_successor_mutation = True

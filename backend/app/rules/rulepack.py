@@ -28,7 +28,10 @@ MECHANISMS: dict[str, Callable[..., list]] = {
     "low_inventory_movement": lambda tb, entries, settings: manufacturing_low_inventory_movement(*tb),
     "gross_margin_shift": lambda tb, entries, settings: manufacturing_gross_margin_shift(*tb),
     "forensic_journals": lambda tb, entries, settings: (
-        [] if entries is None else run_forensic_checks(tb[0], entries, tb[3], tb[4], settings)
+        [] if entries is None else run_forensic_checks(
+            tb[0], entries, tb[3], tb[4], settings,
+            closing_balances={s.ledger_account_id: s.closing_balance for s in tb[2] if s.entity_id == tb[0].id and s.period_start == tb[3]},
+        )
     ),
 }
 # Kinds that read journal entries, so the caller must load them.

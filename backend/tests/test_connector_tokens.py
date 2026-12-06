@@ -258,6 +258,14 @@ def _alembic(db_path: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+def test_migrations_match_the_models(tmp_path):
+    """`alembic check` finds nothing to autogenerate at head, so a future --autogenerate starts clean."""
+    db_path = tmp_path / "check.db"
+    assert _alembic(db_path, "upgrade", "head").returncode == 0
+    check = _alembic(db_path, "check")
+    assert check.returncode == 0, check.stdout + check.stderr
+
+
 def test_migration_upgrade_and_downgrade(tmp_path):
     db_path = tmp_path / "m.db"
     up = _alembic(db_path, "upgrade", "head")

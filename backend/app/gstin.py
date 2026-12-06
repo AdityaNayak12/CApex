@@ -106,3 +106,20 @@ def suggest_constitution(name: str, gstin: Optional[str]) -> Optional[dict[str, 
     if letter is None and hint:
         return {"constitution": hint, "reason": "The name ends in " + ("LLP." if hint == "llp" else "a company suffix (Ltd, Limited, Pvt Ltd).")}
     return None
+
+
+PAN_PATTERN = re.compile(r"[A-Z]{5}\d{4}[A-Z]")
+
+
+def parse_pan(value: Optional[str]) -> Optional[str]:
+    """Upper-cased PAN, None for blank; raises GstinError for anything else."""
+    pan = (value or "").strip().upper()
+    if not pan:
+        return None
+    if not PAN_PATTERN.fullmatch(pan):
+        raise GstinError("PAN must be 10 characters: five letters, four digits and a letter.")
+    return pan
+
+
+def mask_pan(pan: Optional[str]) -> Optional[str]:
+    return f"{pan[:5]}****{pan[-1]}" if pan else None

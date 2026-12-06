@@ -35,6 +35,8 @@ _TAX_FIELDS = {
     "TAXTYPE": "tax_type",
     "TDSDEDUCTEEISSPECIALRATE": "is_lower_rate",
     "TDSDEDUCTEESPECIALRATE": "lower_rate",
+    # Party GSTIN; its PAN (characters 3-12) links AIS and 26AS lines that carry a GSTIN or PAN.
+    "PARTYGSTIN": "gstin",
 }
 _PAN = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
 _GROUP_FLAGS = {
@@ -126,6 +128,8 @@ def _tax_details(ledger: etree._Element) -> dict[str, Any]:
         value = _text(ledger, tag)
         if value is not None:
             details[key] = value
+    if "gstin" in details:
+        details["gstin"] = details["gstin"].upper().replace(" ", "")
     if "pan" in details:
         pan = details["pan"].upper().replace(" ", "")
         if _PAN.match(pan):

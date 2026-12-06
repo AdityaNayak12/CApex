@@ -5,6 +5,7 @@ export interface Entity {
   financial_year_end: string;
   materiality_threshold: number;
   gstin?: string | null;
+  pan?: string | null;
   sector?: string | null;
   rule_pack?: string | null;
   constitution?: string | null;
@@ -484,7 +485,27 @@ export interface AnalyticsReport {
   contingent_liabilities: Record<string, unknown>;
 }
 
-export type ReconciliationKind = "gst_2b_purchases" | "gstr1_sales" | "gstr3b_books" | "tds_26as" | "tds_deductor_deductee" | "pf" | "pt" | "esi";
+export type ReconciliationKind = "gst_2b_purchases" | "gstr1_sales" | "gstr3b_books" | "tds_26as" | "tds_deductor_deductee" | "pf" | "pt" | "esi" | "bank";
+
+// Bank reconciliation statement; amounts are decimal strings, null when the input that gives them is missing.
+export interface BankSummary {
+  ledger_account_id: number | null;
+  ledger_name: string | null;
+  book_closing_balance: string | null;
+  cheques_not_presented: string | null;
+  deposits_not_credited: string | null;
+  bank_credits_not_in_books: string | null;
+  bank_debits_not_in_books: string | null;
+  expected_bank_balance: string | null;
+  statement_closing_balance: string | null;
+  difference: string | null;
+}
+
+export interface BankLedger {
+  id: number;
+  name: string;
+  group_name: string | null;
+}
 export type ReconciliationStatus = "not_started" | "imported" | "matched" | "exceptions" | "reviewed" | "approved" | "discarded";
 
 export interface Workpaper {
@@ -504,6 +525,33 @@ export interface Workpaper {
   source_references: Record<string, unknown>;
   professional_references: string[];
   versions?: Array<{ id: number; version_number: number; status: string; created_at: string }>;
+  evidence_links?: WorkpaperEvidenceLink[];
+  finding_links?: WorkpaperFindingLink[];
+}
+
+export interface EngagementActivity {
+  id: number;
+  actor_id: number | null;
+  action: string;
+  object_type: string;
+  object_id: number;
+  metadata_json: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface WorkpaperEvidenceLink {
+  id: number;
+  version_id: number | null;
+  evidence_file_id: number | null;
+  evidence_version_id: number | null;
+  link_role: string;
+}
+
+export interface WorkpaperFindingLink {
+  id: number;
+  version_id: number | null;
+  exception_id: number;
+  link_role: string;
 }
 
 export interface WorkpaperGenerationResult {
@@ -628,6 +676,7 @@ export interface Reconciliation {
   sources: ReconciliationSource[];
   matches: ReconciliationMatch[];
   exceptions: ReconciliationException[];
+  bank_summary?: BankSummary | null;
 }
 
 export interface ConnectorToken {
@@ -676,7 +725,7 @@ export interface IssuedLink {
 }
 
 export interface InviteInfo {
-  kind: "invite" | "password_reset";
+  kind: "invite" | "password_reset" | "email_verification";
   email: string;
   role: PlanningRole | null;
   organization_name: string;

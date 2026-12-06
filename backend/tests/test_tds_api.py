@@ -9,14 +9,14 @@ from app.audit.planning import Engagement
 from app.db.models import AuditActivity, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount
 from app.ingestion.tally_parser import parse_tally_xml
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
 
 
 def _register():
-    response = client.post("/auth/register", json={"organization_name": f"Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!"})
-    assert response.status_code == 201, response.text
+    response = sign_up(client, {"organization_name": f"Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!"})
+    assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 

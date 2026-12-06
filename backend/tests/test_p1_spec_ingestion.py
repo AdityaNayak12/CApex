@@ -19,7 +19,7 @@ from app.db.models import BalanceCheckpoint, ImportBatch, JournalEntry, TrialBal
 from app.ingestion import connector_upload
 from app.main import app
 from app.routers import entities as entities_router
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 from test_connector_upload import _batches as _connector_batches
 from test_connector_upload import _setup as _connector_setup
 from test_connector_upload import _upload as _connector_upload
@@ -39,12 +39,12 @@ def _connector_limits():
 
 
 def _register():
-    response = client.post("/auth/register", json={
+    response = sign_up(client, {
         "organization_name": f"H6 Firm {uuid.uuid4().hex}",
         "email": f"{uuid.uuid4().hex}@example.com",
         "password": "Password123!",
     })
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     with TestingSessionLocal() as db:
         org_id = db.scalar(select(User.organization_id).where(User.email == response.json()["email"]))
     return {"Authorization": f"Bearer {response.json()['access_token']}"}, org_id

@@ -155,6 +155,17 @@ def filter_by_materiality(entity: Entity, exceptions: List[AuditException]) -> L
     return [exception for exception in exceptions if exception.severity == "critical" or not getattr(exception, "apply_materiality", False) or getattr(exception, "variance", Decimal("0.00")) >= entity.materiality_threshold]
 
 
+class _EntityView:
+    """The entity as the rules see it, with this run's materiality; the ORM row itself is never written."""
+
+    def __init__(self, entity: Entity, materiality: Decimal):
+        self._entity = entity
+        self.materiality_threshold = materiality
+
+    def __getattr__(self, name):
+        return getattr(self._entity, name)
+
+
 def run_scrutiny(
     entity: Entity,
     accounts: List[LedgerAccount],
@@ -165,7 +176,11 @@ def run_scrutiny(
     *,
     entries: list | None = None,
     settings: dict | None = None,
+    materiality: Decimal | None = None,
 ) -> List[AuditException]:
+    """materiality, when given, replaces entity.materiality_threshold for every rule in this run."""
+    if materiality is not None:
+        entity = _EntityView(entity, materiality)
     tb = (entity, accounts, snapshots, period_start, period_end)
     exceptions = (
         check_normal_balance(*tb)

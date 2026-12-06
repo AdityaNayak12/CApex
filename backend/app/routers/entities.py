@@ -7,7 +7,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import select
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.db.session import get_db
 from app.audit.activity import append_activity, require_auditor, require_role
@@ -17,7 +17,7 @@ from app.audit.planning import Engagement
 from app.db.models import Entity, FinancialPeriod, ImportBatch, TrialBalanceSnapshot, User
 from app.auth.security import get_current_user
 from app.errors import public_detail
-from app.gstin import GstinError, parse_gstin, suggest_constitution
+from app.gstin import GstinError, mask_pan, parse_gstin, parse_pan, suggest_constitution
 from app.rules.rulepack import SECTOR_IDS, SECTORS, get_pack
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,7 @@ class EntityCreate(BaseModel):
     name: str
     materiality_threshold: Decimal
     gstin: Optional[str] = None
+    pan: Optional[str] = None
     sector: Optional[str] = None
     rule_pack: Optional[str] = None
     constitution: Optional[Constitution] = None
@@ -40,7 +41,11 @@ class EntityCreate(BaseModel):
 class EntityUpdate(BaseModel):
     """Only the fields sent are changed; an explicit null clears gstin, sector, rule_pack or constitution."""
     name: Optional[str] = None
+    # Used by scrutiny only when the engagement has no planning materiality.
+    materiality_threshold: Optional[Decimal] = Field(None, ge=0, max_digits=15, decimal_places=2)
     gstin: Optional[str] = None
+    # Left out with a GSTIN change, the PAN follows the new GSTIN.
+    pan: Optional[str] = None
     sector: Optional[str] = None
     rule_pack: Optional[str] = None
     constitution: Optional[Constitution] = None
@@ -51,6 +56,7 @@ class EntityResponse(BaseModel):
     name: str
     materiality_threshold: Decimal
     gstin: Optional[str] = None
+    pan: Optional[str] = None
     sector: Optional[str] = None
     rule_pack: Optional[str] = None
     constitution: Optional[str] = None
@@ -110,6 +116,14 @@ def list_entities(
     ).scalars().all()
 
 
+def _entity_pan(pan: Optional[str], gstin: Optional[str]) -> Optional[str]:
+    """The PAN to store: the one given, else the one inside the GSTIN. The two must agree."""
+    pan = parse_pan(pan)
+    if pan and gstin and pan != gstin[2:12]:
+        raise GstinError("PAN does not match the PAN inside the GSTIN.")
+    return pan or (gstin[2:12] if gstin else None)
+
+
 @router.post("/entities", response_model=EntityResponse, status_code=status.HTTP_201_CREATED)
 def create_entity(
     entity_in: EntityCreate,
@@ -120,6 +134,7 @@ def create_entity(
     require_auditor(current_user)
     try:
         gstin = parse_gstin(entity_in.gstin)["gstin"] if entity_in.gstin and entity_in.gstin.strip() else None
+        pan = _entity_pan(entity_in.pan, gstin)
     except GstinError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_detail(exc)) from exc
     if entity_in.sector is not None and entity_in.sector not in SECTOR_IDS:
@@ -134,6 +149,7 @@ def create_entity(
         name=entity_in.name,
         materiality_threshold=entity_in.materiality_threshold,
         gstin=gstin,
+        pan=pan,
         sector=entity_in.sector,
         rule_pack=entity_in.rule_pack,
         constitution=entity_in.constitution,
@@ -151,7 +167,7 @@ def update_entity(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Edit the entity's name, GSTIN, sector, scrutiny rule pack or constitution (the constitution picks its statement format)."""
+    """Edit the entity's name, materiality, GSTIN, sector, scrutiny rule pack or constitution (the constitution picks its statement format)."""
     require_auditor(current_user)
     entity = db.execute(
         select(Entity).where(Entity.id == entity_id, Entity.organization_id == current_user.organization_id)
@@ -163,9 +179,18 @@ def update_entity(
         if not (changes["name"] or "").strip():
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Entity name is required.")
         changes["name"] = changes["name"].strip()
+    if "materiality_threshold" in changes and changes["materiality_threshold"] is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Materiality cannot be cleared.")
     if "gstin" in changes:
         try:
             changes["gstin"] = parse_gstin(changes["gstin"])["gstin"] if changes["gstin"] and changes["gstin"].strip() else None
+        except GstinError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_detail(exc)) from exc
+    if "gstin" in changes or "pan" in changes:
+        gstin = changes.get("gstin", entity.gstin)
+        pan = changes["pan"] if "pan" in changes else (None if "gstin" in changes and gstin else entity.pan)
+        try:
+            changes["pan"] = _entity_pan(pan, gstin)
         except GstinError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_detail(exc)) from exc
     if changes.get("sector") is not None and changes["sector"] not in SECTOR_IDS:
@@ -182,6 +207,10 @@ def update_entity(
         if before == after:
             continue
         setattr(entity, field, after)
+        if isinstance(after, Decimal):  # activity metadata is JSON
+            before, after = format(before, "f"), format(after, "f")
+        elif field == "pan":
+            before, after = mask_pan(before), mask_pan(after)
         append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=entity.id, engagement_id=None, action=f"entity.{field}.updated", object_type="entity", object_id=entity.id, metadata={"before": before, "after": after})
     db.commit()
     db.refresh(entity)

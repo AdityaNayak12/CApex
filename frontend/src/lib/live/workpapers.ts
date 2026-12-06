@@ -66,6 +66,7 @@ export const WORKPAPER_TYPES: ReadonlyArray<{ key: string; title: string }> = [
   { key: "tds_26as", title: "TDS 26AS reconciliation" },
   { key: "tds_deductor_deductee", title: "TDS deductor-deductee reconciliation" },
   { key: "tds_clause34", title: "TDS reconciliation and Clause 34" },
+  { key: "ais_reconciliation", title: "AIS reconciliation" },
   { key: "pf_reconciliation", title: "PF reconciliation" },
   { key: "pt_reconciliation", title: "PT reconciliation" },
   { key: "esi_reconciliation", title: "ESI reconciliation" },
@@ -107,6 +108,11 @@ export function missingInputHint(source: string): string {
   if (source.startsWith("planning.risks")) return "Add risks on the Planning page.";
   if (source.startsWith("planning.materiality")) return "Record materiality on the Planning page.";
   if (source.startsWith("planning.sampling")) return "Record a sampling plan on the Planning page.";
+  if (source === "analytics.fixed_assets") return "Fill the PPE movement disclosure in Financial statements.";
+  if (source === "analytics.related_party") return "Fill the related party disclosure in Financial statements.";
+  if (source === "analytics.contingent_liabilities") return "Fill the contingent liabilities disclosure in Financial statements, or mark it not applicable.";
+  if (source === "analytics.loans_advances") return "Import Tally books with ledgers under Loans & Advances (Asset).";
+  if (source === "analytics.bank_reconciliation") return "Run a bank reconciliation on the Reconciliations page.";
   if (source.startsWith("analytics.")) return "Import a ledger and baseline for this period first.";
   if (source.startsWith("financial_statements")) return "Release a financial statement draft with notes.";
   if (source === "findings") return "Run scrutiny for this period.";
@@ -167,11 +173,7 @@ export function coveredTypes(rows: ReadonlyArray<Pick<WorkpaperRow, "type">>): S
   return new Set(rows.map((r) => r.type));
 }
 
-type WorkpaperDetail = Workpaper & {
-  evidence_links?: unknown[];
-  finding_links?: unknown[];
-  review_notes?: unknown[];
-};
+type WorkpaperDetail = Workpaper & { review_notes?: unknown[] };
 
 // Real fields only; counts appear when the API supplied the list.
 export function workpaperContents(w: WorkpaperDetail): string[] {
@@ -185,4 +187,49 @@ export function workpaperContents(w: WorkpaperDetail): string[] {
   if (w.finding_links) lines.push(`Finding links: ${w.finding_links.length}`);
   if (w.review_notes) lines.push(`Review notes: ${w.review_notes.length}`);
   return lines;
+}
+
+// ---- evidence and finding links ----
+type EvidenceFileOption = { id: number; name: string; versions?: ReadonlyArray<{ id: number; version_number: number }> };
+type FindingOption = { id: number; rule_name: string; message: string };
+
+/** The file name a link points at; a version-only link names its file and version. */
+export function evidenceLinkLabel(link: { evidence_file_id: number | null; evidence_version_id: number | null }, files: ReadonlyArray<EvidenceFileOption>): string {
+  const byFile = files.find((f) => f.id === link.evidence_file_id);
+  if (byFile) return byFile.name;
+  for (const file of files) {
+    const version = file.versions?.find((v) => v.id === link.evidence_version_id);
+    if (version) return `${file.name} (v${version.version_number})`;
+  }
+  return `Evidence #${link.evidence_file_id ?? link.evidence_version_id}`;
+}
+
+export function findingOptionLabel(finding: FindingOption): string {
+  const text = `${finding.rule_name}: ${finding.message}`;
+  return text.length > 90 ? `${text.slice(0, 89)}…` : text;
+}
+
+export function findingLinkLabel(exceptionId: number, findings: ReadonlyArray<FindingOption>): string {
+  const finding = findings.find((f) => f.id === exceptionId);
+  return finding ? findingOptionLabel(finding) : `Finding #${exceptionId}`;
+}
+
+/** Options not yet linked to this workpaper version, so the picker never offers a duplicate the server refuses. */
+/** The evidence file a link points at; a version-only link names the file through that version. */
+export function linkedFileId(
+  link: { evidence_file_id: number | null; evidence_version_id: number | null },
+  files: ReadonlyArray<{ id: number; versions?: ReadonlyArray<{ id: number }> }>,
+): number | null {
+  if (link.evidence_file_id !== null) return link.evidence_file_id;
+  return files.find((f) => f.versions?.some((v) => v.id === link.evidence_version_id))?.id ?? null;
+}
+
+export function unlinkedOptions<T extends { id: number }, L extends { version_id: number | null }>(
+  options: ReadonlyArray<T>,
+  links: ReadonlyArray<L>,
+  versionId: number | null,
+  linkedId: (link: L) => number | null,
+): T[] {
+  const taken = new Set(links.filter((l) => l.version_id === versionId).map(linkedId));
+  return options.filter((o) => !taken.has(o.id));
 }

@@ -30,6 +30,7 @@ from app.main import app
 from app.routers import scrutiny as scrutiny_router
 from app.routers import uploads as uploads_router
 from test_api_integration import _gl_bytes
+from conftest import sign_up
 
 client = TestClient(app)
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -82,12 +83,12 @@ def use_queue(monkeypatch):
 
 
 def _register():
-    response = client.post("/auth/register", json={
+    response = sign_up(client, {
         "organization_name": f"Jobs Firm {uuid.uuid4().hex}",
         "email": f"{uuid.uuid4().hex}@example.com",
         "password": "Password123!",
     })
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 

@@ -9,6 +9,7 @@ from openpyxl import Workbook
 
 from app.audit.evidence import XLSX_MEDIA_TYPE, sniff_media_type, validate_evidence_bytes
 from app.main import app
+from conftest import sign_up
 
 client = TestClient(app)
 
@@ -96,8 +97,8 @@ def test_active_svg_is_refused(svg):
 
 
 def _register() -> dict[str, str]:
-    response = client.post("/auth/register", json={"organization_name": f"Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!"})
-    assert response.status_code == 201, response.text
+    response = sign_up(client, {"organization_name": f"Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!"})
+    assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 

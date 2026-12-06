@@ -9,17 +9,22 @@ import {
   checklistProgress,
   formStateFromMateriality,
   formStateFromSampling,
+  historyLabel,
   initialMateriality,
   initialSampling,
+  isPlanningActivity,
   materialityAmount,
+  materialityBand,
   memberLabel,
   memberPillState,
   replaceById,
   riskBarValue,
+  scrutinyMateriality,
   stateLabel,
   transitionLabel,
   transitionNoteError,
   upsertChecklist,
+  utcDate,
 } from "./src/lib/live/planning.ts";
 
 test("stateLabel and transitionLabel match the old workspace wording", () => {
@@ -126,4 +131,41 @@ test("member helpers", () => {
   assert.equal(memberPillState("partner"), "ink");
   assert.equal(memberPillState("client"), "low");
   assert.equal(memberPillState("preparer"), "teal");
+});
+
+test("findings are banded against planned materiality, else the client threshold", () => {
+  const planned = { overall_materiality: "10000.00", performance_materiality: "7500.00", trivial_error: "500.00" };
+  assert.equal(materialityBand(10000, planned, "1000"), "Above materiality");
+  assert.equal(materialityBand(-8000, planned, "1000"), "Above performance materiality");
+  assert.equal(materialityBand(500, planned, "1000"), "Above clearly trivial threshold");
+  assert.equal(materialityBand(499, planned, "1000"), "Clearly trivial");
+  assert.equal(materialityBand(1000, null, "1000.00"), "Above materiality");
+  assert.equal(materialityBand(999, { overall_materiality: null, performance_materiality: null, trivial_error: null }, "1000.00"), "Below materiality");
+  assert.equal(materialityBand(999, null, undefined), null);
+  // Performance materiality alone: scrutiny applies it, so the band uses it, not the client threshold.
+  const performanceOnly = { overall_materiality: null, performance_materiality: "7500.00", trivial_error: null };
+  assert.equal(materialityBand(7500, performanceOnly, "100000"), "Above performance materiality");
+  assert.equal(materialityBand(7000, performanceOnly, "1000"), "Above clearly trivial threshold");
+});
+
+test("the threshold shown is the one scrutiny applies", () => {
+  assert.equal(scrutinyMateriality({ overall_materiality: "10000", performance_materiality: "7500", trivial_error: null }, "1000"), "Performance materiality ₹7,500");
+  assert.equal(scrutinyMateriality({ overall_materiality: "10000", performance_materiality: null, trivial_error: null }, "1000"), "Overall materiality ₹10,000");
+  assert.equal(scrutinyMateriality(null, "1000.00"), "Client materiality ₹1,000");
+  assert.equal(scrutinyMateriality(null, null), null);
+});
+
+test("planning history labels every recorded action and keeps only planning activity", () => {
+  assert.equal(historyLabel("planning.materiality_saved"), "Materiality saved");
+  assert.equal(historyLabel("engagement.planning_approved"), "Planning approved");
+  assert.equal(historyLabel("engagement.planning_under_review"), "Planning under review");
+  assert.equal(historyLabel("engagement.planning_draft"), "Planning returned to draft");
+  assert.equal(historyLabel("planning.something_new"), "Planning something new");
+  assert.equal(isPlanningActivity("planning.risk_added"), true);
+  assert.equal(isPlanningActivity("workpaper.evidence_linked"), false);
+});
+
+test("naive activity timestamps are read as UTC", () => {
+  assert.equal(utcDate("2026-12-05T10:00:00").toISOString(), "2026-12-05T10:00:00.000Z");
+  assert.equal(utcDate("2026-12-05T10:00:00+05:30").toISOString(), "2026-12-05T04:30:00.000Z");
 });

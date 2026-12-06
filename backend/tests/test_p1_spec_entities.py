@@ -13,19 +13,19 @@ from app.auth.security import create_access_token, hash_password
 from app.db.models import AuditActivity, Entity, User
 from app.gstin import check_char
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
 PASSWORD = "Password123!"
 
 
 def _register():
-    response = client.post("/auth/register", json={
+    response = sign_up(client, {
         "organization_name": f"H2 Firm {uuid.uuid4().hex}",
         "email": f"{uuid.uuid4().hex}@example.com",
         "password": PASSWORD,
     })
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     with TestingSessionLocal() as db:
         org_id = db.scalar(select(User.organization_id).where(User.email == response.json()["email"]))
     return {"Authorization": f"Bearer {response.json()['access_token']}"}, org_id
@@ -89,10 +89,11 @@ def test_patch_sets_each_field_and_writes_one_before_after_activity_per_field():
 
     activities = {row.action: row for row in _activities(entity_id)}
     assert set(activities) == {
-        "entity.name.updated", "entity.gstin.updated", "entity.sector.updated", "entity.rule_pack.updated", "entity.constitution.updated",
+        "entity.name.updated", "entity.gstin.updated", "entity.pan.updated", "entity.sector.updated", "entity.rule_pack.updated", "entity.constitution.updated",
     }
     assert activities["entity.name.updated"].metadata_json == {"before": "H2 Client", "after": "Renamed Ltd"}
     assert activities["entity.gstin.updated"].metadata_json == {"before": None, "after": gstin}
+    assert activities["entity.pan.updated"].metadata_json == {"before": None, "after": f"{gstin[2:7]}****{gstin[11]}"}  # follows the GSTIN, masked
     assert activities["entity.sector.updated"].metadata_json == {"before": None, "after": "trading"}
     assert activities["entity.rule_pack.updated"].metadata_json == {"before": None, "after": "forensic_v1"}
     assert activities["entity.constitution.updated"].metadata_json == {"before": None, "after": "llp"}

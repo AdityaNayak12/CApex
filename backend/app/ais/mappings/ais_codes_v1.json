@@ -1,0 +1,18 @@
+{
+  "version": "ais-codes-v1",
+  "note": "Information code -> category. Seeded from a real FY 2025-26 AIS PDF. A code not listed here parses as UNMAPPED and raises NEEDS_REVIEW; add it here, never in code. description is the AIS text, used to split it from the source name. SFT codes get their own categories: banks and companies report the same interest and dividends under both TDS and SFT (a real AIS showed the same bank deposits under TDS-194A and SFT-016, with different totals), so summing them would double count. Reconcile each against the same ledgers.",
+  "codes": {
+    "TDS-194": {"category": "DIVIDEND", "description": "Dividend received (Section 194)"},
+    "TDS-194A": {"category": "INTEREST", "description": "Interest other than \"Interest on Securities\" received (Section 194A)"},
+    "TDS-194C": {"category": "RECEIPT_TDS", "description": "Receipts from contract (Section 194C)"},
+    "TDS-194H": {"category": "RECEIPT_TDS", "description": "Commission or brokerage received (Section 194H)"},
+    "TDS-194J": {"category": "RECEIPT_TDS", "description": "Receipt of fees for professional or technical services (Section 194J)"},
+    "SFT-005": {"category": "DEPOSITS", "description": "Purchase of time deposits (SFT-005)"},
+    "SFT-015": {"category": "DIVIDEND_SFT", "description": "Dividend income (SFT-015)"},
+    "SFT-016(TD)": {"category": "INTEREST_SFT", "description": "Interest income (SFT-016) □□□ Term Deposit"},
+    "EXC-GSTR3B": {"category": "GST_TURNOVER", "description": "Sales reported under GSTR-3B"},
+    "EXC-GSTR1(P)": {"category": "PURCHASE_GST", "description": "Purchases reported under GSTR-1 of seller"},
+    "TAX-PAYMENT": {"category": "TAX_PAID", "description": "Payment of taxes (Part B3)"},
+    "REFUND": {"category": "REFUND", "description": "Refund (Part B4)"}
+  }
+}

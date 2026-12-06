@@ -74,13 +74,13 @@ class User(Base):
 
 
 class UserInvite(Base):
-    """One-time link: an invite to join an organization, or an admin-issued password reset.
+    """One-time link: an invite to join an organization, a password reset, or a sign-up email verification.
 
     Only the sha256 of the token is stored; the plaintext is shown once to the admin.
     """
     __tablename__ = "user_invites"
     __table_args__ = (
-        CheckConstraint("kind IN ('invite', 'password_reset')", name="ck_user_invites_kind"),
+        CheckConstraint("kind IN ('invite', 'password_reset', 'email_verification')", name="ck_user_invites_kind"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -117,6 +117,8 @@ class Entity(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     materiality_threshold: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
     gstin: Mapped[Optional[str]] = mapped_column(String(15), nullable=True)
+    # Checked against the PAN on statutory statements (AIS); defaults to the PAN inside the GSTIN.
+    pan: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     sector: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     rule_pack: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     # company | partnership | proprietorship | llp | trust | aop; picks the financial statement format pack.
