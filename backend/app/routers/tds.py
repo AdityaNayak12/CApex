@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_role
 from app.audit.immutability import require_mutable_engagement
+from app.audit.next_steps import request_documents
 from app.audit.planning import Engagement
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
@@ -354,7 +355,7 @@ def create_run(engagement_id: int, payload: RunInput, response: Response, db: Se
     db.flush()
     for item in result["exceptions"]:
         db.add(TdsException(run_id=run.id, organization_id=run.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, **{**item, "lineage": _jsonable(item["lineage"])}))
-    _mirror_findings(db, engagement, result["exceptions"], as_of)
+    request_documents(db, engagement, current_user, _mirror_findings(db, engagement, result["exceptions"], as_of))
     append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="tds.run.created", object_type="tds_run", object_id=run.id, metadata={"pack": f"{pack.pack} {pack.version}", "pack_sha256": pack.sha256, "input_fingerprint": fingerprint, "exceptions": len(result["exceptions"])})
     db.commit()
     db.refresh(run)
@@ -364,17 +365,18 @@ def create_run(engagement_id: int, payload: RunInput, response: Response, db: Se
 FINDING_CODES = {"NOT_DEDUCTED", "SHORT_DEDUCTION", "NOT_DEPOSITED", "LATE_DEDUCTION", "LATE_DEPOSIT", "NOT_REPORTED", "PAN_MISMATCH", "SECTION_MISMATCH", "QUARTER_ERROR", "LATE_FILING", "PAN_INOPERATIVE", "CREDIT_NOT_IN_26AS"}
 
 
-def _mirror_findings(db: Session, engagement: Engagement, exceptions: list[dict[str, Any]], as_of: date) -> None:
-    """One finding per default; a re-run with the same default keeps the existing finding and its review state."""
+def _mirror_findings(db: Session, engagement: Engagement, exceptions: list[dict[str, Any]], as_of: date) -> list[AuditException]:
+    """One finding per default; a re-run with the same default keeps the existing finding and its review state. Returns the new findings."""
     start = engagement.period_start or as_of
     end = engagement.period_end or as_of
+    added = []
     for item in exceptions:
         if item["code"] not in FINDING_CODES:
             continue
         fingerprint = hashlib.sha256(f"tds|{item['code']}|{item.get('party') or ''}|{item.get('section') or ''}|{item.get('period') or ''}".encode()).hexdigest()
         if db.scalar(select(AuditException.id).where(AuditException.engagement_id == engagement.id, AuditException.fingerprint == fingerprint)) is not None:
             continue
-        db.add(AuditException(
+        added.append(AuditException(
             fingerprint=fingerprint, rule_version="tds-v1", engagement_id=engagement.id, entity_id=engagement.entity_id,
             period_start=start, period_end=end, rule_name=f"tds_{item['code'].lower()}", rule_id=f"TDS-{item['code']}",
             ledger_account_id=item.get("party_account_id"),
@@ -382,6 +384,8 @@ def _mirror_findings(db: Session, engagement: Engagement, exceptions: list[dict[
             message=item["explanation"][:1000], status="open", professional_reference="Form 3CD Clause 34 / 21(b)",
             journal_refs=item["lineage"]["journal_line_ids"], source_reference={"tds_code": item["code"], "challan_cins": item["lineage"]["challan_cins"]},
         ))
+        db.add(added[-1])
+    return added
 
 
 def _run_or_404(db: Session, engagement: Engagement, run_id: int) -> TdsRun:

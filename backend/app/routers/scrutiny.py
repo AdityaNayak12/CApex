@@ -14,6 +14,7 @@ from app import jobs
 from app.audit.planning import Engagement, MaterialityAssessment
 from app.audit.activity import append_activity, require_auditor
 from app.audit.immutability import require_mutable_engagement
+from app.audit.next_steps import request_documents
 from app.db.models import AuditException, Entity, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount, ReviewAction, ScrutinyRun, TrialBalanceSnapshot, User
 from app.ingestion.datasets import resolve_active_dataset
 from app.ingestion.pipeline import _json_safe
@@ -462,6 +463,8 @@ def execute_scrutiny_run(
             exc.auditor_notes = None
 
         db.add(exc)
+    if target_engagement_id is not None:
+        request_documents(db, db.get(Engagement, target_engagement_id), current_user, exceptions)
     scrutiny_run.status = "COMPLETED"
     scrutiny_run.completed_at = utcnow()
     scrutiny_run.summary = {

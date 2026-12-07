@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.audit.activity import append_activity, require_role
 from app.audit.immutability import require_mutable_engagement
 from app.audit.lineage import scoped_to_engagement, unambiguous_legacy_engagement
+from app.audit.next_steps import next_steps
 from app.audit.evidence import EvidenceFile, EvidenceLink
 from app.audit.planning import Engagement
 from app.db.models import AuditException, ReviewAction, User
@@ -129,10 +130,12 @@ def finding_payload(exception: AuditException, evidence_refs: list[dict[str, Any
     }
     if slim:
         return payload
+    action, documents = next_steps(exception)
     return {
         **payload,
         "explanation": exception.explanation or exception.message,
-        "suggested_action": exception.suggested_action,
+        "suggested_action": action,
+        "documents_requested": documents,
         "professional_reference": exception.professional_reference,
         "account_refs": exception.account_refs or [],
         "source_reference": exception.source_reference or {},

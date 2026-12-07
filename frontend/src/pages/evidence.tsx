@@ -461,7 +461,7 @@ export default function EvidencePage() {
                   </div>
                 </div>
                 <div className="mt-3 text-[13px] font-semibold">{sel.title}</div>
-                {selRequest?.description && <div className="mt-1 text-[12px] text-muted-foreground">{selRequest.description}</div>}
+                {selRequest?.description && <div className="mt-1 whitespace-pre-line text-[12px] text-muted-foreground">{selRequest.description}</div>}
                 {selRequest?.rejection_note && <div className="mt-1 text-[12px] text-critical">Review note: {selRequest.rejection_note}</div>}
                 <dl className="mt-2 space-y-1.5 text-[12px]">
                   <div className="flex justify-between gap-3">

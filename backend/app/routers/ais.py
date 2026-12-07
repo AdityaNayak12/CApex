@@ -19,6 +19,7 @@ from app.ais.models import AisCategoryMapping, AisException, AisPartyLink, AisRu
 from app.ais.parsers.pdf_parser import parse_ais_pdf
 from app.audit.activity import append_activity, require_role
 from app.audit.immutability import require_mutable_engagement
+from app.audit.next_steps import request_documents
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.clock import utcnow
@@ -343,6 +344,7 @@ def create_run(engagement_id: int, response: Response, db: Session = Depends(get
     )
     db.add(run)
     db.flush()
+    findings = []
     for group in (g for g in result["matches"] if g["code"] is not None):
         code = group["code"]
         amount = abs(group["delta"]) if code in {"AMOUNT_DIFF", "ROUNDING", "TIMING"} else group["ais_total"] if code in {"NOT_IN_BOOKS", "NEEDS_REVIEW"} else group["books_gst"] if code == "GST_COMPONENT" else group["books_total"]
@@ -358,8 +360,9 @@ def create_run(engagement_id: int, response: Response, db: Session = Depends(get
             state=before.state if before else classify.initial_state(code),
             rationale=f"Carried from run {previous.id}: {before.rationale}"[:2000] if before else None,
         ))
-        if code in FINDING_CODES:
-            _mirror_finding(db, engagement, group, code, explanation)
+        if code in FINDING_CODES and (finding := _mirror_finding(db, engagement, group, code, explanation)):
+            findings.append(finding)
+    request_documents(db, engagement, current_user, findings)
     append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id,
                     action="ais.run.created", object_type="ais_run", object_id=run.id,
                     metadata={"source_id": source.id, "rule_version": result["rule_version"], "config_hash": result["config_hash"], "input_fingerprint": fingerprint,
@@ -369,18 +372,20 @@ def create_run(engagement_id: int, response: Response, db: Session = Depends(get
     return _run_payload(run)
 
 
-def _mirror_finding(db: Session, engagement, group: dict[str, Any], code: str, explanation: str) -> None:
-    """One finding per difference; a re-run with the same difference keeps the existing finding and its review state."""
+def _mirror_finding(db: Session, engagement, group: dict[str, Any], code: str, explanation: str) -> AuditException | None:
+    """One finding per difference; a re-run with the same difference keeps the existing finding and its review state. Returns the new finding."""
     fingerprint = hashlib.sha256(f"ais|{code}|{group['category']}|{group['key']}".encode()).hexdigest()
     if db.scalar(select(AuditException.id).where(AuditException.engagement_id == engagement.id, AuditException.fingerprint == fingerprint)) is not None:
-        return
-    db.add(AuditException(
+        return None
+    finding = AuditException(
         fingerprint=fingerprint, rule_version=classify.RULE_VERSION, engagement_id=engagement.id, entity_id=engagement.entity_id,
         period_start=engagement.period_start, period_end=engagement.period_end, rule_name=f"ais_{code.lower()}", rule_id=f"AIS-{code}",
         ledger_account_id=int(group["key"]) if group["key"].isdigit() else None, severity=FINDING_CODES[code], message=explanation[:1000],
         status="open", professional_reference="Annual Information Statement (Rule 114-I)", journal_refs=group["journal_line_ids"],
         source_reference={"ais_code": code, "category": group["category"], "ais_row_ids": group["ais_row_ids"]},
-    ))
+    )
+    db.add(finding)
+    return finding
 
 
 def _run_or_404(db: Session, engagement, run_id: int) -> AisRun:

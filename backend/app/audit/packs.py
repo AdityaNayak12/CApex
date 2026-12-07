@@ -17,6 +17,7 @@ from app.audit.activity import append_activity, require_role
 from app.audit.controls import Control, ControlDeficiency, ControlQuestionnaire, ControlTest, ReviewPoint
 from app.audit.evidence import EvidenceFile, EvidenceLink, EvidenceVersion
 from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx
+from app.audit.next_steps import next_steps
 from app.audit.planning import Engagement
 from app.audit.reconciliations import Reconciliation, ReconciliationException, ReconciliationMatch, ReconciliationSource
 from app.audit.workpapers import Workpaper
@@ -182,7 +183,7 @@ def _finding_item(row: AuditException) -> dict[str, Any]:
         "fingerprint": row.fingerprint,
         "message": row.message,
         "explanation": row.explanation,
-        "suggested_action": row.suggested_action,
+        "suggested_action": next_steps(row)[0],
         "professional_reference": row.professional_reference,
         "journal_entry_id": row.journal_entry_id,
         "account_refs": row.account_refs or [],

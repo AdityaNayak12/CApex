@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import logging
 import sys
 from datetime import date, datetime
 from typing import List, Optional
 
-from . import __version__
+from . import __version__, logfile
 from .api import ApiClient, ApiError, AuthError, TransientApiError
 from .auth import TOKEN_PREFIX, TokenStore, get_store, mask, redact
 from .config import Config, ConfigError, load_config, save_config, validate_ingest_url
@@ -20,6 +21,7 @@ EXIT_OK, EXIT_ERROR, EXIT_TALLY, EXIT_AUTH, EXIT_NETWORK = 0, 1, 2, 3, 4
 REJECTED_TEXT = "Token rejected by server. Generate a new connector token in the webapp and pair again."
 NOT_PAIRED_TEXT = ("Not paired. Open TallyConnector and paste a connector token, "
                    "or run: TallyConnectorCli.exe pair")
+log = logging.getLogger("tally_connector.cli")
 
 
 def _safe_text(text: str, stream=None) -> str:
@@ -53,7 +55,9 @@ class _Out:
         self.token = token
 
     def __call__(self, text: str = "") -> None:
-        print(_safe_text(redact(str(text), self.token)))
+        text = redact(str(text), self.token)
+        log.info(text)
+        print(_safe_text(text))
         sys.stdout.flush()
 
 
@@ -96,6 +100,8 @@ def _build_parser() -> argparse.ArgumentParser:
 class _Context:
     def __init__(self, args: argparse.Namespace):
         self.cfg: Config = load_config(getattr(args, "config", None))
+        self.log_path = logfile.setup(self.cfg.config_dir)
+        log.info("command: %s", args.command)
         self.store: TokenStore = get_store(self.cfg.config_dir)
         self.token: Optional[str] = None
         self.out = _Out()
@@ -164,6 +170,7 @@ def cmd_check(ctx: _Context, args: argparse.Namespace) -> int:
         else:
             out("  no company open. {}".format(result.fix_hint))
             code = EXIT_TALLY
+    out("Debug log: {}".format(ctx.log_path or "not writable"))
     if not ctx.load_token():
         out("Server: " + NOT_PAIRED_TEXT)
         return code or EXIT_AUTH
@@ -279,14 +286,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(_safe_text(str(exc)))
         return EXIT_ERROR
     except ApiError as exc:
-        print(_safe_text(redact(_api_message(exc), ctx.token if ctx else None)))
+        text = redact(_api_message(exc), ctx.token if ctx else None)
+        log.error("%s (HTTP %s, %s)", text, exc.status, exc.code)
+        print(_safe_text(text))
         return _api_code(exc)
     except TallyError as exc:
-        print(_safe_text(redact(str(exc), ctx.token if ctx else None)))
+        text = redact(str(exc), ctx.token if ctx else None)
+        log.error(text)
+        print(_safe_text(text))
         return EXIT_TALLY
     except KeyboardInterrupt:
+        log.warning("Interrupted.")
         print("Interrupted.")
         return EXIT_ERROR
     except Exception as exc:
-        print(_safe_text(redact("Unexpected error: {}: {}".format(type(exc).__name__, exc), ctx.token if ctx else None)))
+        text = redact("Unexpected error: {}: {}".format(type(exc).__name__, exc), ctx.token if ctx else None)
+        log.exception(text)
+        print(_safe_text(text))
         return EXIT_ERROR

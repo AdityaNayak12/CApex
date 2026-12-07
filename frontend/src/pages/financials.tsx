@@ -42,6 +42,8 @@ import type { DisclosureActions } from "./financials-notes";
 import { AlertTriangle, CheckCheck, Download, Plus, Send } from "lucide-react";
 
 const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
+const btnCls = "flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated disabled:opacity-50";
+const MAPPING_PAGE_SIZE = 25;
 const KINDS: FsAdjustmentKind[] = ["proposed", "agreed", "reclassification", "passed"];
 const APPROVER_ROLES = ["admin", "partner", "manager"];
 type Tab = "mapping" | "adjustments" | "statements" | "notes" | "release";
@@ -108,6 +110,8 @@ export default function FinancialsPage() {
   const [form, setForm] = useState<{ kind: FsAdjustmentKind; narration: string; entries: Entry[] }>({ kind: "proposed", narration: "", entries: blankEntries() });
   const [busy, setBusy] = useState(false);
   const [packs, setPacks] = useState<FsFormatPack[]>([]);
+  const [mappingQuery, setMappingQuery] = useState("");
+  const [mappingPage, setMappingPage] = useState(1);
   const sequence = useRef(0);
   const constitution = activeEntity?.constitution ?? null;
 
@@ -176,6 +180,16 @@ export default function FinancialsPage() {
   const lineLabel = useMemo(() => Object.fromEntries((pack?.line_items ?? []).map((l) => [l.code, l.label])), [pack]);
   // Rows needing a decision first: unmapped, then changed or new this year.
   const sortedRows = useMemo(() => [...rows].sort((a, b) => Number(!!a.line_code) - Number(!!b.line_code) || Number(b.new_this_year || b.changed_from_prior) - Number(a.new_this_year || a.changed_from_prior) || a.name.localeCompare(b.name)), [rows]);
+  const filteredRows = useMemo(() => {
+    const q = mappingQuery.trim().toLowerCase();
+    if (!q) return sortedRows;
+    return sortedRows.filter((r) =>
+      [r.name, r.group_name, r.line_code && lineLabel[r.line_code], r.suggested_code && lineLabel[r.suggested_code], r.line_code ? null : "unmapped"].some((v) => typeof v === "string" && v.toLowerCase().includes(q)),
+    );
+  }, [sortedRows, mappingQuery, lineLabel]);
+  const mappingPages = Math.max(1, Math.ceil(filteredRows.length / MAPPING_PAGE_SIZE));
+  const mappingPageSafe = Math.min(mappingPage, mappingPages);
+  const mappingSlice = filteredRows.slice((mappingPageSafe - 1) * MAPPING_PAGE_SIZE, mappingPageSafe * MAPPING_PAGE_SIZE);
 
   if (!activeEngagement || engagementId === null) {
     return (
@@ -348,6 +362,23 @@ export default function FinancialsPage() {
           {rows.length === 0 ? (
             <div className="p-4 text-[12px] text-muted-foreground">No trial balance for this period. Import or sync the books first.</div>
           ) : (
+            <>
+            <div className="border-b p-3">
+              <input
+                type="search"
+                aria-label="Search ledgers"
+                value={mappingQuery}
+                onChange={(ev) => {
+                  setMappingQuery(ev.target.value);
+                  setMappingPage(1);
+                }}
+                placeholder="Search by ledger, Tally group or head"
+                className={`${inputCls} w-full`}
+              />
+            </div>
+            {filteredRows.length === 0 ? (
+              <div className="p-4 text-[12px] text-muted-foreground">No ledgers match “{mappingQuery.trim()}”.</div>
+            ) : (
             <div className="overflow-x-auto">
               <table className="w-full">
                 <thead>
@@ -359,7 +390,7 @@ export default function FinancialsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {sortedRows.map((r) => {
+                  {mappingSlice.map((r) => {
                     const pick = choice[r.ledger_account_id];
                     const needsReason = pick && r.suggested_code && pick.code !== r.suggested_code;
                     return (
@@ -418,6 +449,27 @@ export default function FinancialsPage() {
                 </tbody>
               </table>
             </div>
+            )}
+            <div className="flex items-center justify-between gap-2 border-t px-3 py-2 text-[12px] text-muted-foreground">
+              <span>
+                {filteredRows.length === 0 ? "0" : `${(mappingPageSafe - 1) * MAPPING_PAGE_SIZE + 1}–${Math.min(mappingPageSafe * MAPPING_PAGE_SIZE, filteredRows.length)}`} of {filteredRows.length}
+                {filteredRows.length !== rows.length && ` (filtered from ${rows.length})`}
+              </span>
+              {mappingPages > 1 && (
+                <div className="flex items-center gap-2">
+                  <button type="button" className={btnCls} disabled={mappingPageSafe <= 1} onClick={() => setMappingPage(mappingPageSafe - 1)}>
+                    Previous
+                  </button>
+                  <span>
+                    Page {mappingPageSafe} of {mappingPages}
+                  </span>
+                  <button type="button" className={btnCls} disabled={mappingPageSafe >= mappingPages} onClick={() => setMappingPage(mappingPageSafe + 1)}>
+                    Next
+                  </button>
+                </div>
+              )}
+            </div>
+            </>
           )}
         </Card>
       )}
