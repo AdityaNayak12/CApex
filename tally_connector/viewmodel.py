@@ -8,6 +8,7 @@ beyond `masked_token`.
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 from datetime import date, datetime
@@ -20,6 +21,8 @@ from .cli import REJECTED_TEXT
 from .config import Config, ConfigError, save_config, validate_ingest_url
 from .sync import FAILED, KIND_AUTH, SyncRequest, SyncSummary, default_period, run_sync
 from .tally import Company, TallyError
+
+log = logging.getLogger("tally_connector.gui")
 
 CUSTOM = "Custom"
 FY_COUNT = 5
@@ -102,7 +105,9 @@ class ConnectorVM:
         text = str(message)
         for secret in self._secrets:
             text = redact(text, secret)
-        self._queue.put(redact(text))
+        text = redact(text)
+        log.info(text)
+        self._queue.put(text)
 
     def drain_log(self) -> List[str]:
         lines: List[str] = []
@@ -329,6 +334,7 @@ class ConnectorVM:
             try:
                 fn()
             except Exception as exc:
+                log.exception("worker thread failed")
                 self._log("Unexpected error: {}: {}".format(type(exc).__name__, exc))
             finally:
                 self._busy = False
@@ -363,6 +369,7 @@ class ConnectorVM:
                 else:
                     self.refresh_entities()  # the first upload may have bound the company
             except Exception as exc:
+                log.exception("worker thread failed")
                 self._log("Unexpected error: {}: {}".format(type(exc).__name__, exc))
             finally:
                 self.last_summary = summary
