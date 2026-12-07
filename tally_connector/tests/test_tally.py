@@ -81,6 +81,15 @@ def test_list_companies_parses_name_guid_books_from(make_cfg, fake_tally):
     ]
 
 
+def test_list_companies_caps_timeout_so_pair_is_not_blocked(make_cfg, monkeypatch):
+    seen = []
+    monkeypatch.setattr(tally, "post", lambda host, port, body, timeout: seen.append(timeout) or b"<ENVELOPE/>")
+    cfg = make_cfg(9000)
+    cfg.tally_timeout_s = 300.0
+    list_companies(cfg)
+    assert seen == [tally.COMPANY_LIST_TIMEOUT_S]
+
+
 def test_list_companies_ignores_cmpinfo_counts_and_control_refs():
     # CMPINFO's <COMPANY>0</COMPANY> must not become a company; &#4;/&#x1F; must not break parsing.
     raw = ft.COMPANY_REPLY_TEMPLATE.format(
