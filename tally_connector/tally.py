@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import codecs
 import hashlib
+import logging
 import os
 import re
 import socket
+import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -24,6 +26,8 @@ from typing import List, Union
 from xml.sax.saxutils import escape
 
 from .config import Config
+
+log = logging.getLogger("tally_connector.tally")
 
 READ_CHUNK_BYTES = 1024 * 1024
 NO_COMPANY_HINT = "Open the company in Tally, then run check again."
@@ -103,12 +107,16 @@ def _translate(exc: BaseException, port: int) -> TallyError:
 def post(host: str, port: int, body: Union[str, bytes], timeout: float, encoding: str = "utf-8") -> bytes:
     """POST an Export request to Tally and return the raw reply bytes."""
     request = _prepare(body, port, host, encoding)
+    started = time.monotonic()
     try:
         with _OPENER.open(request, timeout=timeout) as resp:
             return resp.read()
     except TallyError:
         raise
     except Exception as exc:  # URLError, HTTPError, OSError, http.client.HTTPException
+        # _translate keeps the message short for users; the file log keeps the real cause.
+        log.warning("Tally request failed after %.1fs (timeout %ss): %r",
+                    time.monotonic() - started, timeout, exc)
         raise _translate(exc, port) from None
 
 
@@ -117,6 +125,7 @@ def post_to_file(host: str, port: int, body: Union[str, bytes], timeout: float, 
     """POST an Export request and stream the raw reply to out_path. Returns bytes written."""
     request = _prepare(body, port, host, encoding)
     size = 0
+    started = time.monotonic()
     try:
         with _OPENER.open(request, timeout=timeout) as resp:
             with open(out_path, "wb") as out:
@@ -129,7 +138,10 @@ def post_to_file(host: str, port: int, body: Union[str, bytes], timeout: float, 
     except TallyError:
         raise
     except Exception as exc:
+        log.warning("Tally export failed after %.1fs (timeout %ss) with %d bytes received: %r",
+                    time.monotonic() - started, timeout, size, exc)
         raise _translate(exc, port) from None
+    log.info("Tally export: %d bytes in %.1fs", size, time.monotonic() - started)
     return size
 
 

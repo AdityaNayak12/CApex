@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import tkinter as tk
 from tkinter import messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 from typing import Any, Callable, List, Optional
 
-from . import __version__
+from . import __version__, logfile
 from .auth import get_store, redact
 from .config import ConfigError, load_config
 from .viewmodel import CUSTOM, ConnectorVM
@@ -241,10 +242,17 @@ def build_app(selftest: bool = False) -> int:
             messagebox.showerror("Tally Connector", str(exc), parent=root)
             root.destroy()
         return 1
+    log_path = logfile.setup(cfg.config_dir)
     vm = ConnectorVM(cfg, get_store(cfg.config_dir))
+    vm._log("Debug log: {}".format(log_path or "not writable"))
     root = tk.Tk()
-    root.report_callback_exception = lambda kind, value, tb: messagebox.showerror(
-        "Tally Connector", redact("Unexpected error: {}: {}".format(kind.__name__, value)), parent=root)
+
+    def on_callback_error(kind, value, tb) -> None:
+        logging.getLogger("tally_connector.gui").error("window callback failed", exc_info=(kind, value, tb))
+        messagebox.showerror("Tally Connector", redact("Unexpected error: {}: {}".format(kind.__name__, value)),
+                             parent=root)
+
+    root.report_callback_exception = on_callback_error
     app = ConnectorApp(root, vm)
     if selftest:
         root.after(500, root.destroy)  # no Tally/server traffic in a selftest
