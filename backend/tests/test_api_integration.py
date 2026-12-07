@@ -757,20 +757,7 @@ def test_duplicate_tally_upload_of_failed_batch_is_rejected_without_new_rows():
     assert detail["active_batch_ids"] == []
 
 
-def test_api_scrutiny_with_violations():
-    headers = get_auth_headers()
-
-    # 1. Create the entity
-    entity_payload = {
-        "name": "Violating Company Ltd",
-        "materiality_threshold": "5000.00"
-    }
-    create_res = client.post("/entities", json=entity_payload, headers=headers)
-    assert create_res.status_code == 201
-    entity_id = create_res.json()["id"]
-
-    # 2. Create a Tally XML with engineered violations:
-    violating_xml = """<ENVELOPE>
+VIOLATING_XML = """<ENVELOPE>
       <BODY>
         <IMPORTDATA>
           <REQUESTDESC>
@@ -817,6 +804,22 @@ def test_api_scrutiny_with_violations():
     </ENVELOPE>
     """
 
+
+def test_api_scrutiny_with_violations():
+    headers = get_auth_headers()
+
+    # 1. Create the entity
+    entity_payload = {
+        "name": "Violating Company Ltd",
+        "materiality_threshold": "5000.00"
+    }
+    create_res = client.post("/entities", json=entity_payload, headers=headers)
+    assert create_res.status_code == 201
+    entity_id = create_res.json()["id"]
+
+    # 2. Create a Tally XML with engineered violations:
+    violating_xml = VIOLATING_XML
+
     # 3. Upload the violating XML
     upload_res = client.post(
         f"/entities/{entity_id}/upload",
@@ -861,6 +864,32 @@ def test_api_scrutiny_with_violations():
     list_res_warn = client.get(f"/entities/{entity_id}/exceptions", params={"severity": "warning"}, headers=headers)
     assert list_res_warn.status_code == 200
     assert len(list_res_warn.json()) == 0
+
+
+def test_scrutiny_findings_request_client_documents_once():
+    headers = get_auth_headers()
+    entity_id = client.post("/entities", json={"name": "Violating Requests Ltd", "materiality_threshold": "5000.00"}, headers=headers).json()["id"]
+    upload = client.post(f"/entities/{entity_id}/upload", headers=headers,
+                         files={"file": ("violating_export.xml", _canonical_tally_xml(VIOLATING_XML.encode("utf-8")), "text/xml")})
+    assert upload.status_code == 200, upload.text
+    params = {"period_start": "2025-04-01", "period_end": "2026-03-31"}
+    engagement_id = client.post("/engagements", headers=headers, json={"entity_id": entity_id, "name": "FY 2025-26", **params}).json()["id"]
+
+    for _ in range(2):  # a re-run recreates the findings but must not ask the client again
+        run = client.post(f"/entities/{entity_id}/scrutiny-run", params=params, headers=headers)
+        assert run.status_code == 200, run.text
+
+    requests = client.get(f"/engagements/{engagement_id}/evidence/requests", headers=headers).json()
+    findings = client.get(f"/engagements/{engagement_id}/findings", headers=headers).json()
+    assert len(requests) == run.json()["exceptions_count"] == 4
+    cash = next(r for r in requests if r["title"] == "Negative cash balance: Cash-in-hand")
+    assert cash["status"] == "requested" and "- Cash count certificate as at the year end" in cash["description"]
+
+    finding = next(f for f in findings if f["rule_name"] == "negative_cash_balance")
+    detail = client.get(f"/engagements/{engagement_id}/findings/{finding['id']}", headers=headers).json()
+    assert detail["suggested_action"].startswith("Cash cannot be negative")
+    assert "Cash book for the period" in detail["documents_requested"]
+    assert detail["evidence_request"] == {"id": cash["id"], "status": "requested", "title": cash["title"]}
 
 
 def test_api_exception_review_workflow():

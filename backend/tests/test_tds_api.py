@@ -238,6 +238,8 @@ def test_clause34_export_findings_and_workpaper():
     client.put(f"/engagements/{engagement_id}/tds/nature-mappings", headers=headers, json={"ledger_account_id": ids["contract"], "nature_code": "CONTRACT_WORK", "rationale": "Confirm Tally nature"})
     client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={})
     assert len(client.get(f"/engagements/{engagement_id}/findings", headers=headers).json()) == 2  # re-run does not duplicate
+    titles = sorted(r["title"] for r in client.get(f"/engagements/{engagement_id}/evidence/requests", headers=headers).json())
+    assert [t.split(":")[0] for t in titles] == ["TDS not deducted", "TDS return filed late"]  # one client request per finding, not per run
 
     workpaper = client.post(f"/engagements/{engagement_id}/workpapers", headers=headers, json={"workpaper_type": "tds_clause34"})
     assert workpaper.status_code == 201, workpaper.text

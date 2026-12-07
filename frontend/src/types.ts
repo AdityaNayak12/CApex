@@ -25,6 +25,8 @@ export interface Exception {
   rule_id?: string;
   explanation?: string | null;
   suggested_action?: string | null;
+  documents_requested?: string[];
+  evidence_request?: { id: number; status: string; title: string } | null;
   professional_reference?: string | null;
   entity_id?: number;
   ledger_account_id?: number | null;

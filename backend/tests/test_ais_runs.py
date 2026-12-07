@@ -176,6 +176,8 @@ def test_run_end_to_end():
     # The two differences a reviewer must see become findings, once.
     findings = sorted(f["rule_id"] for f in client.get(f"/engagements/{engagement_id}/findings", headers=headers).json())
     assert findings == ["AIS-AMOUNT_DIFF", "AIS-NOT_IN_BOOKS"]
+    requested = sorted(r["title"].split(":")[0] for r in client.get(f"/engagements/{engagement_id}/evidence/requests", headers=headers).json())
+    assert requested == ["AIS amount differs from the books", "Reported in AIS, not in the books"]
 
     workpaper = client.post(f"/engagements/{engagement_id}/workpapers", headers=headers, json={"workpaper_type": "ais_reconciliation"})
     assert workpaper.status_code == 201, workpaper.text

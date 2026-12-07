@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, defer, joinedload
 
 from app.audit.activity import get_engagement, require_auditor
 from app.audit.correction_request import OPEN_STATES, correction_item, to_xlsx
+from app.audit.evidence import EvidenceRequest
 from app.audit.findings import FINDING_STATES, LEGACY_FINDING_STATES, engagement_finding_scope, finding_payload, linked_evidence, update_finding
 from app.auth.security import get_current_user
 from app.db.models import AuditException, Entity, FinancialPeriod, LedgerAccount, ScrutinyRun, User
@@ -67,6 +68,9 @@ class FindingListItem(BaseModel):
 class FindingResponse(FindingListItem):
     explanation: str
     suggested_action: str | None
+    documents_requested: list[str] = []
+    # The evidence request raised for this finding, if its rule asks the client for documents.
+    evidence_request: dict[str, Any] | None = None
     professional_reference: str | None
     account_refs: list[Any]
     source_reference: dict[str, Any]
@@ -246,7 +250,9 @@ def correction_request(
 @router.get("/engagements/{engagement_id}/findings/{finding_id}", response_model=FindingResponse)
 def get_finding(engagement_id: int, finding_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     engagement, row = _rows(db, engagement_id, current_user, finding_id=finding_id)
-    return finding_payload(row, linked_evidence(db, engagement.id, [row.id]).get(row.id, []))
+    request = db.scalar(select(EvidenceRequest).where(EvidenceRequest.engagement_id == engagement.id, EvidenceRequest.finding_fingerprint == row.fingerprint)) if row.fingerprint else None
+    return {**finding_payload(row, linked_evidence(db, engagement.id, [row.id]).get(row.id, [])),
+            "evidence_request": {"id": request.id, "status": request.status, "title": request.title} if request else None}
 
 
 @router.patch("/engagements/{engagement_id}/findings/{finding_id}", response_model=FindingResponse)
