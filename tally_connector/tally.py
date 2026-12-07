@@ -31,6 +31,8 @@ log = logging.getLogger("tally_connector.tally")
 
 READ_CHUNK_BYTES = 1024 * 1024
 NO_COMPANY_HINT = "Open the company in Tally, then run check again."
+# The company list is tiny; a hung Tally must not hold the GUI busy (and Pair disabled) for the full export timeout.
+COMPANY_LIST_TIMEOUT_S = 30.0
 
 
 class TallyError(Exception):
@@ -244,7 +246,8 @@ def parse_companies(raw: bytes) -> List[Company]:
 
 
 def list_companies(cfg: Config) -> List[Company]:
-    raw = post(cfg.tally_host, cfg.tally_port, company_collection_request(), cfg.tally_timeout_s)
+    raw = post(cfg.tally_host, cfg.tally_port, company_collection_request(),
+               min(cfg.tally_timeout_s, COMPANY_LIST_TIMEOUT_S))
     return parse_companies(raw)
 
 
