@@ -313,7 +313,7 @@ def build_ledger_request(company_name: str, period_start: date, period_end: date
       </COLLECTION>
       <COLLECTION NAME="LedgerScrutinyVouchers" ISINITIALIZE="Yes">
         <TYPE>Voucher</TYPE>
-        <FETCH>GUID, VCHKEY, MasterID, VoucherNumber, Date, VoucherTypeName, Narration, AllLedgerEntries.*</FETCH>
+        <FETCH>GUID, VCHKEY, MasterID, VoucherNumber, Date, VoucherTypeName, Narration, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.IsDeemedPositive</FETCH>
       </COLLECTION>
     </TDLMESSAGE></TDL>
   </DESC></BODY>
@@ -326,18 +326,20 @@ class PullResult:
     bytes: int
     sha256: str
     voucher_count: int
+    line_count: int = 0
 
 
 _VOUCHER_TOKEN = "<vouchertypename"
+_LINE_TOKEN = "<ledgername"  # one per voucher ledger line; PARTYLEDGERNAME does not match
 
 
 def _scan_file(path: str):
-    """One streaming pass: size, sha256 of raw bytes, and VOUCHERTYPENAME count (as the probe does)."""
+    """One streaming pass: size, sha256 of raw bytes, VOUCHERTYPENAME count (as the probe does), LEDGERNAME count."""
     digest = hashlib.sha256()
     size = 0
-    count = 0
+    counts = {_VOUCHER_TOKEN: 0, _LINE_TOKEN: 0}
+    tails = dict.fromkeys(counts, "")
     decoder = None
-    tail = ""
     with open(path, "rb") as handle:
         while True:
             chunk = handle.read(READ_CHUNK_BYTES)
@@ -347,10 +349,12 @@ def _scan_file(path: str):
                 decoder = codecs.getincrementaldecoder(sniff_codec(chunk[:4096]))("replace")
             digest.update(chunk)
             size += len(chunk)
-            text = tail + decoder.decode(chunk).lower()
-            count += text.count(_VOUCHER_TOKEN)
-            tail = text[-(len(_VOUCHER_TOKEN) - 1):]  # too short to hold a whole token, so no double count
-    return size, digest.hexdigest(), count
+            text = decoder.decode(chunk).lower()
+            for token in counts:
+                joined = tails[token] + text
+                counts[token] += joined.count(token)
+                tails[token] = joined[-(len(token) - 1):]  # too short to hold a whole token, so no double count
+    return size, digest.hexdigest(), counts[_VOUCHER_TOKEN], counts[_LINE_TOKEN]
 
 
 def pull_ledger_vouchers(cfg: Config, company: Union[Company, str], start: date, end: date,
@@ -363,10 +367,10 @@ def pull_ledger_vouchers(cfg: Config, company: Union[Company, str], start: date,
     try:
         post_to_file(cfg.tally_host, cfg.tally_port, build_ledger_request(name, start, end),
                      cfg.tally_timeout_s, part)
-        size, sha256, count = _scan_file(part)
+        size, sha256, count, lines = _scan_file(part)
         os.replace(part, dest_path)
     except BaseException:
         if os.path.exists(part):
             os.remove(part)
         raise
-    return PullResult(path=dest_path, bytes=size, sha256=sha256, voucher_count=count)
+    return PullResult(path=dest_path, bytes=size, sha256=sha256, voucher_count=count, line_count=lines)

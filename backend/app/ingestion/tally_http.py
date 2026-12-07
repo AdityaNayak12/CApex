@@ -36,7 +36,7 @@ def build_ledger_request(company_name: str, period_start: date, period_end: date
       </COLLECTION>
       <COLLECTION NAME="LedgerScrutinyVouchers" ISINITIALIZE="Yes">
         <TYPE>Voucher</TYPE>
-        <FETCH>GUID, VCHKEY, MasterID, VoucherNumber, Date, VoucherTypeName, Narration, AllLedgerEntries.*</FETCH>
+        <FETCH>GUID, VCHKEY, MasterID, VoucherNumber, Date, VoucherTypeName, Narration, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.IsDeemedPositive</FETCH>
       </COLLECTION>
     </TDLMESSAGE></TDL>
   </DESC></BODY>

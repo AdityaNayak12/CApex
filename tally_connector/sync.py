@@ -270,13 +270,20 @@ class _Run:
             except TallyError as exc:
                 self.add(ItemResult(name, FAILED, str(exc), error_kind=KIND_TALLY))
                 return True
-            self.log("{}: received {} bytes from Tally".format(name, pulled.bytes))
+            self.log("{}: received {} bytes from Tally ({} vouchers, {} ledger lines)".format(
+                name, pulled.bytes, pulled.voucher_count, pulled.line_count))
             problem = inspect_reply(xml_path)
             if problem is not None:
                 self.add(ItemResult(name, FAILED, problem, error_kind=KIND_TALLY))
                 return True
             if pulled.voucher_count == 0:
                 self.add(ItemResult(name, SKIPPED_EMPTY, "No vouchers in this period; nothing uploaded."))
+                return True
+            if pulled.line_count == 0:
+                # The request names line fields; if this Tally ignores them, uploading would store empty vouchers.
+                self.add(ItemResult(name, FAILED, "Tally sent {} vouchers without ledger lines; nothing uploaded. "
+                                    "Send connector.log to support.".format(pulled.voucher_count),
+                                    error_kind=KIND_TALLY))
                 return True
             if self.cancelled():
                 self.add(ItemResult(name, FAILED, "Cancelled.", error_kind=KIND_OTHER))

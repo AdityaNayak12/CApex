@@ -76,6 +76,15 @@ def test_empty_period_skips_without_upload(env):
     assert env.api.uploads() == [] and env.spool.pending() == []
 
 
+def test_vouchers_without_ledger_lines_fail_without_upload(env):
+    env.tally.ledger_reply = ft.voucher_xml(3).replace(
+        b"<ALLLEDGERENTRIES.LIST><LEDGERNAME>Cash</LEDGERNAME><AMOUNT>-1.00</AMOUNT></ALLLEDGERENTRIES.LIST>", b"")
+    summary = env.run()
+    item = summary.items[0]
+    assert item.status == "failed" and "3 vouchers without ledger lines" in item.message
+    assert env.api.uploads() == [] and env.spool.pending() == []
+
+
 def test_company_not_open_fails_without_pulling(env):
     summary = env.run([_req(guid="no-such-guid")])
     item = summary.items[0]
