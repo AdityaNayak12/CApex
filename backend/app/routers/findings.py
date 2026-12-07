@@ -9,9 +9,10 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, defer, joinedload
 
 from app.audit.activity import get_engagement, require_auditor
-from app.audit.correction_request import OPEN_STATES, correction_item, to_xlsx
+from app.audit.correction_request import correction_item, to_xlsx
 from app.audit.evidence import EvidenceRequest
 from app.audit.findings import FINDING_STATES, LEGACY_FINDING_STATES, engagement_finding_scope, finding_payload, linked_evidence, update_finding
+from app.audit.next_steps import OPEN_STATES
 from app.auth.security import get_current_user
 from app.db.models import AuditException, Entity, FinancialPeriod, LedgerAccount, ScrutinyRun, User
 from app.db.session import get_db

@@ -9,7 +9,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
-from app.audit.next_steps import OPEN_STATES, next_steps
+from app.audit.next_steps import next_steps
 from app.db.models import AuditException
 
 COLUMNS = ("No.", "Finding", "Rule", "Severity", "Account", "Vouchers", "Issue", "What to correct", "Documents to provide", "Reference", "Client response")
