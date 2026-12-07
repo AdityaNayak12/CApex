@@ -60,7 +60,7 @@ export default function FindingDetailPage() {
   }, [authFetch, engagementId]);
   const plannedMateriality = planned?.engagementId === engagementId ? planned.value : null;
   const got = fetched?.id === params.id ? fetched.view : null;
-  const f = row ? (got ? { ...row, explanation: got.explanation, action: got.action, voucher: got.voucher } : row) : (got ?? undefined);
+  const f = row ? (got ? { ...row, explanation: got.explanation, action: got.action, documents: got.documents, evidenceRequest: got.evidenceRequest, voucher: got.voucher } : row) : (got ?? undefined);
   const fetchPending = wantFetch && fetched?.id !== params.id;
 
   if (!activeEngagement || !f) {
@@ -231,6 +231,24 @@ export default function FindingDetailPage() {
             <div className="mt-3 rounded-md border border-teal/30 bg-teal/5 p-3">
               <div className="caps mb-1 text-teal">Suggested action</div>
               <p className="text-[13px]">{f.action}</p>
+              {f.documents.length > 0 && (
+                <div className="mt-3">
+                  <div className="flex items-center gap-2">
+                    <div className="caps text-teal">Requested from the client</div>
+                    {f.evidenceRequest && <Pill state={f.evidenceRequest.status} />}
+                  </div>
+                  <ul className="mt-1 list-disc pl-5 text-[13px]">
+                    {f.documents.map((doc) => (
+                      <li key={doc}>{doc}</li>
+                    ))}
+                  </ul>
+                  {f.evidenceRequest && (
+                    <Link to="/app/evidence" className="mt-2 inline-block text-[12px] text-teal hover:underline">
+                      Open the request in the evidence room
+                    </Link>
+                  )}
+                </div>
+              )}
             </div>
             <div className="mt-3 grid gap-2 text-[12px] text-muted-foreground sm:grid-cols-3">
               <div>

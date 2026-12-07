@@ -389,7 +389,10 @@ class EvidenceVersion(Base):
 
 class EvidenceRequest(Base):
     __tablename__ = "evidence_requests"
-    __table_args__ = (CheckConstraint("status IN ('requested', 'uploaded', 'under_review', 'accepted', 'rejected', 'resubmitted')", name="ck_evidence_request_status"),)
+    __table_args__ = (
+        CheckConstraint("status IN ('requested', 'uploaded', 'under_review', 'accepted', 'rejected', 'resubmitted')", name="ck_evidence_request_status"),
+        UniqueConstraint("engagement_id", "finding_fingerprint", name="uq_evidence_request_finding"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -404,6 +407,8 @@ class EvidenceRequest(Base):
     assigned_to_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     rejection_note: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    # Set when the request was raised from a finding; the fingerprint survives scrutiny re-runs, the finding row does not.
+    finding_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now())
 

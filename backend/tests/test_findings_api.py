@@ -128,6 +128,7 @@ def test_correction_request_lists_only_unresolved_and_exports_xlsx(db_session_fi
     assert exported.status_code == 200 and "spreadsheetml" in exported.headers["content-type"]
     sheet = openpyxl.load_workbook(io.BytesIO(exported.content)).active
     assert "Client CR" in sheet["A1"].value and sheet["B5"].value == f"F-{open_row.id}" and sheet.max_row == 5
+    assert sheet["I4"].value == "Documents to provide" and sheet["H5"].value == "Map the ledger"
 
     denied = http.get(f"/engagements/{engagement.id}/findings/correction-request", headers={"Authorization": f"Bearer {create_access_token(client_user.id, org.id)}"})
     assert denied.status_code == 403

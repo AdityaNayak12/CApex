@@ -83,6 +83,8 @@ export interface FindingLike {
   created_at: string;
   explanation?: string | null;
   suggested_action?: string | null;
+  documents_requested?: string[];
+  evidence_request?: { id: number; status: string; title: string } | null;
   fingerprint?: string | null;
   assignee_id?: number | null;
   journal_refs?: unknown[];
@@ -109,6 +111,8 @@ export interface FindingView {
   assigneeId: number | null;
   explanation: string;
   action: string;
+  documents: string[];
+  evidenceRequest: { id: number; status: string; title: string } | null;
   fingerprint: string;
   notes: string | null;
   evidenceCount: number;
@@ -186,6 +190,8 @@ export function toFindingView(f: FindingLike, source: FindingSource, labels: Lab
     assigneeId: f.assignee_id ?? null,
     explanation: f.explanation || f.message,
     action: f.suggested_action || "No suggested action recorded.",
+    documents: f.documents_requested ?? [],
+    evidenceRequest: f.evidence_request ?? null,
     fingerprint: shortFingerprint(f.fingerprint),
     notes: f.auditor_notes,
     evidenceCount: f.evidence_refs?.length ?? 0,
