@@ -3,7 +3,7 @@ import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Td, Th, SegTabs } from "../components/ui/bits";
+import { Card, Empty, FlowRail, PageHeader, Pill, Progress, Td, Th, SegTabs } from "../components/ui/bits";
 import { downloadTallyConnector, uploadErpExport, uploadTallyXml, uploadXlsxBaseline, uploadXlsxGl } from "../audit-api";
 import { saveBlob } from "../lib/download";
 import { buildImportRows, defaultPeriodRange, isValidPeriodRange, periodKey, summarizeIngestion } from "../lib/live/dataset";
@@ -17,12 +17,12 @@ import { setupSteps } from "../lib/live/connector";
 import { AlertTriangle, ArrowRight, CheckCircle2, Download, FileSpreadsheet, FileText, Landmark, Laptop, RefreshCw, UploadCloud, X } from "lucide-react";
 
 const sources = [
-  { key: "tally-connector", label: "Tally Connector", icon: Laptop, desc: "Sync from TallyPrime with the desktop app", family: "TALLY" },
-  { key: "tally-xml", label: "Tally XML", icon: FileText, desc: "Day book / voucher export from Tally Prime", family: "TALLY" },
-  { key: "gl-xlsx", label: "Fixed-format GL XLSX", icon: FileSpreadsheet, desc: "CAPEX GL template · 11 columns", family: "GL_XLSX" },
-  { key: "baseline", label: "Opening balance baseline", icon: FileSpreadsheet, desc: "Account-level balances as at period start", family: "BASELINE" },
-  { key: "erp", label: "Zoho / SAP export", icon: FileSpreadsheet, desc: "Validated CSV / XLSX export. No live API.", family: "ERP_EXPORT" },
-  { key: "recon", label: "Bank statements & challans", icon: Landmark, desc: "Reconciliation inputs only, not journals", family: "RECON_INPUT" },
+  { key: "tally-connector", label: "Tally Connector", icon: Laptop, desc: "Sync from TallyPrime with the desktop app" },
+  { key: "tally-xml", label: "Tally XML", icon: FileText, desc: "Day book / voucher export from Tally Prime" },
+  { key: "gl-xlsx", label: "Fixed-format GL XLSX", icon: FileSpreadsheet, desc: "CAPEX GL template · 11 columns" },
+  { key: "baseline", label: "Opening balance baseline", icon: FileSpreadsheet, desc: "Account-level balances as at period start" },
+  { key: "erp", label: "Zoho / SAP export", icon: FileSpreadsheet, desc: "Validated CSV / XLSX export. No live API." },
+  { key: "recon", label: "Bank statements & challans", icon: Landmark, desc: "Reconciliation inputs only, not journals" },
 ];
 
 type Phase = "idle" | "uploading" | "done";
@@ -199,7 +199,6 @@ export default function ImportPage() {
                       <div className={cn("text-[13px] font-semibold", src === s.key && "text-teal")}>{s.label}</div>
                       <div className="text-[11px] text-muted-foreground">{s.desc}</div>
                     </span>
-                    <Chip>{s.family}</Chip>
                   </button>
                 </li>
               ))}

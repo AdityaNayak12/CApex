@@ -4,7 +4,7 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { useFindingsData } from "../components/use-findings";
-import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, StateFlow, Th, Td, SegTabs } from "../components/ui/bits";
+import { Avatar, Card, Empty, FlowRail, PageHeader, Pill, SeverityDot, StateFlow, Th, Td, SegTabs } from "../components/ui/bits";
 import { inr } from "../lib/format";
 import { getFinding, getMateriality, updateException, updateFinding } from "../audit-api";
 import type { MaterialityAssessment } from "../types";
@@ -158,8 +158,6 @@ export default function FindingDetailPage() {
         <div>
           <div className="mb-1 flex items-center gap-2">
             <span className="mono text-[12px] text-muted-foreground">{f.code}</span>
-            <Chip>{f.rule}</Chip>
-            <Chip>{f.pack} pack</Chip>
             <span className="flex items-center gap-1.5 text-[12px] font-semibold">
               <SeverityDot s={f.severity} /> {f.severity}
             </span>

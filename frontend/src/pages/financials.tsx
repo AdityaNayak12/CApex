@@ -561,7 +561,7 @@ export default function FinancialsPage() {
             {rounded && <span className="text-muted-foreground">Figures in ₹ {rounded.unit}. Rounding difference of {inUnits(rounded.plug.current)} taken to {lineLabel[rounded.plug.line] ?? rounded.plug.line}.</span>}
           </div>
           <div className="mt-3 grid gap-4 xl:grid-cols-2">
-            <Card title="Balance sheet" pad={false} action={<Chip>{statements.pack.title}</Chip>}>
+            <Card title="Balance sheet" pad={false}>
               <StatementTable tree={rounded?.balance_sheet ?? statements.balance_sheet} hasPrior={hasPrior} refs={statements.note_refs} fmt={rounded ? inUnits : amount} />
             </Card>
             <Card title="Statement of profit and loss" pad={false}>
