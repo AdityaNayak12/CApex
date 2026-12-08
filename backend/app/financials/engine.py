@@ -339,6 +339,30 @@ def _maturities(pack: FormatPack, disclosures: Mapping[str, Mapping[str, Any]]) 
     return dict(due)
 
 
+def _eps(pack: FormatPack, disclosures: Mapping[str, Mapping[str, Any]], profit: Mapping[str, Decimal], prior_profit: Mapping[str, Decimal] | None) -> dict[str, Any] | None:
+    """Basic and diluted earnings per equity share, in rupees, from the weighted share counts entered.
+
+    Diluted falls back to basic when no different count is given (no dilutive shares).
+    shortcut: profit is not reduced by preference dividends; add an input when a client has preference shares.
+    """
+    setup = pack.data.get("eps")
+    if not setup:
+        return None
+    entry = disclosures.get(setup["form"]) or {}
+    payload = (entry.get("payload") or {}) if entry.get("status") != "not_applicable" else {}
+
+    def per_share(amount: Decimal | None, shares: Any) -> Decimal | None:
+        return (amount / _d(shares)).quantize(Decimal("0.01"), ROUND_HALF_UP) if amount is not None and _d(shares) > 0 else None
+
+    out = {}
+    for suffix, source in (("", profit), ("_prior", prior_profit)):
+        basic = payload.get(f"{setup['basic']}{suffix}")
+        diluted = payload.get(f"{setup['diluted']}{suffix}") or basic
+        amount = source["profit_for_the_year"] if source else None
+        out[f"basic{suffix}"], out[f"diluted{suffix}"] = per_share(amount, basic), per_share(amount, diluted)
+    return out
+
+
 def _check(code: str, label: str, status: str, detail: Any = None) -> dict[str, Any]:
     return {"code": code, "label": label, "status": status, "detail": detail}
 
@@ -461,6 +485,7 @@ def build(
     notes, note_checks = build_notes(statements, pack, disclosures, _ageing_inputs(journals, period) if period and pack.data.get("ageing") else None, groups, opening)
     statements.update(notes)
     checks += note_checks
+    statements["eps"] = _eps(pack, disclosures, current["profit"], prior["profit"] if prior else None)
     statements["period"] = {"start": period[0], "end": period[1]} if period else None
     general = disclosures.get("general") or {}
     # Signatories, place and date for the PDF; pinned with the draft.
@@ -492,7 +517,7 @@ def build(
         "period": period,
         "prior_release": prior_release.get("result_fingerprint") if prior_release else None,
     })
-    statements["result_fingerprint"] = digest({k: statements[k] for k in ("balance_sheet", "profit_and_loss", "profit", "notes", "cash_flow", "rounding", "presentation", "checks")})
+    statements["result_fingerprint"] = digest({k: statements[k] for k in ("balance_sheet", "profit_and_loss", "profit", "eps", "notes", "cash_flow", "rounding", "presentation", "checks")})
     return statements
 
 

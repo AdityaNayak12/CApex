@@ -153,6 +153,7 @@ export type FsStatements = {
   profit_and_loss: FsNode[];
   profit: FsProfit;
   prior_profit: FsProfit | null;
+  eps?: { basic: string | null; diluted: string | null; basic_prior: string | null; diluted_prior: string | null } | null;
   reclassifications: FsReclass[];
   unmapped: Array<{ ledger_account_id: number; name: string; closing: string }>;
   checks: FsCheck[];

@@ -114,7 +114,7 @@ def _fill_disclosures(base, headers, ids):
     confirm = lambda code, **body: client.post(f"{base}/disclosures/{code}/confirm", headers=headers, json=body)
     assert confirm("accounting_policies", status="confirmed", payload=forms["accounting_policies"]["payload"]).status_code == 200
     assert confirm("regulatory_information", status="confirmed", payload=REGULATORY_ALL_CLEAR).status_code == 200
-    capital = {"authorised": [{"class_name": "Equity", "number": "20000", "face_value": "10"}], "issued": [{"class_name": "Equity", "number": "9000", "face_value": "10", "paid_up_per_share": "10"}]}
+    capital = {"authorised": [{"class_name": "Equity", "number": "20000", "face_value": "10"}], "issued": [{"class_name": "Equity", "number": "9000", "face_value": "10", "paid_up_per_share": "10"}], "eps_shares_basic": "10000"}
     over = {**capital, "holders_over_5": [{"name": "A Promoter", "class_name": "Equity", "number": "9500", "percent": "100"}]}
     assert "more than the 9000 issued" in client.put(f"{base}/disclosures/share_capital", headers=headers, json={"payload": over}).json()["detail"]
     assert client.put(f"{base}/disclosures/share_capital", headers=headers, json={"payload": capital}).json()["status"] == "draft"
@@ -706,7 +706,7 @@ def test_notes_split_lines_into_schedule_iii_sub_heads():
     cash = _note_line(statements, "BS.CA.CCE")
     # Tally group, then ledger name; anything unmatched is itemised under "Others" so its nature shows.
     assert [(h["label"], h["amount"]) for h in cash["sub_heads"]] == [("Balances with banks", Decimal("50000")), ("Cash on hand", Decimal("5000")), ("Others", Decimal("10000"))]
-    assert display_rows(cash) == [("Balances with banks", Decimal("50000"), None), ("Cash on hand", Decimal("5000"), None), ("Fixed deposit 101", Decimal("10000"), None)]
+    assert display_rows(cash) == [("Balances with banks", Decimal("50000"), None, "banks"), ("Cash on hand", Decimal("5000"), None, "cash"), ("Fixed deposit 101", Decimal("10000"), None, None)]
     # A debit creditor reclassified to loans and advances lands under advances to suppliers.
     assert [h["label"] for h in _note_line(statements, "BS.CA.STLA")["sub_heads"]] == ["Advances to suppliers"]
     # Rent is a prescribed head; the rest are itemised miscellaneous expenses.
@@ -743,4 +743,46 @@ def test_pack_rejects_a_sub_head_rule_for_an_unknown_head():
     data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
     data["sub_heads"]["BS.CA.CCE"]["rules"].append({"head": "nope", "contains": ["x"]})
     with pytest.raises(formatpack.FormatPackError, match="bad rule"):
+        formatpack._build(json.dumps(data).encode())
+
+
+def _taxed_company(disclosures=None, prior=True):
+    accounts = [{"id": i, "name": n} for i, n in [(1, "Bank"), (2, "Share Capital"), (3, "Sales"), (4, "Rent"), (5, "Income Tax Expense"), (6, "Deferred tax expense"), (7, "Deferred tax liability")]]
+    snapshots = [{"ledger_account_id": i, "closing_balance": c} for i, c in [(1, "93000"), (2, "-50000"), (3, "-100000"), (4, "40000"), (5, "15000"), (6, "2000"), (7, "-2000")]]
+    mappings = {1: "BS.CA.CCE", 2: "BS.SF.SC", 3: "PL.IN.REV", 4: "PL.EX.OEX", 5: "PL.BT.TAX", 6: "PL.BT.TAX", 7: "BS.NCL.DTL"}
+    return engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=snapshots if prior else None, mappings=mappings, adjustments=[], pack=PACK, disclosures=disclosures or {})
+
+
+def test_eps_from_weighted_shares_with_diluted_falling_back_to_basic():
+    assert _taxed_company()["eps"] == {"basic": None, "diluted": None, "basic_prior": None, "diluted_prior": None}
+    shares = {"share_capital": {"status": "draft", "payload": {"eps_shares_basic": "5000", "eps_shares_diluted": "6000", "eps_shares_basic_prior": "4000"}, "reason": None}}
+    # Profit 43,000 both years.
+    assert _taxed_company(shares)["eps"] == {"basic": Decimal("8.60"), "diluted": Decimal("7.17"), "basic_prior": Decimal("10.75"), "diluted_prior": Decimal("10.75")}
+
+
+def test_pdf_profit_and_loss_follows_schedule_iii_with_tax_split_and_eps():
+    pypdf = pytest.importorskip("pypdf")
+    from app.financials import pdf
+    shares = {"share_capital": {"status": "draft", "payload": {"eps_shares_basic": "5000"}, "reason": None}}
+    statements = engine.jsonable(_taxed_company(shares, prior=False))
+    text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(statements, {"entity": "Rao Pvt Ltd", "constitution": "company", "period_end": "2026-03-31"}, PACK.forms))).pages)
+    face = text[text.index("Statement of Profit and Loss"):text.index("accompanying notes", text.index("Statement of Profit and Loss"))]
+    order = ["III. Total income", "IV. Expenses", "V. Profit before exceptional", "IX. Profit before tax", "X. Tax expense", "(1) Current tax\n15,000.00", "(2) Deferred tax\n2,000.00", "XI. Profit (Loss) for the period (IX - X)\n43,000.00", "(1) Basic\n8.60"]
+    positions = [face.index(item) for item in order]
+    assert positions == sorted(positions)
+
+
+def test_xlsx_tax_parts_link_to_the_tax_note():
+    from app.financials import render
+    book = load_workbook(io.BytesIO(render.to_xlsx(_taxed_company(prior=False), {"entity": "Rao Pvt Ltd", "period_end": "2026-03-31"}, PACK.forms)))
+    sheet = book["Profit and Loss"]
+    rows = {str(row[0].value).strip(): row for row in sheet.iter_rows() if row[0].value}
+    assert rows["(1) Current tax"][2].value.startswith("='Note ") and rows["(2) Deferred tax"][2].value.startswith("='Note ")
+    assert "SUM(" in rows["XI. Profit (Loss) for the period (IX - X)"][2].value
+
+
+def test_pack_rejects_eps_without_its_share_fields():
+    data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
+    data["eps"]["basic"] = "missing_field"
+    with pytest.raises(formatpack.FormatPackError, match="eps needs"):
         formatpack._build(json.dumps(data).encode())

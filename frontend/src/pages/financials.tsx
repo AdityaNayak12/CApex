@@ -575,6 +575,13 @@ export default function FinancialsPage() {
                   ["Profit (loss) for the year", (rounded ?? statements).profit.profit_for_the_year, (rounded ?? statements).prior_profit?.profit_for_the_year ?? null],
                 ]}
               />
+              {statements.eps && (
+                <p className="border-t px-4 py-2 text-[12px] text-muted-foreground">
+                  {statements.eps.basic === null
+                    ? "Earnings per share: enter the weighted average number of equity shares in the share capital inputs."
+                    : `Earnings per equity share (₹): basic ${Number(statements.eps.basic).toFixed(2)}, diluted ${Number(statements.eps.diluted).toFixed(2)}`}
+                </p>
+              )}
             </Card>
           </div>
           {hasPrior && <p className="mt-2 text-[11px] text-muted-foreground">Previous-year figures are last year's books under this year's mapping.</p>}
