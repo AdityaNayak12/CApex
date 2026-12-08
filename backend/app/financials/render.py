@@ -19,7 +19,7 @@ from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.properties import PageSetupProperties
 
-from app.financials.notes import display_rows
+from app.financials.notes import display_rows, face_parts
 
 BOLD = Font(bold=True)
 MONEY = "#,##0.00"
@@ -147,8 +147,10 @@ def _note_sheet(book: Workbook, note: Mapping[str, Any], has_prior: bool, info: 
             sheet.append([line["label"]])
             _bold_last(sheet)
             first = sheet.max_row + 1
-            for label, current, prior in display_rows(line):
+            for label, current, prior, head in display_rows(line):
                 sheet.append([f"  {label}", _u(current, divisor), *([_u(prior, divisor)] if has_prior else [])])
+                if head:
+                    refs[f"{line['code']}#{head}"] = (f"'{title}'!B{sheet.max_row}", f"'{title}'!C{sheet.max_row}" if has_prior else None)
             last = sheet.max_row
             sheet.append([f"Total {line['label'].lower()}", f"=SUM(B{first}:B{last})", *([f"=SUM(C{first}:C{last})"] if has_prior else [])])
             _bold_last(sheet)
@@ -434,11 +436,24 @@ def _profit_and_loss(book: Workbook, statements: Mapping[str, Any], info: Mappin
     add()
     before_tax = total("IX. Profit before tax for the year(VII - VIII)", lambda c: f"={c}{before_extra}-{c}{extraordinary}")
     add()
-    add("X. Tax expense:", bold=True)
-    tax = named("     Tax expense", "PL.BT.TAX")
+    parts = face_parts(statements, "PL.BT.TAX")
+    if parts:
+        add("X. Tax expense:", statements["note_refs"].get("PL.BT.TAX"), bold=True)
+        taxes = [add(f"     ({number}) {part['label']}", values=_cells(f"PL.BT.TAX#{part['code']}", part["amount"], part["prior"], refs, divisor, has_prior)) for number, part in enumerate(parts, start=1)]
+        tax_total = lambda c: f"SUM({c}{taxes[0]}:{c}{taxes[-1]})"
+    else:
+        add("X. Tax expense:", bold=True)
+        tax = named("     Tax expense", "PL.BT.TAX")
+        tax_total = lambda c: f"{c}{tax}"
     add()
-    total("XI. Profit after tax for the year (IX - X)", lambda c: f"={c}{before_tax}-{c}{tax}")
+    total("XI. Profit (Loss) for the period (IX - X)", lambda c: f"={c}{before_tax}-{tax_total(c)}")
     add()
+    eps = statements.get("eps")
+    if eps:
+        add("XVI. Earnings per equity share (in Rs.):", bold=True)
+        for number, kind in ((1, "basic"), (2, "diluted")):
+            add(f"     ({number}) {kind.capitalize()}", values=[_n(eps[kind]), *([_n(eps[f"{kind}_prior"])] if has_prior else [])])
+        add()
     for text, note in _tail_notes(statements.get("notes", ())):
         add(text, note)
     last_row = sheet.max_row

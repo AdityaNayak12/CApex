@@ -121,10 +121,11 @@ def _movement(line: Mapping[str, Any], openings: Mapping[str, Decimal], sign: in
     return rows
 
 
-def display_rows(line: Mapping[str, Any]) -> list[tuple[str, Decimal, Decimal | None]]:
-    """(label, current, prior) rows a note prints under a line: each sub-head's total, or its ledgers where it is itemised
-    ("specify nature"); the ledgers themselves when the line has no sub-heads."""
-    ledger_row = lambda ledger: (ledger["name"], ledger["amount"], ledger.get("prior"))
+def display_rows(line: Mapping[str, Any]) -> list[tuple[str, Decimal, Decimal | None, str | None]]:
+    """(label, current, prior, sub-head code) rows a note prints under a line: each sub-head's total, or its ledgers
+    where it is itemised ("specify nature"); the ledgers themselves when the line has no sub-heads.
+    The sub-head code is set only on a sub-head's own total row."""
+    ledger_row = lambda ledger: (ledger["name"], ledger["amount"], ledger.get("prior"), None)
     if not line.get("sub_heads"):
         return [ledger_row(ledger) for ledger in line["ledgers"]]
     rows = []
@@ -132,8 +133,13 @@ def display_rows(line: Mapping[str, Any]) -> list[tuple[str, Decimal, Decimal | 
         if head["itemise"]:
             rows += [ledger_row(ledger) for ledger in line["ledgers"] if ledger["sub_head"] == head["code"]]
         else:
-            rows.append((head["label"], head["amount"], head["prior"]))
+            rows.append((head["label"], head["amount"], head["prior"], head["code"]))
     return rows
+
+
+def face_parts(statements: Mapping[str, Any], code: str) -> list[dict[str, Any]]:
+    """The sub-heads a face line is shown in (tax expense: current and deferred tax), from its note; empty when it has none."""
+    return next((line.get("sub_heads") or [] for note in statements.get("notes", ()) for line in note["lines"] if line["code"] == code), [])
 
 
 def _check(code: str, label: str, status: str, detail: Any) -> dict[str, Any]:

@@ -21,7 +21,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from app.financials.notes import display_rows
+from app.financials.notes import display_rows, face_parts
 
 BANNER = "DRAFT: prepared from the books of account, subject to approval and adoption by management."
 CENT = Decimal("0.01")
@@ -115,6 +115,66 @@ def _face(
     return rows, bold
 
 
+def _profit_and_loss_rows(
+    statements: Mapping[str, Any], tree: list[Mapping[str, Any]],
+    refs: Mapping[str, int], units: _Units, has_prior: bool, rounded: bool, heads: tuple[str, str],
+) -> tuple[list[list[Any]], list[int]]:
+    """The statement of profit and loss in Schedule III order, items I to XI, with the tax split and earnings per share."""
+    rows: list[list[Any]] = [["Particulars", "Note", heads[0], *([heads[1]] if has_prior else [])]]
+    bold: list[int] = []
+    lines = {line["code"]: line for node in tree for line in [*node["lines"], *(l for g in node["groups"] for l in g["lines"])]}
+    scaled = lambda value: _d(value) if rounded else units.value(value)
+    amount = lambda code, key: scaled(lines[code][key]) if code in lines and lines[code][key] is not None else Decimal("0")
+
+    def add(label: str, note: Any = "", current: Decimal | None = None, prior: Decimal | None = None, strong: bool = False, indent: int = 0) -> None:
+        cells = [_indian(current) if current is not None else "", *([_indian(prior) if prior is not None else ""] if has_prior else [])]
+        rows.append([_p(f"{'&nbsp;' * indent}{_esc(label)}", markup=True), note, *cells])
+        if strong:
+            bold.append(len(rows) - 1)
+
+    def line(label: str, code: str, indent: int = 0) -> tuple[Decimal, Decimal]:
+        values = amount(code, "current"), amount(code, "prior")
+        add(label, refs.get(code, ""), values[0], values[1] if has_prior else None, indent=indent)
+        return values
+
+    def total(label: str, current: Decimal, prior: Decimal) -> None:
+        add(label, "", current, prior if has_prior else None, strong=True)
+
+    revenue, other = line("I. Revenue from operations", "PL.IN.REV"), line("II. Other income", "PL.IN.OI")
+    total("III. Total income (I + II)", revenue[0] + other[0], revenue[1] + other[1])
+    add("IV. Expenses:", strong=True)
+    expense_codes = [line["code"] for node in tree if node["code"] == "PL.EX" for line in [*node["lines"], *(l for g in node["groups"] for l in g["lines"])]]
+    expenses = [line(lines[code]["label"], code, indent=4) for code in expense_codes]
+    total("Total expenses (IV)", sum((e[0] for e in expenses), Decimal("0")), sum((e[1] for e in expenses), Decimal("0")))
+    before = (revenue[0] + other[0] - sum((e[0] for e in expenses), Decimal("0")), revenue[1] + other[1] - sum((e[1] for e in expenses), Decimal("0")))
+    total("V. Profit before exceptional and extraordinary items and tax (III - IV)", *before)
+    exceptional = line("VI. Exceptional items", "PL.BT.EXC")
+    before_extra = (before[0] - exceptional[0], before[1] - exceptional[1])
+    total("VII. Profit before extraordinary items and tax (V - VI)", *before_extra)
+    extraordinary = line("VIII. Extraordinary items", "PL.BT.EXT")
+    before_tax = (before_extra[0] - extraordinary[0], before_extra[1] - extraordinary[1])
+    total("IX. Profit before tax (VII - VIII)", *before_tax)
+    parts = face_parts(statements, "PL.BT.TAX")
+    tax = (amount("PL.BT.TAX", "current"), amount("PL.BT.TAX", "prior"))
+    if parts:
+        add("X. Tax expense:", refs.get("PL.BT.TAX", ""))
+        # Each part rounds on its own; the last takes what is left, so the parts add up to the tax line as printed.
+        shown = [(units.value(p["amount"]), units.value(p["prior"]) if p["prior"] is not None else Decimal("0")) for p in parts[:-1]]
+        shown.append((tax[0] - sum((v[0] for v in shown), Decimal("0")), tax[1] - sum((v[1] for v in shown), Decimal("0"))))
+        for number, (part, (current, prior)) in enumerate(zip(parts, shown), start=1):
+            add(f"({number}) {part['label']}", "", current, prior if has_prior else None, indent=4)
+    else:
+        line("X. Tax expense", "PL.BT.TAX")
+    total("XI. Profit (Loss) for the period (IX - X)", before_tax[0] - tax[0], before_tax[1] - tax[1])
+    eps = statements.get("eps")
+    if eps:
+        add("XVI. Earnings per equity share (in Rs.):", strong=True)
+        for number, kind in ((1, "basic"), (2, "diluted")):
+            current, prior = eps[kind], eps[f"{kind}_prior"]
+            add(f"({number}) {kind.capitalize()}", "", _d(current) if current is not None else None, _d(prior) if prior is not None else None, indent=4)
+    return rows, bold
+
+
 def _signatures(statements: Mapping[str, Any], meta: Mapping[str, Any]) -> Table:
     sign = statements.get("presentation") or {}
     blank = "__________"
@@ -151,7 +211,7 @@ def _note_lines(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], 
         columns = [("amount", "current")] + ([("prior", "prior")] if has_prior else [])
         items = display_rows(line)
         shown = {col: [units.value(item[1 if col == "amount" else 2]) for item in items] for col, _ in columns}
-        for i, (label, _, _) in enumerate(items):
+        for i, (label, *_) in enumerate(items):
             rows.append([_p(f"&nbsp;&nbsp;&nbsp;&nbsp;{_esc(label)}", markup=True), *(_indian(shown[col][i]) for col, _ in columns)])
         target = face.get(line["code"], line)
         gaps = [_d(target.get(key)) if face else units.value(line[key]) for _, key in columns]
@@ -323,8 +383,6 @@ def to_pdf(statements: Mapping[str, Any], meta: Mapping[str, Any], forms: Mappin
     period_end = meta["period_end"] if isinstance(meta["period_end"], date) else date.fromisoformat(str(meta["period_end"]))
     year_end = f"{period_end.day} {period_end.strftime('%B %Y')}"
     bs, pl = (rounding or statements)["balance_sheet"], (rounding or statements)["profit_and_loss"]
-    profit = (rounding or statements)["profit"]
-    prior_profit = (rounding or statements).get("prior_profit")
 
     def page(canvas: Any, doc: Any) -> None:
         canvas.saveState()
@@ -344,17 +402,11 @@ def to_pdf(statements: Mapping[str, Any], meta: Mapping[str, Any], forms: Mappin
     prior_year_end = f"{prior_end.day} {prior_end.strftime('%B %Y')}"
     sign = statements.get("presentation") or {}
     splits = _face_splits(statements, [bs, pl], units, rounding is not None, has_prior)
-    for title, tree, extra, heads in (
-        (f"Balance Sheet as at {year_end}", bs, [], (f"As at {year_end}", f"As at {prior_year_end}")),
-        (f"Statement of Profit and Loss for the year ended {year_end}", pl, [
-            ("Profit before exceptional and extraordinary items and tax", "profit_before_exceptional_and_tax"),
-            ("Profit (loss) for the year", "profit_for_the_year"),
-        ], (f"Year ended {year_end}", f"Year ended {prior_year_end}")),
+    pl_heads = (f"Year ended {year_end}", f"Year ended {prior_year_end}")
+    for title, (rows, bold) in (
+        (f"Balance Sheet as at {year_end}", _face(bs, refs, units, has_prior, rounding is not None, (f"As at {year_end}", f"As at {prior_year_end}"), splits)),
+        (f"Statement of Profit and Loss for the year ended {year_end}", _profit_and_loss_rows(statements, pl, refs, units, has_prior, rounding is not None, pl_heads)),
     ):
-        rows, bold = _face(tree, refs, units, has_prior, rounding is not None, heads, splits)
-        for label, key in extra:
-            rows.append([label, "", units.show(profit[key], rounding is not None), *([units.show((prior_profit or {}).get(key), rounding is not None)] if has_prior else [])])
-            bold.append(len(rows) - 1)
         story += [*_entity_header(meta, sign), _p(title, ParagraphStyle("statement_title", parent=HEAD, alignment=1)), _p(units.caption, SMALL), Spacer(1, 4), _table(rows, [100 * mm, 14 * mm, 28 * mm, 28 * mm][: len(rows[0])], tuple(bold))]
         story += [Spacer(1, 4), _p("The accompanying notes form an integral part of the financial statements.", SMALL), Spacer(1, 14), _signatures(statements, meta), PageBreak()]
 

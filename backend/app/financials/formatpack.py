@@ -134,6 +134,7 @@ def _build(raw: bytes) -> FormatPack:
     _add_sub_heads(data, line_items)
     _check_notes(data, line_items)
     _check_rounding(data, line_items)
+    _check_eps(data)
     _check_cash_flow(data, line_items)
     if not set(data.get("constitutions", ())) <= set(CONSTITUTIONS):
         raise FormatPackError("pack names an unknown constitution")
@@ -276,6 +277,18 @@ def _check_rounding(data: dict[str, Any], line_items: dict[str, dict[str, Any]])
     unit_field = next((f for f in (general or {}).get("fields", ()) if f["name"] == "rounding_unit"), None)
     if unit_field is None or set(unit_field["options"]) != set(units):
         raise FormatPackError("the general form's rounding_unit options must match the rounding units")
+
+
+def _check_eps(data: dict[str, Any]) -> None:
+    """EPS reads the weighted share counts, this year's and last year's, from number fields on one form."""
+    eps = data.get("eps")
+    if not eps:
+        return
+    form = next((f for f in data.get("forms", ()) if f["code"] == eps["form"]), None)
+    types = {field["name"]: field["type"] for field in (form or {}).get("fields", ())}
+    names = [eps["basic"], eps["diluted"], f"{eps['basic']}_prior", f"{eps['diluted']}_prior"]
+    if any(types.get(name) != "number" for name in names):
+        raise FormatPackError(f"eps needs number fields {', '.join(names)} on form {eps['form']}")
 
 
 def _check_cash_flow(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) -> None:
