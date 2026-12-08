@@ -1,0 +1,295 @@
+"""Read a trial balance exported to Excel (Tally, Busy, Zoho, hand-made) and compare it to the books.
+
+Balances are signed debit-positive, the same convention as BalanceCheckpoint and TrialBalanceSnapshot.
+"""
+
+from __future__ import annotations
+
+import io
+import re
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from typing import Any, Iterable, Literal
+
+import openpyxl
+
+from app.ingestion.limits import validate_xlsx_zip
+
+BalanceColumn = Literal["opening", "closing"]
+
+_NAME_HEADERS = {"particulars", "ledger", "ledger name", "ledger account", "account", "account name", "account head", "name", "description"}
+_CODE_HEADERS = {"code", "account code", "ledger code", "gl code", "account no", "account number"}
+_TOTAL_NAMES = {"total", "totals", "grand total", "net total", "difference in opening balances"}
+_HEADER_SCAN_ROWS = 20
+_HEADER_DEPTH = 3
+_SIDE_HEADERS = {"debit", "credit", "dr", "cr", "debit amount", "credit amount"}
+_ZERO = Decimal("0")
+
+
+class TrialBalanceFormatError(ValueError):
+    """The workbook is not a trial balance this reader understands."""
+
+
+@dataclass(frozen=True, slots=True)
+class TrialBalanceRow:
+    row_number: int
+    name: str
+    code: str | None
+    opening: Decimal | None
+    closing: Decimal | None
+
+    def balance(self, column: BalanceColumn) -> Decimal | None:
+        return self.opening if column == "opening" else self.closing
+
+
+def normalise_name(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+
+
+def _label(value: Any) -> str:
+    return re.sub(r"[^a-z0-9 ]+", " ", normalise_name(value)).strip()
+
+
+def _side(label: str) -> str | None:
+    words = set(label.split())
+    if words & {"debit", "dr"}:
+        return "dr"
+    if words & {"credit", "cr"}:
+        return "cr"
+    return None
+
+
+def _amount(value: Any, row_number: int) -> Decimal | None:
+    """A cell as a signed amount: numbers as-is, '1,200.00 Dr' / '(1,200.00)' / '1,200.00 Cr' as text."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise TrialBalanceFormatError(f"Row {row_number}: {value!r} is not an amount.")
+    if isinstance(value, (int, float, Decimal)):
+        return Decimal(str(value)).quantize(Decimal("0.01"))
+    text = str(value).strip().replace(",", "").replace("₹", "")
+    sign = 1
+    lowered = text.lower()
+    if lowered.endswith("cr"):
+        sign, text = -1, text[:-2]
+    elif lowered.endswith("dr"):
+        text = text[:-2]
+    text = text.strip()
+    if text.startswith("(") and text.endswith(")"):
+        sign, text = -sign, text[1:-1]
+    try:
+        return (Decimal(text) * sign).quantize(Decimal("0.01"))
+    except InvalidOperation:
+        raise TrialBalanceFormatError(f"Row {row_number}: {value!r} is not an amount.") from None
+
+
+def _header_block(rows: list[tuple[Any, ...]], header_index: int) -> int:
+    """Rows the header spans: down to the Debit/Credit row if one follows within three rows."""
+    for offset in range(_HEADER_DEPTH):
+        index = header_index + offset
+        if index < len(rows) and offset and any(_label(cell) in _SIDE_HEADERS for cell in rows[index]):
+            return index + 1
+    return header_index + 1
+
+
+def _column_labels(rows: list[tuple[Any, ...]], header_index: int, end: int) -> list[str]:
+    """One label per column from the stacked header rows, carrying merged headers across."""
+    block = [list(row) for row in rows[header_index:end]]
+    width = max(len(row) for row in block)
+    for row in block:
+        row.extend([None] * (width - len(row)))
+    labels = [""] * width
+    for depth, row in enumerate(block):
+        carried = ""
+        for index, cell in enumerate(row):
+            text = _label(cell)
+            below = any(_label(lower[index]) for lower in block[depth + 1:])
+            if text:
+                carried = text
+            elif below:
+                text = carried  # merged cell: 'Closing Balance' spans its Debit and Credit columns
+            else:
+                carried = ""
+            labels[index] = f"{labels[index]} {text}".strip()
+    return labels
+
+
+def _find_header(rows: list[tuple[Any, ...]]) -> int:
+    for index, row in enumerate(rows[:_HEADER_SCAN_ROWS]):
+        if any(_label(cell) in _NAME_HEADERS for cell in row):
+            return index
+    raise TrialBalanceFormatError(
+        "No trial balance header found: the first rows need a ledger column such as 'Particulars', 'Ledger' or 'Account Name'."
+    )
+
+
+def _balance_columns(labels: list[str], prefix: str) -> dict[str, int]:
+    """Columns for one balance: {'net': i} for a signed or Dr/Cr-suffixed column, or {'dr': i, 'cr': j}."""
+    found: dict[str, int] = {}
+    for index, label in enumerate(labels):
+        if prefix not in label.split():
+            continue
+        side = _side(label)
+        found.setdefault(side or "net", index)
+    if "dr" in found and "cr" in found:
+        return {"dr": found["dr"], "cr": found["cr"]}
+    return {"net": found["net"]} if "net" in found else {}
+
+
+def _read_balance(values: list[Any], columns: dict[str, int], row_number: int) -> Decimal | None:
+    def cell(key: str) -> Decimal | None:
+        index = columns.get(key)
+        return _amount(values[index], row_number) if index is not None and index < len(values) else None
+
+    if "net" in columns:
+        return cell("net")
+    debit, credit = cell("dr"), cell("cr")
+    if debit is None and credit is None:
+        return None
+    return abs(debit or _ZERO) - abs(credit or _ZERO)
+
+
+def read_trial_balance_xlsx(file_bytes: bytes) -> tuple[list[TrialBalanceRow], dict[str, Any]]:
+    """Ledger rows of the active sheet, plus a note of which columns were read."""
+    file_bytes = bytes(file_bytes)
+    validate_xlsx_zip(file_bytes)
+    try:
+        workbook = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
+    except Exception as error:
+        raise TrialBalanceFormatError(f"Failed to open the trial balance workbook: {error}") from error
+    try:
+        sheet = workbook.active
+        rows = [tuple(row) for row in sheet.iter_rows(values_only=True)] if sheet is not None else []
+    finally:
+        workbook.close()
+    if not rows:
+        raise TrialBalanceFormatError("The trial balance sheet is empty.")
+
+    header_index = _find_header(rows)
+    first_data = _header_block(rows, header_index)
+    labels = _column_labels(rows, header_index, first_data)
+    name_col = next(i for i, cell in enumerate(rows[header_index]) if _label(cell) in _NAME_HEADERS)
+    code_col = next((i for i, cell in enumerate(rows[header_index]) if _label(cell) in _CODE_HEADERS), None)
+    opening = _balance_columns(labels, "opening")
+    closing = _balance_columns(labels, "closing")
+    if not closing:
+        # A plain 'Particulars | Debit | Credit' or 'Particulars | Balance' sheet is a closing trial balance.
+        debit = next((i for i, label in enumerate(labels) if label in {"debit", "dr", "debit amount"}), None)
+        credit = next((i for i, label in enumerate(labels) if label in {"credit", "cr", "credit amount"}), None)
+        net = next((i for i, label in enumerate(labels) if label in {"balance", "net balance", "amount", "signed balance"}), None)
+        if debit is not None and credit is not None:
+            closing = {"dr": debit, "cr": credit}
+        elif net is not None:
+            closing = {"net": net}
+    if not opening and not closing:
+        raise TrialBalanceFormatError(
+            "No balance columns found: expected 'Closing Balance' / 'Opening Balance' (one signed column or Debit and Credit), or Debit and Credit."
+        )
+
+    result: list[TrialBalanceRow] = []
+    for row_number, row in enumerate(rows[first_data:], first_data + 1):
+        values = list(row)
+        name = str(values[name_col]).strip() if name_col < len(values) and values[name_col] is not None else ""
+        if not name or normalise_name(name) in _TOTAL_NAMES:
+            continue
+        code = values[code_col] if code_col is not None and code_col < len(values) else None
+        if isinstance(code, float) and code.is_integer():
+            code = int(code)
+        result.append(TrialBalanceRow(
+            row_number=row_number,
+            name=name,
+            code=str(code).strip() if code not in (None, "") else None,
+            opening=_read_balance(values, opening, row_number) if opening else None,
+            closing=_read_balance(values, closing, row_number) if closing else None,
+        ))
+    if not result:
+        raise TrialBalanceFormatError("The trial balance has no ledger rows under its header.")
+    layout = {
+        "header_row": header_index + 1,
+        "has_opening": bool(opening),
+        "has_closing": bool(closing),
+        "has_code": code_col is not None,
+    }
+    return result, layout
+
+
+def match_rows(rows: Iterable[TrialBalanceRow], accounts: Iterable[Any]) -> tuple[dict[int, TrialBalanceRow], list[TrialBalanceRow]]:
+    """Pair rows with ledger accounts by code, then by name; group and other unknown rows come back unmatched.
+
+    Accounts need .id, .name and .external_code. Two rows landing on one account is an error.
+    """
+    accounts = list(accounts)
+    by_code = {str(a.external_code).strip(): a for a in accounts if a.external_code not in (None, "")}
+    by_name = {normalise_name(a.name): a for a in accounts if a.name}
+    matched: dict[int, TrialBalanceRow] = {}
+    unmatched: list[TrialBalanceRow] = []
+    for row in rows:
+        account = (by_code.get(row.code) if row.code else None) or by_name.get(normalise_name(row.name))
+        if account is None:
+            unmatched.append(row)
+            continue
+        if account.id in matched:
+            raise TrialBalanceFormatError(
+                f"Rows {matched[account.id].row_number} and {row.row_number} are both ledger '{account.name}'."
+            )
+        matched[account.id] = row
+    return matched, unmatched
+
+
+def compare_to_books(
+    rows: Iterable[TrialBalanceRow],
+    accounts: Iterable[Any],
+    book_closing: dict[int, Decimal],
+    *,
+    tolerance: Decimal = Decimal("1.00"),
+) -> dict[str, Any]:
+    """Each ledger's closing balance in the client's trial balance against the books' closing balance.
+
+    book_closing maps ledger account id to the signed closing from the books (TrialBalanceSnapshot).
+    """
+    accounts = list(accounts)
+    names = {a.id: a.name for a in accounts}
+    matched, unmatched = match_rows(rows, accounts)
+    lines: list[dict[str, Any]] = []
+    for account_id in sorted(set(matched) | set(book_closing), key=lambda i: normalise_name(names.get(i, ""))):
+        row = matched.get(account_id)
+        client = row.closing if row is not None else None
+        books = book_closing.get(account_id)
+        if row is not None and client is None:
+            continue  # the row has no closing figure to compare
+        difference = (client or _ZERO) - (books or _ZERO)
+        if row is None:
+            status = "missing_in_client_tb" if abs(books or _ZERO) > tolerance else "agrees"
+        elif books is None:
+            status = "missing_in_books" if abs(client or _ZERO) > tolerance else "agrees"
+        else:
+            status = "differs" if abs(difference) > tolerance else "agrees"
+        lines.append({
+            "ledger_account_id": account_id,
+            "name": names.get(account_id, row.name if row else ""),
+            "row_number": row.row_number if row else None,
+            "client_closing": client,
+            "books_closing": books,
+            "difference": difference,
+            "status": status,
+        })
+    for row in unmatched:
+        if row.closing is not None and abs(row.closing) > tolerance:
+            lines.append({
+                "ledger_account_id": None,
+                "name": row.name,
+                "row_number": row.row_number,
+                "client_closing": row.closing,
+                "books_closing": None,
+                "difference": row.closing,
+                "status": "not_in_books",
+            })
+    counts: dict[str, int] = {}
+    for line in lines:
+        counts[line["status"]] = counts.get(line["status"], 0) + 1
+    return {
+        "lines": lines,
+        "counts": counts,
+        "client_total": sum((r.closing or _ZERO for r in matched.values()), _ZERO) + sum((r.closing or _ZERO for r in unmatched), _ZERO),
+        "tolerance": tolerance,
+    }

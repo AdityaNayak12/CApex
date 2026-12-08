@@ -6,6 +6,7 @@ import { useToast } from "../components/toast";
 import { Alert, Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Stat, Th, Td } from "../components/ui/bits";
 import { acceptFsSuggestions, getAnalytics, getFsMapping, getFsStatements, listAccountMappings, listFsFormatPacks, setFsMapping, updateAccountMapping } from "../audit-api";
 import { canWriteAudit } from "../permissions";
+import ClientTrialBalanceCheck from "../components/ClientTrialBalanceCheck";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import {
   ageingView,
@@ -504,6 +505,8 @@ export default function AnalyticsPage() {
               </>
             )}
           </Card>
+
+          {engagementId !== null && <ClientTrialBalanceCheck engagementId={engagementId} canWrite={canWrite} />}
         </div>
       )}
 

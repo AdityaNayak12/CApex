@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 import hashlib
 import json
 from types import SimpleNamespace
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
@@ -15,6 +16,7 @@ from app.audit.activity import append_activity, require_role, get_engagement
 from app.audit.immutability import require_mutable_engagement
 from app.audit.analytics import build_schedule_iii
 from app.audit.planning import Engagement
+from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.db.models import (
     AccountMapping,
@@ -28,8 +30,11 @@ from app.db.models import (
     User,
 )
 from app.db.session import get_db
+from app.errors import public_detail
 from app.financials import formatpack
 from app.ingestion.datasets import resolve_active_dataset
+from app.ingestion.limits import MAX_UPLOAD_BYTES, UploadTooLargeError, read_upload_limited
+from app.ingestion.trial_balance import TrialBalanceFormatError, compare_to_books, read_trial_balance_xlsx
 
 
 router = APIRouter(tags=["analytics"])
@@ -130,10 +135,8 @@ def _line_due_date(line: Any) -> Any:
     return None
 
 
-def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, Any]:
-    requested_year = _financial_year(engagement)
-    resolution = resolve_active_dataset(db, engagement.entity_id, requested_year)
-    year = resolution.get("financial_year") or requested_year
+def _active_snapshots(db: Session, engagement: Engagement) -> tuple[dict[str, Any], set[int], list[TrialBalanceSnapshot]]:
+    resolution = resolve_active_dataset(db, engagement.entity_id, _financial_year(engagement))
     query = select(TrialBalanceSnapshot).where(TrialBalanceSnapshot.entity_id == engagement.entity_id)
     if engagement.period_start is not None:
         query = query.where(TrialBalanceSnapshot.period_start == engagement.period_start)
@@ -144,6 +147,13 @@ def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, An
     # Analytics must never resurrect superseded/stale snapshots.  Legacy rows
     # without an import batch are intentionally excluded from API reports.
     snapshots = [row for row in snapshots if row.import_batch_id in active_ids]
+    return resolution, active_ids, snapshots
+
+
+def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, Any]:
+    requested_year = _financial_year(engagement)
+    resolution, active_ids, snapshots = _active_snapshots(db, engagement)
+    year = resolution.get("financial_year") or requested_year
 
     accounts = db.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id).order_by(LedgerAccount.id)).all()
     account_payload = [
@@ -243,7 +253,7 @@ def _finding_fingerprint(finding: dict[str, Any]) -> str:
 def _persist_findings(db: Session, engagement: Engagement, report: dict[str, Any]) -> None:
     start = engagement.period_start or date(int(report.get("financial_year") or date.today().year), 4, 1)
     end = engagement.period_end or date(start.year + 1, 3, 31)
-    findings = [*report.get("mapping_exceptions", ()), *report.get("variance_findings", ())]
+    findings = [*report.get("mapping_exceptions", ()), *report.get("variance_findings", ()), *report.get("tb_agreement_findings", ())]
     fingerprints = [_finding_fingerprint(finding) for finding in findings]
     # One lookup for every fingerprint instead of one SELECT per finding.
     seen = set(db.scalars(select(AuditException.fingerprint).where(AuditException.engagement_id == engagement.id, AuditException.fingerprint.in_(fingerprints))).all()) if fingerprints else set()
@@ -289,6 +299,70 @@ def get_analytics(
     engagement = get_engagement(db, engagement_id, current_user)
     _entity(db, engagement, current_user)
     return _report(db, engagement)
+
+
+_TB_FINDING = {
+    "differs": ("error", "{name}: the client's trial balance shows {client_closing}, the books show {books_closing} (difference {difference})."),
+    "missing_in_client_tb": ("warning", "{name}: the books show a closing balance of {books_closing} but the client's trial balance does not list the ledger."),
+    "missing_in_books": ("warning", "{name}: the client's trial balance shows {client_closing} but the books have no closing balance for the ledger."),
+}
+
+
+def _tb_findings(report: dict[str, Any], filename: str, sha: str) -> list[dict[str, Any]]:
+    findings = []
+    for line in report["lines"]:
+        if line["status"] not in _TB_FINDING:
+            continue
+        severity, template = _TB_FINDING[line["status"]]
+        findings.append({
+            "rule_name": "client_tb_agreement",
+            "rule_id": "ANALYTICS-TB-AGREEMENT",
+            "severity": severity,
+            "ledger_account_id": line["ledger_account_id"],
+            "message": template.format(**{k: f"{v:,.2f}" if isinstance(v, Decimal) else v for k, v in line.items()}),
+            "explanation": "The client's closing trial balance should agree, ledger by ledger, with the balances built from the books imported here.",
+            "suggested_action": "Trace the difference to unposted or later vouchers, a renamed or merged ledger, or an export taken on a different date.",
+            "source_reference": {"kind": "client_trial_balance", "filename": filename, "sha256": sha, "row_number": line["row_number"]},
+        })
+    return findings
+
+
+@router.post("/engagements/{engagement_id}/analytics/client-trial-balance", dependencies=[Depends(limit_heavy)])
+def compare_client_trial_balance(
+    engagement_id: int,
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Agree the client's closing trial balance (Excel) to the books, ledger by ledger; each difference is a finding."""
+    engagement = get_engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, "admin", "partner", "manager", "preparer")
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Upload the trial balance as an .xlsx file.")
+    try:
+        contents = read_upload_limited(file, MAX_UPLOAD_BYTES)
+        rows, layout = read_trial_balance_xlsx(contents)
+    except UploadTooLargeError as error:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(error)) from error
+    except TrialBalanceFormatError as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error)) from error
+    if not layout["has_closing"]:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The trial balance has no closing balance column.")
+    _resolution, _active_ids, snapshots = _active_snapshots(db, engagement)
+    if not snapshots:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Import the books for this period first: there are no closing balances to compare against.")
+    accounts = db.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id)).all()
+    try:
+        report = compare_to_books(rows, accounts, {s.ledger_account_id: s.closing_balance for s in snapshots})
+    except TrialBalanceFormatError as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error)) from error
+    sha = hashlib.sha256(contents).hexdigest()
+    findings = _tb_findings(report, file.filename or "trial-balance.xlsx", sha)
+    _persist_findings(db, engagement, {"tb_agreement_findings": findings})
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="analytics.client_tb_compared", object_type="engagement", object_id=engagement.id, metadata={"filename": file.filename, "sha256": sha, "counts": report["counts"]})
+    db.commit()
+    return {**report, "filename": file.filename, "layout": layout, "finding_count": len(findings)}
 
 
 @router.get("/engagements/{engagement_id}/analytics/schedule-iii")
