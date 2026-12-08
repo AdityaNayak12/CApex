@@ -180,5 +180,337 @@
     {"code": "N.CONT", "title": "Contingent liabilities and commitments", "form": "contingencies"},
     {"code": "N.AARI", "title": "Additional regulatory information", "form": "regulatory_information"}
   ],
+  "sub_heads": {
+    "BS.SF.RS": {
+      "movement": true,
+      "heads": [
+        {"code": "capital", "label": "Capital reserve"},
+        {"code": "crr", "label": "Capital redemption reserve"},
+        {"code": "premium", "label": "Securities premium"},
+        {"code": "drr", "label": "Debenture redemption reserve"},
+        {"code": "revaluation", "label": "Revaluation reserve"},
+        {"code": "esop", "label": "Share options outstanding account"},
+        {"code": "other", "label": "Other reserves", "itemise": true},
+        {"code": "surplus", "label": "Surplus in the statement of profit and loss"}
+      ],
+      "rules": [
+        {"head": "surplus", "keys": ["profit_for_the_year"], "contains": ["profit & loss a/c", "profit and loss a/c", "profit & loss account", "profit and loss account", "surplus"]},
+        {"head": "crr", "contains": ["capital redemption reserve"]},
+        {"head": "capital", "contains": ["capital reserve"]},
+        {"head": "premium", "contains": ["securities premium", "security premium", "share premium"]},
+        {"head": "drr", "contains": ["debenture redemption reserve"]},
+        {"head": "revaluation", "contains": ["revaluation reserve"]},
+        {"head": "esop", "contains": ["share options outstanding", "esop"]}
+      ],
+      "default": "other"
+    },
+    "BS.NCL.LTB": {
+      "heads": [
+        {"code": "bonds", "label": "Bonds / debentures"},
+        {"code": "term_banks", "label": "Term loans from banks"},
+        {"code": "term_others", "label": "Term loans from other parties"},
+        {"code": "deferred", "label": "Deferred payment liabilities"},
+        {"code": "deposits", "label": "Deposits"},
+        {"code": "related", "label": "Loans and advances from related parties"},
+        {"code": "lease", "label": "Long-term maturities of finance lease obligations"},
+        {"code": "other", "label": "Other loans and advances", "itemise": true}
+      ],
+      "rules": [
+        {"head": "bonds", "contains": ["debenture", "debentures", "bond", "bonds"]},
+        {"head": "lease", "contains": ["finance lease", "hire purchase"]},
+        {"head": "deferred", "contains": ["deferred payment"]},
+        {"head": "related", "contains": ["director", "directors", "promoter", "promoters", "shareholder", "shareholders", "related party", "holding company"]},
+        {"head": "deposits", "contains": ["deposit", "deposits"]},
+        {"head": "term_banks", "contains": ["bank", "sbi", "hdfc", "icici", "axis", "kotak", "idbi", "pnb", "canara", "indusind", "idfc", "federal", "yes bank", "bob", "boi", "union bank"]},
+        {"head": "term_others", "contains": ["term loan", "vehicle loan", "car loan", "finance", "nbfc"]}
+      ],
+      "default": "other"
+    },
+    "BS.NCL.OLTL": {
+      "heads": [
+        {"code": "trade", "label": "Trade payables"},
+        {"code": "other", "label": "Others", "itemise": true}
+      ],
+      "rules": [{"head": "trade", "groups": ["Sundry Creditors"], "contains": ["creditor", "creditors", "supplier", "suppliers"]}],
+      "default": "other"
+    },
+    "BS.NCL.LTP": {
+      "heads": [
+        {"code": "employee", "label": "Provision for employee benefits"},
+        {"code": "other", "label": "Other provisions", "itemise": true}
+      ],
+      "rules": [{"head": "employee", "contains": ["gratuity", "leave encashment", "leave", "bonus", "employee", "employees", "salary", "salaries", "wages", "superannuation"]}],
+      "default": "other"
+    },
+    "BS.CL.STB": {
+      "heads": [
+        {"code": "maturity", "label": "Current maturities of long-term borrowings"},
+        {"code": "demand_banks", "label": "Loans repayable on demand from banks"},
+        {"code": "demand_others", "label": "Loans repayable on demand from other parties"},
+        {"code": "related", "label": "Loans and advances from related parties"},
+        {"code": "deposits", "label": "Deposits"},
+        {"code": "other", "label": "Other loans and advances", "itemise": true}
+      ],
+      "rules": [
+        {"head": "maturity", "contains": ["current maturity", "current maturities"]},
+        {"head": "related", "contains": ["director", "directors", "promoter", "promoters", "shareholder", "shareholders", "related party", "holding company"]},
+        {"head": "deposits", "contains": ["deposit", "deposits"]},
+        {"head": "demand_banks", "groups": ["Bank OD A/c", "Bank OCC A/c", "Bank Accounts"], "reclass": ["OVERDRAWN_BANK"], "contains": ["bank", "sbi", "hdfc", "icici", "axis", "kotak", "idbi", "pnb", "canara", "indusind", "idfc", "federal", "yes bank", "bob", "boi", "union bank", "cash credit", "overdraft", "od", "cc"]},
+        {"head": "demand_others", "contains": ["repayable on demand"]}
+      ],
+      "default": "other"
+    },
+    "BS.CL.OCL": {
+      "heads": [
+        {"code": "lease", "label": "Current maturities of finance lease obligations"},
+        {"code": "interest_not_due", "label": "Interest accrued but not due on borrowings"},
+        {"code": "interest_due", "label": "Interest accrued and due on borrowings"},
+        {"code": "advance_income", "label": "Income received in advance"},
+        {"code": "dividend", "label": "Unpaid dividends"},
+        {"code": "application", "label": "Application money received for allotment of securities and due for refund"},
+        {"code": "deposits", "label": "Unpaid matured deposits and interest accrued thereon"},
+        {"code": "debentures", "label": "Unpaid matured debentures and interest accrued thereon"},
+        {"code": "customers", "label": "Advances from customers"},
+        {"code": "other", "label": "Other payables", "itemise": true}
+      ],
+      "rules": [
+        {"head": "lease", "contains": ["finance lease", "hire purchase"]},
+        {"head": "interest_not_due", "contains": ["interest accrued but not due"]},
+        {"head": "interest_due", "contains": ["interest accrued and due", "interest payable on loan", "interest payable on loans"]},
+        {"head": "advance_income", "contains": ["income received in advance", "unearned", "deferred revenue"]},
+        {"head": "dividend", "contains": ["unpaid dividend", "unclaimed dividend"]},
+        {"head": "application", "contains": ["application money"]},
+        {"head": "deposits", "contains": ["matured deposit", "matured deposits"]},
+        {"head": "debentures", "contains": ["matured debenture", "matured debentures"]},
+        {"head": "customers", "reclass": ["CREDIT_DEBTORS"], "contains": ["advance from customer", "advance from customers", "advances from customers", "customer advance", "customer advances"]}
+      ],
+      "default": "other"
+    },
+    "BS.CL.STP": {
+      "heads": [
+        {"code": "employee", "label": "Provision for employee benefits"},
+        {"code": "other", "label": "Other provisions", "itemise": true}
+      ],
+      "rules": [{"head": "employee", "contains": ["gratuity", "leave encashment", "leave", "bonus", "employee", "employees", "salary", "salaries", "wages", "superannuation"]}],
+      "default": "other"
+    },
+    "BS.NCA.NCI": {
+      "heads": [
+        {"code": "property", "label": "Investment property"},
+        {"code": "equity", "label": "Investments in equity instruments"},
+        {"code": "preference", "label": "Investments in preference shares"},
+        {"code": "government", "label": "Investments in government or trust securities"},
+        {"code": "debentures", "label": "Investments in debentures or bonds"},
+        {"code": "mutual_funds", "label": "Investments in mutual funds"},
+        {"code": "partnership", "label": "Investments in partnership firms"},
+        {"code": "other", "label": "Other non-current investments", "itemise": true}
+      ],
+      "rules": [
+        {"head": "property", "contains": ["investment property"]},
+        {"head": "preference", "contains": ["preference"]},
+        {"head": "government", "contains": ["government", "gsec", "g-sec", "treasury", "nsc", "kvp", "sovereign gold", "sgb"]},
+        {"head": "debentures", "contains": ["debenture", "debentures", "bond", "bonds", "ncd"]},
+        {"head": "mutual_funds", "contains": ["mutual fund", "mutual funds", "mf"]},
+        {"head": "partnership", "contains": ["partnership", "firm"]},
+        {"head": "equity", "contains": ["equity", "share", "shares"]}
+      ],
+      "default": "other"
+    },
+    "BS.NCA.LTLA": {
+      "heads": [
+        {"code": "capital", "label": "Capital advances"},
+        {"code": "related", "label": "Loans and advances to related parties"},
+        {"code": "other", "label": "Other loans and advances", "itemise": true}
+      ],
+      "rules": [
+        {"head": "capital", "contains": ["capital advance", "capital advances", "advance for capital", "advance for machinery", "advance for land", "advance for property", "advance for building"]},
+        {"head": "related", "contains": ["director", "directors", "promoter", "promoters", "related party", "subsidiary", "associate", "holding company"]}
+      ],
+      "default": "other"
+    },
+    "BS.NCA.ONCA": {
+      "heads": [
+        {"code": "trade", "label": "Long-term trade receivables"},
+        {"code": "deposits", "label": "Security deposits"},
+        {"code": "other", "label": "Others", "itemise": true}
+      ],
+      "rules": [
+        {"head": "deposits", "groups": ["Deposits (Asset)"], "contains": ["deposit", "deposits"]},
+        {"head": "trade", "groups": ["Sundry Debtors"], "contains": ["debtor", "debtors", "receivable", "receivables"]}
+      ],
+      "default": "other"
+    },
+    "BS.CA.CI": {
+      "heads": [
+        {"code": "equity", "label": "Investments in equity instruments"},
+        {"code": "preference", "label": "Investments in preference shares"},
+        {"code": "government", "label": "Investments in government or trust securities"},
+        {"code": "debentures", "label": "Investments in debentures or bonds"},
+        {"code": "mutual_funds", "label": "Investments in mutual funds"},
+        {"code": "partnership", "label": "Investments in partnership firms"},
+        {"code": "other", "label": "Other investments", "itemise": true}
+      ],
+      "rules": [
+        {"head": "preference", "contains": ["preference"]},
+        {"head": "government", "contains": ["government", "gsec", "g-sec", "treasury", "nsc", "kvp", "sovereign gold", "sgb"]},
+        {"head": "debentures", "contains": ["debenture", "debentures", "bond", "bonds", "ncd"]},
+        {"head": "mutual_funds", "contains": ["mutual fund", "mutual funds", "mf", "liquid fund"]},
+        {"head": "partnership", "contains": ["partnership", "firm"]},
+        {"head": "equity", "contains": ["equity", "share", "shares"]}
+      ],
+      "default": "other"
+    },
+    "BS.CA.INV": {
+      "heads": [
+        {"code": "raw", "label": "Raw materials"},
+        {"code": "wip", "label": "Work-in-progress"},
+        {"code": "finished", "label": "Finished goods"},
+        {"code": "trading", "label": "Stock-in-trade"},
+        {"code": "stores", "label": "Stores and spares"},
+        {"code": "tools", "label": "Loose tools"},
+        {"code": "other", "label": "Other inventories", "itemise": true}
+      ],
+      "rules": [
+        {"head": "raw", "contains": ["raw material", "raw materials", "rm"]},
+        {"head": "wip", "contains": ["work in progress", "work-in-progress", "wip", "semi finished", "semi-finished"]},
+        {"head": "finished", "contains": ["finished goods", "fg"]},
+        {"head": "trading", "contains": ["stock in trade", "stock-in-trade", "trading goods", "traded goods"]},
+        {"head": "stores", "contains": ["stores", "spares", "consumables", "packing material", "packing materials"]},
+        {"head": "tools", "contains": ["loose tools"]}
+      ],
+      "default": "other"
+    },
+    "BS.CA.CCE": {
+      "heads": [
+        {"code": "banks", "label": "Balances with banks"},
+        {"code": "cheques", "label": "Cheques, drafts on hand"},
+        {"code": "cash", "label": "Cash on hand"},
+        {"code": "earmarked", "label": "Earmarked balances with banks"},
+        {"code": "margin", "label": "Balances with banks held as margin money or security"},
+        {"code": "other", "label": "Others", "itemise": true}
+      ],
+      "rules": [
+        {"head": "cheques", "contains": ["cheque", "cheques", "draft", "drafts"]},
+        {"head": "earmarked", "contains": ["unpaid dividend", "unclaimed dividend", "earmarked"]},
+        {"head": "margin", "contains": ["margin money", "margin"]},
+        {"head": "banks", "groups": ["Bank Accounts", "Bank OD A/c", "Bank OCC A/c"], "contains": ["bank", "sbi", "hdfc", "icici", "axis", "kotak", "idbi", "pnb", "canara", "indusind", "idfc", "federal", "yes bank", "bob", "boi", "union bank"]},
+        {"head": "cash", "groups": ["Cash-in-hand"], "contains": ["cash", "petty cash", "imprest"]}
+      ],
+      "default": "other"
+    },
+    "BS.CA.STLA": {
+      "heads": [
+        {"code": "related", "label": "Loans and advances to related parties"},
+        {"code": "suppliers", "label": "Advances to suppliers"},
+        {"code": "other", "label": "Other loans and advances", "itemise": true}
+      ],
+      "rules": [
+        {"head": "suppliers", "reclass": ["DEBIT_CREDITORS"], "contains": ["advance to supplier", "advance to suppliers", "advances to suppliers", "supplier advance", "supplier advances"]},
+        {"head": "related", "contains": ["director", "directors", "promoter", "promoters", "related party", "subsidiary", "associate", "holding company"]}
+      ],
+      "default": "other"
+    },
+    "PL.IN.REV": {
+      "heads": [
+        {"code": "products", "label": "Sale of products"},
+        {"code": "services", "label": "Sale of services"},
+        {"code": "other", "label": "Other operating revenues"}
+      ],
+      "rules": [
+        {"head": "other", "contains": ["scrap", "export incentive", "export incentives", "duty drawback"]},
+        {"head": "services", "contains": ["service", "services", "consultancy", "professional fees", "job work", "commission income", "commission"]},
+        {"head": "products", "groups": ["Sales Accounts"], "contains": ["sale", "sales", "sale of goods", "sale of products"]}
+      ],
+      "default": "other"
+    },
+    "PL.IN.OI": {
+      "heads": [
+        {"code": "interest", "label": "Interest income"},
+        {"code": "dividend", "label": "Dividend income"},
+        {"code": "investments", "label": "Net gain on sale of investments"},
+        {"code": "other", "label": "Other non-operating income", "itemise": true}
+      ],
+      "rules": [
+        {"head": "investments", "contains": ["sale of investment", "sale of investments", "gain on investment", "gain on investments", "capital gain", "capital gains"]},
+        {"head": "dividend", "contains": ["dividend"]},
+        {"head": "interest", "contains": ["interest"]}
+      ],
+      "default": "other"
+    },
+    "PL.EX.EMP": {
+      "heads": [
+        {"code": "salaries", "label": "Salaries and wages"},
+        {"code": "contributions", "label": "Contribution to provident and other funds"},
+        {"code": "esop", "label": "Expense on employee stock option scheme"},
+        {"code": "welfare", "label": "Staff welfare expenses"}
+      ],
+      "rules": [
+        {"head": "contributions", "contains": ["provident fund", "provident", "pf", "esi", "esic", "gratuity", "superannuation", "nps", "labour welfare fund", "lwf"]},
+        {"head": "esop", "contains": ["esop", "share based payment", "stock option", "stock options"]},
+        {"head": "welfare", "contains": ["staff welfare", "welfare", "staff refreshment", "staff training"]}
+      ],
+      "default": "salaries"
+    },
+    "PL.EX.FIN": {
+      "heads": [
+        {"code": "interest", "label": "Interest expense"},
+        {"code": "other", "label": "Other borrowing costs"},
+        {"code": "fx", "label": "Net loss on foreign currency transactions and translation"}
+      ],
+      "rules": [
+        {"head": "fx", "contains": ["exchange", "forex", "foreign currency"]},
+        {"head": "other", "contains": ["processing fee", "processing fees", "processing charges", "loan charges", "guarantee commission", "commitment charges", "prepayment", "foreclosure"]}
+      ],
+      "default": "interest"
+    },
+    "PL.EX.DEP": {
+      "heads": [
+        {"code": "depreciation", "label": "Depreciation on property, plant and equipment"},
+        {"code": "amortisation", "label": "Amortisation of intangible assets"}
+      ],
+      "rules": [{"head": "amortisation", "contains": ["amortisation", "amortization"]}],
+      "default": "depreciation"
+    },
+    "PL.EX.OEX": {
+      "heads": [
+        {"code": "stores", "label": "Consumption of stores and spare parts"},
+        {"code": "power", "label": "Power and fuel"},
+        {"code": "rent", "label": "Rent"},
+        {"code": "repairs_buildings", "label": "Repairs to buildings"},
+        {"code": "repairs_machinery", "label": "Repairs to machinery"},
+        {"code": "insurance", "label": "Insurance"},
+        {"code": "rates", "label": "Rates and taxes, excluding taxes on income"},
+        {"code": "auditor", "label": "Payments to the auditor"},
+        {"code": "csr", "label": "Corporate social responsibility expenditure"},
+        {"code": "prior_period", "label": "Prior period items"},
+        {"code": "other", "label": "Miscellaneous expenses", "itemise": true}
+      ],
+      "rules": [
+        {"head": "auditor", "contains": ["audit fee", "audit fees", "auditor", "auditors", "statutory audit", "tax audit"]},
+        {"head": "csr", "contains": ["csr", "corporate social responsibility"]},
+        {"head": "prior_period", "contains": ["prior period"]},
+        {"head": "repairs_buildings", "contains": ["repairs to building", "repairs to buildings", "building repair", "building repairs", "building maintenance"]},
+        {"head": "repairs_machinery", "contains": ["repairs to machinery", "repairs to plant", "machinery repair", "machinery repairs", "machine repair", "machine repairs", "plant repairs"]},
+        {"head": "rates", "contains": ["rates and taxes", "rates & taxes", "municipal tax", "property tax", "professional tax", "stamp duty", "filing fees", "roc fees"]},
+        {"head": "insurance", "contains": ["insurance"]},
+        {"head": "rent", "contains": ["rent", "lease rent", "lease rental"]},
+        {"head": "power", "contains": ["power", "fuel", "electricity", "diesel"]},
+        {"head": "stores", "contains": ["stores", "spares", "spare parts", "consumables"]}
+      ],
+      "default": "other"
+    },
+    "PL.BT.TAX": {
+      "heads": [
+        {"code": "current", "label": "Current tax"},
+        {"code": "earlier", "label": "Tax relating to earlier years"},
+        {"code": "deferred", "label": "Deferred tax"}
+      ],
+      "rules": [
+        {"head": "deferred", "contains": ["deferred tax"]},
+        {"head": "earlier", "contains": ["earlier year", "earlier years", "prior year", "prior years", "short provision", "excess provision"]}
+      ],
+      "default": "current"
+    }
+  },
   "rounding": {"units": {"rupees": 1, "hundreds": 100, "thousands": 1000, "lakhs": 100000, "millions": 1000000, "crores": 10000000}, "bands": [{"below_total_income": 1000000000, "allowed": ["rupees", "hundreds", "thousands", "lakhs", "millions"]}, {"allowed": ["lakhs", "millions", "crores"]}], "plug_line": "BS.CL.OCL"}
 }

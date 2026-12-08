@@ -19,6 +19,8 @@ from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.properties import PageSetupProperties
 
+from app.financials.notes import display_rows
+
 BOLD = Font(bold=True)
 MONEY = "#,##0.00"
 FONT = "Times New Roman"
@@ -145,8 +147,8 @@ def _note_sheet(book: Workbook, note: Mapping[str, Any], has_prior: bool, info: 
             sheet.append([line["label"]])
             _bold_last(sheet)
             first = sheet.max_row + 1
-            for ledger in line["ledgers"]:
-                sheet.append([f"  {ledger['name']}", _u(ledger["amount"], divisor), *([_u(ledger.get("prior"), divisor)] if has_prior else [])])
+            for label, current, prior in display_rows(line):
+                sheet.append([f"  {label}", _u(current, divisor), *([_u(prior, divisor)] if has_prior else [])])
             last = sheet.max_row
             sheet.append([f"Total {line['label'].lower()}", f"=SUM(B{first}:B{last})", *([f"=SUM(C{first}:C{last})"] if has_prior else [])])
             _bold_last(sheet)
@@ -156,6 +158,12 @@ def _note_sheet(book: Workbook, note: Mapping[str, Any], has_prior: bool, info: 
         sheet.append(["TOTAL", "=" + "+".join(f"B{r}" for r in subtotals), *(["=" + "+".join(f"C{r}" for r in subtotals)] if has_prior else [])])
         _bold_last(sheet)
         _frame(sheet, table_top, sheet.max_row, 3 if has_prior else 2, edges=(sheet.max_row,))
+    if note.get("movement"):
+        sheet.append([])
+        sheet.append(["Movement during the year", "Opening balance", "Profit for the year", "Other movements", "Closing balance"])
+        _bold_last(sheet)
+        for row in note["movement"]:
+            sheet.append([row["label"], *(_u(row[key], divisor) for key in ("opening", "profit", "other", "closing"))])
     split = note.get("split")
     if split:
         sheet.append([])

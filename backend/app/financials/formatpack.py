@@ -131,6 +131,7 @@ def _build(raw: bytes) -> FormatPack:
             raise FormatPackError(f"pack references unknown line item {code}")
     if line_items[data["profit_carried_to"]]["statement"] != "balance_sheet":
         raise FormatPackError("profit must be carried to a balance sheet line")
+    _add_sub_heads(data, line_items)
     _check_notes(data, line_items)
     _check_rounding(data, line_items)
     _check_cash_flow(data, line_items)
@@ -193,6 +194,46 @@ def _check_notes(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) ->
     # Notes are numbered in pack order, so they must follow the face, or note numbers jump about.
     if list(placed) != [code for code in line_items if code in placed]:
         raise FormatPackError("notes must list line items in the order they appear on the face")
+
+
+SUB_HEAD_FORM = "note_classification"
+
+
+def sub_head_option(line_label: str, head_label: str) -> str:
+    return f"{line_label}: {head_label}"
+
+
+def _add_sub_heads(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) -> None:
+    """Check the Schedule III sub-heads each note line splits into, and add the form that moves a ledger between them.
+
+    The form and its place on the notes are built here, so its options cannot drift from the sub-heads.
+    """
+    sub_heads = data.get("sub_heads")
+    if not sub_heads:
+        return
+    reclass_codes = {rule["code"] for rule in data["reclassifications"]}
+    options = []
+    for code, setup in sub_heads.items():
+        heads = [head["code"] for head in setup.get("heads", ())]
+        if code not in line_items or not heads or len(heads) != len(set(heads)) or setup.get("default") not in heads:
+            raise FormatPackError(f"sub_heads for {code} need a known line, unique heads and a default head")
+        for rule in setup.get("rules", ()):
+            if rule.get("head") not in heads or not (rule.keys() & {"groups", "contains", "keys", "reclass"}) or not set(rule.get("reclass", ())) <= reclass_codes:
+                raise FormatPackError(f"sub_heads for {code} have a bad rule {rule}")
+        options += [sub_head_option(line_items[code]["label"], head["label"]) for head in setup["heads"]]
+    if len(options) != len(set(options)):
+        raise FormatPackError("sub-head labels must be unique within a line")
+    data.setdefault("forms", []).append({
+        "code": SUB_HEAD_FORM,
+        "title": "Classification of ledgers within notes",
+        "fields": [{"name": "ledgers", "label": "Ledgers to move to another sub-head", "type": "table", "columns": [
+            {"name": "ledger", "label": "Ledger", "type": "ledger", "required": True},
+            {"name": "sub_head", "label": "Show under", "type": "enum", "required": True, "options": options},
+        ]}],
+    })
+    for note in data.get("notes", ()):
+        if set(note.get("lines", ())) & set(sub_heads):
+            note["extra_forms"] = [*note.get("extra_forms", ()), SUB_HEAD_FORM]
 
 
 def _check_ratios(data: dict[str, Any], line_items: dict[str, dict[str, Any]], forms: dict[str, dict[str, dict[str, Any]]]) -> None:

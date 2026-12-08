@@ -457,7 +457,8 @@ def build(
         "unadjusted_misstatements": passed,
         "unmapped": unmapped,
     }
-    notes, note_checks = build_notes(statements, pack, disclosures, _ageing_inputs(journals, period) if period and pack.data.get("ageing") else None)
+    groups = {f"ledger:{i}": set().union(*_group_chain(a)) for i, a in accounts.items()}
+    notes, note_checks = build_notes(statements, pack, disclosures, _ageing_inputs(journals, period) if period and pack.data.get("ageing") else None, groups, opening)
     statements.update(notes)
     checks += note_checks
     statements["period"] = {"start": period[0], "end": period[1]} if period else None

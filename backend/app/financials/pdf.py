@@ -21,6 +21,8 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from app.financials.notes import display_rows
+
 BANNER = "DRAFT: prepared from the books of account, subject to approval and adoption by management."
 CENT = Decimal("0.01")
 STYLES = getSampleStyleSheet()
@@ -140,16 +142,17 @@ def _signatures(statements: Mapping[str, Any], meta: Mapping[str, Any]) -> Table
 
 
 def _note_lines(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units: _Units, has_prior: bool) -> list[Any]:
-    """The ledgers behind each line, rounded to the unit, with a rounding row where they do not add up to the face."""
+    """The sub-heads or ledgers behind each line, rounded to the unit, with a rounding row where they do not add up to the face."""
     rows: list[list[Any]] = [["Particulars", "Current year", *(["Previous year"] if has_prior else [])]]
     bold = []
     for line in note["lines"]:
         rows.append([line["label"], "", *([""] if has_prior else [])])
         bold.append(len(rows) - 1)
         columns = [("amount", "current")] + ([("prior", "prior")] if has_prior else [])
-        shown = {col: [units.value(ledger.get(col)) for ledger in line["ledgers"]] for col, _ in columns}
-        for i, ledger in enumerate(line["ledgers"]):
-            rows.append([_p(f"&nbsp;&nbsp;&nbsp;&nbsp;{_esc(ledger['name'])}", markup=True), *(_indian(shown[col][i]) for col, _ in columns)])
+        items = display_rows(line)
+        shown = {col: [units.value(item[1 if col == "amount" else 2]) for item in items] for col, _ in columns}
+        for i, (label, _, _) in enumerate(items):
+            rows.append([_p(f"&nbsp;&nbsp;&nbsp;&nbsp;{_esc(label)}", markup=True), *(_indian(shown[col][i]) for col, _ in columns)])
         target = face.get(line["code"], line)
         gaps = [_d(target.get(key)) if face else units.value(line[key]) for _, key in columns]
         gaps = [gap - sum(shown[col], Decimal("0")) for gap, (col, _) in zip(gaps, columns)]
@@ -206,6 +209,10 @@ def _note(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units:
     parts: list[Any] = [_p(f"Note {note['number']}: {note['title']}", HEAD)]
     if note["lines"]:
         parts += _note_lines(note, face, units, has_prior)
+    if note.get("movement"):
+        parts.append(_table([["Movement during the year", "Opening", "Profit for the year", "Other movements", "Closing"],
+                             *([_p(row["label"], SMALL), *(units.show(row[key]) for key in ("opening", "profit", "other", "closing"))] for row in note["movement"])],
+                            [62 * mm, 27 * mm, 27 * mm, 27 * mm, 27 * mm]))
     split = note.get("split")
     if split:
         parts.append(_table([["Of which", "Current year", *(["Previous year"] if has_prior else [])]] + [
