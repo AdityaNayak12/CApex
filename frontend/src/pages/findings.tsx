@@ -7,7 +7,7 @@ import { exportCorrectionRequest } from "../audit-api";
 import { saveBlob } from "../lib/download";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { useFindingsPage } from "../components/use-findings-page";
-import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, SeverityDot, Stat, Th, Td } from "../components/ui/bits";
+import { Avatar, Card, Empty, FlowRail, PageHeader, Pill, SeverityDot, Stat, Th, Td } from "../components/ui/bits";
 import { inr } from "../lib/format";
 import { summaryFromCounts } from "../lib/live/findings";
 import { cn } from "@/lib/utils";
@@ -142,7 +142,7 @@ export default function FindingsPage() {
               <tr className="border-b">
                 <Th className="w-8" />
                 <Th>Finding</Th>
-                <Th>Rule</Th>
+                <Th>Pack</Th>
                 <Th>Severity</Th>
                 <Th right>Amount</Th>
                 <Th>Account / voucher</Th>
@@ -173,8 +173,7 @@ export default function FindingsPage() {
                     </Link>
                   </Td>
                   <Td>
-                    <Chip>{f.rule}</Chip>
-                    <div className="mt-0.5 text-[11px] text-muted-foreground">{f.pack}</div>
+                    <div className="text-[12px] text-muted-foreground">{f.pack}</div>
                   </Td>
                   <Td>
                     <span className="flex items-center gap-1.5 text-[12px] font-semibold">

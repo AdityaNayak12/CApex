@@ -304,7 +304,7 @@ export default function AnalyticsPage() {
           )}
           <div className="text-[12px] text-muted-foreground xl:col-span-2">Classified by balance sign; contra balances may appear under the opposite heading.</div>
 
-          <Card className="xl:col-span-2" title="Profit and loss" action={<Chip>Lead schedule</Chip>} pad={false}>
+          <Card className="xl:col-span-2" title="Profit and loss" pad={false}>
             {view.pl.length === 0 ? (
               <div className="p-4 text-[12px] text-muted-foreground">No mapped profit and loss balances are available.</div>
             ) : (
@@ -748,7 +748,7 @@ function MappingRow({
 
 function ScheduleTable({ title, rows, total, totalPy, asAt, asAtPy }: { title: string; rows: ScheduleRow[]; total: number; totalPy: number | null; asAt: string | null; asAtPy: string | null }) {
   return (
-    <Card title={title} action={<Chip>Div II · Ind AS</Chip>} pad={false}>
+    <Card title={title} pad={false}>
       <table className="w-full">
         <thead>
           <tr className="border-b">

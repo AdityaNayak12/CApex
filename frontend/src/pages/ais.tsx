@@ -240,7 +240,7 @@ export default function AisPage() {
       </Card>
 
       {mappings && (
-        <Card className="mt-4" title="Categories and books ledgers" action={<Chip>{mappings.categories_version}</Chip>} pad={false}>
+        <Card className="mt-4" title="Categories and books ledgers" pad={false}>
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead>
