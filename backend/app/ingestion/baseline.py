@@ -5,7 +5,7 @@ import io
 import json
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from typing import Any, Iterable, Mapping
@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.db.models import BalanceCheckpoint, ImportBatch, LedgerAccount
 from app.ingestion.batches import activate_import_batch, fail_import_batch, require_entity
 from app.ingestion.limits import validate_xlsx_zip
+from app.ingestion.trial_balance import BalanceColumn, TrialBalanceFormatError, match_rows, read_trial_balance_xlsx
 from app.ingestion.reconciliation import build_reconciliation_report, compute_dataset_fingerprint
 from app.ingestion.schema import (
     DOCUMENT_BALANCE_TOLERANCE,
@@ -60,6 +61,7 @@ class _ParsedBaseline:
     input_rows: int
     skipped_rows: int
     skip_reasons: tuple[dict[str, Any], ...]
+    layout: dict[str, Any] | None = None
 
 
 def _is_blank(value: Any) -> bool:
@@ -405,6 +407,103 @@ def _parse_baseline_xlsx(
         workbook.close()
 
 
+def _parse_trial_balance_baseline(
+    file_bytes: bytes,
+    *,
+    accounts: Iterable[LedgerAccount],
+    balance_date: date | None,
+    currency: str,
+    balance_column: BalanceColumn,
+    expected_account_codes: Iterable[Any] | None = None,
+    allowed_account_codes: Iterable[Any] | None = None,
+    expected_currency: str | None = None,
+    expected_balance_date: date | None = None,
+) -> _ParsedBaseline:
+    """A trial balance export as baseline rows: ledgers matched by code or name, groups and totals skipped."""
+    try:
+        rows, layout = read_trial_balance_xlsx(file_bytes)
+    except TrialBalanceFormatError as error:
+        raise BaselineValidationError(
+            f"Not the 4-column baseline template ({', '.join(BASELINE_REQUIRED_HEADERS)}) and not a readable trial balance: {error}"
+        ) from error
+    if balance_date is None:
+        raise BaselineValidationError("A trial balance needs the period start or an expected balance date to date its balances.")
+    if not layout[f"has_{balance_column}"]:
+        raise BaselineValidationError(f"The trial balance has no {balance_column} balance column.")
+    coded = [account for account in accounts if account.external_code not in (None, "") and str(account.external_code).strip()]
+    try:
+        matched, unmatched = match_rows(rows, coded)
+    except TrialBalanceFormatError as error:
+        raise BaselineValidationError(str(error)) from error
+    records: list[BalanceCheckpointRecord] = []
+    for account in coded:
+        row = matched.get(account.id)
+        balance = row.balance(balance_column) if row is not None else None
+        records.append(BalanceCheckpointRecord(
+            ledger_account_code=str(account.external_code).strip(),
+            balance_date=balance_date,
+            balance=balance if balance is not None else _DECIMAL_ZERO,
+            currency=currency,
+            source_family=SourceFamily.GL_UPLOAD,
+            source_metadata={"source_row_number": row.row_number} if row is not None else {"assumed_zero": True},
+        ))
+    skip_reasons = [
+        {"row": row.row_number, "reason": f"'{row.name}' is not a ledger in the books (a group, or a ledger with no entries)"}
+        for row in unmatched
+    ]
+    # Trial balance exports leave out ledgers with no balance, so a ledger the sheet does not list opens at zero.
+    layout = {
+        **layout,
+        "balance_column": balance_column,
+        "matched_rows": len(matched),
+        "assumed_zero_accounts": sorted(account.name for account in coded if account.id not in matched),
+    }
+    try:
+        _validate_records(
+            records,
+            expected_account_codes=expected_account_codes,
+            allowed_account_codes=allowed_account_codes,
+            expected_currency=expected_currency,
+            expected_balance_date=expected_balance_date,
+        )
+    except BaselineValidationError as error:
+        if unmatched:
+            names = ", ".join(row.name for row in unmatched[:10])
+            error.args = (f"{error} Rows not matched to a ledger in the books: {names}{' and more' if len(unmatched) > 10 else ''}.",)
+        error.input_rows = len(rows)
+        error.skipped_rows = len(unmatched)
+        error.skip_reasons = tuple(skip_reasons)
+        error.records = tuple(records)
+        raise
+    return _ParsedBaseline(
+        records=tuple(records),
+        input_rows=len(rows),
+        skipped_rows=len(unmatched),
+        skip_reasons=tuple(skip_reasons),
+        layout=layout,
+    )
+
+
+def _parse_any_baseline(
+    file_bytes: bytes,
+    *,
+    accounts: Iterable[LedgerAccount],
+    balance_date: date | None,
+    currency: str,
+    balance_column: BalanceColumn,
+    **kwargs: Any,
+) -> _ParsedBaseline:
+    """The 4-column template when row 1 carries its headers, otherwise a trial balance export."""
+    try:
+        return _parse_baseline_xlsx(file_bytes, **kwargs)
+    except BaselineValidationError as error:
+        if not str(error).startswith("Baseline headers must be the exact required headers"):
+            raise
+    return _parse_trial_balance_baseline(
+        file_bytes, accounts=accounts, balance_date=balance_date, currency=currency, balance_column=balance_column, **kwargs,
+    )
+
+
 def parse_baseline_xlsx(
     file_bytes: bytes,
     *,
@@ -556,6 +655,7 @@ def normalize_baseline_xlsx(
     signed_pdf_bytes: bytes | None = None,
     signed_pdf_filename: str | None = None,
     activate: bool = True,
+    balance_column: BalanceColumn = "closing",
 ) -> dict[str, Any]:
     """Persist a validated baseline into a staged checkpoint batch."""
     entity = require_entity(session, entity_id)
@@ -581,9 +681,16 @@ def normalize_baseline_xlsx(
         if account.external_code is not None and str(account.external_code).strip()
     }
     file_bytes = bytes(file_bytes)
+    trial_balance_options = {
+        "accounts": accounts,
+        "balance_date": expected_balance_date or (batch.coverage_start - timedelta(days=1) if batch.coverage_start else None),
+        "currency": _normalise_currency(expected_currency) or "INR",
+        "balance_column": balance_column,
+    }
     if batch.status == "ACTIVE" and sha256(file_bytes).hexdigest() == batch.content_sha256:
-        parsed = _parse_baseline_xlsx(
+        parsed = _parse_any_baseline(
             file_bytes,
+            **trial_balance_options,
             expected_account_codes=set(accounts_by_code),
             allowed_account_codes=set(accounts_by_code),
             expected_currency=expected_currency,
@@ -655,8 +762,9 @@ def normalize_baseline_xlsx(
         raise BaselineValidationError(message)
 
     try:
-        parsed = _parse_baseline_xlsx(
+        parsed = _parse_any_baseline(
             file_bytes,
+            **trial_balance_options,
             expected_account_codes=expected_codes,
             allowed_account_codes=set(accounts_by_code),
             expected_currency=expected_currency,
@@ -702,6 +810,7 @@ def normalize_baseline_xlsx(
         **(batch.source_metadata or {}),
         "parser": "xlsx_baseline",
         "required_headers": list(BASELINE_REQUIRED_HEADERS),
+        **({"trial_balance_layout": parsed.layout} if parsed.layout else {}),
     }
     batch.validation_report = report
     session.flush()
