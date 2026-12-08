@@ -168,6 +168,8 @@ def _check_notes(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) ->
             raise FormatPackError(f"note {note['code']} names unknown form {note['form']}")
         if note.get("tie") and (note["tie"] not in TIES or not note.get("form")):
             raise FormatPackError(f"note {note['code']} names unknown tie {note['tie']} or has no form")
+        if note.get("tie_head") and not any(note["tie_head"] in {h["code"] for h in data.get("sub_heads", {}).get(code, {}).get("heads", ())} for code in note.get("lines", ())):
+            raise FormatPackError(f"note {note['code']} ties to unknown sub-head {note['tie_head']}")
         if note.get("allocate") and (note["allocate"] != "partners" or note.get("form") != "partners"):
             raise FormatPackError(f"note {note['code']} allocates without the partners form")
         if not set(note.get("extra_forms", ())) <= set(forms):
@@ -221,6 +223,8 @@ def _add_sub_heads(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) 
         for rule in setup.get("rules", ()):
             if rule.get("head") not in heads or not (rule.keys() & {"groups", "contains", "keys", "reclass"}) or not set(rule.get("reclass", ())) <= reclass_codes:
                 raise FormatPackError(f"sub_heads for {code} have a bad rule {rule}")
+        if any(head.get("club_small") and not (head.get("itemise") and data.get("materiality")) for head in setup["heads"]):
+            raise FormatPackError(f"sub_heads for {code} club small items without itemising or a materiality setting")
         options += [sub_head_option(line_items[code]["label"], head["label"]) for head in setup["heads"]]
     if len(options) != len(set(options)):
         raise FormatPackError("sub-head labels must be unique within a line")

@@ -210,7 +210,12 @@ def _cwip_ageing(payload: Mapping[str, Any]) -> Decimal:
     return sum((_d(row.get(c)) for row in payload.get("projects") or () for c in ("less_than_1", "years_1_2", "years_2_3", "more_than_3")), ZERO)
 
 
+def _auditor_payments(payload: Mapping[str, Any]) -> Decimal:
+    return sum((_d(payload.get(name)) for name in ("as_auditor", "taxation", "company_law", "management", "other_services", "reimbursement")), ZERO)
+
+
 TIES: dict[str, Callable[[Mapping[str, Any]], Decimal]] = {
+    "auditor_payments_total": _auditor_payments,
     "cwip_ageing_total": _cwip_ageing,
     "share_capital_paid_up": _paid_up,
     "ppe_tangible_net_block": _net_block("tangible"),

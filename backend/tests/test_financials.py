@@ -109,7 +109,7 @@ def _fill_disclosures(base, headers, ids):
     forms = {form["code"]: form for form in client.get(f"{base}/disclosures", headers=headers).json()}
     assert forms["accounting_policies"]["source"] == "pack_default" and forms["share_capital"]["source"] == "none"
     checklist = {item["form"] for item in client.get(f"{base}/statements", headers=headers).json()["checklist"]}
-    assert checklist == {"accounting_policies", "share_capital", "msme_parties", "ppe_movement", "related_parties", "contingencies", "regulatory_information", "ratio_inputs"}
+    assert checklist == {"accounting_policies", "share_capital", "msme_parties", "ppe_movement", "related_parties", "contingencies", "regulatory_information", "ratio_inputs", "auditor_payments", "foreign_exchange"}
 
     confirm = lambda code, **body: client.post(f"{base}/disclosures/{code}/confirm", headers=headers, json=body)
     assert confirm("accounting_policies", status="confirmed", payload=forms["accounting_policies"]["payload"]).status_code == 200
@@ -127,7 +127,7 @@ def _fill_disclosures(base, headers, ids):
     assert confirm("msme_parties", status="confirmed", payload={"parties": [{"ledger": ids["Acme Supplies"]}], "principal_unpaid": "30000"}).status_code == 200
     assert confirm("ppe_movement", status="confirmed", payload={"assets": [{"asset_class": "Furniture", "kind": "tangible", "gross_opening": "25000", "dep_opening": "5000"}]}).status_code == 200
     assert confirm("related_parties", status="not_applicable").status_code == 422
-    for code in ("related_parties", "contingencies"):
+    for code in ("related_parties", "contingencies", "auditor_payments", "foreign_exchange"):
         assert confirm(code, status="not_applicable", reason="None during the year").status_code == 200
     # No journals in this trial-balance-only import, so each party needs its oldest unpaid bill date.
     unaged = {c["code"]: c for c in client.get(f"{base}/statements", headers=headers).json()["checks"]}["AGEING_TIE"]
@@ -709,8 +709,8 @@ def test_notes_split_lines_into_schedule_iii_sub_heads():
     assert display_rows(cash) == [("Balances with banks", Decimal("50000"), None, "banks"), ("Cash on hand", Decimal("5000"), None, "cash"), ("Fixed deposit 101", Decimal("10000"), None, None)]
     # A debit creditor reclassified to loans and advances lands under advances to suppliers.
     assert [h["label"] for h in _note_line(statements, "BS.CA.STLA")["sub_heads"]] == ["Advances to suppliers"]
-    # Rent is a prescribed head; the rest are itemised miscellaneous expenses.
-    assert [r[0] for r in display_rows(_note_line(statements, "PL.EX.OEX"))] == ["Rent", "Telephone", "Courier"]
+    # Rent is a prescribed head; telephone and courier are under 1 lakh (1% of revenue is less), so they are clubbed.
+    assert [r[:2] for r in display_rows(_note_line(statements, "PL.EX.OEX"))] == [("Rent", Decimal("12000")), ("Miscellaneous expenses", Decimal("800"))]
     # A reviewer moves the deposit into balances with banks.
     override = {"note_classification": {"status": "draft", "payload": {"ledgers": [{"ledger": 4, "sub_head": "Cash and cash equivalents: Balances with banks"}]}, "reason": None}}
     cash = _note_line(engine.build(**args, disclosures=override), "BS.CA.CCE")
@@ -785,4 +785,44 @@ def test_pack_rejects_eps_without_its_share_fields():
     data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
     data["eps"]["basic"] = "missing_field"
     with pytest.raises(formatpack.FormatPackError, match="eps needs"):
+        formatpack._build(json.dumps(data).encode())
+
+
+def test_small_expenses_are_clubbed_and_the_auditor_breakdown_ties_to_its_sub_head():
+    from app.financials.notes import display_rows
+    # Revenue 2 crore: the threshold is 1% (2 lakh), above the 1 lakh floor.
+    accounts = [{"id": i, "name": n} for i, n in [(1, "Bank"), (2, "Share Capital"), (3, "Sales"), (4, "Travelling"), (5, "Printing"), (6, "Audit fees"), (7, "Advertisement")]]
+    current = {1: "9500000", 2: "-1000000", 3: "-20000000", 4: "250000", 5: "150000", 6: "100000", 7: "11000000"}
+    prior = {**current, 5: "300000", 7: "10850000"}
+    snapshot = lambda balances: [{"ledger_account_id": i, "closing_balance": c} for i, c in balances.items()]
+    mappings = {1: "BS.CA.CCE", 2: "BS.SF.SC", 3: "PL.IN.REV", 4: "PL.EX.OEX", 5: "PL.EX.OEX", 6: "PL.EX.OEX", 7: "PL.EX.OEX"}
+    args = dict(accounts=accounts, snapshots=snapshot(current), prior_snapshots=snapshot(prior), mappings=mappings, adjustments=[], pack=PACK)
+    statements = engine.build(**args)
+    rows = [r[:3] for r in display_rows(_note_line(statements, "PL.EX.OEX"))]
+    # Travelling is over 2 lakh; printing is only over it last year, which is enough to show it on its own.
+    assert rows == [("Payments to the auditor", Decimal("100000"), Decimal("100000")), ("Travelling", Decimal("250000"), Decimal("250000")),
+                    ("Printing", Decimal("150000"), Decimal("300000")), ("Advertisement", Decimal("11000000"), Decimal("10850000"))]
+    auditor = lambda fee: {"auditor_payments": {"status": "draft", "payload": {"as_auditor": fee, "taxation": "25000"}, "reason": None}}
+    tie = lambda fee: next(n for n in engine.build(**args, disclosures=auditor(fee))["notes"] if n["code"] == "N.OEX")["tie"]
+    assert tie("75000")["status"] == "pass" and tie("70000")["difference"] == Decimal("-5000")
+
+
+def test_small_items_below_the_floor_are_clubbed_under_the_head():
+    from app.financials.notes import display_rows
+    accounts = [{"id": i, "name": n} for i, n in [(1, "Bank"), (2, "Share Capital"), (3, "Sales"), (4, "Telephone"), (5, "Courier"), (6, "Consultancy")]]
+    balances = {1: "0", 2: "-1000", 3: "-500000", 4: "500", 5: "300", 6: "499200"}
+    statements = engine.build(accounts=accounts, snapshots=[{"ledger_account_id": i, "closing_balance": c} for i, c in balances.items()], prior_snapshots=None,
+                              mappings={1: "BS.CA.CCE", 2: "BS.SF.SC", 3: "PL.IN.REV", 4: "PL.EX.OEX", 5: "PL.EX.OEX", 6: "PL.EX.OEX"}, adjustments=[], pack=PACK)
+    # 1% of 5 lakh is 5,000, so the 1 lakh floor applies: only consultancy shows on its own.
+    assert [r[:2] for r in display_rows(_note_line(statements, "PL.EX.OEX"))] == [("Consultancy", Decimal("499200")), ("Miscellaneous expenses", Decimal("800"))]
+
+
+def test_pack_rejects_clubbing_without_materiality_and_a_tie_to_an_unknown_sub_head():
+    data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
+    del data["materiality"]
+    with pytest.raises(formatpack.FormatPackError, match="club small items"):
+        formatpack._build(json.dumps(data).encode())
+    data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
+    next(n for n in data["notes"] if n["code"] == "N.OEX")["tie_head"] = "nope"
+    with pytest.raises(formatpack.FormatPackError, match="unknown sub-head"):
         formatpack._build(json.dumps(data).encode())
