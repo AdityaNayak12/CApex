@@ -155,16 +155,25 @@ function NoteLines({ note, hasPrior }: { note: FsNote; hasPrior: boolean }) {
             <Td right mono>{amount(line.current)}</Td>
             {hasPrior && <Td right mono>{amount(line.prior)}</Td>}
           </tr>,
-          ...line.ledgers.map((l) => (
+          ...(line.sub_heads ?? [null]).flatMap((head) => [
+            head && (
+              <tr key={`${line.code}-${head.code}`} className="border-b">
+                <Td className="pl-6">{head.label}</Td>
+                <Td right mono>{amount(head.amount)}</Td>
+                {hasPrior && <Td right mono>{amount(head.prior)}</Td>}
+              </tr>
+            ),
+            ...line.ledgers.filter((l) => !head || l.sub_head === head.code).map((l) => (
             <tr key={`${line.code}-${l.key}`} className="border-b text-muted-foreground">
-              <Td className="pl-6">
+              <Td className={head ? "pl-10" : "pl-6"}>
                 {l.name}
                 {l.split === "in" && note.split && <span className="ml-2 text-[11px] text-teal">{note.split.tag}</span>}
               </Td>
               <Td right mono>{amount(l.amount)}</Td>
               {hasPrior && <Td right mono>{amount(l.prior)}</Td>}
             </tr>
-          )),
+            )),
+          ]),
         ])}
         {note.split && (
           <>
@@ -179,6 +188,30 @@ function NoteLines({ note, hasPrior }: { note: FsNote; hasPrior: boolean }) {
         </tr>
       </tbody>
     </table>
+  );
+}
+
+function MovementTable({ rows }: { rows: NonNullable<FsNote["movement"]> }) {
+  return (
+    <div className="overflow-x-auto border-t">
+      <div className="px-4 pt-3 text-[12px] font-semibold">Movement during the year</div>
+      <table className="w-full">
+        <thead>
+          <tr className="border-b"><Th>Particulars</Th><Th right>Opening balance</Th><Th right>Profit for the year</Th><Th right>Other movements</Th><Th right>Closing balance</Th></tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.label} className="border-b last:border-0">
+              <Td>{r.label}</Td>
+              <Td right mono>{amount(r.opening)}</Td>
+              <Td right mono>{amount(r.profit)}</Td>
+              <Td right mono>{amount(r.other)}</Td>
+              <Td right mono>{amount(r.closing)}</Td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -282,6 +315,7 @@ export function NotesTab({ notes, disclosures, ledgers, hasPrior, canWrite, busy
                 {note.tie.status === "fail" && ` — difference ${amount(note.tie.difference)}`}
               </p>
             )}
+            {note.movement && <MovementTable rows={note.movement} />}
             {note.ageing && <AgeingTable ageing={note.ageing} />}
             {note.ratios && <RatiosTable ratios={note.ratios} />}
             {[disclosure, ...note.extra_forms.map((code) => byCode[code])].map((d, i) => d && (

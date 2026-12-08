@@ -8,12 +8,13 @@ optional tie of a form total to the face (paid-up capital, net block).
 
 from __future__ import annotations
 
+import re
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Mapping
 
 from app.financials.ageing import age
 from app.financials.disclosures import TIES, ZERO
-from app.financials.formatpack import FormatPack
+from app.financials.formatpack import SUB_HEAD_FORM, FormatPack, _canon, sub_head_option
 from app.financials.ratios import compute as compute_ratios
 
 CENT = Decimal("0.01")
@@ -77,6 +78,64 @@ def _ageing_flags(disclosures: Mapping[str, Mapping[str, Any]]) -> dict[int, dic
     return flags
 
 
+def _has_word(name: str, words: Any) -> bool:
+    return any(re.search(rf"(?<!\w){re.escape(_canon(word))}(?!\w)", name) for word in words)
+
+
+def _sub_head(setup: Mapping[str, Any], ledger: Mapping[str, Any], groups: set[str], reclassed: set[str]) -> str:
+    """The first rule that matches the ledger's key, reclassification, Tally group or name; else the default head."""
+    name = _canon(ledger["name"])
+    for rule in setup.get("rules", ()):
+        if (ledger["key"] in rule.get("keys", ()) or reclassed & set(rule.get("reclass", ()))
+                or groups & {_canon(group) for group in rule.get("groups", ())} or _has_word(name, rule.get("contains", ()))):
+            return rule["head"]
+    return setup["default"]
+
+
+def _classify_line(line: dict[str, Any], setup: Mapping[str, Any], overrides: Mapping[str, str], groups: Mapping[str, set[str]],
+                   reclassed: Mapping[str, set[str]], has_prior: bool) -> list[dict[str, Any]]:
+    """Tag each ledger with its sub-head and return the sub-heads that hold a ledger, in the pack's order."""
+    heads = {head["code"]: {**head, "itemise": bool(head.get("itemise")), "amount": ZERO, "prior": ZERO if has_prior else None} for head in setup["heads"]}
+    used = set()
+    for ledger in line["ledgers"]:
+        code = overrides.get(ledger["key"]) or _sub_head(setup, ledger, groups.get(ledger["key"], set()), reclassed.get(ledger["key"], set()))
+        ledger["sub_head"] = code
+        used.add(code)
+        heads[code]["amount"] += ledger["amount"] or ZERO
+        if has_prior:
+            heads[code]["prior"] += ledger.get("prior") or ZERO
+    return [head for code, head in heads.items() if code in used]
+
+
+def _movement(line: Mapping[str, Any], openings: Mapping[str, Decimal], sign: int) -> list[dict[str, Any]]:
+    """Opening, profit for the year, other movements and closing for each sub-head (reserves and surplus).
+
+    shortcut: current year only; the previous year's column needs the year before's openings, add with prior-year snapshots.
+    """
+    rows = []
+    for head in line["sub_heads"]:
+        ledgers = [ledger for ledger in line["ledgers"] if ledger["sub_head"] == head["code"]]
+        opening = sum((sign * openings.get(ledger["key"], ZERO) for ledger in ledgers), ZERO)
+        profit = sum((ledger["amount"] for ledger in ledgers if ledger["key"] == "profit_for_the_year"), ZERO)
+        rows.append({"label": head["label"], "opening": opening, "profit": profit, "other": head["amount"] - opening - profit, "closing": head["amount"]})
+    return rows
+
+
+def display_rows(line: Mapping[str, Any]) -> list[tuple[str, Decimal, Decimal | None]]:
+    """(label, current, prior) rows a note prints under a line: each sub-head's total, or its ledgers where it is itemised
+    ("specify nature"); the ledgers themselves when the line has no sub-heads."""
+    ledger_row = lambda ledger: (ledger["name"], ledger["amount"], ledger.get("prior"))
+    if not line.get("sub_heads"):
+        return [ledger_row(ledger) for ledger in line["ledgers"]]
+    rows = []
+    for head in line["sub_heads"]:
+        if head["itemise"]:
+            rows += [ledger_row(ledger) for ledger in line["ledgers"] if ledger["sub_head"] == head["code"]]
+        else:
+            rows.append((head["label"], head["amount"], head["prior"]))
+    return rows
+
+
 def _check(code: str, label: str, status: str, detail: Any) -> dict[str, Any]:
     return {"code": code, "label": label, "status": status, "detail": detail}
 
@@ -86,18 +145,35 @@ def build_notes(
     pack: FormatPack,
     disclosures: Mapping[str, Mapping[str, Any]],
     ageing_inputs: Mapping[str, Any] | None = None,
+    groups: Mapping[str, set[str]] | None = None,
+    openings: Mapping[str, Decimal] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Return ({notes, note_refs, checklist}, [NOTES_TIE, CHECKLIST, AGEING_TIE checks]).
 
     `disclosures` maps form code to {"status", "payload", "reason"} for saved inputs only.
     `ageing_inputs` carries the year's invoices per ledger and the ageing dates;
-    without it, notes carry no ageing tables.
+    without it, notes carry no ageing tables. `groups` holds each ledger key's
+    Tally group names and `openings` its opening balance (debit-positive), for
+    the pack's sub-heads and the reserves movement.
     """
     flags = _ageing_flags(disclosures) if ageing_inputs else {}
     face = _face_lines(statements)
     has_prior = statements.get("prior_profit") is not None
     balances = {row["ledger_account_id"]: row["adjusted"] for row in statements["adjusted_trial_balance"] if row["ledger_account_id"] is not None}
     forms = pack.forms
+    sub_heads = pack.data.get("sub_heads") or {}
+    reclassed: dict[str, set[str]] = {}
+    for entry in statements.get("reclassifications", ()):
+        if not entry.get("switched_off"):
+            reclassed.setdefault(entry["key"], set()).add(entry["rule"])
+    overrides: dict[str, dict[str, str]] = {}
+    classification = disclosures.get(SUB_HEAD_FORM)
+    if classification and classification["status"] != "not_applicable":
+        by_option = {sub_head_option(pack.line(code)["label"], head["label"]): (code, head["code"]) for code, setup in sub_heads.items() for head in setup["heads"]}
+        for row in (classification.get("payload") or {}).get("ledgers") or ():
+            if row.get("ledger") is not None and row.get("sub_head") in by_option:
+                code, head = by_option[row["sub_head"]]
+                overrides.setdefault(code, {})[f"ledger:{int(row['ledger'])}"] = head
     notes: list[dict[str, Any]] = []
     refs: dict[str, int] = {}
     form_applies: dict[str, bool] = {}
@@ -114,6 +190,9 @@ def build_notes(
         number = len(notes) + 1
         refs.update({line["code"]: number for line in note_lines})
         lines = [{**line, "ledgers": [dict(ledger) for ledger in line["ledgers"]]} for line in note_lines]
+        for line in lines:
+            if line["code"] in sub_heads:
+                line["sub_heads"] = _classify_line(line, sub_heads[line["code"]], overrides.get(line["code"], {}), groups or {}, reclassed, has_prior)
         total = sum((line["current"] for line in lines), ZERO)
         note: dict[str, Any] = {
             "code": spec["code"],
@@ -134,6 +213,7 @@ def build_notes(
             "ageing": None,
             "ratios": compute_ratios(pack.data["ratios"], statements, payload) if spec.get("ratios") else None,
             "tie": None,
+            "movement": next((_movement(line, openings or {}, -1 if pack.line(line["code"])["side"] == "credit" else 1) for line in lines if line.get("sub_heads") and sub_heads[line["code"]].get("movement")), None),
         }
         split = spec.get("split")
         if split and payload is not None:

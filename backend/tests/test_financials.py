@@ -594,9 +594,10 @@ def test_pdf_rounds_notes_to_the_face_and_fills_signatures():
     assert "Rs. thousands" in text and "2.80" in text and "Rounding difference" not in text
     assert "For R & Co" in text and "Membership No. 123456" in text and "Asha Rao" in text and "Board of Directors" in text
     # 1,333 + 1,333 + 1,334 is 4.00 thousand on the face but 3.99 by ledger: the note shows the 0.01.
+    # Other current assets has no sub-heads, so the note lists each ledger.
     accounts.append({"id": 4, "name": "Bank"})
     snapshots = [{"ledger_account_id": 1, "closing_balance": "1333"}, {"ledger_account_id": 2, "closing_balance": "1333"}, {"ledger_account_id": 4, "closing_balance": "1334"}, {"ledger_account_id": 3, "closing_balance": "-4000"}]
-    statements = engine.jsonable(engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.CA.CCE", 3: "BS.SF.SC", 4: "BS.CA.CCE"}, adjustments=[], pack=PACK, disclosures=general))
+    statements = engine.jsonable(engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.OCA", 2: "BS.CA.OCA", 3: "BS.SF.SC", 4: "BS.CA.OCA"}, adjustments=[], pack=PACK, disclosures=general))
     text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(statements, {"entity": "Rao Industries Pvt Ltd", "constitution": "company", "period_end": "2026-03-31"}, PACK.forms))).pages)
     assert "Rounding difference\n0.01" in text
 
@@ -642,7 +643,7 @@ def test_xlsx_notes_and_cash_flow_use_the_same_unit_as_the_face():
     general = {"general": {"status": "draft", "payload": {"rounding_unit": "lakhs"}, "reason": None}}
     statements = engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.SF.SC"}, adjustments=[], pack=PACK, disclosures=general)
     book = load_workbook(io.BytesIO(render.to_xlsx(statements, {"entity": "Rao Pvt Ltd", "period_end": "2026-03-31"}, PACK.forms)))
-    note = next(sheet for sheet in book.worksheets if sheet.title.startswith("Note") and any(c.value == "  Bank" for row in sheet.iter_rows() for c in row))
+    note = next(sheet for sheet in book.worksheets if sheet.title.startswith("Note") and any(c.value == "  Balances with banks" for row in sheet.iter_rows() for c in row))
     # 5,000,000 rupees is 50 lakhs; whole numbers read back as ints.
     assert [c.value for row in note.iter_rows() for c in row if isinstance(c.value, (int, float))] == [50]
     assert any("in lakhs" in str(c.value) for row in note.iter_rows() for c in row)
@@ -677,3 +678,69 @@ def test_ratios_use_average_balances_and_flag_large_changes():
     # Net profit ratio 80/800 = 10% against 30/500 = 6%: a 66.67% change needs a reason.
     assert rows["NET_PROFIT"]["change_percent"] == Decimal("66.67") and rows["NET_PROFIT"]["needs_reason"]
     assert rows["ROI"]["current"] is None and rows["ROI"]["note"] == "not applicable: base is zero"
+
+
+def _note_line(statements, code):
+    return next(line for note in statements["notes"] for line in note["lines"] if line["code"] == code)
+
+
+def test_notes_split_lines_into_schedule_iii_sub_heads():
+    from app.financials.notes import display_rows
+    accounts = [
+        {"id": 1, "name": "SBI Current A/c", "group_path": _reserved("Bank Accounts")},
+        {"id": 2, "name": "Cash", "group_path": _reserved("Cash-in-hand")},
+        {"id": 3, "name": "Petty cash"},
+        {"id": 4, "name": "Fixed deposit 101"},
+        {"id": 5, "name": "Share Capital"},
+        {"id": 6, "name": "Acme Traders", "group_path": _reserved("Sundry Creditors")},
+        {"id": 7, "name": "Rent"},
+        {"id": 8, "name": "Telephone"},
+        {"id": 9, "name": "Courier"},
+        {"id": 10, "name": "Sales"},
+    ]
+    balances = {1: "50000", 2: "3000", 3: "2000", 4: "10000", 5: "-90000", 6: "4000", 7: "12000", 8: "500", 9: "300", 10: "-1800"}
+    snapshots = [{"ledger_account_id": i, "closing_balance": amount} for i, amount in balances.items()]
+    mappings = {1: "BS.CA.CCE", 2: "BS.CA.CCE", 3: "BS.CA.CCE", 4: "BS.CA.CCE", 5: "BS.SF.SC", 6: "BS.CL.TP", 7: "PL.EX.OEX", 8: "PL.EX.OEX", 9: "PL.EX.OEX", 10: "PL.IN.REV"}
+    args = dict(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings=mappings, adjustments=[], pack=PACK)
+    statements = engine.build(**args)
+    cash = _note_line(statements, "BS.CA.CCE")
+    # Tally group, then ledger name; anything unmatched is itemised under "Others" so its nature shows.
+    assert [(h["label"], h["amount"]) for h in cash["sub_heads"]] == [("Balances with banks", Decimal("50000")), ("Cash on hand", Decimal("5000")), ("Others", Decimal("10000"))]
+    assert display_rows(cash) == [("Balances with banks", Decimal("50000"), None), ("Cash on hand", Decimal("5000"), None), ("Fixed deposit 101", Decimal("10000"), None)]
+    # A debit creditor reclassified to loans and advances lands under advances to suppliers.
+    assert [h["label"] for h in _note_line(statements, "BS.CA.STLA")["sub_heads"]] == ["Advances to suppliers"]
+    # Rent is a prescribed head; the rest are itemised miscellaneous expenses.
+    assert [r[0] for r in display_rows(_note_line(statements, "PL.EX.OEX"))] == ["Rent", "Telephone", "Courier"]
+    # A reviewer moves the deposit into balances with banks.
+    override = {"note_classification": {"status": "draft", "payload": {"ledgers": [{"ledger": 4, "sub_head": "Cash and cash equivalents: Balances with banks"}]}, "reason": None}}
+    cash = _note_line(engine.build(**args, disclosures=override), "BS.CA.CCE")
+    assert [(h["label"], h["amount"]) for h in cash["sub_heads"]] == [("Balances with banks", Decimal("60000")), ("Cash on hand", Decimal("5000"))]
+
+
+def test_reserves_note_shows_each_reserve_and_the_surplus_movement():
+    accounts = [{"id": 1, "name": "Securities Premium"}, {"id": 2, "name": "General Reserve"}, {"id": 3, "name": "Profit & Loss A/c"}, {"id": 4, "name": "Bank"}, {"id": 5, "name": "Sales"}, {"id": 6, "name": "Share Capital"}]
+    snapshots = [
+        {"ledger_account_id": 1, "opening_balance": "-50000", "closing_balance": "-50000"},
+        {"ledger_account_id": 2, "opening_balance": "-10000", "closing_balance": "-15000"},
+        {"ledger_account_id": 3, "opening_balance": "-20000", "closing_balance": "-15000"},
+        {"ledger_account_id": 4, "opening_balance": "180000", "closing_balance": "210000"},
+        {"ledger_account_id": 5, "opening_balance": "0", "closing_balance": "-30000"},
+        {"ledger_account_id": 6, "opening_balance": "-100000", "closing_balance": "-100000"},
+    ]
+    mappings = {1: "BS.SF.RS", 2: "BS.SF.RS", 3: "BS.SF.RS", 4: "BS.CA.CCE", 5: "PL.IN.REV", 6: "BS.SF.SC"}
+    statements = engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings=mappings, adjustments=[], pack=PACK)
+    note = next(n for n in statements["notes"] if n["code"] == "N.RS")
+    # 5,000 moved from surplus to general reserve; the year's profit of 30,000 goes to surplus.
+    assert [(r["label"], r["opening"], r["profit"], r["other"], r["closing"]) for r in note["movement"]] == [
+        ("Securities premium", Decimal("50000"), ZERO, ZERO, Decimal("50000")),
+        ("Other reserves", Decimal("10000"), ZERO, Decimal("5000"), Decimal("15000")),
+        ("Surplus in the statement of profit and loss", Decimal("20000"), Decimal("30000"), Decimal("-5000"), Decimal("45000")),
+    ]
+    assert next(c for c in statements["checks"] if c["code"] == "BS_BALANCED")["status"] == "pass"
+
+
+def test_pack_rejects_a_sub_head_rule_for_an_unknown_head():
+    data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
+    data["sub_heads"]["BS.CA.CCE"]["rules"].append({"head": "nope", "contains": ["x"]})
+    with pytest.raises(formatpack.FormatPackError, match="bad rule"):
+        formatpack._build(json.dumps(data).encode())
