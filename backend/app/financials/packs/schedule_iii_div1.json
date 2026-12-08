@@ -61,6 +61,7 @@
     {"code": "PL.BT.TAX", "label": "Tax expense", "section": "PL.BT"}
   ],
   "profit_carried_to": "BS.SF.RS",
+  "materiality": {"line": "PL.IN.REV", "percent": "1", "floor": "100000"},
   "eps": {"form": "share_capital", "basic": "eps_shares_basic", "diluted": "eps_shares_diluted"},
   "group_rules": {
     "Capital Account": "BS.SF.SC",
@@ -133,6 +134,30 @@
     {"code": "share_capital", "title": "Share capital", "fields": [{"name": "authorised", "label": "Authorised capital", "type": "table", "required": true, "columns": [{"name": "class_name", "label": "Class", "type": "text", "required": true}, {"name": "number", "label": "Number of shares", "type": "number", "required": true}, {"name": "face_value", "label": "Face value per share", "type": "money", "required": true}]}, {"name": "issued", "label": "Issued, subscribed and paid-up capital", "type": "table", "required": true, "columns": [{"name": "class_name", "label": "Class", "type": "text", "required": true}, {"name": "number", "label": "Number of shares", "type": "number", "required": true}, {"name": "face_value", "label": "Face value per share", "type": "money", "required": true}, {"name": "paid_up_per_share", "label": "Paid up per share", "type": "money", "required": true}]}, {"name": "rights", "label": "Rights, preferences and restrictions", "type": "longtext"}, {"name": "holders_over_5", "label": "Shareholders holding more than 5%", "type": "table", "columns": [{"name": "name", "label": "Shareholder", "type": "text", "required": true}, {"name": "class_name", "label": "Class", "type": "text", "required": true}, {"name": "number", "label": "Shares held", "type": "number", "required": true}, {"name": "percent", "label": "% holding", "type": "percent", "required": true}]}, {"name": "promoters", "label": "Shares held by promoters at the end of the year", "type": "table", "columns": [{"name": "name", "label": "Promoter", "type": "text", "required": true}, {"name": "class_name", "label": "Class", "type": "text", "required": true}, {"name": "number", "label": "Shares held", "type": "number", "required": true}, {"name": "percent", "label": "% of total shares", "type": "percent", "required": true}, {"name": "change_percent", "label": "% change during the year", "type": "number"}]}, {"name": "eps_shares_basic", "label": "Weighted average number of equity shares (basic EPS)", "type": "number", "required": true}, {"name": "eps_shares_diluted", "label": "Weighted average number of equity shares (diluted EPS), if different", "type": "number"}, {"name": "eps_shares_basic_prior", "label": "Previous year: weighted average equity shares (basic)", "type": "number"}, {"name": "eps_shares_diluted_prior", "label": "Previous year: weighted average equity shares (diluted), if different", "type": "number"}]},
     {"code": "borrowings", "title": "Borrowings: security and terms", "fields": [{"name": "loans", "label": "Loans", "type": "table", "required": true, "columns": [{"name": "ledger", "label": "Loan ledger", "type": "ledger", "required": true}, {"name": "secured", "label": "Secured", "type": "bool"}, {"name": "security", "label": "Nature of security", "type": "longtext"}, {"name": "terms", "label": "Terms of repayment and interest", "type": "longtext"}, {"name": "current_maturity", "label": "Payable within 12 months", "type": "money"}]}, {"name": "defaults", "label": "Period and amount of any continuing default", "type": "longtext"}]},
     {"code": "msme_parties", "title": "Micro and small enterprise creditors", "fields": [{"name": "parties", "label": "Creditors registered as micro or small enterprises", "type": "table", "columns": [{"name": "ledger", "label": "Creditor ledger", "type": "ledger", "required": true}]}, {"name": "principal_unpaid", "label": "Principal remaining unpaid at year end", "type": "money"}, {"name": "interest_unpaid", "label": "Interest due on the above, remaining unpaid", "type": "money"}, {"name": "interest_paid_s16", "label": "Interest paid under section 16 of the MSMED Act", "type": "money"}, {"name": "paid_beyond_appointed_day", "label": "Payments made beyond the appointed day", "type": "money"}, {"name": "interest_due_for_delay", "label": "Interest due and payable for the period of delay", "type": "money"}, {"name": "interest_accrued_unpaid", "label": "Interest accrued and remaining unpaid at year end", "type": "money"}, {"name": "further_interest_due", "label": "Further interest remaining due in succeeding years", "type": "money"}]},
+    {"code": "auditor_payments", "title": "Payments to the auditor", "fields": [
+      {"name": "as_auditor", "label": "As auditor", "type": "money"},
+      {"name": "taxation", "label": "For taxation matters", "type": "money"},
+      {"name": "company_law", "label": "For company law matters", "type": "money"},
+      {"name": "management", "label": "For management services", "type": "money"},
+      {"name": "other_services", "label": "For other services", "type": "money"},
+      {"name": "reimbursement", "label": "For reimbursement of expenses", "type": "money"}
+    ]},
+    {"code": "foreign_exchange", "title": "Imports, and earnings and expenditure in foreign currency", "fields": [
+      {"name": "imports_raw_materials", "label": "Value of imports (CIF): raw materials", "type": "money"},
+      {"name": "imports_components", "label": "Value of imports (CIF): components and spare parts", "type": "money"},
+      {"name": "imports_capital_goods", "label": "Value of imports (CIF): capital goods", "type": "money"},
+      {"name": "expenditure", "label": "Expenditure in foreign currency (royalty, know-how, professional and consultation fees, interest, other)", "type": "money"},
+      {"name": "expenditure_details", "label": "Expenditure in foreign currency: nature", "type": "longtext"},
+      {"name": "consumed_imported", "label": "Raw materials, spares and components consumed: imported", "type": "money"},
+      {"name": "consumed_indigenous", "label": "Raw materials, spares and components consumed: indigenous", "type": "money"},
+      {"name": "dividends_remitted", "label": "Dividends remitted in foreign currency", "type": "money"},
+      {"name": "non_resident_shareholders", "label": "Number of non-resident shareholders", "type": "number"},
+      {"name": "earnings_exports_fob", "label": "Earnings in foreign exchange: export of goods (FOB)", "type": "money"},
+      {"name": "earnings_fees", "label": "Earnings in foreign exchange: royalty, know-how, professional and consultation fees", "type": "money"},
+      {"name": "earnings_interest_dividend", "label": "Earnings in foreign exchange: interest and dividend", "type": "money"},
+      {"name": "earnings_other", "label": "Earnings in foreign exchange: other income", "type": "money"},
+      {"name": "earnings_other_nature", "label": "Other income in foreign exchange: nature", "type": "text"}
+    ]},
     {"code": "related_parties", "title": "Related party disclosures (AS 18)", "fields": [{"name": "parties", "label": "Related parties", "type": "table", "required": true, "columns": [{"name": "name", "label": "Name", "type": "text", "required": true}, {"name": "relationship", "label": "Relationship", "type": "enum", "required": true, "options": ["Holding company", "Subsidiary", "Fellow subsidiary", "Associate", "Key management personnel", "Relative of key management personnel", "Enterprise influenced by key management personnel or relatives"]}, {"name": "ledger", "label": "Ledger (for the closing balance)", "type": "ledger"}]}, {"name": "transactions", "label": "Transactions during the year", "type": "table", "columns": [{"name": "party", "label": "Party", "type": "text", "required": true}, {"name": "nature", "label": "Nature of transaction", "type": "text", "required": true}, {"name": "amount", "label": "Amount", "type": "money", "required": true}]}]},
     {"code": "contingencies", "title": "Contingent liabilities and commitments", "fields": [{"name": "contingent", "label": "Contingent liabilities not provided for", "type": "table", "columns": [{"name": "nature", "label": "Nature", "type": "text", "required": true}, {"name": "amount", "label": "Amount", "type": "money", "required": true}]}, {"name": "commitments", "label": "Commitments", "type": "table", "columns": [{"name": "nature", "label": "Nature", "type": "text", "required": true}, {"name": "amount", "label": "Amount", "type": "money", "required": true}]}]},
     {"code": "cwip_ageing", "title": "Capital work-in-progress and intangibles under development: ageing", "fields": [{"name": "projects", "label": "Projects", "type": "table", "required": true, "columns": [{"name": "kind", "label": "Asset", "type": "enum", "required": true, "options": ["Capital work-in-progress", "Intangible assets under development"]}, {"name": "project", "label": "Project", "type": "text", "required": true}, {"name": "status", "label": "Status", "type": "enum", "required": true, "options": ["In progress", "Temporarily suspended"]}, {"name": "less_than_1", "label": "Less than 1 year", "type": "money"}, {"name": "years_1_2", "label": "1-2 years", "type": "money"}, {"name": "years_2_3", "label": "2-3 years", "type": "money"}, {"name": "more_than_3", "label": "More than 3 years", "type": "money"}, {"name": "completion", "label": "Overdue or over budget: expected completion", "type": "longtext"}]}]},
@@ -173,9 +198,10 @@
     {"code": "N.EMP", "title": "Employee benefits expense", "lines": ["PL.EX.EMP"]},
     {"code": "N.FIN", "title": "Finance costs", "lines": ["PL.EX.FIN"]},
     {"code": "N.DEP", "title": "Depreciation and amortization expense", "lines": ["PL.EX.DEP"]},
-    {"code": "N.OEX", "title": "Other expenses", "lines": ["PL.EX.OEX"]},
+    {"code": "N.OEX", "title": "Other expenses", "lines": ["PL.EX.OEX"], "form": "auditor_payments", "tie": "auditor_payments_total", "tie_head": "auditor"},
     {"code": "N.EXC", "title": "Exceptional and extraordinary items", "lines": ["PL.BT.EXC", "PL.BT.EXT"]},
     {"code": "N.TAX", "title": "Tax expense", "lines": ["PL.BT.TAX"]},
+    {"code": "N.FX", "title": "Imports, and earnings and expenditure in foreign currency", "form": "foreign_exchange"},
     {"code": "N.RATIOS", "title": "Ratios", "form": "ratio_inputs", "ratios": true},
     {"code": "N.RPT", "title": "Related party disclosures", "form": "related_parties"},
     {"code": "N.CONT", "title": "Contingent liabilities and commitments", "form": "contingencies"},
@@ -429,7 +455,7 @@
         {"code": "interest", "label": "Interest income"},
         {"code": "dividend", "label": "Dividend income"},
         {"code": "investments", "label": "Net gain on sale of investments"},
-        {"code": "other", "label": "Other non-operating income", "itemise": true}
+        {"code": "other", "label": "Other non-operating income", "itemise": true, "club_small": true}
       ],
       "rules": [
         {"head": "investments", "contains": ["sale of investment", "sale of investments", "gain on investment", "gain on investments", "capital gain", "capital gains"]},
@@ -484,7 +510,7 @@
         {"code": "auditor", "label": "Payments to the auditor"},
         {"code": "csr", "label": "Corporate social responsibility expenditure"},
         {"code": "prior_period", "label": "Prior period items"},
-        {"code": "other", "label": "Miscellaneous expenses", "itemise": true}
+        {"code": "other", "label": "Miscellaneous expenses", "itemise": true, "club_small": true}
       ],
       "rules": [
         {"head": "auditor", "contains": ["audit fee", "audit fees", "auditor", "auditors", "statutory audit", "tax audit"]},

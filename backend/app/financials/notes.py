@@ -93,14 +93,19 @@ def _sub_head(setup: Mapping[str, Any], ledger: Mapping[str, Any], groups: set[s
 
 
 def _classify_line(line: dict[str, Any], setup: Mapping[str, Any], overrides: Mapping[str, str], groups: Mapping[str, set[str]],
-                   reclassed: Mapping[str, set[str]], has_prior: bool) -> list[dict[str, Any]]:
-    """Tag each ledger with its sub-head and return the sub-heads that hold a ledger, in the pack's order."""
+                   reclassed: Mapping[str, set[str]], has_prior: bool, thresholds: tuple[Decimal, Decimal | None] | None = None) -> list[dict[str, Any]]:
+    """Tag each ledger with its sub-head and return the sub-heads that hold a ledger, in the pack's order.
+
+    In a sub-head that clubs small items, a ledger over the materiality threshold in either year is marked to show on its own.
+    """
     heads = {head["code"]: {**head, "itemise": bool(head.get("itemise")), "amount": ZERO, "prior": ZERO if has_prior else None} for head in setup["heads"]}
     used = set()
     for ledger in line["ledgers"]:
         code = overrides.get(ledger["key"]) or _sub_head(setup, ledger, groups.get(ledger["key"], set()), reclassed.get(ledger["key"], set()))
         ledger["sub_head"] = code
         used.add(code)
+        if heads[code].get("club_small") and thresholds:
+            ledger["separate"] = abs(ledger["amount"] or ZERO) > thresholds[0] or (thresholds[1] is not None and abs(ledger.get("prior") or ZERO) > thresholds[1])
         heads[code]["amount"] += ledger["amount"] or ZERO
         if has_prior:
             heads[code]["prior"] += ledger.get("prior") or ZERO
@@ -131,7 +136,14 @@ def display_rows(line: Mapping[str, Any]) -> list[tuple[str, Decimal, Decimal | 
     rows = []
     for head in line["sub_heads"]:
         if head["itemise"]:
-            rows += [ledger_row(ledger) for ledger in line["ledgers"] if ledger["sub_head"] == head["code"]]
+            ledgers = [ledger for ledger in line["ledgers"] if ledger["sub_head"] == head["code"]]
+            # Schedule III 5(i)(c): items over the threshold show on their own; the rest are clubbed under the head.
+            small = [ledger for ledger in ledgers if ledger.get("separate") is False]
+            rows += [ledger_row(ledger) for ledger in ledgers if ledger.get("separate") is not False]
+            if small:
+                # Released drafts hold amounts as strings.
+                total = lambda key: sum((Decimal(str(ledger.get(key) or 0)) for ledger in small), ZERO)
+                rows.append((head["label"], total("amount"), None if head["prior"] is None else total("prior"), None))
         else:
             rows.append((head["label"], head["amount"], head["prior"], head["code"]))
     return rows
@@ -180,6 +192,12 @@ def build_notes(
             if row.get("ledger") is not None and row.get("sub_head") in by_option:
                 code, head = by_option[row["sub_head"]]
                 overrides.setdefault(code, {})[f"ledger:{int(row['ledger'])}"] = head
+    thresholds = None
+    materiality = pack.data.get("materiality")
+    if materiality:
+        revenue = face.get(materiality["line"]) or {"current": ZERO, "prior": ZERO if has_prior else None}
+        limit = lambda amount: max(abs(amount) * Decimal(materiality["percent"]) / 100, Decimal(materiality["floor"]))
+        thresholds = (limit(revenue["current"]), limit(revenue["prior"] or ZERO) if has_prior else None)
     notes: list[dict[str, Any]] = []
     refs: dict[str, int] = {}
     form_applies: dict[str, bool] = {}
@@ -198,7 +216,7 @@ def build_notes(
         lines = [{**line, "ledgers": [dict(ledger) for ledger in line["ledgers"]]} for line in note_lines]
         for line in lines:
             if line["code"] in sub_heads:
-                line["sub_heads"] = _classify_line(line, sub_heads[line["code"]], overrides.get(line["code"], {}), groups or {}, reclassed, has_prior)
+                line["sub_heads"] = _classify_line(line, sub_heads[line["code"]], overrides.get(line["code"], {}), groups or {}, reclassed, has_prior, thresholds)
         total = sum((line["current"] for line in lines), ZERO)
         note: dict[str, Any] = {
             "code": spec["code"],
@@ -251,7 +269,9 @@ def build_notes(
             )
         if spec.get("tie") and payload is not None:
             value = TIES[spec["tie"]](payload)
-            note["tie"] = {"name": spec["tie"], "value": value, "face": total, "difference": value - total, "status": "pass" if value == total else "fail"}
+            # A tie to one sub-head (payments to the auditor) compares with that sub-head, not the whole note.
+            face_value = next((h["amount"] for line in lines for h in line.get("sub_heads", ()) if h["code"] == spec["tie_head"]), ZERO) if spec.get("tie_head") else total
+            note["tie"] = {"name": spec["tie"], "value": value, "face": face_value, "difference": value - face_value, "status": "pass" if value == face_value else "fail"}
         notes.append(note)
 
     checklist = []
