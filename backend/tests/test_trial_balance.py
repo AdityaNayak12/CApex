@@ -1,0 +1,191 @@
+import io
+from datetime import date
+from decimal import Decimal
+from types import SimpleNamespace
+
+import openpyxl
+import pytest
+from sqlalchemy import func, select
+
+from app.db.models import BalanceCheckpoint, ImportBatch
+from app.ingestion.baseline import BaselineValidationError, normalize_balance_checkpoint_xlsx
+from app.ingestion.trial_balance import TrialBalanceFormatError, compare_to_books, read_trial_balance_xlsx
+
+from tests.test_baseline_ingestion import _stage, baseline_session  # noqa: F401  (fixture)
+
+
+def _xlsx(rows, merge=()):
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    for row in rows:
+        sheet.append(row)
+    for cells in merge:
+        sheet.merge_cells(cells)
+    out = io.BytesIO()
+    workbook.save(out)
+    return out.getvalue()
+
+
+def _tally_layout(ledgers):
+    """Tally's Excel export: title rows, 'Particulars' with the period, merged 'Closing Balance' over Debit/Credit."""
+    rows = [
+        ["Baseline Test Entity"],
+        ["Trial Balance"],
+        ["Particulars", "Baseline Test Entity\n1-Apr-24 to 31-Mar-25", None],
+        [None, "Closing Balance", None],
+        [None, "Debit", "Credit"],
+        *ledgers,
+        ["Grand Total", 100, 100],
+    ]
+    return _xlsx(rows, merge=("B4:C4",))
+
+
+def test_reads_tally_stacked_header_with_debit_credit_columns():
+    rows, layout = read_trial_balance_xlsx(_tally_layout([
+        ["Current Assets", 100, None],
+        ["Cash", 100, None],
+        ["Capital", None, 60],
+        ["Revenue", None, 40],
+    ]))
+    assert layout == {"header_row": 3, "has_opening": False, "has_closing": True, "has_code": False}
+    assert [(r.name, r.closing) for r in rows] == [
+        ("Current Assets", Decimal("100.00")),
+        ("Cash", Decimal("100.00")),
+        ("Capital", Decimal("-60.00")),
+        ("Revenue", Decimal("-40.00")),
+    ]
+
+
+def test_reads_single_header_with_dr_cr_text_and_opening():
+    rows, layout = read_trial_balance_xlsx(_xlsx([
+        ["Ledger Code", "Particulars", "Opening Balance", "Debit", "Credit", "Closing Balance"],
+        ["1000", "Cash", "50.00 Dr", 70, 20, "1,00.00 Dr"],
+        ["2000", "Capital", "(50.00)", 0, 10, "60.00 Cr"],
+    ]))
+    assert layout["has_opening"] and layout["has_closing"] and layout["has_code"]
+    assert [(r.code, r.opening, r.closing) for r in rows] == [
+        ("1000", Decimal("50.00"), Decimal("100.00")),
+        ("2000", Decimal("-50.00"), Decimal("-60.00")),
+    ]
+
+
+def test_plain_debit_credit_sheet_is_a_closing_trial_balance():
+    rows, layout = read_trial_balance_xlsx(_xlsx([["Account Name", "Debit", "Credit"], ["Cash", 10, None], ["Sales", None, 10]]))
+    assert layout["has_closing"] and not layout["has_opening"]
+    assert [r.closing for r in rows] == [Decimal("10.00"), Decimal("-10.00")]
+
+
+def test_sheet_without_ledger_column_is_rejected():
+    with pytest.raises(TrialBalanceFormatError, match="No trial balance header"):
+        read_trial_balance_xlsx(_xlsx([["Foo", "Bar"], [1, 2]]))
+
+
+def test_compare_flags_differences_and_missing_ledgers_only():
+    accounts = [SimpleNamespace(id=i, name=n, external_code=None) for i, n in [(1, "Cash"), (2, "Capital"), (3, "Revenue"), (4, "Rent")]]
+    rows, _ = read_trial_balance_xlsx(_xlsx([
+        ["Particulars", "Closing Balance"],
+        ["Current Assets", 100],      # group row: no ledger, listed as unmatched without a finding
+        ["cash ", 100],               # agrees (name match ignores case and spacing)
+        ["Capital", -55],             # differs by 5
+        ["Revenue", "40.50 Cr"],      # within the ₹1 tolerance
+        ["Suspense", 7],              # not in the books
+    ]))
+    report = compare_to_books(rows, accounts, {1: Decimal("100"), 2: Decimal("-60"), 3: Decimal("-40"), 4: Decimal("12")})
+    status = {line["name"]: line["status"] for line in report["lines"]}
+    assert status == {
+        "Cash": "agrees", "Capital": "differs", "Revenue": "agrees", "Rent": "missing_in_client_tb",
+        "Current Assets": "not_in_books", "Suspense": "not_in_books",
+    }
+    capital = next(line for line in report["lines"] if line["name"] == "Capital")
+    assert capital["difference"] == Decimal("5.00")
+
+
+def test_trial_balance_export_becomes_the_opening_baseline(baseline_session):  # noqa: F811
+    session, entity_id = baseline_session
+    contents = _tally_layout([
+        ["Current Assets", 100, None],
+        ["Cash", 100, None],
+        ["Capital", None, 100],
+    ])
+    batch = _stage(session, entity_id, contents)
+    report = normalize_balance_checkpoint_xlsx(contents, entity_id, session, import_batch_id=batch.id)
+
+    assert report["baseline_coverage"]["complete"] is True
+    checkpoints = {c.ledger_account.name: c for c in session.scalars(select(BalanceCheckpoint).where(BalanceCheckpoint.import_batch_id == batch.id))}
+    assert {n: c.balance for n, c in checkpoints.items()} == {"Cash": Decimal("100.00"), "Capital": Decimal("-100.00"), "Revenue": Decimal("0.00")}
+    assert {c.balance_date for c in checkpoints.values()} == {date(2025, 3, 31)}
+    layout = session.get(ImportBatch, batch.id).source_metadata["trial_balance_layout"]
+    assert layout["assumed_zero_accounts"] == ["Revenue"]
+
+
+def test_unbalanced_trial_balance_names_the_rows_it_could_not_match(baseline_session):  # noqa: F811
+    session, entity_id = baseline_session
+    contents = _tally_layout([["Cash", 100, None], ["Capital", None, 60], ["Reserves", None, 40]])
+    batch = _stage(session, entity_id, contents)
+    with pytest.raises(BaselineValidationError, match="Rows not matched to a ledger in the books: Reserves"):
+        normalize_balance_checkpoint_xlsx(contents, entity_id, session, import_batch_id=batch.id)
+
+
+def test_missing_balance_column_is_reported(baseline_session):  # noqa: F811
+    session, entity_id = baseline_session
+    contents = _tally_layout([["Cash", 100, None], ["Capital", None, 100]])
+    batch = _stage(session, entity_id, contents)
+    with pytest.raises(BaselineValidationError, match="no opening balance column"):
+        normalize_balance_checkpoint_xlsx(contents, entity_id, session, import_batch_id=batch.id, balance_column="opening")
+
+
+def test_client_trial_balance_route_raises_findings_for_differences(db_session_fixture, monkeypatch):
+    from conftest import TestingSessionLocal
+    from fastapi.testclient import TestClient
+
+    import app.routers.analytics as analytics_router
+    from app.audit.planning import Engagement
+    from app.auth.security import create_access_token, hash_password
+    from app.db.models import AuditException, Entity, FinancialPeriod, LedgerAccount, Organization, TrialBalanceSnapshot, User
+    from app.main import app
+
+    db = TestingSessionLocal()
+    organization = Organization(name="TB firm")
+    db.add(organization)
+    db.flush()
+    user = User(organization_id=organization.id, email="tb@example.com", hashed_password=hash_password("password-123"), email_verified=True, role="manager")
+    entity = Entity(organization_id=organization.id, name="TB client", materiality_threshold=Decimal("100"))
+    db.add_all([user, entity])
+    db.flush()
+    engagement = Engagement(organization_id=organization.id, entity_id=entity.id, name="FY25", period_start=date(2025, 4, 1), period_end=date(2026, 3, 31))
+    cash = LedgerAccount(entity_id=entity.id, external_code="1100", name="Cash")
+    capital = LedgerAccount(entity_id=entity.id, external_code="2100", name="Capital")
+    db.add_all([engagement, cash, capital])
+    db.flush()
+    period = FinancialPeriod(entity_id=entity.id, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31), source="gl_upload")
+    db.add(period)
+    db.flush()
+    batch = ImportBatch(entity_id=entity.id, financial_period_id=period.id, source="gl_upload", original_filename="gl.xlsx", content_sha256="b" * 64, status="ACTIVE")
+    db.add(batch)
+    db.flush()
+    for account, closing in ((cash, Decimal("120")), (capital, Decimal("-120"))):
+        db.add(TrialBalanceSnapshot(import_batch_id=batch.id, entity_id=entity.id, ledger_account_id=account.id, period_start=date(2025, 4, 1),
+                                    period_end=date(2026, 3, 31), opening_balance=0, total_debits=0, total_credits=0, closing_balance=closing))
+    db.commit()
+    monkeypatch.setattr(analytics_router, "resolve_active_dataset", lambda *_args: {"active_batch_ids": [batch.id], "baseline_batch_ids": [], "financial_year": 2025})
+
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {create_access_token(user.id, organization.id)}"}
+    contents = _xlsx([["Particulars", "Closing Balance"], ["Cash", 120], ["Capital", -100], ["Suspense", -20]])
+
+    def post():
+        return client.post(f"/engagements/{engagement.id}/analytics/client-trial-balance", headers=headers,
+                           files={"file": ("tb.xlsx", contents, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
+
+    response = post()
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["counts"] == {"agrees": 1, "differs": 1, "not_in_books": 1}
+    assert body["finding_count"] == 1
+    findings = db.scalars(select(AuditException).where(AuditException.engagement_id == engagement.id)).all()
+    assert [(f.rule_id, f.ledger_account_id) for f in findings] == [("ANALYTICS-TB-AGREEMENT", capital.id)]
+    assert "shows -100.00, the books show -120.00 (difference 20.00)" in findings[0].message
+
+    assert post().json()["finding_count"] == 1  # same file again: no duplicate finding
+    assert db.scalar(select(func.count()).select_from(AuditException).where(AuditException.engagement_id == engagement.id)) == 1
+    db.close()
