@@ -76,10 +76,10 @@ def test_tds_end_to_end_flow_is_scoped_logged_and_idempotent():
     assert ledgers["Contract Labour"]["nature_code"] == "CONTRACT_WORK"
     assert ledgers["Legal Fees"]["nature_code"] is None
 
-    upload = client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"file": ("challans.csv", CHALLANS, "text/csv")})
+    upload = client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"files": ("challans.csv", CHALLANS, "text/csv")})
     assert upload.status_code == 201, upload.text
-    again = client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"file": ("challans.csv", CHALLANS, "text/csv")})
-    assert again.status_code == 200 and again.json()["id"] == upload.json()["id"]
+    again = client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"files": ("challans.csv", CHALLANS, "text/csv")})
+    assert again.status_code == 200 and again.json()[0]["id"] == upload.json()[0]["id"]
 
     first = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={})
     assert first.status_code == 201, first.text
@@ -117,7 +117,7 @@ def test_tds_end_to_end_flow_is_scoped_logged_and_idempotent():
 def test_bad_challan_file_is_rejected():
     headers = _register()
     engagement_id = _engagement(headers)
-    response = client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"file": ("c.csv", b"BSR Code,Section\n0510308,94C\n", "text/csv")})
+    response = client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"files": ("c.csv", b"BSR Code,Section\n0510308,94C\n", "text/csv")})
     assert response.status_code == 422
 
 
@@ -175,7 +175,7 @@ def test_statement_upload_drives_gates_and_waiver():
     engagement_id = _engagement(headers)
     ids = _seed_books(engagement_id)
     client.put(f"/engagements/{engagement_id}/tds/nature-mappings", headers=headers, json={"ledger_account_id": ids["legal"], "nature_code": "PROFESSIONAL_FEES", "rationale": "Retainer for legal advice"})
-    assert client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"file": ("c.csv", CHALLANS, "text/csv")}).status_code == 201
+    assert client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"files": ("c.csv", CHALLANS, "text/csv")}).status_code == 201
 
     no_date = client.post(f"/engagements/{engagement_id}/tds/statements", headers=headers, files={"file": ("q1.txt", statement_26q(), "text/plain")})
     assert no_date.status_code == 422
@@ -214,7 +214,7 @@ def test_clause34_export_findings_and_workpaper():
     engagement_id = _engagement(headers)
     ids = _seed_books(engagement_id)
     client.put(f"/engagements/{engagement_id}/tds/nature-mappings", headers=headers, json={"ledger_account_id": ids["legal"], "nature_code": "PROFESSIONAL_FEES", "rationale": "Retainer"})
-    client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"file": ("c.csv", CHALLANS, "text/csv")})
+    client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"files": ("c.csv", CHALLANS, "text/csv")})
     q1 = statement_26q(challans=[("1", "0510308", "00011", "05062025", "1000.00", "0.00")], deductees=[("1", "AAACA1234A", "Acme Builders", "94C", "1000.00", "50000.00", "10052025", "10052025")])
     client.post(f"/engagements/{engagement_id}/tds/statements", headers=headers, data={"filed_on": "2025-08-04"}, files={"file": ("q1.txt", q1, "text/plain")})
     run = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()
@@ -252,10 +252,10 @@ def test_form26as_upload_requires_as_of_and_feeds_run():
     engagement_id = _engagement(headers)
     _seed_books(engagement_id)
     url = f"/engagements/{engagement_id}/tds/form26as"
-    assert client.post(url, headers=headers, files={"file": ("26as.txt", FORM26AS_TEXT, "text/plain")}).status_code == 422
-    up = client.post(url, headers=headers, data={"as_of": "2025-12-01"}, files={"file": ("26as.txt", FORM26AS_TEXT, "text/plain")})
+    assert client.post(url, headers=headers, files={"files": ("26as.txt", FORM26AS_TEXT, "text/plain")}).status_code == 422
+    up = client.post(url, headers=headers, data={"as_of": "2025-12-01"}, files={"files": ("26as.txt", FORM26AS_TEXT, "text/plain")})
     assert up.status_code == 201, up.text
-    assert up.json()["row_count"] == 2 and up.json()["meta"]["as_of"] == "2025-12-01"
+    assert up.json()[0]["row_count"] == 2 and up.json()[0]["meta"]["as_of"] == "2025-12-01"
     run = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()
     assert "CREDIT_NOT_IN_BOOKS" in {e["code"] for e in run["exceptions"]}  # the books have no TDS receivable
     assert run["summary"]["receivable"]["form26as"] == "10000.00"
@@ -301,3 +301,93 @@ def test_real_tally_shape_no_flags_and_empty_tags_are_not_deductees():
     ledgers = {row["name"]: row for row in client.get(f"/engagements/{engagement_id}/tds/ledgers", headers=headers).json()}
     assert "Office Expenses" not in ledgers
     assert ledgers["Acme Builders"]["role"] == "party"
+
+
+FORM26AS_CSV_HEADER = "TAN of Deductor,Name of Deductor,Section,Transaction Date,Status of Booking,Amount Paid / Credited,Tax Deducted,TDS Deposited\n"
+FORM26AS_ACME = "MUMA11111A,ACME BUYERS PRIVATE LIMITED,194C,15-May-2025,F,500000,10000,10000\n"
+FORM26AS_GLOBEX = "DELG22222B,GLOBEX LTD,194J,20-Jun-2025,U,100000,2000,2000\n"
+
+
+def test_challans_upload_many_files_at_once_including_receipt_pdfs():
+    from tds_fixtures import challan_receipt_pdf
+
+    headers = _register()
+    engagement_id = _engagement(headers)
+    _seed_books(engagement_id)
+    url = f"/engagements/{engagement_id}/tds/challans"
+    july = challan_receipt_pdf(serial="00012", deposited="07-Jul-2025", section="94J", tax="6,000")
+    files = [("files", ("challans.csv", CHALLANS, "text/csv")), ("files", ("july.pdf", july, "application/pdf")), ("files", ("july-copy.pdf", july, "application/pdf"))]
+    up = client.post(url, headers=headers, files=files)
+    assert up.status_code == 201, up.text
+    assert [s["original_filename"] for s in up.json()] == ["challans.csv", "july.pdf"]  # the identical copy is loaded once
+    assert up.json()[1]["rows"] == [{"cin": "05103080707202500012", "bsr_code": "0510308", "challan_serial": "00012", "deposit_date": "2025-07-07", "section_code": "94J", "tax_amount": "6000", "interest": "0", "fee": "0", "source_row_number": 1}]
+    assert client.post(url, headers=headers, files=files).status_code == 200  # nothing new
+
+    run = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()
+    assert run["summary"]["challan_total"] == "7000"
+
+
+def test_challan_upload_is_all_or_nothing_and_names_the_bad_file():
+    from tds_fixtures import challan_receipt_pdf
+
+    headers = _register()
+    engagement_id = _engagement(headers)
+    url = f"/engagements/{engagement_id}/tds/challans"
+    bad = client.post(url, headers=headers, files=[("files", ("good.csv", CHALLANS, "text/csv")), ("files", ("scan.pdf", b"%PDF-1.4 not really", "application/pdf"))])
+    assert bad.status_code == 422 and bad.json()["detail"].startswith("scan.pdf: ")
+    demand = client.post(url, headers=headers, files=[("files", ("demand.pdf", challan_receipt_pdf(minor_head="400"), "application/pdf"))])
+    assert demand.status_code == 422 and "minor head 200" in demand.json()["detail"]
+    assert client.get(url, headers=headers).json() == []
+
+    # The same challan as a CSV row and as a receipt PDF is caught, in one upload or across uploads.
+    same = challan_receipt_pdf()  # BSR 0510308, 05-Jun-2025, serial 00011, as in CHALLANS
+    together = client.post(url, headers=headers, files=[("files", ("c.csv", CHALLANS, "text/csv")), ("files", ("june.pdf", same, "application/pdf"))])
+    assert together.status_code == 409 and together.json()["detail"] == "june.pdf: challan 05103080506202500011 is already loaded from c.csv"
+    assert client.post(url, headers=headers, files={"files": ("c.csv", CHALLANS, "text/csv")}).status_code == 201
+    assert client.post(url, headers=headers, files={"files": ("june.pdf", same, "application/pdf")}).status_code == 409
+
+
+def test_form26as_parts_of_one_download_are_read_together_and_later_download_supersedes():
+    from tds_fixtures import FORM26AS_TEXT
+
+    headers = _register()
+    engagement_id = _engagement(headers)
+    _seed_books(engagement_id)
+    url = f"/engagements/{engagement_id}/tds/form26as"
+    parts = [("files", ("part1.csv", (FORM26AS_CSV_HEADER + FORM26AS_ACME).encode(), "text/csv")), ("files", ("part2.csv", (FORM26AS_CSV_HEADER + FORM26AS_GLOBEX).encode(), "text/csv"))]
+    assert client.post(url, headers=headers, data={"as_of": "2025-12-01"}, files=parts).status_code == 201
+    receivable = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()["summary"]["receivable"]
+    assert float(receivable["form26as"]) == 10000 and float(receivable["not_final"]) == 2000  # Globex (status U) came from part2
+
+    # The text file of the same download repeats part1's lines: refused rather than counted twice.
+    dup = client.post(url, headers=headers, data={"as_of": "2025-12-01"}, files={"files": ("26as.txt", FORM26AS_TEXT, "text/plain")})
+    assert dup.status_code == 409 and dup.json()["detail"].startswith("26as.txt: its entries are already loaded from part")
+
+    same_bytes = client.post(url, headers=headers, data={"as_of": "2026-01-15"}, files={"files": ("jan.csv", (FORM26AS_CSV_HEADER + FORM26AS_ACME).encode(), "text/csv")})
+    assert same_bytes.status_code == 409 and "already loaded as part1.csv with a different date" in same_bytes.json()["detail"]
+    later = client.post(url, headers=headers, data={"as_of": "2026-01-15"}, files={"files": ("jan.csv", (FORM26AS_CSV_HEADER + FORM26AS_ACME + "\n").encode(), "text/csv")})
+    assert later.status_code == 201, later.text
+    receivable = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()["summary"]["receivable"]
+    assert float(receivable["form26as"]) == 10000 and float(receivable["not_final"]) == 0  # part1 and part2 superseded
+
+
+def test_source_delete_is_scoped_logged_and_changes_the_next_run():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    _seed_books(engagement_id)
+    source_id = client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"files": ("c.csv", CHALLANS, "text/csv")}).json()[0]["id"]
+    before = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()
+
+    other = _register()
+    other_engagement = _engagement(other)
+    assert client.delete(f"/engagements/{other_engagement}/tds/sources/{source_id}", headers=other).status_code == 404
+    assert client.delete(f"/engagements/{engagement_id}/tds/sources/{source_id}", headers=headers).status_code == 204
+    assert client.get(f"/engagements/{engagement_id}/tds/challans", headers=headers).json() == []
+    assert client.delete(f"/engagements/{engagement_id}/tds/sources/{source_id}", headers=headers).status_code == 404
+
+    after = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={}).json()
+    assert after["id"] != before["id"] and after["summary"]["challan_total"] == "0"
+    assert client.get(f"/engagements/{engagement_id}/tds/runs/{before['id']}", headers=headers).json()["summary"]["challan_total"] == before["summary"]["challan_total"]
+    with TestingSessionLocal() as db:
+        deleted = db.query(AuditActivity).filter_by(engagement_id=engagement_id, action="tds.source.deleted").one()
+    assert deleted.object_id == source_id

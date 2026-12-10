@@ -35,3 +35,31 @@ FORM26AS_TEXT = (
     "1^SHOULD NOT PARSE^MUMA33333C^^^^^1.00^1.00^1.00\n"
     "^1^194A^01-Jun-2025^F^10-Aug-2025^^1.00^1.00^1.00\n"
 ).encode()
+
+
+def challan_receipt_pdf(bsr="0510308", serial="00011", deposited="05-Jun-2025", section="94C", tax="1,000", minor_head="200"):
+    """A one-page text PDF laid out like the e-Pay Tax challan receipt (label line, then value line)."""
+    lines = [
+        "INCOME TAX DEPARTMENT", "Challan Receipt", "ITNS No. : 281", "TAN:", "MUMA12345B", "Name:", "CLIENT PRIVATE LIMITED",
+        "Assessment Year:", "2026-27", "Major Head:", "Income Tax (Other than Companies) (0020)",
+        "Minor Head:", f"TDS/TCS Payable by Taxpayer ({minor_head})", "Nature of Payment:", section, "Amount (in Rs.):", f"Rs. {tax}",
+        "CIN:", "25060500011SBIN", "Date of Deposit:", deposited, "BSR code:", bsr, "Challan No:", serial, "Tender Date:", "05/06/2025",
+        "Tax Breakup Details (Amount In Rs.)", "A Tax", f"Rs. {tax}", "B Surcharge", "Rs. 0", "C Cess", "Rs. 0", "D Interest", "Rs. 0",
+        "E Penalty", "Rs. 0", "F Fee under section 234E", "Rs. 0", f"Total (A+B+C+D+E+F) Rs. {tax}",
+    ]
+    stream = "BT /F1 10 Tf 12 TL 50 800 Td " + " T* ".join(f"({line.replace('(', chr(92) + '(').replace(')', chr(92) + ')')}) Tj" for line in lines) + " ET"
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out, offsets = "%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n{body}\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n" + "".join(f"{offset:010d} 00000 n \n" for offset in offsets)
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    return out.encode("latin-1")
