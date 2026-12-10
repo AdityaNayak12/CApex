@@ -56,6 +56,7 @@ export default function TdsPage() {
   const [clause34, setClause34] = useState<TdsClause34 | null>(null);
   const [filedOn, setFiledOn] = useState("");
   const [asOf, setAsOf] = useState("");
+  const [pdfPassword, setPdfPassword] = useState("");
   const sequence = useRef(0);
 
   const load = useCallback(async () => {
@@ -447,11 +448,22 @@ export default function TdsPage() {
                 Downloaded on
                 <input type="date" value={asOf} onChange={(ev) => setAsOf(ev.target.value)} className={inputCls} />
               </label>
+              <label className="flex items-center gap-2 text-[12px] text-muted-foreground">
+                PDF password
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={pdfPassword}
+                  onChange={(ev) => setPdfPassword(ev.target.value)}
+                  placeholder="Date of birth / incorporation (DDMMYYYY)"
+                  className={`${inputCls} w-72`}
+                />
+              </label>
               <FileDrop
-                accept=".txt,.csv,.xlsx"
+                accept=".txt,.pdf,.csv,.xlsx"
                 disabled={busy || !asOf}
-                hint={asOf ? "TRACES text file or its CSV / XLSX conversion. Parts of one download can go together." : "Set the download date first."}
-                onFiles={(files, skipped) => upload("26AS file", files, skipped, () => uploadTdsForm26as(BASE_URL, authFetch, engagementId, files, asOf))}
+                hint={asOf ? "TRACES text file, 26AS PDF, or a CSV / XLSX conversion. Parts of one download can go together. The PDF password is used once and not stored." : "Set the download date first."}
+                onFiles={(files, skipped) => upload("26AS file", files, skipped, () => uploadTdsForm26as(BASE_URL, authFetch, engagementId, files, asOf, pdfPassword))}
               />
             </div>
           )}

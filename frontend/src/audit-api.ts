@@ -512,10 +512,11 @@ export function uploadTdsStatement(baseUrl: string, authFetch: AuthFetch, engage
   return requestJson<TdsSourceFile>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/statements`), { method: "POST", body: form });
 }
 
-export function uploadTdsForm26as(baseUrl: string, authFetch: AuthFetch, engagementId: number, files: File[], asOf: string) {
+export function uploadTdsForm26as(baseUrl: string, authFetch: AuthFetch, engagementId: number, files: File[], asOf: string, password?: string) {
   const form = new FormData();
   for (const file of files) form.append("files", file);
   form.append("as_of", asOf);
+  if (password) form.append("password", password);
   return requestJson<TdsSourceFile[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/form26as`), { method: "POST", body: form });
 }
 

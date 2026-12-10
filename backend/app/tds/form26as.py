@@ -1,15 +1,20 @@
-"""Form 26AS Part I (TDS credits for the deductee) from the TRACES text file or a CSV/XLSX conversion.
+"""Form 26AS Part I (TDS credits for the deductee) from the TRACES text file, its PDF, or a CSV/XLSX conversion.
 
-shortcut: TRACES publishes no spec for the 26AS text layout; the text parser reads Part I by
+shortcut: TRACES publishes no spec for the 26AS text or PDF layout; both are read line by line by
 pattern (TAN, date, section, status, last three amounts), unverified until tested on a real file.
+A deductor name that the PDF wraps onto a second line keeps only its first line.
 """
 
 from __future__ import annotations
 
+import io
 import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 
 from app.ingestion.source_common import AdapterValidationError, read_tabular
 
@@ -59,7 +64,7 @@ def _parse_text(text: str) -> list[dict[str, Any]]:
     in_part_one = False
     deductor = ("", "")
     for line in text.splitlines():
-        fields = [f.strip() for f in line.split("^")]
+        fields = [f.strip() for f in line.split("^")] if "^" in line else line.split()  # text file is ^-delimited; PDF text is not
         upper = line.upper()
         if "PART-I" in upper.replace(" ", "-") and "PART-II" not in upper.replace(" ", "-"):
             in_part_one = True
@@ -71,7 +76,7 @@ def _parse_text(text: str) -> list[dict[str, Any]]:
             continue
         tan_index = next((i for i, f in enumerate(fields) if _TAN.match(f)), None)
         if tan_index is not None:
-            name = next((f for f in reversed(fields[:tan_index]) if f and not f.isdigit()), "")
+            name = " ".join(f for f in fields[:tan_index] if f and not f.isdigit())
             deductor = (name, fields[tan_index])
             continue
         on = next((_date(f) for f in fields if _date(f)), None)
@@ -83,9 +88,27 @@ def _parse_text(text: str) -> list[dict[str, Any]]:
     return rows
 
 
-def parse_form26as(content: bytes, filename: str | None = None) -> list[dict[str, Any]]:
+def _pdf_text(content: bytes, password: str | None) -> str:
+    try:
+        reader = PdfReader(io.BytesIO(content))
+        if reader.is_encrypted:
+            if not password:
+                raise AdapterValidationError("This 26AS PDF is password-protected. Enter its password: the date of birth or incorporation (DDMMYYYY).")
+            if not reader.decrypt(password):
+                raise AdapterValidationError("The password did not open this 26AS PDF.")
+        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    except PdfReadError as exc:
+        raise AdapterValidationError("The file is not a readable PDF.") from exc
+    if not text.strip():
+        raise AdapterValidationError("The PDF has no text. Upload the 26AS PDF downloaded from TRACES; scanned copies are not read.")
+    return text
+
+
+def parse_form26as(content: bytes, filename: str | None = None, password: str | None = None) -> list[dict[str, Any]]:
     suffix = (filename or "").lower().rsplit(".", 1)[-1]
-    if suffix in {"csv", "xlsx"} or content[:2] == b"PK":
+    if content[:5] == b"%PDF-" or suffix == "pdf":
+        rows = _parse_text(_pdf_text(content, password))
+    elif suffix in {"csv", "xlsx"} or content[:2] == b"PK":
         rows = []
         for row_number, raw in read_tabular(content, filename)[0]:
             keyed = {" ".join(str(k).casefold().split()): v for k, v in raw.items()}
