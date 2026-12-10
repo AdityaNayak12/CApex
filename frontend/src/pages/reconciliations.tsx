@@ -42,6 +42,9 @@ import {
 import type { BankLedger, Reconciliation, ReconciliationKind, ReconciliationStatus } from "../types";
 import { inr } from "../lib/format";
 import { cn } from "@/lib/utils";
+import { plural } from "../lib/files";
+import { formatBytes } from "../lib/live/evidence";
+import { FileDrop, SourceList } from "../components/FileUploads";
 import { ArrowLeft, ArrowRight, Check, Download, FileUp, GitCompareArrows, Settings2, Trash2, Upload } from "lucide-react";
 
 const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
@@ -63,7 +66,7 @@ export default function ReconciliationsPage() {
   const [panel, setPanel] = useState(false);
   const [mode, setMode] = useState<"files" | "rows">("files");
   const [kind, setKind] = useState<ReconciliationKind>("gst_2b_purchases");
-  const [sourceFile, setSourceFile] = useState<File | null>(null);
+  const [sourceFiles, setSourceFiles] = useState<File[]>([]);
   const [bookFile, setBookFile] = useState<File | null>(null);
   const [bankLedgers, setBankLedgers] = useState<BankLedger[]>([]);
   const [bookLedgerId, setBookLedgerId] = useState<number | null>(null);
@@ -128,6 +131,7 @@ export default function ReconciliationsPage() {
       return;
     }
     setKind(value);
+    if (value === "bank") setSourceFiles((prev) => prev.slice(0, 1)); // a bank statement is matched one file at a time
     setIdempotencyKey(newIdempotencyKey());
   };
 
@@ -135,11 +139,11 @@ export default function ReconciliationsPage() {
     e.preventDefault();
     if (engagementId === null || !canWrite) return;
     const engagementAtStart = engagementId;
-    if (mode === "files" && !sourceFile) {
+    if (mode === "files" && sourceFiles.length === 0) {
       toast("Source file required", "Choose a CSV, XLSX, or PDF evidence file first.", "info");
       return;
     }
-    if (mode === "files" && !bookFile && !ledgerBooks && booksFileRequired(sourceFile?.name)) {
+    if (mode === "files" && !bookFile && !ledgerBooks && sourceFiles.some((f) => booksFileRequired(f.name))) {
       toast(`${bookFileLabel(kind)} required`, "Without it every source row is reported as missing. It is optional only for a PDF source.", "info");
       return;
     }
@@ -157,10 +161,10 @@ export default function ReconciliationsPage() {
     }
     setImporting(true);
     try {
-      if (mode === "files" && sourceFile) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFile, ledgerBooks ? null : bookFile, idempotencyKey, ledgerBooks ? bookLedgerId : null);
+      if (mode === "files" && sourceFiles.length) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFiles, ledgerBooks ? null : bookFile, idempotencyKey, ledgerBooks ? bookLedgerId : null);
       else await createReconciliation(BASE_URL, authFetch, engagementId, { kind, source_rows: sourceRows, book_rows: bookRows, idempotency_key: idempotencyKey });
       toast(mode === "files" ? "Reconciliation imported" : "Reconciliation created");
-      setSourceFile(null);
+      setSourceFiles([]);
       setBookFile(null);
       setSourceJson("");
       setBookJson("");
@@ -245,19 +249,31 @@ export default function ReconciliationsPage() {
             </label>
             {mode === "files" ? (
               <>
-                <label className={labelCls}>
-                  {sourceFileLabel(kind)}
-                  <input
-                    key={`s${fileInputs}`}
-                    type="file"
+                <div className={cn(labelCls, "md:col-span-2")}>
+                  <span>{sourceFileLabel(kind)}</span>
+                  <FileDrop
                     accept=".csv,.xlsx,.pdf"
-                    className={inputCls}
-                    onChange={(e) => {
-                      setSourceFile(e.target.files?.[0] ?? null);
+                    multiple={kind !== "bank"}
+                    disabled={importing}
+                    hint={kind === "bank" ? "One statement per reconciliation." : "Pick several return periods at once, e.g. one GSTR-2B per month. Upload PDF returns and CSV / XLSX exports as separate reconciliations."}
+                    onFiles={(files, skipped) => {
+                      if (skipped.length) toast(`${plural(skipped.length, "file")} skipped`, `Not a CSV, XLSX or PDF: ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? " …" : ""}`, "info");
+                      if (!files.length) return;
+                      setSourceFiles((prev) => (kind === "bank" ? files : [...prev, ...files.filter((f) => !prev.some((p) => p.name === f.name && p.size === f.size))]));
                       setIdempotencyKey(newIdempotencyKey());
                     }}
                   />
-                </label>
+                  {sourceFiles.length > 0 && (
+                    <SourceList
+                      rows={sourceFiles.map((f, i) => ({ id: i, name: f.name, details: <Chip>{formatBytes(f.size)}</Chip> }))}
+                      onRemove={(row) => {
+                        setSourceFiles((prev) => prev.filter((_, i) => i !== row.id));
+                        setIdempotencyKey(newIdempotencyKey());
+                      }}
+                      disabled={importing}
+                    />
+                  )}
+                </div>
                 {kind === "bank" && (
                   <label className={labelCls}>
                     Bank ledger from the imported books
@@ -281,7 +297,7 @@ export default function ReconciliationsPage() {
                 )}
                 <label className={cn(labelCls, ledgerBooks && "opacity-50")}>
                   <span>
-                    {bookFileLabel(kind)} {ledgerBooks ? <span>(not needed: using the bank ledger)</span> : booksFileRequired(sourceFile?.name) ? <span className="text-high">*</span> : <span>(optional for a PDF source)</span>}
+                    {bookFileLabel(kind)} {ledgerBooks ? <span>(not needed: using the bank ledger)</span> : sourceFiles.some((f) => booksFileRequired(f.name)) ? <span className="text-high">*</span> : <span>(optional for a PDF source)</span>}
                   </span>
                   <input
                     key={`b${fileInputs}`}

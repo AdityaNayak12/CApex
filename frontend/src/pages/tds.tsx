@@ -25,11 +25,12 @@ import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
-import { exceptionTotals, gatePill, ledgerGaps, matchRateLabel, money, plural, tdsCodeLabel } from "../lib/live/tds";
+import { exceptionTotals, gatePill, ledgerGaps, matchRateLabel, money, tdsCodeLabel } from "../lib/live/tds";
+import { plural } from "../lib/files";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "../lib/live/tds";
 import { AlertTriangle, Download, Play } from "lucide-react";
-import { FileDrop, SourceList } from "../components/TdsUploads";
-import type { SourceRow } from "../components/TdsUploads";
+import { FileDrop, SourceList } from "../components/FileUploads";
+import type { SourceRow } from "../components/FileUploads";
 
 const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const STATES: TdsExceptionState[] = ["open", "reviewed", "resolved", "accepted"];
