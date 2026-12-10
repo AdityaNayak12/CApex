@@ -66,6 +66,18 @@ def compute_dataset_fingerprint(items: Iterable[Any]) -> str:
 dataset_fingerprint = compute_dataset_fingerprint
 
 
+def fingerprint_digest(item: Any) -> str:
+    """One item's share of a streamed fingerprint (see fingerprint_from_digests)."""
+    value = _jsonable(_batch_fingerprint_value(item))
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def fingerprint_from_digests(digests: Iterable[str]) -> str:
+    """Order-independent identity from per-item digests, for datasets too large to hold at once."""
+    canonical = json.dumps(sorted(digests), separators=(",", ":"))
+    return hashlib.sha256(f"ledger-dataset-digests-v1:{canonical}".encode("utf-8")).hexdigest()
+
+
 def _lines(entry: Any) -> tuple[Any, ...]:
     return tuple(_field(entry, "lines", ()) or ())
 

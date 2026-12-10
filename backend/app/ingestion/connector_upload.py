@@ -32,6 +32,7 @@ from app.ingestion.limits import (
     read_upload_limited,
 )
 from app.ingestion.tally_http import validate_parsed_tally
+from app.ingestion.tally_normalizer import VoucherStream
 from app.ingestion.tally_parser import TallyConnectorError, parse_tally_xml
 from app.ingestion.schema import SourceFamily
 from app.observability import error_origin
@@ -52,8 +53,7 @@ UPLOAD_RATE_WINDOW_SECONDS = 60
 MAX_GZIP_RATIO = 200
 _GZIP_CHUNK_BYTES = 1024 * 1024
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
-# shortcut: every part of a set is parsed and held in memory at once, so the count bounds RAM;
-# move assembly to a background job if real exports need more.
+# Parts are parsed one at a time, so this bounds storage and import time, not memory.
 MAX_UPLOAD_PARTS = 32
 # An incomplete set older than this is dropped; the connector re-pulls on the next sync.
 UPLOAD_PART_TTL = timedelta(hours=24)
@@ -320,7 +320,11 @@ def _stage_part(db: Session, entity: Entity, meta: UploadMetadata, raw: bytes) -
 
 
 def _assemble_parts(db: Session, entity: Entity, meta: UploadMetadata) -> tuple[bytes, dict]:
-    """Parse each stored part and merge them into one export. Returns (raw gzip of all parts, parsed)."""
+    """Check every stored part, then return (raw gzip of all parts, parsed export with vouchers read part by part).
+
+    Only one part is parsed at a time: once here to validate the whole set before anything is written,
+    and again while the import streams its vouchers.
+    """
     # Row locks serialize a retried last part behind the first attempt, which then finds the batch and replays.
     rows = (
         db.query(ConnectorUploadPart)
@@ -329,24 +333,35 @@ def _assemble_parts(db: Session, entity: Entity, meta: UploadMetadata) -> tuple[
         .with_for_update()
         .all()
     )
-    merged: Optional[dict] = None
+    blobs = [row.gz_bytes for row in rows]
+
+    def parse(blob: bytes) -> dict:
+        return _parse_upload(read_gzip_bounded(blob, settings.max_connector_xml_bytes()), meta)
+
+    masters: Optional[dict] = None
     seen: set = set()
-    for row in rows:
-        part = _parse_upload(read_gzip_bounded(row.gz_bytes, settings.max_connector_xml_bytes()), meta)
+    count = outside = 0
+    for blob in blobs:
+        part = parse(blob)
         for voucher in part["vouchers"]:
             if voucher["source_voucher_id"] in seen:
                 raise TallyConnectorError(
                     f"Tally response contains duplicate voucher identifier '{voucher['source_voucher_id']}'."
                 )
             seen.add(voucher["source_voucher_id"])
-        if merged is None:
-            merged = part  # every part repeats the same groups and ledgers
-        else:
-            merged["vouchers"].extend(part["vouchers"])
-            merged["vouchers_outside_period"] += part["vouchers_outside_period"]
-    assert merged is not None  # called only once part_count parts are stored
+        count += len(part["vouchers"])
+        outside += part["vouchers_outside_period"]
+        if masters is None:
+            masters = {**part, "vouchers": None}  # every part repeats the same groups and ledgers
+    assert masters is not None  # called only once part_count parts are stored
+
+    def vouchers():
+        for blob in blobs:
+            yield from parse(blob)["vouchers"]
+
+    parsed = {**masters, "vouchers": VoucherStream(vouchers, count), "vouchers_outside_period": outside}
     # Concatenated gzip members are one valid gzip stream: the raw record of the whole set.
-    return b"".join(row.gz_bytes for row in rows), merged
+    return b"".join(blobs), parsed
 
 
 def resolve_uploader(db: Session, token: ConnectorToken) -> User:

@@ -172,7 +172,7 @@ Fixed limits (code constants, not settings):
 | --- | --- |
 | Compressed upload | 32 MiB (`MAX_UPLOAD_BYTES`) |
 | Decompression ratio | 200:1 |
-| Parts in one multi-part upload | 32 (`MAX_UPLOAD_PARTS`). The server parses every part when the last arrives, so this bounds its memory. Parts wait in `connector_upload_parts` for up to 24 hours. |
+| Parts in one multi-part upload | 32 (`MAX_UPLOAD_PARTS`). When the last part arrives the server parses the parts one at a time and imports in chunks of 2,000 vouchers, so memory stays flat as exports grow; the cap bounds storage and import time. Parts wait in `connector_upload_parts` for up to 24 hours. |
 | Upload rate | 30 uploads per 60 seconds per token. The counter is per server process, so with several workers the effective limit is higher. |
 
 The connector token needs no other server setting. Apply the migration `backend/alembic/versions/20261028_connector_tokens.py` (connector tokens and the entity Tally binding columns) before first use, for example `cd backend && alembic upgrade head`.

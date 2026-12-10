@@ -1,9 +1,11 @@
 """Normalize Tally data into legacy rows or canonical journal records."""
 
+import gc
 from datetime import date, datetime
 from decimal import Decimal
 from hashlib import sha256
-from typing import Any, Dict, List, Optional
+from itertools import islice
+from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -20,7 +22,7 @@ from app.db.models import (
     Transaction,
     TrialBalanceSnapshot,
 )
-from app.ingestion.reconciliation import build_reconciliation_report
+from app.ingestion.reconciliation import build_reconciliation_report, fingerprint_digest, fingerprint_from_digests
 from app.ingestion.schema import (
     DOCUMENT_BALANCE_TOLERANCE,
     JournalEntryRecord,
@@ -30,6 +32,42 @@ from app.ingestion.schema import (
 )
 from app.ingestion.tally_parser import TallyConnectorError
 from app.rules.account_groups import account_group_path, resolve_normal_balance
+
+# Canonical imports write vouchers in chunks of this size and release each chunk's rows after
+# flushing, so memory does not grow with the size of the export.
+VOUCHER_CHUNK = 2000
+
+
+class VoucherStream:
+    """Parsed vouchers produced on demand (for example part by part), with their count known up front."""
+
+    def __init__(self, produce: Callable[[], Iterator[Dict[str, Any]]], count: int):
+        self._produce = produce
+        self._count = count
+
+    def __iter__(self) -> Iterator[Dict[str, Any]]:
+        return iter(self._produce())
+
+    def __len__(self) -> int:
+        return self._count
+
+
+class _LineSummary(NamedTuple):
+    """What the reconciliation report reads from a line, without its metadata."""
+    ledger_account_code: str
+    amount: Decimal
+    side: JournalLineSide
+
+
+class _EntrySummary(NamedTuple):
+    posting_date: date
+    lines: tuple
+
+
+def _chunks(items: Iterable[Any], size: int) -> Iterator[list[Any]]:
+    iterator = iter(items)
+    while chunk := list(islice(iterator, size)):
+        yield chunk
 
 
 def decompose_entries(debits: List[Dict[str, Any]], credits: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -125,6 +163,31 @@ def _prepare_records(
     canonical: bool,
     allow_legacy_missing_closing: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], tuple[JournalEntryRecord, ...]]:
+    ledgers = _prepare_ledgers(parsed_data, canonical=canonical, allow_legacy_missing_closing=allow_legacy_missing_closing)
+    vouchers, canonical_entries = _prepare_vouchers(
+        _raw_vouchers(parsed_data),
+        ledgers_by_name={ledger["name"]: ledger for ledger in ledgers},
+        period_start=period_start,
+        period_end=period_end,
+        canonical=canonical,
+        voucher_ids=set(),
+    )
+    return ledgers, vouchers, tuple(canonical_entries)
+
+
+def _raw_vouchers(parsed_data: Dict[str, Any]) -> list[Any] | VoucherStream:
+    raw_vouchers = parsed_data.get("vouchers", [])
+    if not isinstance(raw_vouchers, (list, VoucherStream)):
+        raise TallyConnectorError("Tally data contains malformed voucher data.")
+    return raw_vouchers
+
+
+def _prepare_ledgers(
+    parsed_data: Dict[str, Any],
+    *,
+    canonical: bool,
+    allow_legacy_missing_closing: bool = False,
+) -> list[dict[str, Any]]:
     entity_data = parsed_data.get("entity")
     if not isinstance(entity_data, dict):
         raise TallyConnectorError("Tally data omitted the entity section.")
@@ -172,15 +235,24 @@ def _prepare_records(
         if canonical and not allow_legacy_missing_closing and item["closing_balance"] is None:
             raise TallyConnectorError("Tally ledger data is missing a required closing balance.")
         ledgers.append(item)
+    return ledgers
 
-    raw_vouchers = parsed_data.get("vouchers", [])
-    if not isinstance(raw_vouchers, list):
-        raise TallyConnectorError("Tally data contains malformed voucher data.")
+
+def _prepare_vouchers(
+    raw_vouchers: Iterable[Any],
+    *,
+    ledgers_by_name: dict[str, dict[str, Any]],
+    period_start: date,
+    period_end: date,
+    canonical: bool,
+    voucher_ids: set[str],
+    start_index: int = 0,
+) -> tuple[list[dict[str, Any]], list[JournalEntryRecord]]:
+    """Validate vouchers. voucher_ids carries identifiers across chunks; start_index numbers this chunk."""
+    ledger_names = ledgers_by_name.keys()
     vouchers: list[dict[str, Any]] = []
-    voucher_ids: set[str] = set()
     canonical_entries: list[JournalEntryRecord] = []
-    ledgers_by_name = {ledger["name"]: ledger for ledger in ledgers}
-    for voucher_index, raw_voucher in enumerate(raw_vouchers):
+    for voucher_index, raw_voucher in enumerate(raw_vouchers, start_index):
         if not isinstance(raw_voucher, dict):
             raise TallyConnectorError("Tally data contains a malformed voucher record.")
         voucher_date = _as_date(raw_voucher.get("date"), "voucher date")
@@ -292,7 +364,7 @@ def _prepare_records(
                 lines=tuple(line_records),
                 source_family=SourceFamily.TALLY,
             ))
-    return ledgers, vouchers, tuple(canonical_entries)
+    return vouchers, canonical_entries
 
 
 def _resolve_entity(
@@ -456,12 +528,15 @@ def _upsert_accounts(
 
 
 def _canonical_report(
-    entries: tuple[JournalEntryRecord, ...],
+    entries: list[_EntrySummary],
     period_start: date,
     period_end: date,
     ledgers: list[dict[str, Any]],
+    *,
+    voucher_identifiers: list[dict[str, Any]],
+    fingerprint: str,
 ) -> dict[str, Any]:
-    report = build_reconciliation_report(entries, coverage_complete=True)
+    report = build_reconciliation_report(entries, coverage_complete=True, fingerprint=fingerprint)
     report.update({
         "parser": "tally_xml",
         "source_family": SourceFamily.TALLY.value,
@@ -472,20 +547,7 @@ def _canonical_report(
             ledger["name"]: list(ledger.get("group_hierarchy_records") or [])
             for ledger in ledgers
         },
-        "tally_voucher_identifiers": [
-            {
-                "source_voucher_id": entry.source_document_id,
-                "voucher_number": next(
-                    (
-                        line.source_metadata.get("tally_voucher_number")
-                        for line in entry.lines
-                        if line.source_metadata.get("tally_voucher_number")
-                    ),
-                    None,
-                ),
-            }
-            for entry in entries
-        ],
+        "tally_voucher_identifiers": voucher_identifiers,
     })
     return report
 
@@ -715,15 +777,25 @@ def normalize_tally_data(
     canonical = import_batch_id is not None
     # Only direct, no-batch fixture callers retain the historical derived-close behavior.
     allow_legacy_missing_closing = not canonical
-    ledgers, vouchers, canonical_entries = _prepare_records(
-        parsed_data,
-        period_start=period_start,
-        period_end=period_end,
-        canonical=canonical,
-        allow_legacy_missing_closing=allow_legacy_missing_closing,
-    )
-    if canonical and not vouchers:
+    ledgers = _prepare_ledgers(parsed_data, canonical=canonical, allow_legacy_missing_closing=allow_legacy_missing_closing)
+    raw_vouchers = _raw_vouchers(parsed_data)
+    ledgers_by_name = {ledger["name"]: ledger for ledger in ledgers}
+
+    def prepare(chunk: Iterable[Any], voucher_ids: set[str], start_index: int = 0):
+        return _prepare_vouchers(
+            chunk,
+            ledgers_by_name=ledgers_by_name,
+            period_start=period_start,
+            period_end=period_end,
+            canonical=canonical,
+            voucher_ids=voucher_ids,
+            start_index=start_index,
+        )
+
+    if canonical and not len(raw_vouchers):
         raise TallyConnectorError("Tally canonical imports require at least one voucher.")
+    # Canonical imports validate and write vouchers chunk by chunk below; the legacy path needs them all here.
+    vouchers = None if canonical else prepare(raw_vouchers, set())[0]
     entity = _resolve_entity(
         parsed_data,
         session,
@@ -761,6 +833,7 @@ def normalize_tally_data(
             or existing_snapshots
             or existing_transactions
         ):
+            vouchers, canonical_entries = prepare(raw_vouchers, set())  # rare replay check: holds every voucher
             if _canonical_replay_complete(
                 session,
                 batch_id=import_batch_id,
@@ -769,7 +842,7 @@ def normalize_tally_data(
                 period_end=period_end,
                 ledgers=ledgers,
                 vouchers=vouchers,
-                canonical_entries=canonical_entries,
+                canonical_entries=tuple(canonical_entries),
                 account_plans=account_plans,
             ):
                 return entity
@@ -790,42 +863,88 @@ def normalize_tally_data(
         accounts = _upsert_accounts(session, entity, ledgers, account_plans or {})
         if canonical:
             assert batch is not None
-            report = _canonical_report(canonical_entries, period_start, period_end, ledgers)
-            for entry_record in canonical_entries:
-                journal_entry = JournalEntry(
-                    import_batch_id=batch.id,
-                    entity_id=entity.id,
-                    source_document_id=entry_record.source_document_id,
-                    posting_date=entry_record.posting_date,
-                    document_date=entry_record.document_date,
-                    document_type=entry_record.document_type,
-                    narration=entry_record.narration,
-                )
-                session.add(journal_entry)
-                for line_record in entry_record.lines:
-                    session.add(JournalLine(
-                        journal_entry=journal_entry,
-                        ledger_account=accounts[line_record.source_metadata["tally_ledger_name"]],
-                        source_row_number=line_record.source_row_number,
-                        amount=line_record.amount,
-                        side=line_record.side.value,
-                        dimensions=dict(line_record.dimensions),
-                        source_metadata=dict(line_record.source_metadata),
-                    ))
+            debits = {ledger["name"]: Decimal("0") for ledger in ledgers}
+            credits = dict(debits)
+            summaries: list[_EntrySummary] = []
+            digests: list[str] = []
+            identifiers: list[dict[str, Any]] = []
+            voucher_ids: set[str] = set()
+            voucher_count = 0
+            for chunk in _chunks(raw_vouchers, VOUCHER_CHUNK):
+                chunk_vouchers, entries = prepare(chunk, voucher_ids, voucher_count)
+                voucher_count += len(chunk_vouchers)
+                written: list[Any] = []
+                for entry_record in entries:
+                    journal_entry = JournalEntry(
+                        import_batch_id=batch.id,
+                        entity_id=entity.id,
+                        source_document_id=entry_record.source_document_id,
+                        posting_date=entry_record.posting_date,
+                        document_date=entry_record.document_date,
+                        document_type=entry_record.document_type,
+                        narration=entry_record.narration,
+                    )
+                    session.add(journal_entry)
+                    written.append(journal_entry)
+                    for line_record in entry_record.lines:
+                        # By id, not relationship: the account's journal_lines backref would keep every line alive.
+                        session.add(JournalLine(
+                            journal_entry=journal_entry,
+                            ledger_account_id=accounts[line_record.source_metadata["tally_ledger_name"]].id,
+                            source_row_number=line_record.source_row_number,
+                            amount=line_record.amount,
+                            side=line_record.side.value,
+                            dimensions=dict(line_record.dimensions),
+                            source_metadata=dict(line_record.source_metadata),
+                        ))
+                    digests.append(fingerprint_digest(entry_record))
+                    summaries.append(_EntrySummary(entry_record.posting_date, tuple(
+                        _LineSummary(line.ledger_account_code, line.amount, line.side) for line in entry_record.lines
+                    )))
+                    identifiers.append({
+                        "source_voucher_id": entry_record.source_document_id,
+                        "voucher_number": next(
+                            (
+                                line.source_metadata.get("tally_voucher_number")
+                                for line in entry_record.lines
+                                if line.source_metadata.get("tally_voucher_number")
+                            ),
+                            None,
+                        ),
+                    })
+                for voucher in chunk_vouchers:
+                    if period_start <= voucher["date"] <= period_end:
+                        for entry in voucher["entries"]:
+                            totals = debits if entry["type"] == "debit" else credits
+                            totals[entry["ledger_name"]] += entry["amount"]
+                for spec in _transaction_specs(chunk_vouchers, period_start, period_end):
+                    transaction = Transaction(
+                        import_batch_id=batch.id,
+                        entity_id=entity.id,
+                        date=spec["date"],
+                        debit_account_id=accounts[spec["debit_ledger"]].id,
+                        credit_account_id=accounts[spec["credit_ledger"]].id,
+                        amount=spec["amount"],
+                        narration=spec["narration"],
+                        voucher_type=spec["voucher_type"],
+                        source_voucher_id=spec["source_voucher_id"],
+                    )
+                    session.add(transaction)
+                    written.append(transaction)
+                session.flush()
+                for row in written:  # journal entries take their lines with them
+                    session.expunge(row)
+                if len(chunk) == VOUCHER_CHUNK:  # more may follow; a small import skips the cost
+                    del written, entries, chunk_vouchers
+                    gc.collect()  # entries and lines reference each other; free them now, not at the next full collection
 
-            movements = {ledger["name"]: Decimal("0") for ledger in ledgers}
-            for voucher in vouchers:
-                if period_start <= voucher["date"] <= period_end:
-                    for entry in voucher["entries"]:
-                        signed_amount = entry["amount"] if entry["type"] == "debit" else -entry["amount"]
-                        movements[entry["ledger_name"]] += signed_amount
             for ledger in ledgers:
                 account = accounts[ledger["name"]]
                 closing = ledger["closing_balance"]
                 if closing is None:
                     if canonical and not allow_legacy_missing_closing:
                         raise TallyConnectorError("Tally ledger data is missing a required closing balance.")
-                    closing = ledger["opening_balance"] + movements[ledger["name"]]
+                    closing = ledger["opening_balance"] + debits[ledger["name"]] - credits[ledger["name"]]
                 checkpoint_values = (
                     ((period_start, ledger["opening_balance"], "opening_closing"),)
                     if period_start == period_end
@@ -841,23 +960,11 @@ def normalize_tally_data(
                         source_metadata={"source": "tally", "balance_type": balance_type},
                     ))
             for ledger in ledgers:
-                debits = sum(
-                    (entry["amount"] for voucher in vouchers if period_start <= voucher["date"] <= period_end
-                     for entry in voucher["entries"]
-                     if entry["ledger_name"] == ledger["name"] and entry["type"] == "debit"),
-                    Decimal("0"),
-                )
-                credits = sum(
-                    (entry["amount"] for voucher in vouchers if period_start <= voucher["date"] <= period_end
-                     for entry in voucher["entries"]
-                     if entry["ledger_name"] == ledger["name"] and entry["type"] == "credit"),
-                    Decimal("0"),
-                )
                 closing = ledger["closing_balance"]
                 if closing is None:
                     if canonical and not allow_legacy_missing_closing:
                         raise TallyConnectorError("Tally ledger data is missing a required closing balance.")
-                    closing = ledger["opening_balance"] + debits - credits
+                    closing = ledger["opening_balance"] + debits[ledger["name"]] - credits[ledger["name"]]
                 session.add(TrialBalanceSnapshot(
                     import_batch_id=batch.id,
                     entity_id=entity.id,
@@ -865,28 +972,24 @@ def normalize_tally_data(
                     period_start=period_start,
                     period_end=period_end,
                     opening_balance=ledger["opening_balance"],
-                    total_debits=debits,
-                    total_credits=credits,
+                    total_debits=debits[ledger["name"]],
+                    total_credits=credits[ledger["name"]],
                     closing_balance=closing,
                 ))
-            for spec in _transaction_specs(vouchers, period_start, period_end):
-                session.add(Transaction(
-                    import_batch_id=batch.id,
-                    entity_id=entity.id,
-                    date=spec["date"],
-                    debit_account_id=accounts[spec["debit_ledger"]].id,
-                    credit_account_id=accounts[spec["credit_ledger"]].id,
-                    amount=spec["amount"],
-                    narration=spec["narration"],
-                    voucher_type=spec["voucher_type"],
-                    source_voucher_id=spec["source_voucher_id"],
-                ))
+            report = _canonical_report(
+                summaries,
+                period_start,
+                period_end,
+                ledgers,
+                voucher_identifiers=identifiers,
+                fingerprint=fingerprint_from_digests(digests),
+            )
             batch.validation_report = {**(batch.validation_report or {}), **report}
             batch.source_metadata = {
                 **(batch.source_metadata or {}),
                 "parser": "tally_xml",
                 "ledger_count": len(ledgers),
-                "voucher_count": len(vouchers),
+                "voucher_count": voucher_count,
             }
         else:
             session.execute(delete(TrialBalanceSnapshot).where(

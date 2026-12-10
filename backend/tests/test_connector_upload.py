@@ -770,3 +770,58 @@ def test_multipart_accepts_the_connectors_own_split(tmp_path):
     final = replies[-1].json()
     assert final["import_batch_id"] is not None
     assert (final["vouchers"], final["ledgers"]) == (expected["vouchers"], expected["ledgers"])
+
+
+def _imported_rows(entity_id: int) -> dict:
+    from app.db.models import JournalEntry, JournalLine, LedgerAccount, Transaction, TrialBalanceSnapshot
+    with TestingSessionLocal() as db:
+        names = {a.id: a.name for a in db.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == entity_id))}
+        [batch] = db.scalars(select(ImportBatch).where(ImportBatch.entity_id == entity_id)).all()
+        lines = db.execute(
+            select(JournalEntry.source_document_id, JournalEntry.posting_date, JournalEntry.narration,
+                   JournalLine.source_row_number, JournalLine.ledger_account_id, JournalLine.amount, JournalLine.side,
+                   JournalLine.source_metadata)
+            .join(JournalLine, JournalLine.journal_entry_id == JournalEntry.id)
+            .where(JournalEntry.entity_id == entity_id)
+        ).all()
+        snapshots = db.execute(select(TrialBalanceSnapshot.ledger_account_id, TrialBalanceSnapshot.total_debits,
+                                      TrialBalanceSnapshot.total_credits, TrialBalanceSnapshot.closing_balance)
+                               .where(TrialBalanceSnapshot.entity_id == entity_id)).all()
+        transactions = db.execute(select(Transaction.date, Transaction.debit_account_id, Transaction.credit_account_id,
+                                         Transaction.amount, Transaction.source_voucher_id)
+                                  .where(Transaction.entity_id == entity_id)).all()
+        report = {k: v for k, v in batch.validation_report.items() if "batch_ids" not in k}
+        return {
+            "lines": sorted((r[0], r[1], r[2], r[3], names[r[4]], r[5], r[6], json.dumps(r[7], sort_keys=True)) for r in lines),
+            "snapshots": sorted((names[r[0]], r[1], r[2], r[3]) for r in snapshots),
+            "transactions": sorted((r[0], names[r[1]], names[r[2]], r[3], r[4]) for r in transactions),
+            "report": report,
+            "voucher_count": batch.source_metadata["voucher_count"],
+        }
+
+
+def test_chunked_import_writes_the_same_rows_as_one_chunk(monkeypatch):
+    from app.ingestion import tally_normalizer
+    whole = _setup()
+    assert _upload(whole["token"], entity_id=whole["entity_id"]).status_code == 200
+    monkeypatch.setattr(tally_normalizer, "VOUCHER_CHUNK", 2)
+    chunked = _setup()
+    assert _upload(chunked["token"], entity_id=chunked["entity_id"]).status_code == 200
+    assert _imported_rows(chunked["entity_id"]) == _imported_rows(whole["entity_id"])
+
+
+def test_multipart_import_matches_a_single_upload(monkeypatch):
+    from app.ingestion import tally_normalizer
+    monkeypatch.setattr(tally_normalizer, "VOUCHER_CHUNK", 2)
+    single = _setup()
+    assert _upload(single["token"], entity_id=single["entity_id"]).status_code == 200
+    ctx = _setup()
+    parts = _split_fixture((3, 2, 2))
+    for index in range(len(parts)):
+        assert _upload_part(ctx["token"], parts, index, entity_id=ctx["entity_id"]).status_code == 200
+    expected = _imported_rows(single["entity_id"])
+    actual = _imported_rows(ctx["entity_id"])
+    # The resolved dataset fingerprint hashes the raw upload, which differs (one file vs parts).
+    for rows in (expected, actual):
+        rows["report"].pop("dataset_fingerprint")
+    assert actual == expected
