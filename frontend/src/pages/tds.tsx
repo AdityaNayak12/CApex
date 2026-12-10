@@ -9,8 +9,10 @@ import {
   exportTdsClause34,
   getTdsClause34,
   getTdsRun,
+  deleteTdsSource,
   listTdsFiles,
-  uploadTdsFile,
+  uploadTdsForm26as,
+  uploadTdsStatement,
   listTdsChallans,
   listTdsLedgers,
   listTdsRulePacks,
@@ -23,9 +25,11 @@ import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
-import { exceptionTotals, gatePill, ledgerGaps, matchRateLabel, money, tdsCodeLabel } from "../lib/live/tds";
+import { exceptionTotals, gatePill, ledgerGaps, matchRateLabel, money, plural, tdsCodeLabel } from "../lib/live/tds";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "../lib/live/tds";
-import { AlertTriangle, Download, Play, Upload } from "lucide-react";
+import { AlertTriangle, Download, Play } from "lucide-react";
+import { FileDrop, SourceList } from "../components/TdsUploads";
+import type { SourceRow } from "../components/TdsUploads";
 
 const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const STATES: TdsExceptionState[] = ["open", "reviewed", "resolved", "accepted"];
@@ -46,7 +50,6 @@ export default function TdsPage() {
   const [busy, setBusy] = useState(false);
   const [mapping, setMapping] = useState<Draft | null>(null);
   const [disposition, setDisposition] = useState<Draft | null>(null);
-  const [fileKey, setFileKey] = useState(0);
   const [statements, setStatements] = useState<TdsSourceFile[]>([]);
   const [form26as, setForm26as] = useState<TdsSourceFile[]>([]);
   const [clause34, setClause34] = useState<TdsClause34 | null>(null);
@@ -122,6 +125,21 @@ export default function TdsPage() {
       </Shell>
     );
   }
+
+  const upload = (what: string, files: File[], skipped: string[], fn: () => Promise<unknown>) => {
+    if (skipped.length) toast(`${plural(skipped.length, "file")} skipped`, `Not a supported type: ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? " …" : ""}`, "info");
+    if (files.length) void act(`${plural(files.length, what)} uploaded`, fn);
+  };
+
+  const remove = (row: SourceRow) => {
+    if (!window.confirm(`Remove ${row.name}? The next TDS run will not use it; earlier runs keep their results.`)) return;
+    void act(`${row.name} removed`, () => deleteTdsSource(BASE_URL, authFetch, engagementId, row.id));
+  };
+
+  const challanCount = challans.reduce((sum, c) => sum + c.row_count, 0);
+  const challanTotal = challans.reduce((sum, c) => sum + c.rows.reduce((s2, r) => s2 + money(r.tax_amount), 0), 0);
+  const latestAsOf = form26as.reduce<string | undefined>((max, f) => (f.meta.as_of && (!max || f.meta.as_of > max) ? f.meta.as_of : max), undefined);
+  const latestStatement = new Map(statements.map((f) => [f.meta.quarter, f.id])); // listed oldest first, so the last upload per quarter wins
 
   const gaps = ledgerGaps(ledgers);
   const exceptions = run?.exceptions ?? [];
@@ -338,103 +356,136 @@ export default function TdsPage() {
 
       <Card
         className="mt-4"
-        title="Challans (OLTAS / TRACES export)"
+        title="Challans"
         action={
-          canWrite && (
-            <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-teal hover:underline">
-              <Upload className="size-3.5" /> Upload CSV / XLSX
-              <input
-                key={fileKey}
-                type="file"
-                accept=".csv,.xlsx"
-                className="sr-only"
-                disabled={busy}
-                onChange={(ev) => {
-                  const file = ev.target.files?.[0];
-                  if (file) void act("Challans uploaded", () => uploadTdsChallans(BASE_URL, authFetch, engagementId, file)).then(() => setFileKey((k) => k + 1));
-                }}
-              />
-            </label>
+          challans.length > 0 && (
+            <span className="text-[12px] text-muted-foreground">
+              {plural(challans.length, "file")} · {plural(challanCount, "challan")} · {inr(challanTotal)}
+            </span>
           )
         }
       >
-        {challans.length === 0 ? (
-          <div className="text-[12px] text-muted-foreground">No challans uploaded. Needed columns: BSR Code, Date of Deposit, Challan Serial No, Section, TDS (or Total). Minor head 400 rows are skipped.</div>
-        ) : (
-          <ul className="space-y-1 text-[12px]">
-            {challans.map((c) => (
-              <li key={c.id} className="flex flex-wrap items-center gap-2">
-                <span className="font-medium">{c.original_filename}</span>
-                <Chip>{c.row_count} challans</Chip>
-                <Chip>{inr(c.rows.reduce((sum, r) => sum + money(r.tax_amount), 0))}</Chip>
-              </li>
-            ))}
-          </ul>
-        )}
+        <div className="space-y-3">
+          {canWrite && (
+            <FileDrop
+              accept=".csv,.xlsx,.pdf"
+              disabled={busy}
+              hint="OLTAS / TRACES export (CSV, XLSX) or e-Pay Tax challan receipts (PDF). Select or drop several at once."
+              onFiles={(files, skipped) => upload("challan file", files, skipped, () => uploadTdsChallans(BASE_URL, authFetch, engagementId, files))}
+            />
+          )}
+          {challans.length === 0 ? (
+            <div className="text-[12px] text-muted-foreground">No challans yet. An export needs BSR Code, Date of Deposit, Challan Serial No, Section and TDS (or Total) columns; minor head 400 rows are skipped.</div>
+          ) : (
+            <SourceList
+              rows={challans.map((c) => ({
+                id: c.id,
+                name: c.original_filename,
+                details: (
+                  <>
+                    <Chip>{c.row_count === 1 ? `${c.rows[0].section_code} · ${c.rows[0].deposit_date}` : plural(c.row_count, "challan")}</Chip>
+                    <Chip>{inr(c.rows.reduce((sum, r) => sum + money(r.tax_amount), 0))}</Chip>
+                  </>
+                ),
+              }))}
+              onRemove={canWrite ? remove : undefined}
+              disabled={busy}
+            />
+          )}
+        </div>
       </Card>
 
-      {(["statements", "form26as"] as const).map((kind) => {
-        const files = kind === "statements" ? statements : form26as;
-        const date = kind === "statements" ? filedOn : asOf;
-        const setDate = kind === "statements" ? setFiledOn : setAsOf;
-        const dateLabel = kind === "statements" ? "Filed on" : "Downloaded on";
-        return (
-          <Card
-            key={kind}
-            className="mt-4"
-            title={kind === "statements" ? "Quarterly statements (26Q text / FVU)" : "Form 26AS (TDS deducted from this entity)"}
-            action={
-              canWrite && (
-                <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                  <label className="flex items-center gap-1 text-muted-foreground">
-                    {dateLabel}
-                    <input type="date" value={date} onChange={(ev) => setDate(ev.target.value)} className={inputCls} />
-                  </label>
-                  <label className={`flex items-center gap-1.5 ${date ? "cursor-pointer text-teal hover:underline" : "cursor-not-allowed text-muted-foreground"}`}>
-                    <Upload className="size-3.5" /> Upload
-                    <input
-                      key={fileKey}
-                      type="file"
-                      accept={kind === "statements" ? ".txt,.fvu" : ".txt,.csv,.xlsx"}
-                      className="sr-only"
-                      disabled={busy || !date}
-                      onChange={(ev) => {
-                        const file = ev.target.files?.[0];
-                        if (file) void act(kind === "statements" ? "Statement uploaded" : "26AS uploaded", () => uploadTdsFile(BASE_URL, authFetch, engagementId, kind, file, date)).then(() => setFileKey((k) => k + 1));
-                      }}
-                    />
-                  </label>
-                </div>
-              )
-            }
-          >
-            {files.length === 0 ? (
-              <div className="text-[12px] text-muted-foreground">
-                {kind === "statements"
-                  ? "No 26Q statements yet. Upload the statement text file per quarter with its filing date; a revised file replaces that quarter."
-                  : "No 26AS yet. Upload the TRACES text file or its CSV/XLSX conversion with the download date. Only the latest file is used."}
-              </div>
-            ) : (
-              <ul className="space-y-1 text-[12px]">
-                {files.map((f) => (
-                  <li key={f.id} className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{f.original_filename}</span>
-                    {f.meta.quarter && <Chip>{f.meta.quarter} · due {f.meta.due_date} · filed {f.meta.filed_on}</Chip>}
-                    {f.meta.as_of && <Chip>as of {f.meta.as_of}</Chip>}
-                    <Chip>{f.row_count} rows</Chip>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {kind === "form26as" && run?.summary.receivable && (
-              <div className="mt-2 text-[12px] text-muted-foreground">
+      <Card className="mt-4" title="Quarterly statements (26Q text / FVU)">
+        <div className="space-y-3">
+          {canWrite && (
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-[12px] text-muted-foreground">
+                Filed on
+                <input type="date" value={filedOn} onChange={(ev) => setFiledOn(ev.target.value)} className={inputCls} />
+              </label>
+              <FileDrop
+                accept=".txt,.fvu"
+                multiple={false}
+                disabled={busy || !filedOn}
+                hint={filedOn ? "One quarter's statement text file per upload." : "Set the filing date first."}
+                onFiles={(files, skipped) => upload("statement", files, skipped, () => uploadTdsStatement(BASE_URL, authFetch, engagementId, files[0], filedOn))}
+              />
+            </div>
+          )}
+          {statements.length === 0 ? (
+            <div className="text-[12px] text-muted-foreground">No 26Q statements yet.</div>
+          ) : (
+            <SourceList
+              rows={statements.map((f) => ({
+                id: f.id,
+                name: f.original_filename,
+                muted: f.id !== latestStatement.get(f.meta.quarter),
+                details: (
+                  <>
+                    {f.id !== latestStatement.get(f.meta.quarter) && <Chip>replaced</Chip>}
+                    <Chip>
+                      {f.meta.quarter} · due {f.meta.due_date} · filed {f.meta.filed_on}
+                    </Chip>
+                    <Chip>{plural(f.row_count, "row")}</Chip>
+                  </>
+                ),
+              }))}
+              onRemove={canWrite ? remove : undefined}
+              disabled={busy}
+            />
+          )}
+          <div className="text-[12px] text-muted-foreground">A revised statement replaces the earlier upload for that quarter.</div>
+        </div>
+      </Card>
+
+      <Card className="mt-4" title="Form 26AS (TDS deducted from this entity)">
+        <div className="space-y-3">
+          {canWrite && (
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-[12px] text-muted-foreground">
+                Downloaded on
+                <input type="date" value={asOf} onChange={(ev) => setAsOf(ev.target.value)} className={inputCls} />
+              </label>
+              <FileDrop
+                accept=".txt,.csv,.xlsx"
+                disabled={busy || !asOf}
+                hint={asOf ? "TRACES text file or its CSV / XLSX conversion. Parts of one download can go together." : "Set the download date first."}
+                onFiles={(files, skipped) => upload("26AS file", files, skipped, () => uploadTdsForm26as(BASE_URL, authFetch, engagementId, files, asOf))}
+              />
+            </div>
+          )}
+          {form26as.length === 0 ? (
+            <div className="text-[12px] text-muted-foreground">No 26AS yet.</div>
+          ) : (
+            <SourceList
+              rows={form26as.map((f) => ({
+                id: f.id,
+                name: f.original_filename,
+                muted: f.meta.as_of !== latestAsOf,
+                details: (
+                  <>
+                    {f.meta.as_of !== latestAsOf && <Chip>superseded</Chip>}
+                    <Chip>downloaded {f.meta.as_of}</Chip>
+                    <Chip>{plural(f.row_count, "row")}</Chip>
+                  </>
+                ),
+              }))}
+              onRemove={canWrite ? remove : undefined}
+              disabled={busy}
+            />
+          )}
+          <div className="text-[12px] text-muted-foreground">
+            Files with the latest download date are read together as one 26AS; earlier downloads are kept but not used.
+            {run?.summary.receivable && (
+              <>
+                {" "}
                 TDS receivable in books {inr(money(run.summary.receivable.books))} · 26AS credit {run.summary.receivable.form26as ? inr(money(run.summary.receivable.form26as)) : "—"}
                 {money(run.summary.receivable.not_final) > 0 && ` · ${inr(money(run.summary.receivable.not_final))} not final in 26AS`}
-              </div>
+              </>
             )}
-          </Card>
-        );
-      })}
+          </div>
+        </div>
+      </Card>
 
       {run?.liabilities && run.liabilities.length > 0 && (
         <Card className="mt-4" title="Liability by deductee and nature" pad={false}>
