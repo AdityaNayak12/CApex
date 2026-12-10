@@ -16,6 +16,7 @@ ENV_TALLY_HOST = "TALLY_HOST"
 ENV_TALLY_PORT = "TALLY_PORT"
 ENV_TALLY_TIMEOUT = "TALLY_CONNECTOR_TALLY_TIMEOUT"
 ENV_API_TIMEOUT = "TALLY_CONNECTOR_API_TIMEOUT"
+LEGACY_TALLY_TIMEOUT_S = 300.0
 ENV_ALLOW_INSECURE = "TALLY_CONNECTOR_ALLOW_INSECURE"
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
@@ -39,7 +40,7 @@ class Config:
     ingest_base_url: str
     tally_host: str = "127.0.0.1"
     tally_port: int = 9000
-    tally_timeout_s: float = 300.0
+    tally_timeout_s: float = 1800.0  # large companies take more than 300 s to export a year of vouchers
     api_timeout_s: float = 60.0
     max_retries: int = 6
     config_dir: str = field(default_factory=default_config_dir)
@@ -82,6 +83,9 @@ def load_config(path: str | None = None, env: Mapping[str, str] = os.environ) ->
         for name, kind in kinds.items():
             if name in data and data[name] is not None:
                 setattr(cfg, name, _coerce(name, data[name], kind, "config file"))
+        # Every save wrote the old 300 s default to config.json, and no screen sets it, so 300 means "default".
+        if cfg.tally_timeout_s == LEGACY_TALLY_TIMEOUT_S:
+            cfg.tally_timeout_s = Config.tally_timeout_s
 
     if env.get(ENV_INGEST_URL):
         cfg.ingest_base_url = env[ENV_INGEST_URL].strip()

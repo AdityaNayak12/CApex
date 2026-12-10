@@ -109,12 +109,12 @@ def _fill_disclosures(base, headers, ids):
     forms = {form["code"]: form for form in client.get(f"{base}/disclosures", headers=headers).json()}
     assert forms["accounting_policies"]["source"] == "pack_default" and forms["share_capital"]["source"] == "none"
     checklist = {item["form"] for item in client.get(f"{base}/statements", headers=headers).json()["checklist"]}
-    assert checklist == {"accounting_policies", "share_capital", "msme_parties", "ppe_movement", "related_parties", "contingencies", "regulatory_information", "ratio_inputs"}
+    assert checklist == {"accounting_policies", "share_capital", "msme_parties", "ppe_movement", "related_parties", "contingencies", "regulatory_information", "ratio_inputs", "auditor_payments", "foreign_exchange"}
 
     confirm = lambda code, **body: client.post(f"{base}/disclosures/{code}/confirm", headers=headers, json=body)
     assert confirm("accounting_policies", status="confirmed", payload=forms["accounting_policies"]["payload"]).status_code == 200
     assert confirm("regulatory_information", status="confirmed", payload=REGULATORY_ALL_CLEAR).status_code == 200
-    capital = {"authorised": [{"class_name": "Equity", "number": "20000", "face_value": "10"}], "issued": [{"class_name": "Equity", "number": "9000", "face_value": "10", "paid_up_per_share": "10"}]}
+    capital = {"authorised": [{"class_name": "Equity", "number": "20000", "face_value": "10"}], "issued": [{"class_name": "Equity", "number": "9000", "face_value": "10", "paid_up_per_share": "10"}], "eps_shares_basic": "10000"}
     over = {**capital, "holders_over_5": [{"name": "A Promoter", "class_name": "Equity", "number": "9500", "percent": "100"}]}
     assert "more than the 9000 issued" in client.put(f"{base}/disclosures/share_capital", headers=headers, json={"payload": over}).json()["detail"]
     assert client.put(f"{base}/disclosures/share_capital", headers=headers, json={"payload": capital}).json()["status"] == "draft"
@@ -127,7 +127,7 @@ def _fill_disclosures(base, headers, ids):
     assert confirm("msme_parties", status="confirmed", payload={"parties": [{"ledger": ids["Acme Supplies"]}], "principal_unpaid": "30000"}).status_code == 200
     assert confirm("ppe_movement", status="confirmed", payload={"assets": [{"asset_class": "Furniture", "kind": "tangible", "gross_opening": "25000", "dep_opening": "5000"}]}).status_code == 200
     assert confirm("related_parties", status="not_applicable").status_code == 422
-    for code in ("related_parties", "contingencies"):
+    for code in ("related_parties", "contingencies", "auditor_payments", "foreign_exchange"):
         assert confirm(code, status="not_applicable", reason="None during the year").status_code == 200
     # No journals in this trial-balance-only import, so each party needs its oldest unpaid bill date.
     unaged = {c["code"]: c for c in client.get(f"{base}/statements", headers=headers).json()["checks"]}["AGEING_TIE"]
@@ -594,9 +594,10 @@ def test_pdf_rounds_notes_to_the_face_and_fills_signatures():
     assert "Rs. thousands" in text and "2.80" in text and "Rounding difference" not in text
     assert "For R & Co" in text and "Membership No. 123456" in text and "Asha Rao" in text and "Board of Directors" in text
     # 1,333 + 1,333 + 1,334 is 4.00 thousand on the face but 3.99 by ledger: the note shows the 0.01.
+    # Other current assets has no sub-heads, so the note lists each ledger.
     accounts.append({"id": 4, "name": "Bank"})
     snapshots = [{"ledger_account_id": 1, "closing_balance": "1333"}, {"ledger_account_id": 2, "closing_balance": "1333"}, {"ledger_account_id": 4, "closing_balance": "1334"}, {"ledger_account_id": 3, "closing_balance": "-4000"}]
-    statements = engine.jsonable(engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.CA.CCE", 3: "BS.SF.SC", 4: "BS.CA.CCE"}, adjustments=[], pack=PACK, disclosures=general))
+    statements = engine.jsonable(engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.OCA", 2: "BS.CA.OCA", 3: "BS.SF.SC", 4: "BS.CA.OCA"}, adjustments=[], pack=PACK, disclosures=general))
     text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(statements, {"entity": "Rao Industries Pvt Ltd", "constitution": "company", "period_end": "2026-03-31"}, PACK.forms))).pages)
     assert "Rounding difference\n0.01" in text
 
@@ -642,7 +643,7 @@ def test_xlsx_notes_and_cash_flow_use_the_same_unit_as_the_face():
     general = {"general": {"status": "draft", "payload": {"rounding_unit": "lakhs"}, "reason": None}}
     statements = engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.SF.SC"}, adjustments=[], pack=PACK, disclosures=general)
     book = load_workbook(io.BytesIO(render.to_xlsx(statements, {"entity": "Rao Pvt Ltd", "period_end": "2026-03-31"}, PACK.forms)))
-    note = next(sheet for sheet in book.worksheets if sheet.title.startswith("Note") and any(c.value == "  Bank" for row in sheet.iter_rows() for c in row))
+    note = next(sheet for sheet in book.worksheets if sheet.title.startswith("Note") and any(c.value == "  Balances with banks" for row in sheet.iter_rows() for c in row))
     # 5,000,000 rupees is 50 lakhs; whole numbers read back as ints.
     assert [c.value for row in note.iter_rows() for c in row if isinstance(c.value, (int, float))] == [50]
     assert any("in lakhs" in str(c.value) for row in note.iter_rows() for c in row)
@@ -677,3 +678,151 @@ def test_ratios_use_average_balances_and_flag_large_changes():
     # Net profit ratio 80/800 = 10% against 30/500 = 6%: a 66.67% change needs a reason.
     assert rows["NET_PROFIT"]["change_percent"] == Decimal("66.67") and rows["NET_PROFIT"]["needs_reason"]
     assert rows["ROI"]["current"] is None and rows["ROI"]["note"] == "not applicable: base is zero"
+
+
+def _note_line(statements, code):
+    return next(line for note in statements["notes"] for line in note["lines"] if line["code"] == code)
+
+
+def test_notes_split_lines_into_schedule_iii_sub_heads():
+    from app.financials.notes import display_rows
+    accounts = [
+        {"id": 1, "name": "SBI Current A/c", "group_path": _reserved("Bank Accounts")},
+        {"id": 2, "name": "Cash", "group_path": _reserved("Cash-in-hand")},
+        {"id": 3, "name": "Petty cash"},
+        {"id": 4, "name": "Fixed deposit 101"},
+        {"id": 5, "name": "Share Capital"},
+        {"id": 6, "name": "Acme Traders", "group_path": _reserved("Sundry Creditors")},
+        {"id": 7, "name": "Rent"},
+        {"id": 8, "name": "Telephone"},
+        {"id": 9, "name": "Courier"},
+        {"id": 10, "name": "Sales"},
+    ]
+    balances = {1: "50000", 2: "3000", 3: "2000", 4: "10000", 5: "-90000", 6: "4000", 7: "12000", 8: "500", 9: "300", 10: "-1800"}
+    snapshots = [{"ledger_account_id": i, "closing_balance": amount} for i, amount in balances.items()]
+    mappings = {1: "BS.CA.CCE", 2: "BS.CA.CCE", 3: "BS.CA.CCE", 4: "BS.CA.CCE", 5: "BS.SF.SC", 6: "BS.CL.TP", 7: "PL.EX.OEX", 8: "PL.EX.OEX", 9: "PL.EX.OEX", 10: "PL.IN.REV"}
+    args = dict(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings=mappings, adjustments=[], pack=PACK)
+    statements = engine.build(**args)
+    cash = _note_line(statements, "BS.CA.CCE")
+    # Tally group, then ledger name; anything unmatched is itemised under "Others" so its nature shows.
+    assert [(h["label"], h["amount"]) for h in cash["sub_heads"]] == [("Balances with banks", Decimal("50000")), ("Cash on hand", Decimal("5000")), ("Others", Decimal("10000"))]
+    assert display_rows(cash) == [("Balances with banks", Decimal("50000"), None, "banks"), ("Cash on hand", Decimal("5000"), None, "cash"), ("Fixed deposit 101", Decimal("10000"), None, None)]
+    # A debit creditor reclassified to loans and advances lands under advances to suppliers.
+    assert [h["label"] for h in _note_line(statements, "BS.CA.STLA")["sub_heads"]] == ["Advances to suppliers"]
+    # Rent is a prescribed head; telephone and courier are under 1 lakh (1% of revenue is less), so they are clubbed.
+    assert [r[:2] for r in display_rows(_note_line(statements, "PL.EX.OEX"))] == [("Rent", Decimal("12000")), ("Miscellaneous expenses", Decimal("800"))]
+    # A reviewer moves the deposit into balances with banks.
+    override = {"note_classification": {"status": "draft", "payload": {"ledgers": [{"ledger": 4, "sub_head": "Cash and cash equivalents: Balances with banks"}]}, "reason": None}}
+    cash = _note_line(engine.build(**args, disclosures=override), "BS.CA.CCE")
+    assert [(h["label"], h["amount"]) for h in cash["sub_heads"]] == [("Balances with banks", Decimal("60000")), ("Cash on hand", Decimal("5000"))]
+
+
+def test_reserves_note_shows_each_reserve_and_the_surplus_movement():
+    accounts = [{"id": 1, "name": "Securities Premium"}, {"id": 2, "name": "General Reserve"}, {"id": 3, "name": "Profit & Loss A/c"}, {"id": 4, "name": "Bank"}, {"id": 5, "name": "Sales"}, {"id": 6, "name": "Share Capital"}]
+    snapshots = [
+        {"ledger_account_id": 1, "opening_balance": "-50000", "closing_balance": "-50000"},
+        {"ledger_account_id": 2, "opening_balance": "-10000", "closing_balance": "-15000"},
+        {"ledger_account_id": 3, "opening_balance": "-20000", "closing_balance": "-15000"},
+        {"ledger_account_id": 4, "opening_balance": "180000", "closing_balance": "210000"},
+        {"ledger_account_id": 5, "opening_balance": "0", "closing_balance": "-30000"},
+        {"ledger_account_id": 6, "opening_balance": "-100000", "closing_balance": "-100000"},
+    ]
+    mappings = {1: "BS.SF.RS", 2: "BS.SF.RS", 3: "BS.SF.RS", 4: "BS.CA.CCE", 5: "PL.IN.REV", 6: "BS.SF.SC"}
+    statements = engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings=mappings, adjustments=[], pack=PACK)
+    note = next(n for n in statements["notes"] if n["code"] == "N.RS")
+    # 5,000 moved from surplus to general reserve; the year's profit of 30,000 goes to surplus.
+    assert [(r["label"], r["opening"], r["profit"], r["other"], r["closing"]) for r in note["movement"]] == [
+        ("Securities premium", Decimal("50000"), ZERO, ZERO, Decimal("50000")),
+        ("Other reserves", Decimal("10000"), ZERO, Decimal("5000"), Decimal("15000")),
+        ("Surplus in the statement of profit and loss", Decimal("20000"), Decimal("30000"), Decimal("-5000"), Decimal("45000")),
+    ]
+    assert next(c for c in statements["checks"] if c["code"] == "BS_BALANCED")["status"] == "pass"
+
+
+def test_pack_rejects_a_sub_head_rule_for_an_unknown_head():
+    data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
+    data["sub_heads"]["BS.CA.CCE"]["rules"].append({"head": "nope", "contains": ["x"]})
+    with pytest.raises(formatpack.FormatPackError, match="bad rule"):
+        formatpack._build(json.dumps(data).encode())
+
+
+def _taxed_company(disclosures=None, prior=True):
+    accounts = [{"id": i, "name": n} for i, n in [(1, "Bank"), (2, "Share Capital"), (3, "Sales"), (4, "Rent"), (5, "Income Tax Expense"), (6, "Deferred tax expense"), (7, "Deferred tax liability")]]
+    snapshots = [{"ledger_account_id": i, "closing_balance": c} for i, c in [(1, "93000"), (2, "-50000"), (3, "-100000"), (4, "40000"), (5, "15000"), (6, "2000"), (7, "-2000")]]
+    mappings = {1: "BS.CA.CCE", 2: "BS.SF.SC", 3: "PL.IN.REV", 4: "PL.EX.OEX", 5: "PL.BT.TAX", 6: "PL.BT.TAX", 7: "BS.NCL.DTL"}
+    return engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=snapshots if prior else None, mappings=mappings, adjustments=[], pack=PACK, disclosures=disclosures or {})
+
+
+def test_eps_from_weighted_shares_with_diluted_falling_back_to_basic():
+    assert _taxed_company()["eps"] == {"basic": None, "diluted": None, "basic_prior": None, "diluted_prior": None}
+    shares = {"share_capital": {"status": "draft", "payload": {"eps_shares_basic": "5000", "eps_shares_diluted": "6000", "eps_shares_basic_prior": "4000"}, "reason": None}}
+    # Profit 43,000 both years.
+    assert _taxed_company(shares)["eps"] == {"basic": Decimal("8.60"), "diluted": Decimal("7.17"), "basic_prior": Decimal("10.75"), "diluted_prior": Decimal("10.75")}
+
+
+def test_pdf_profit_and_loss_follows_schedule_iii_with_tax_split_and_eps():
+    pypdf = pytest.importorskip("pypdf")
+    from app.financials import pdf
+    shares = {"share_capital": {"status": "draft", "payload": {"eps_shares_basic": "5000"}, "reason": None}}
+    statements = engine.jsonable(_taxed_company(shares, prior=False))
+    text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(statements, {"entity": "Rao Pvt Ltd", "constitution": "company", "period_end": "2026-03-31"}, PACK.forms))).pages)
+    face = text[text.index("Statement of Profit and Loss"):text.index("accompanying notes", text.index("Statement of Profit and Loss"))]
+    order = ["III. Total income", "IV. Expenses", "V. Profit before exceptional", "IX. Profit before tax", "X. Tax expense", "(1) Current tax\n15,000.00", "(2) Deferred tax\n2,000.00", "XI. Profit (Loss) for the period (IX - X)\n43,000.00", "(1) Basic\n8.60"]
+    positions = [face.index(item) for item in order]
+    assert positions == sorted(positions)
+
+
+def test_xlsx_tax_parts_link_to_the_tax_note():
+    from app.financials import render
+    book = load_workbook(io.BytesIO(render.to_xlsx(_taxed_company(prior=False), {"entity": "Rao Pvt Ltd", "period_end": "2026-03-31"}, PACK.forms)))
+    sheet = book["Profit and Loss"]
+    rows = {str(row[0].value).strip(): row for row in sheet.iter_rows() if row[0].value}
+    assert rows["(1) Current tax"][2].value.startswith("='Note ") and rows["(2) Deferred tax"][2].value.startswith("='Note ")
+    assert "SUM(" in rows["XI. Profit (Loss) for the period (IX - X)"][2].value
+
+
+def test_pack_rejects_eps_without_its_share_fields():
+    data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
+    data["eps"]["basic"] = "missing_field"
+    with pytest.raises(formatpack.FormatPackError, match="eps needs"):
+        formatpack._build(json.dumps(data).encode())
+
+
+def test_small_expenses_are_clubbed_and_the_auditor_breakdown_ties_to_its_sub_head():
+    from app.financials.notes import display_rows
+    # Revenue 2 crore: the threshold is 1% (2 lakh), above the 1 lakh floor.
+    accounts = [{"id": i, "name": n} for i, n in [(1, "Bank"), (2, "Share Capital"), (3, "Sales"), (4, "Travelling"), (5, "Printing"), (6, "Audit fees"), (7, "Advertisement")]]
+    current = {1: "9500000", 2: "-1000000", 3: "-20000000", 4: "250000", 5: "150000", 6: "100000", 7: "11000000"}
+    prior = {**current, 5: "300000", 7: "10850000"}
+    snapshot = lambda balances: [{"ledger_account_id": i, "closing_balance": c} for i, c in balances.items()]
+    mappings = {1: "BS.CA.CCE", 2: "BS.SF.SC", 3: "PL.IN.REV", 4: "PL.EX.OEX", 5: "PL.EX.OEX", 6: "PL.EX.OEX", 7: "PL.EX.OEX"}
+    args = dict(accounts=accounts, snapshots=snapshot(current), prior_snapshots=snapshot(prior), mappings=mappings, adjustments=[], pack=PACK)
+    statements = engine.build(**args)
+    rows = [r[:3] for r in display_rows(_note_line(statements, "PL.EX.OEX"))]
+    # Travelling is over 2 lakh; printing is only over it last year, which is enough to show it on its own.
+    assert rows == [("Payments to the auditor", Decimal("100000"), Decimal("100000")), ("Travelling", Decimal("250000"), Decimal("250000")),
+                    ("Printing", Decimal("150000"), Decimal("300000")), ("Advertisement", Decimal("11000000"), Decimal("10850000"))]
+    auditor = lambda fee: {"auditor_payments": {"status": "draft", "payload": {"as_auditor": fee, "taxation": "25000"}, "reason": None}}
+    tie = lambda fee: next(n for n in engine.build(**args, disclosures=auditor(fee))["notes"] if n["code"] == "N.OEX")["tie"]
+    assert tie("75000")["status"] == "pass" and tie("70000")["difference"] == Decimal("-5000")
+
+
+def test_small_items_below_the_floor_are_clubbed_under_the_head():
+    from app.financials.notes import display_rows
+    accounts = [{"id": i, "name": n} for i, n in [(1, "Bank"), (2, "Share Capital"), (3, "Sales"), (4, "Telephone"), (5, "Courier"), (6, "Consultancy")]]
+    balances = {1: "0", 2: "-1000", 3: "-500000", 4: "500", 5: "300", 6: "499200"}
+    statements = engine.build(accounts=accounts, snapshots=[{"ledger_account_id": i, "closing_balance": c} for i, c in balances.items()], prior_snapshots=None,
+                              mappings={1: "BS.CA.CCE", 2: "BS.SF.SC", 3: "PL.IN.REV", 4: "PL.EX.OEX", 5: "PL.EX.OEX", 6: "PL.EX.OEX"}, adjustments=[], pack=PACK)
+    # 1% of 5 lakh is 5,000, so the 1 lakh floor applies: only consultancy shows on its own.
+    assert [r[:2] for r in display_rows(_note_line(statements, "PL.EX.OEX"))] == [("Consultancy", Decimal("499200")), ("Miscellaneous expenses", Decimal("800"))]
+
+
+def test_pack_rejects_clubbing_without_materiality_and_a_tie_to_an_unknown_sub_head():
+    data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
+    del data["materiality"]
+    with pytest.raises(formatpack.FormatPackError, match="club small items"):
+        formatpack._build(json.dumps(data).encode())
+    data = json.loads((formatpack.PACK_DIR / "schedule_iii_div1.json").read_text())
+    next(n for n in data["notes"] if n["code"] == "N.OEX")["tie_head"] = "nope"
+    with pytest.raises(formatpack.FormatPackError, match="unknown sub-head"):
+        formatpack._build(json.dumps(data).encode())

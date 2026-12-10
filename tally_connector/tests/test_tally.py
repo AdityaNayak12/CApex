@@ -133,6 +133,9 @@ def test_build_ledger_request_shape():
     assert "<SVCURRENTCOMPANY>A &amp; B &lt;Co&gt;</SVCURRENTCOMPANY>" in body
     assert '<SVFROMDATE TYPE="Date">1-Apr-2025</SVFROMDATE>' in body
     assert '<SVTODATE TYPE="Date">31-Mar-2026</SVTODATE>' in body
+    # Named line fields only: AllLedgerEntries.* made Tally build ~27 KB per voucher (issue #110).
+    assert "AllLedgerEntries.*" not in body
+    assert "AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.IsDeemedPositive" in body
     assert_read_only(body)
 
 
@@ -146,7 +149,7 @@ def test_pull_streams_large_reply_to_file(make_cfg, fake_tally, tmp_path):
     assert result.path == str(dest)
     assert result.bytes == len(payload) == os.path.getsize(dest)
     assert result.sha256 == hashlib.sha256(payload).hexdigest()
-    assert result.voucher_count == 20000
+    assert result.voucher_count == 20000 and result.line_count == 20000
     assert dest.read_bytes() == payload
     assert not os.path.exists(str(dest) + ".part")
     sent = fake_tally.bodies[-1]
@@ -159,7 +162,7 @@ def test_pull_counts_vouchers_in_utf16(make_cfg, fake_tally, tmp_path, codec):
     fake_tally.ledger_reply = payload
     result = pull_ledger_vouchers(make_cfg(fake_tally.port), "Co", dt.date(2025, 4, 1), dt.date(2025, 4, 30),
                                   str(tmp_path / "u.xml"))
-    assert result.voucher_count == 7
+    assert result.voucher_count == 7 and result.line_count == 7
     assert result.sha256 == hashlib.sha256(payload).hexdigest()
 
 

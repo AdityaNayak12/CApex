@@ -133,7 +133,6 @@ export default function OverviewPage() {
                 <li key={f.id}>
                   <Link to={`/app/findings/${f.id}`} className="flex items-center gap-3 border-b px-4 py-3 text-[13px] last:border-0 hover:bg-elevated/60">
                     <SeverityDot s={severityLabel(f.severity)} />
-                    <Chip>{f.rule_id ?? f.rule_name}</Chip>
                     <span className="flex-1 truncate font-medium">{f.message}</span>
                     <Pill state={f.status} />
                   </Link>

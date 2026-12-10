@@ -3,7 +3,7 @@ import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Td, Th, SegTabs } from "../components/ui/bits";
+import { Card, Empty, FlowRail, PageHeader, Pill, Progress, Td, Th, SegTabs } from "../components/ui/bits";
 import { downloadTallyConnector, uploadErpExport, uploadTallyXml, uploadXlsxBaseline, uploadXlsxGl } from "../audit-api";
 import { saveBlob } from "../lib/download";
 import { buildImportRows, defaultPeriodRange, isValidPeriodRange, periodKey, summarizeIngestion } from "../lib/live/dataset";
@@ -17,12 +17,12 @@ import { setupSteps } from "../lib/live/connector";
 import { AlertTriangle, ArrowRight, CheckCircle2, Download, FileSpreadsheet, FileText, Landmark, Laptop, RefreshCw, UploadCloud, X } from "lucide-react";
 
 const sources = [
-  { key: "tally-connector", label: "Tally Connector", icon: Laptop, desc: "Sync from TallyPrime with the desktop app", family: "TALLY" },
-  { key: "tally-xml", label: "Tally XML", icon: FileText, desc: "Day book / voucher export from Tally Prime", family: "TALLY" },
-  { key: "gl-xlsx", label: "Fixed-format GL XLSX", icon: FileSpreadsheet, desc: "CAPEX GL template · 11 columns", family: "GL_XLSX" },
-  { key: "baseline", label: "Opening balance baseline", icon: FileSpreadsheet, desc: "Account-level balances as at period start", family: "BASELINE" },
-  { key: "erp", label: "Zoho / SAP export", icon: FileSpreadsheet, desc: "Validated CSV / XLSX export. No live API.", family: "ERP_EXPORT" },
-  { key: "recon", label: "Bank statements & challans", icon: Landmark, desc: "Reconciliation inputs only, not journals", family: "RECON_INPUT" },
+  { key: "tally-connector", label: "Tally Connector", icon: Laptop, desc: "Sync from TallyPrime with the desktop app" },
+  { key: "tally-xml", label: "Tally XML", icon: FileText, desc: "Day book / voucher export from Tally Prime" },
+  { key: "gl-xlsx", label: "Fixed-format GL XLSX", icon: FileSpreadsheet, desc: "CAPEX GL template · 11 columns" },
+  { key: "baseline", label: "Opening balance baseline", icon: FileSpreadsheet, desc: "Trial balance export or the 4-column template" },
+  { key: "erp", label: "Zoho / SAP export", icon: FileSpreadsheet, desc: "Validated CSV / XLSX export. No live API." },
+  { key: "recon", label: "Bank statements & challans", icon: Landmark, desc: "Reconciliation inputs only, not journals" },
 ];
 
 type Phase = "idle" | "uploading" | "done";
@@ -31,7 +31,7 @@ type Phase = "idle" | "uploading" | "done";
 const fileRules: Record<string, { accept: string; caption: string; ext: RegExp }> = {
   "tally-xml": { accept: ".xml", caption: ".xml up to 250 MB · processed as soon as you upload", ext: /\.xml$/i },
   "gl-xlsx": { accept: ".xlsx", caption: ".xlsx · headers: Document Number, G/L Account, Posting Date, Amount in local currency", ext: /\.xlsx$/i },
-  baseline: { accept: ".xlsx", caption: ".xlsx · account-level signed prior-year closing balances", ext: /\.xlsx$/i },
+  baseline: { accept: ".xlsx", caption: ".xlsx · trial balance export (Tally, Busy, Zoho) or Account Code / Balance Date / Signed Balance / Currency", ext: /\.xlsx$/i },
   erp: { accept: ".csv,.xlsx", caption: ".csv or .xlsx · validated file export, no live API", ext: /\.(csv|xlsx)$/i },
 };
 
@@ -48,6 +48,7 @@ export default function ImportPage() {
   const [sel, setSel] = useState<number | null>(null);
   const [erpAdapter, setErpAdapter] = useState<"zoho" | "sap">("zoho");
   const [signedPdf, setSignedPdf] = useState<File | null>(null);
+  const [balanceColumn, setBalanceColumn] = useState<"closing" | "opening">("closing");
   const [downloading, setDownloading] = useState(false);
   const [fileInfo, setFileInfo] = useState<{ name: string; meta: string } | null>(null);
   const [uploadMeta, setUploadMeta] = useState<UploadMeta | null>(null);
@@ -160,7 +161,7 @@ export default function ImportPage() {
       const onQueued = () => setPct(70); // the backend queued it; the worker is parsing
       if (src === "tally-xml") return uploadTallyXml(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, onQueued);
       if (src === "gl-xlsx") return uploadXlsxGl(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, onQueued);
-      if (src === "baseline") return uploadXlsxBaseline(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, signedPdf);
+      if (src === "baseline") return uploadXlsxBaseline(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, signedPdf, balanceColumn);
       return uploadErpExport(BASE_URL, authFetch, entityId, erpAdapter, file, periodStart, periodEnd);
     };
     void run(file.name, meta, call, "Upload failed");
@@ -199,7 +200,6 @@ export default function ImportPage() {
                       <div className={cn("text-[13px] font-semibold", src === s.key && "text-teal")}>{s.label}</div>
                       <div className="text-[11px] text-muted-foreground">{s.desc}</div>
                     </span>
-                    <Chip>{s.family}</Chip>
                   </button>
                 </li>
               ))}
@@ -275,6 +275,15 @@ export default function ImportPage() {
                   </div>
                 </div>
                   <>
+                    {src === "baseline" && (
+                      <label className="block text-[12px]">
+                        <span className="caps">Trial balance figures to use</span>
+                        <select value={balanceColumn} onChange={(e) => setBalanceColumn(e.target.value as "closing" | "opening")} className={fieldCls}>
+                          <option value="closing">Closing balance (last year's trial balance)</option>
+                          <option value="opening">Opening balance (this year's trial balance)</option>
+                        </select>
+                      </label>
+                    )}
                     {src === "baseline" && (
                       <div className="flex items-center gap-3 rounded-md border p-3 text-[12px]">
                         <FileText className="size-4 text-muted-foreground" />

@@ -40,9 +40,11 @@ export type FsAdjustmentLine = { ledger_account_id: number | null; line_code: st
 
 export type FsAdjustment = { id: number; kind: FsAdjustmentKind; narration: string; lines: FsAdjustmentLine[]; finding_id: number | null; approved_by_user_id: number | null; created_at: string | null };
 
-export type FsLedgerAmount = { key: string; name: string; amount: string; prior: string | null; split?: "in" | "out" };
+export type FsLedgerAmount = { key: string; name: string; amount: string; prior: string | null; split?: "in" | "out"; sub_head?: string };
 
-export type FsLine = { code: string; label: string; current: string; prior: string | null; ledgers: FsLedgerAmount[] };
+export type FsSubHead = { code: string; label: string; itemise: boolean; amount: string; prior: string | null };
+
+export type FsLine = { code: string; label: string; current: string; prior: string | null; ledgers: FsLedgerAmount[]; sub_heads?: FsSubHead[] };
 
 export type FsNode = { code: string; label: string; lines: FsLine[]; groups: Array<{ code: string; label: string; lines: FsLine[]; current: string; prior: string | null }>; current: string; prior: string | null };
 
@@ -87,6 +89,7 @@ export type FsNote = {
   ratios: FsRatio[] | null;
   allocation: Array<{ name: string; share_percent: string; capital: string; current: string; profit_share: string; closing: string }> | null;
   tie: { name: string; value: string; face: string; difference: string; status: "pass" | "fail" } | null;
+  movement?: Array<{ label: string; opening: string; profit: string; other: string; closing: string }> | null;
 };
 
 export type FsAgeing = {
@@ -150,6 +153,7 @@ export type FsStatements = {
   profit_and_loss: FsNode[];
   profit: FsProfit;
   prior_profit: FsProfit | null;
+  eps?: { basic: string | null; diluted: string | null; basic_prior: string | null; diluted_prior: string | null } | null;
   reclassifications: FsReclass[];
   unmapped: Array<{ ledger_account_id: number; name: string; closing: string }>;
   checks: FsCheck[];

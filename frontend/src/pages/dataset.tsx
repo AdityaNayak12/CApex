@@ -3,7 +3,7 @@ import { Link } from "wouter";
 import { useToast } from "../components/toast";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
-import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Td, Th, SegTabs } from "../components/ui/bits";
+import { Card, Empty, FlowRail, PageHeader, Pill, Td, Th, SegTabs } from "../components/ui/bits";
 import { buildImportRows, datasetPillState, formatCoverage, ingestionMatchesPeriod, monthCoverage, periodKey, readinessChecksFor, sourceFamily, summarizeChecks, summarizeIngestion, supersededBatchIds } from "../lib/live/dataset";
 import { fiscalYearLabel } from "../lib/live/session";
 import { cn } from "@/lib/utils";
@@ -65,7 +65,7 @@ export default function DatasetPage() {
             <div>
               <div className="caps">Effective source family</div>
               <div className="mt-1 flex items-center gap-2">
-                <Chip>{family}</Chip>
+                <span className="text-[13px] font-semibold">{family}</span>
                 {ing?.baseline_coverage?.present && <span className="text-[12px] text-muted-foreground">+ BASELINE</span>}
               </div>
             </div>
@@ -90,7 +90,7 @@ export default function DatasetPage() {
                   {c.state === "pass" ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" /> : <AlertTriangle className="mt-0.5 size-4 shrink-0 text-high" />}
                   <div className="flex-1">
                     <div className="flex items-center gap-2 text-[13px] font-semibold">
-                      {c.label} <Chip>{c.id}</Chip>
+                      {c.label}
                     </div>
                     <div className="mt-0.5 text-[12px] text-muted-foreground">{c.detail}</div>
                   </div>
@@ -174,7 +174,6 @@ export default function DatasetPage() {
                     <span className="absolute -left-[21px] top-1 size-2.5 rounded-full border-2 border-teal bg-card" />
                     <div className="flex items-center gap-2">
                       <span className="mono font-semibold">{b.id}</span>
-                      <Chip>{b.family}</Chip>
                     </div>
                     <div className="text-muted-foreground">{b.source} · {b.coverage}</div>
                   </li>
