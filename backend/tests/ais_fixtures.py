@@ -88,6 +88,71 @@ Note - For financial year 2022-23 and earlier, details of tax payments are avail
 ]
 
 
+# The later (December 2026) extraction of the same report: labels share a line, "SR. NO." has a
+# space, long lines wrap, and each page ends with a PAN / name / FY footer, here inside a table.
+_FOOTER = f"""PAN Name Financial Year
+{PAN} ZENITH TEST BROKERS PRIVATE
+LIMITED
+2025-26
+Download ID : {PAN}202612082259 IP Address : 10.0.0.1
+Generation Date : 08/12/2026, 22:59:02"""
+_NEW_BLOCK = "SR. NO. INFORMATION CODE INFORMATION DESCRIPTION INFORMATION SOURCE COUNT AMOUNT"
+NEW_PAGES = [
+    f"""Part A - General Information
+Permanent Account Number (PAN) Aadhaar Number Name of Assessee
+{PAN} NA ZENITH TEST BROKERS PRIVATE
+LIMITED
+Date of Incorporation/Formation Mobile Number E-mail Address
+01/04/2001 9000000000 accounts@example.com
+Part B1-Information relating to tax deducted or collected at source
+Business receipts
+{_NEW_BLOCK}
+1 TDS-194H Commission or brokerage received (Section 194H) EPSILON HOMES PRIVATE LIMITED
+(DELE12345E)
+3 3,000
+SR. NO. QUARTER DATE OF PAYMENT/CREDIT AMOUNT PAID/CREDITED TDS DEDUCTED TDS DEPOSITED STATUS
+1 Q4(Jan-Mar) 31/03/2026 1,000 20 20 Active
+2 Q4(Jan-Mar) 28/02/2026 1,000 20 20 Active
+Annual Information Statement (AIS) Financial Year 2025-26
+Download ID : {PAN}202612082259 IP Address : 10.0.0.1
+Generation Date : 08/12/2026, 22:59:02 Page 1 of 2""",
+    f"""SR. NO. QUARTER DATE OF PAYMENT/CREDIT AMOUNT PAID/CREDITED TDS DEDUCTED TDS DEPOSITED STATUS
+3 Q3(Oct-Dec) 31/12/2025 1,000 20 20 Active
+Part B7-Any other information in relation to sub-rule (2) of rule 114-I
+GST purchases
+{_NEW_BLOCK}
+1 EXC-GSTR1(P) Purchases reported under GSTR-1 of seller DELTA INDIA ONLINE SERVICES PRIVATE LIMITED
+(AABCD3333D)
+2 500
+SR. NO. GSTIN SUPPLIER NAME (GSTIN) RETURN PERIOD PURCHASE FROM SUPPLIER STATUS
+1 07{PAN}1Z5 DELTA INDIA ONLINE SERVICES PRIVATE
+LIMITED (06AABCD3333D1ZZ)
+DEC-2025 200 Active
+2 07{PAN}1Z5 DELTA INDIA ONLINE SERVICES PRIVATE
+LIMITED (06AABCD3333D1ZZ)
+NOV-2025 300 Active
+Part B3-Information relating to payment of taxes
+SR. NO. FINANCIAL
+YEAR
+MAJOR HEAD MINOR HEAD TAX (A) SURCHARGE (B) EDUCATION
+CESS (C)
+OTHERS (D) TOTAL (A+B+C
++D)
+BSR CODE DATE OF
+DEPOSIT
+CHALLAN
+SERIAL
+NUMBER
+CHALLAN IDENTIFICATION NUMBER
+1 2024-25 Corporation
+Tax Payment
+Self
+Assessment
+35,910 0 0 0 35,910 1234567 06/12/2025 35990 25120600099999TEST
+Note - For financial year 2022-23 and earlier, details of tax payments are available in both Form 26AS
+{_FOOTER} Page 2 of 2""",
+]
+
 def _escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 

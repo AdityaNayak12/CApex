@@ -274,11 +274,12 @@ def upload_statement(engagement_id: int, response: Response, file: UploadFile = 
 
 
 @router.post("/engagements/{engagement_id}/tds/form26as", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
-def upload_form26as(engagement_id: int, response: Response, files: list[UploadFile] = File(...), as_of: date = Form(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """26AS files (TRACES text or CSV/XLSX) plus the date they were downloaded; a run uses every file of the latest download date."""
+def upload_form26as(engagement_id: int, response: Response, files: list[UploadFile] = File(...), as_of: date = Form(...), password: str | None = Form(None), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """26AS files (TRACES text, PDF, or CSV/XLSX) plus the date they were downloaded; a run uses every file of the latest download date.
+    The PDF password opens the files once and is not stored."""
     engagement = _engagement(db, engagement_id, current_user)
     clash = _overlap_check(_sources(db, engagement, "form26as"), _form26as_key, lambda _key, other: f"its entries are already loaded from {other} for the same download date. Delete that file first, or use the later download date.")
-    return _store_sources(db, engagement, current_user, response, kind="form26as", files=files, parse=lambda content, name: (parse_form26as(content, name), {"as_of": as_of}), action="tds.form26as.uploaded", clash=clash)
+    return _store_sources(db, engagement, current_user, response, kind="form26as", files=files, parse=lambda content, name: (parse_form26as(content, name, password), {"as_of": as_of}), action="tds.form26as.uploaded", clash=clash)
 
 
 @router.get("/engagements/{engagement_id}/tds/form26as")

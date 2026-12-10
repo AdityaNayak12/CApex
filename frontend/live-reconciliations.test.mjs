@@ -72,6 +72,16 @@ test("reconRow derives line counts and input name from sources", () => {
   assert.equal(matchedLines(recon()), 2);
 });
 
+test("reconRow and needsBooksFile read every statutory file", () => {
+  const jan = source("statutory", [{ row_id: "F1:a" }, { row_id: "F1:b" }], { original_filename: "2B-jan.xlsx" });
+  const feb = source("statutory", [{ row_id: "F2:a", invoice_number: "FEB-9" }], { id: 2, original_filename: "2B-feb.xlsx" });
+  const r = recon({ sources: [jan, feb], matches: [], exceptions: [] });
+  assert.equal(reconRow(r).source, 3);
+  assert.equal(reconRow(r).input, "2B-jan.xlsx +1 more");
+  assert.equal(needsBooksFile(r), true);
+  assert.equal(needsBooksFile(recon({ sources: [source("statutory", [], { validation_status: "evidence_only" }), feb] })), true);
+});
+
 test("groupReconRows buckets by kind and keeps empty groups", () => {
   const groups = groupReconRows([recon({ id: 1 }), recon({ id: 2, kind: "pf" }), recon({ id: 3, kind: "tds_26as" })]);
   assert.deepEqual(groups.map((g) => g.label), ["GST", "TDS & statutory", "Bank"]);

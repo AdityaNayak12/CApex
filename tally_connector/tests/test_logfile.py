@@ -3,7 +3,7 @@ import logging
 
 import pytest
 
-from tally_connector import logfile
+from tally_connector import __version__, logfile
 from tally_connector.tally import TallyError, pull_ledger_vouchers
 
 TOKEN = "tcn_" + "A" * 40
@@ -33,7 +33,7 @@ def test_setup_writes_file_once_and_redacts_tokens(log_dir):
     except ValueError:
         logging.getLogger("tally_connector.gui").exception("worker thread failed")
     text = _read(path)
-    assert text.count("connector 0.1.0 started") == 1
+    assert text.count("connector {} started".format(__version__)) == 1
     assert "worker thread failed" in text and "Traceback" in text and "ValueError" in text
     assert TOKEN not in text and "tcn_****AAAA" in text
 

@@ -129,6 +129,15 @@ class FakeApi:
                     self.close_connection = True
                     self.connection.close()
                     return
+                if metadata.get("part_count", 1) > 1:  # like the server: import only once every part is here
+                    got = {b["metadata"]["part_index"] for b in outer.batches.values()
+                           if b["metadata"].get("upload_id") == metadata["upload_id"]}
+                    if len(got) < metadata["part_count"]:
+                        self._send(200, {"import_batch_id": None, "entity_id": metadata.get("entity_id") or 1,
+                                         "idempotent_replay": False, "ledgers": 0, "vouchers": 0,
+                                         "parts_received": len(got), "part_count": metadata["part_count"],
+                                         "message": "part received"})
+                        return
                 self._send(200, {"import_batch_id": batch["id"], "entity_id": metadata.get("entity_id") or 1,
                                  "idempotent_replay": replay, "ledgers": 5, "vouchers": 7,
                                  "message": "ok"})

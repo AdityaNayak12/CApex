@@ -8,7 +8,7 @@ from decimal import Decimal
 import pytest
 from fastapi.testclient import TestClient
 
-from ais_fixtures import PAGES, PAN, make_pdf
+from ais_fixtures import NEW_PAGES, PAGES, PAN, make_pdf
 from app.ais.parsers.pdf_parser import parse_ais_pdf, parse_text
 from app.ingestion.source_common import AdapterValidationError
 from app.main import app
@@ -142,6 +142,24 @@ def test_ais_sources_migration_upgrade_and_downgrade(tmp_path):
     assert "ais_sources" in inspect(create_engine(f"sqlite:///{db_path}")).get_table_names()
     assert _alembic(db_path, "downgrade", "20261206_entity_pan").returncode == 0
     assert "ais_sources" not in inspect(create_engine(f"sqlite:///{db_path}")).get_table_names()
+
+
+def test_parses_the_wrapped_layout_of_later_downloads():
+    result = parse_text(NEW_PAGES)
+    meta = result["meta"]
+    assert (meta["pan"], meta["name"], meta["fy"], meta["as_of"]) == (PAN, "ZENITH TEST BROKERS PRIVATE LIMITED", "2025-26", datetime(2026, 12, 8, 22, 59, 2))
+    assert (meta["blocks"], meta["rows"], meta["warnings"]) == (2, 6, [])
+    rows = _by_code(result["rows"])
+    commission = rows["TDS-194H"]  # wrapped block header; the table runs across the page break
+    assert (len(commission), commission[0]["source_name"], commission[0]["source_tan"]) == (3, "EPSILON HOMES PRIVATE LIMITED", "DELE12345E")
+    assert [r["source_ref"]["page"] for r in commission] == [1, 1, 2]
+    purchases = rows["EXC-GSTR1(P)"]  # rows wrapped over three lines
+    assert [(r["details"]["supplier_name"], r["details"]["supplier_gstin"], r["reported_value"]) for r in purchases] == [
+        ("DELTA INDIA ONLINE SERVICES PRIVATE LIMITED", "06AABCD3333D1ZZ", Decimal("200")),
+        ("DELTA INDIA ONLINE SERVICES PRIVATE LIMITED", "06AABCD3333D1ZZ", Decimal("300")),
+    ]
+    tax = rows["TAX-PAYMENT"][0]  # header over 12 lines, row over 5
+    assert (tax["reported_value"], tax["details"]["heads"], tax["details"]["cin"]) == (Decimal("35910"), "Corporation Tax Payment Self Assessment", "25120600099999TEST")
 
 
 @pytest.mark.skipif(not os.environ.get("AIS_REAL_PDF"), reason="set AIS_REAL_PDF and AIS_REAL_PASSWORD to parse a real AIS")

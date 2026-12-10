@@ -347,6 +347,28 @@ def test_challan_upload_is_all_or_nothing_and_names_the_bad_file():
     assert client.post(url, headers=headers, files={"files": ("june.pdf", same, "application/pdf")}).status_code == 409
 
 
+def test_form26as_pdf_upload_with_and_without_password():
+    from tds_fixtures import form26as_pdf
+
+    headers = _register()
+    engagement_id = _engagement(headers)
+    _seed_books(engagement_id)
+    url = f"/engagements/{engagement_id}/tds/form26as"
+    locked = form26as_pdf(password="01042010")
+    no_password = client.post(url, headers=headers, data={"as_of": "2025-12-01"}, files={"files": ("26as.pdf", locked, "application/pdf")})
+    assert no_password.status_code == 422 and "password-protected" in no_password.json()["detail"]
+    wrong = client.post(url, headers=headers, data={"as_of": "2025-12-01", "password": "31122000"}, files={"files": ("26as.pdf", locked, "application/pdf")})
+    assert wrong.status_code == 422 and "did not open" in wrong.json()["detail"]
+    up = client.post(url, headers=headers, data={"as_of": "2025-12-01", "password": "01042010"}, files={"files": ("26as.pdf", locked, "application/pdf")})
+    assert up.status_code == 201, up.text
+    rows = up.json()[0]["rows"]
+    assert [(r["deductor_name"], r["tan"], r["section"], r["status"]) for r in rows] == [("ACME BUYERS PRIVATE LIMITED", "MUMA11111A", "194C", "F"), ("GLOBEX LTD", "DELG22222B", "194J", "U")]
+    # The unlocked PDF holds the same entries as the text file: caught as an overlap for the same download date.
+    from tds_fixtures import FORM26AS_TEXT
+    dup = client.post(url, headers=headers, data={"as_of": "2025-12-01"}, files={"files": ("26as.txt", FORM26AS_TEXT, "text/plain")})
+    assert dup.status_code == 409
+
+
 def test_form26as_parts_of_one_download_are_read_together_and_later_download_supersedes():
     from tds_fixtures import FORM26AS_TEXT
 
