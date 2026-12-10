@@ -25,11 +25,12 @@ import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
-import { exceptionTotals, gatePill, ledgerGaps, matchRateLabel, money, plural, tdsCodeLabel } from "../lib/live/tds";
+import { exceptionTotals, gatePill, ledgerGaps, matchRateLabel, money, tdsCodeLabel } from "../lib/live/tds";
+import { plural } from "../lib/files";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "../lib/live/tds";
 import { AlertTriangle, Download, Play } from "lucide-react";
-import { FileDrop, SourceList } from "../components/TdsUploads";
-import type { SourceRow } from "../components/TdsUploads";
+import { FileDrop, SourceList } from "../components/FileUploads";
+import type { SourceRow } from "../components/FileUploads";
 
 const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const STATES: TdsExceptionState[] = ["open", "reviewed", "resolved", "accepted"];
@@ -55,6 +56,7 @@ export default function TdsPage() {
   const [clause34, setClause34] = useState<TdsClause34 | null>(null);
   const [filedOn, setFiledOn] = useState("");
   const [asOf, setAsOf] = useState("");
+  const [pdfPassword, setPdfPassword] = useState("");
   const sequence = useRef(0);
 
   const load = useCallback(async () => {
@@ -446,11 +448,22 @@ export default function TdsPage() {
                 Downloaded on
                 <input type="date" value={asOf} onChange={(ev) => setAsOf(ev.target.value)} className={inputCls} />
               </label>
+              <label className="flex items-center gap-2 text-[12px] text-muted-foreground">
+                PDF password
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={pdfPassword}
+                  onChange={(ev) => setPdfPassword(ev.target.value)}
+                  placeholder="Date of birth / incorporation (DDMMYYYY)"
+                  className={`${inputCls} w-72`}
+                />
+              </label>
               <FileDrop
-                accept=".txt,.csv,.xlsx"
+                accept=".txt,.pdf,.csv,.xlsx"
                 disabled={busy || !asOf}
-                hint={asOf ? "TRACES text file or its CSV / XLSX conversion. Parts of one download can go together." : "Set the download date first."}
-                onFiles={(files, skipped) => upload("26AS file", files, skipped, () => uploadTdsForm26as(BASE_URL, authFetch, engagementId, files, asOf))}
+                hint={asOf ? "TRACES text file, 26AS PDF, or a CSV / XLSX conversion. Parts of one download can go together. The PDF password is used once and not stored." : "Set the download date first."}
+                onFiles={(files, skipped) => upload("26AS file", files, skipped, () => uploadTdsForm26as(BASE_URL, authFetch, engagementId, files, asOf, pdfPassword))}
               />
             </div>
           )}

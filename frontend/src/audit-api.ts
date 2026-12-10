@@ -388,10 +388,12 @@ export function createReconciliation(baseUrl: string, authFetch: AuthFetch, enga
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations`), json(payload));
 }
 
-export function importReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: ReconciliationKind, sourceFile: File, bookFile?: File | null, idempotencyKey?: string, bookLedgerId?: number | null) {
+export function importReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: ReconciliationKind, sourceFiles: File[], bookFile?: File | null, idempotencyKey?: string, bookLedgerId?: number | null) {
   const form = new FormData();
   form.append("kind", kind);
-  form.append("file", sourceFile);
+  // Several statutory files (e.g. one GSTR-2B per month) make one reconciliation.
+  if (sourceFiles.length === 1) form.append("file", sourceFiles[0]);
+  else for (const file of sourceFiles) form.append("files", file);
   if (kind === "bank") {
     form.append("adapter", "bank_statement");
     // Bank and books dates differ by clearing time; 3 days covers cheques and NEFT.
@@ -510,10 +512,11 @@ export function uploadTdsStatement(baseUrl: string, authFetch: AuthFetch, engage
   return requestJson<TdsSourceFile>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/statements`), { method: "POST", body: form });
 }
 
-export function uploadTdsForm26as(baseUrl: string, authFetch: AuthFetch, engagementId: number, files: File[], asOf: string) {
+export function uploadTdsForm26as(baseUrl: string, authFetch: AuthFetch, engagementId: number, files: File[], asOf: string, password?: string) {
   const form = new FormData();
   for (const file of files) form.append("files", file);
   form.append("as_of", asOf);
+  if (password) form.append("password", password);
   return requestJson<TdsSourceFile[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/form26as`), { method: "POST", body: form });
 }
 

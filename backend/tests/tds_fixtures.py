@@ -47,6 +47,28 @@ def challan_receipt_pdf(bsr="0510308", serial="00011", deposited="05-Jun-2025", 
         "Tax Breakup Details (Amount In Rs.)", "A Tax", f"Rs. {tax}", "B Surcharge", "Rs. 0", "C Cess", "Rs. 0", "D Interest", "Rs. 0",
         "E Penalty", "Rs. 0", "F Fee under section 234E", "Rs. 0", f"Total (A+B+C+D+E+F) Rs. {tax}",
     ]
+    return text_pdf(lines)
+
+
+def form26as_pdf(password: str | None = None):
+    """FORM26AS_TEXT as the TRACES PDF reads: space-separated table rows, optionally password-protected."""
+    lines = [" ".join(f for f in line.split("^") if f) for line in FORM26AS_TEXT.decode().splitlines()]
+    content = text_pdf(lines)
+    if password is None:
+        return content
+    import io
+
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(content)))
+    writer.encrypt(password, algorithm="RC4-128")
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def text_pdf(lines):
+    """A one-page PDF with one text line per entry."""
     stream = "BT /F1 10 Tf 12 TL 50 800 Td " + " T* ".join(f"({line.replace('(', chr(92) + '(').replace(')', chr(92) + ')')}) Tj" for line in lines) + " ET"
     objects = [
         "<< /Type /Catalog /Pages 2 0 R >>",
