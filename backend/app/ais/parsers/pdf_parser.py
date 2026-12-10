@@ -10,6 +10,11 @@ the block COUNT and AMOUNT are the count and sum of its Active rows, which this 
 for every block (amounts within display rounding; see _check_block). Part B3 (tax payments) and B4 (refunds) are plain tables. Page headers repeat
 the PAN, name and FY and can fall inside a table, so they are skipped. Any table layout,
 block header or total this parser does not recognise rejects the whole file.
+
+A later FY 2025-26 download (December 2026) extracts differently: labels share a line
+("Permanent Account Number (PAN) Aadhaar Number Name of Assessee", values on the next line),
+"SR. NO." has a space, long block headers, rows and table headers wrap over several lines,
+and a page footer ("PAN Name Financial Year", PAN + name, FY) ends each page. Both layouts are read.
 """
 
 from __future__ import annotations
@@ -65,7 +70,48 @@ _PLAIN_LAYOUTS: dict[str, tuple[str, re.Pattern[str]]] = {
 }
 
 _MONTHS = {m: i for i, m in enumerate(("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"), 1)}
-_PAGE_NOISE = re.compile(r"^(PAN|Name|Financial Year|Page \d+ of \d+|Download ID :.*|Generation Date :.*|\s*: IP Address.*)$")
+_PAGE_NOISE = re.compile(r"^(PAN|Name|Financial Year|PAN Name Financial Year|Annual Information Statement \(AIS\) Financial Year.*|Page \d+ of \d+|Download ID :.*|Generation Date :.*|\s*: IP Address.*)$")
+_WRAP_LIMIT = 6  # most lines one wrapped row or header was seen to span (the B3 tax-payment row: 5)
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+_DETAIL_BY_SQUASH = {_squash(k): v for k, v in _DETAIL_LAYOUTS.items()}
+_PLAIN_BY_SQUASH = {_squash(k): v for k, v in _PLAIN_LAYOUTS.items()}
+_HEADERS = (_squash(BLOCK_HEADER), *_DETAIL_BY_SQUASH, *_PLAIN_BY_SQUASH)
+
+
+def _header(lines: list[tuple[int, str]], index: int) -> tuple[str, int] | None:
+    """A table header starting at lines[index], possibly wrapped: (squashed header, lines used)."""
+    joined = ""
+    for used in range(1, 4 * _WRAP_LIMIT + 1):  # the B3 header spans 12 lines; the prefix check stops early on anything else
+        if index + used > len(lines):
+            return None
+        joined += _squash(lines[index + used - 1][1])
+        if joined in _HEADERS:
+            return joined, used
+        if not any(h.startswith(joined) for h in _HEADERS):
+            return None
+    return None
+
+
+def _wrapped(lines: list[tuple[int, str]], index: int, pattern: re.Pattern[str]) -> tuple[re.Match[str], int] | None:
+    """A row or block line starting at lines[index] that the PDF wrapped: (match, lines used).
+
+    Stops at a line that is a header or a whole row by itself, so one bad line never swallows the next row."""
+    joined = lines[index][1]
+    for used in range(2, _WRAP_LIMIT + 1):
+        if index + used > len(lines):
+            return None
+        nxt = lines[index + used - 1][1]
+        if nxt.startswith("SR.NO.") or pattern.match(nxt):
+            return None
+        joined = f"{joined} {nxt.strip()}"
+        if match := pattern.match(joined):
+            return match, used
+    return None
 
 
 def _amount(text: str) -> Decimal:
@@ -96,15 +142,16 @@ def extract_pages(content: bytes, password: str | None) -> list[str]:
 def _meta(text: str) -> dict[str, Any]:
     if "Annual Information Statement" not in text:
         raise AdapterValidationError("This PDF is not an Annual Information Statement (AIS).")
-    pan = re.search(r"Permanent Account Number \(PAN\)\s*\n\s*([A-Z]{5}\d{4}[A-Z])", text) or re.search(r"(?m)^PAN\s*\n\s*([A-Z]{5}\d{4}[A-Z])\s*$", text)
-    name = re.search(r"Name of Assessee\s*\n\s*(.+)", text) or re.search(r"(?m)^Name\s*\n\s*(.+)$", text)
+    pan = re.search(r"Permanent Account Number \(PAN\)[^\n]*\n\s*([A-Z]{5}\d{4}[A-Z])\b", text) or re.search(r"(?m)^PAN\s*\n\s*([A-Z]{5}\d{4}[A-Z])\s*$", text)
+    footer = re.search(r"(?m)^PAN Name Financial Year\n[A-Z]{5}\d{4}[A-Z] (.+?)\n\d{4}-\d{2}$", text, re.S)
+    name = footer or re.search(r"Name of Assessee\s*\n\s*(.+)", text) or re.search(r"(?m)^Name\s*\n\s*(.+)$", text)
     fy = re.search(r"Financial Year\s*(\d{4}-\d{2})", text)
     generated = re.search(r"Generation Date : (\d{2}/\d{2}/\d{4}), (\d{2}:\d{2}:\d{2})", text)
     download = re.search(r"Download ID : (\S+)", text)
     if not (pan and fy and generated):
         raise AdapterValidationError("The AIS PDF is missing its PAN, financial year or generation date.")
     return {
-        "pan": pan.group(1), "name": name.group(1).strip() if name else None, "fy": fy.group(1),
+        "pan": pan.group(1), "name": " ".join(name.group(1).split()) if name else None, "fy": fy.group(1),
         "as_of": datetime.strptime(" ".join(generated.groups()), "%d/%m/%Y %H:%M:%S"),
         "download_id": download.group(1) if download else None, "parser_version": PARSER_VERSION,
     }
@@ -179,7 +226,16 @@ def parse_text(pages: list[str]) -> dict[str, Any]:
     """Canonical rows and metadata from the AIS text, page by page."""
     meta = _meta("\n".join(pages))
     page_values = {meta["pan"], meta["name"], meta["fy"]}
-    lines = [(number, line.rstrip()) for number, text in enumerate(pages, 1) for line in text.splitlines()]
+    name = meta["name"] or ""
+
+    def footer(line: str) -> bool:
+        """The new layout's page footer: PAN + the start of the name, or the rest of a wrapped name."""
+        text = line.strip()
+        if text.startswith(meta["pan"] + " "):
+            text = text[len(meta["pan"]) + 1:]
+        return bool(text) and text.isupper() and text in name
+
+    lines = [(number, re.sub(r"^SR\. NO\.", "SR.NO.", line.rstrip())) for number, text in enumerate(pages, 1) for line in text.splitlines()]
     rows: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     blocks = 0
@@ -199,11 +255,18 @@ def parse_text(pages: list[str]) -> dict[str, Any]:
     while index < len(lines):
         page, line = lines[index]
         index += 1
-        if line == BLOCK_HEADER:
+        found = _header(lines, index - 1) if line.startswith("SR.NO.") else None
+        if found:
+            index += found[1] - 1
+        if found and found[0] == _HEADERS[0]:
             close()
-            if index >= len(lines) or not (head := _BLOCK.match(lines[index][1])):
+            head = _BLOCK.match(lines[index][1]) if index < len(lines) else None
+            wrapped = None if head or index >= len(lines) else _wrapped(lines, index, _BLOCK)
+            if wrapped:
+                head = wrapped[0]
+            if head is None:
                 raise AdapterValidationError(f"Page {page}: an AIS block header is followed by an unreadable line.")
-            index += 1
+            index += wrapped[1] if wrapped else 1
             description, source_name = _split_description(head["code"], head["text"])
             block = {"block": int(head["block"]), "code": head["code"], "description": description, "source_name": source_name,
                      "count": int(head["count"]), "amount": _amount(head["amount"]), "page": page, "rows": [], **_source(head["source_id"])}
@@ -211,18 +274,23 @@ def parse_text(pages: list[str]) -> dict[str, Any]:
             continue
         if line.startswith("SR.NO."):
             # A detail header opens the block's table, or repeats it after a page break.
-            if block is not None and line in _DETAIL_LAYOUTS and layout in (None, _DETAIL_LAYOUTS[line]):
-                layout = _DETAIL_LAYOUTS[line]
+            key = found[0] if found else ""
+            if block is not None and key in _DETAIL_BY_SQUASH and layout in (None, _DETAIL_BY_SQUASH[key]):
+                layout = _DETAIL_BY_SQUASH[key]
                 continue
-            if line not in _PLAIN_LAYOUTS:
+            if key not in _PLAIN_BY_SQUASH:
                 raise AdapterValidationError(f"Page {page}: AIS table layout not recognised: '{line[:120]}'. The file was not imported.")
             close()
-            plain = _PLAIN_LAYOUTS[line]
+            plain = _PLAIN_BY_SQUASH[key]
             continue
-        if layout is not None and (match := layout.match(line)):
+        active = layout if layout is not None else plain[1] if plain is not None else None
+        match = active.match(line) if active is not None else None
+        if active is not None and match is None and (wrapped := _wrapped(lines, index - 1, active)):
+            match, index = wrapped[0], index + wrapped[1] - 1
+        if layout is not None and match:
             block["rows"].append(_row(block, match, page))
             continue
-        if plain is not None and (match := plain[1].match(line)):
+        if plain is not None and match:
             code = plain[0]
             plain_block = {"block": None, "code": code, "description": codes()["codes"][code]["description"], "source_name": None,
                            "source_tan": None, "source_pan": None, "reporting_id": None}
@@ -232,7 +300,7 @@ def parse_text(pages: list[str]) -> dict[str, Any]:
                 raise AdapterValidationError(f"Page {page}: tax payment line {row['source_ref']['line']} does not add up. The file was not imported.")
             rows.append(row)
             continue
-        if _PAGE_NOISE.match(line) or line.strip() in page_values:
+        if _PAGE_NOISE.match(line) or line.strip() in page_values or footer(line):
             continue  # a page header inside a table
         if layout is not None or plain is not None:
             close()  # any other text ends the table
