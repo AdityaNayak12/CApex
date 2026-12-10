@@ -171,3 +171,60 @@ def test_pull_failure_leaves_no_partial_file(make_cfg, free_port, tmp_path):
     with pytest.raises(TallyError):
         pull_ledger_vouchers(make_cfg(free_port), "Co", dt.date(2025, 4, 1), dt.date(2025, 4, 30), str(dest))
     assert not dest.exists() and not os.path.exists(str(dest) + ".part")
+
+
+# --- split_export ---
+
+CMPINFO_HEAD = (b"<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER><BODY>"
+                b"<DESC><CMPINFO><LEDGER>0</LEDGER><VOUCHER>0</VOUCHER></CMPINFO></DESC><DATA><COLLECTION>"
+                b'<LEDGER NAME="Cash"><PARENT>Cash-in-Hand</PARENT></LEDGER>')
+
+
+def _vouchers(xml: bytes) -> list:
+    import re
+    return re.findall(rb"<VOUCHER .*?</VOUCHER>", xml, flags=re.S)
+
+
+def _write(tmp_path, data: bytes) -> str:
+    path = str(tmp_path / "pull.xml")
+    with open(path, "wb") as handle:
+        handle.write(data)
+    return path
+
+
+def test_split_export_keeps_small_exports_whole(tmp_path):
+    path = _write(tmp_path, ft.voucher_xml(3))
+    assert tally.split_export(path, 10 * 1024 * 1024) == []
+    assert os.listdir(str(tmp_path)) == ["pull.xml"]
+
+
+@pytest.mark.parametrize("chunk", [7, 1024 * 1024])
+def test_split_export_repeats_masters_and_keeps_every_voucher_once(tmp_path, monkeypatch, chunk):
+    monkeypatch.setattr(tally, "READ_CHUNK_BYTES", chunk)
+    original = ft.voucher_xml(10).replace(ft.VOUCHER_HEAD, CMPINFO_HEAD)
+    path = _write(tmp_path, original)
+    parts = tally.split_export(path, tally._SUFFIX_RESERVE_BYTES + 4000)  # about three vouchers per part
+    assert len(parts) == 4
+    texts = [open(part, "rb").read() for part in parts]
+    for text in texts:
+        assert text.startswith(CMPINFO_HEAD) and text.endswith(ft.VOUCHER_TAIL)
+        assert len(text) <= tally._SUFFIX_RESERVE_BYTES + 4000
+    assert b"".join(v for text in texts for v in _vouchers(text)) == b"".join(_vouchers(original))
+
+
+def test_split_export_writes_utf8_from_a_utf16_reply(tmp_path):
+    original = '<?xml version="1.0" encoding="UTF-16"?>' + ft.voucher_xml(6).decode("utf-8").replace(
+        "xxxx", "₹xxx", 1)
+    path = _write(tmp_path, original.encode("utf-16"))
+    parts = tally.split_export(path, tally._SUFFIX_RESERVE_BYTES + 3000)
+    assert len(parts) > 1
+    joined = [open(part, "rb").read().decode("utf-8") for part in parts]
+    assert all(text.startswith("<ENVELOPE>") for text in joined)
+    assert "₹" in joined[0]
+
+
+def test_split_export_refuses_a_voucher_larger_than_a_part(tmp_path):
+    path = _write(tmp_path, ft.voucher_xml(3, narration_bytes=8000))
+    with pytest.raises(TallyError, match="One voucher is too large"):
+        tally.split_export(path, tally._SUFFIX_RESERVE_BYTES + 4000)
+    assert os.listdir(str(tmp_path)) == ["pull.xml"]

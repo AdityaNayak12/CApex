@@ -139,6 +139,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # urllib then raises the 3xx as an HTTPError, which _from_http reports
 
 
+# The server parses and imports before it answers; the last part of a large export can take minutes.
+UPLOAD_TIMEOUT_S = 900.0
+
+
 class ApiClient:
     def __init__(self, base_url: str, token: str, timeout_s: float = 60.0,
                  user_agent: Optional[str] = None):
@@ -176,14 +180,14 @@ class ApiClient:
                               gz_path, "application/gzip")
         try:
             return self._json("POST", "/connector/uploads", body=body, content_type=body.content_type,
-                              content_length=body.length)
+                              content_length=body.length, timeout_s=max(self.timeout_s, UPLOAD_TIMEOUT_S))
         finally:
             body.close()
 
     # --- plumbing ---
 
     def _json(self, method: str, path: str, body: Any = None, content_type: Optional[str] = None,
-              content_length: Optional[int] = None) -> Any:
+              content_length: Optional[int] = None, timeout_s: Optional[float] = None) -> Any:
         headers = {
             "Authorization": "Bearer {}".format(self._token),
             "Accept": "application/json",
@@ -194,7 +198,7 @@ class ApiClient:
             headers["Content-Length"] = str(content_length if content_length is not None else len(body))
         request = urllib.request.Request(self.base_url + path, data=body, headers=headers, method=method)
         try:
-            with self._opener.open(request, timeout=self.timeout_s) as resp:
+            with self._opener.open(request, timeout=timeout_s or self.timeout_s) as resp:
                 raw = resp.read()
         except urllib.error.HTTPError as exc:
             raise self._from_http(exc) from None

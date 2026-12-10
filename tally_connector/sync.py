@@ -19,8 +19,8 @@ from .api import ApiClient, ApiError, AuthError, PermanentApiError, TransientApi
 from .auth import redact
 from .config import Config, ConfigError, validate_ingest_url
 from .spool import Spool, SpoolItem
-from .tally import (READ_CHUNK_BYTES, TallyError, preflight, pull_ledger_vouchers, sniff_codec,
-                    verify_company_loaded)
+from .tally import (READ_CHUNK_BYTES, TallyError, preflight, pull_ledger_vouchers, sha256_file, sniff_codec,
+                    split_export, verify_company_loaded)
 
 UPLOADED, REPLAY, SKIPPED_EMPTY, SPOOLED, FAILED = "uploaded", "replay", "skipped_empty", "spooled", "failed"
 # error_kind values on failed items: they decide the process exit code.
@@ -34,6 +34,9 @@ _HEAD_CHARS = 4096
 _TAIL_CHARS = 256
 _CARRY_CHARS = 48  # overlap so a tag split across two read chunks is still found
 _LINEERROR_CHARS = 2048
+# Larger exports go up in parts. Below the server's default 32 MiB cap on decompressed XML
+# (MAX_CONNECTOR_XML_BYTES), with room for the masters every part repeats.
+PART_XML_BYTES = 24 * 1024 * 1024
 
 
 @dataclass
@@ -209,6 +212,9 @@ class _Run:
             return self.local_failure(item, name, label, exc)
         self.spool.mark_done(item)
         batch_id = reply.get("import_batch_id")
+        if batch_id is None and reply.get("part_count"):
+            return ItemResult(name, UPLOADED, "{}part {} of {} sent; the server imports once all parts arrive".format(
+                label, int(item.metadata.get("part_index", 0)) + 1, reply["part_count"]))
         detail = "{} vouchers, {} ledgers (batch {})".format(reply.get("vouchers", "?"), reply.get("ledgers", "?"), batch_id)
         if reply.get("vouchers_outside_period"):
             detail += "; skipped {} dated outside the period".format(reply["vouchers_outside_period"])
@@ -263,6 +269,8 @@ class _Run:
         os.makedirs(self.work_dir, exist_ok=True)
         stem = os.path.join(self.work_dir, uuid.uuid4().hex)
         xml_path, gz_path = stem + ".xml", stem + ".xml.gz"
+        parts: List[str] = []
+        items: List[SpoolItem] = []
         try:
             self.log("{}: pulling {} to {} from Tally".format(name, request.period_start, request.period_end))
             try:
@@ -288,8 +296,6 @@ class _Run:
             if self.cancelled():
                 self.add(ItemResult(name, FAILED, "Cancelled.", error_kind=KIND_OTHER))
                 return True
-            gz_size = _gzip_file(xml_path, gz_path)
-            self.log("{}: compressed to {} bytes".format(name, gz_size))
             metadata = {
                 "company_guid": company.guid,
                 "company_name": company.name,
@@ -297,18 +303,34 @@ class _Run:
                 "period_start": request.period_start.isoformat(),
                 "period_end": request.period_end.isoformat(),
                 "connector_version": __version__,
-                "idempotency_key": pulled.sha256,
             }
             if request.entity_id is not None:
                 metadata["entity_id"] = request.entity_id
-            item = self.spool.add(gz_path, metadata)
+            try:
+                parts = split_export(xml_path, PART_XML_BYTES)
+            except TallyError as exc:
+                self.add(ItemResult(name, FAILED, str(exc), error_kind=KIND_OTHER))
+                return True
+            if parts:
+                self.log("{}: too large for one upload; sending it in {} parts".format(name, len(parts)))
+                # A server without multi-part support rejects this report_type rather than import a fragment.
+                uploads = [(part, sha256_file(part), {"report_type": "ledger_vouchers_part", "upload_id": pulled.sha256,
+                                                      "part_index": index, "part_count": len(parts)})
+                           for index, part in enumerate(parts)]
+            else:
+                uploads = [(xml_path, pulled.sha256, {})]
+            for src, sha, extra in uploads:
+                gz_size = _gzip_file(src, gz_path)
+                self.log("{}: compressed to {} bytes".format(name, gz_size))
+                items.append(self.spool.add(gz_path, dict(metadata, idempotency_key=sha, **extra)))
         finally:
-            _remove(xml_path, xml_path + ".part", gz_path)
-        try:
-            self.add(self.upload_item(item))
-        except AuthError as exc:
-            self.auth_stop(name, exc)
-            return False
+            _remove(xml_path, xml_path + ".part", gz_path, *parts)
+        for item in items:
+            try:
+                self.add(self.upload_item(item))
+            except AuthError as exc:
+                self.auth_stop(name, exc)
+                return False
         return True
 
 

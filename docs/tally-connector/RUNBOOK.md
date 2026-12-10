@@ -150,7 +150,9 @@ Needed when the token was revoked, or the status shows "Token rejected - pair th
 | `company_not_mapped` | Choose an entity (first sync of a company needs one). |
 | `entity_bound_to_other_company` / `guid_bound_elsewhere` | The entity or company is already bound. Pick the right entity, or use `map ... --rebind` if the binding is wrong. |
 | `invalid_tally_data` | The server could not read the export (for example it has no vouchers, or the export itself names a different company or period than the one sent). The server can only compare the company when the export names one; the ledger-and-voucher collection exports the connector pulls usually do not. For those, the check that the right company is open happens in the connector before it pulls ("Company ... is not open in Tally"). Always confirm in Tally that the company you mean to sync is open, and check the entity afterwards. |
-| `payload_too_large` | Export exceeds the server limit. Use a shorter period, or ask the operator to raise `MAX_CONNECTOR_XML_BYTES` (B1). |
+| `payload_too_large` | One upload exceeds the server limit. The connector sends exports over 24 MiB in parts, so this means the server limit was set below 24 MiB: ask the operator to raise `MAX_CONNECTOR_XML_BYTES` (B1). |
+| "part N of M sent; the server imports once all parts arrive" | A large export goes up in parts. Nothing is imported until the last part arrives; that line carries the batch number. A part that could not be sent stays queued and goes on the next sync. Parts of an export that never completes are dropped by the server after 24 hours. |
+| `part_mismatch` | A part does not match the other parts of the same export. Sync the period again. |
 | `rate_limited` | Wait a minute. The connector retries by itself. |
 | `duplicate_inactive_batch` | The server already holds an identical export for this client, but that earlier import failed (the message gives its batch number and status, usually FAILED), so it is not active. The server will not re-import the same data over a failed record, so syncing the same period again gives the same answer. The connector drops the export from its queue. Do not keep retrying: contact your administrator with the batch number and the company and period you synced. They can follow B4. |
 | `redirect_refused` | The server URL redirects somewhere else (often http to https, or a changed address). The connector will not follow redirects, so the token is never sent to another address. Fix the server URL in the connector (pair again with `--url`, or the Server URL box) to the final address. |
@@ -162,7 +164,7 @@ Needed when the token was revoked, or the status shows "Token rejected - pair th
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `MAX_CONNECTOR_XML_BYTES` | 33554432 (32 MiB, the Tally pull limit) | Maximum size of the decompressed XML per upload. Must be a positive integer; anything else falls back to the default. Exceeding it returns 413 `payload_too_large`. |
+| `MAX_CONNECTOR_XML_BYTES` | 33554432 (32 MiB, the Tally pull limit) | Maximum size of the decompressed XML per upload (per part, for a multi-part upload). Must be a positive integer; anything else falls back to the default. Exceeding it returns 413 `payload_too_large`. Keep it at 24 MiB or more: the connector cuts parts at 24 MiB. |
 
 Fixed limits (code constants, not settings):
 
@@ -170,6 +172,7 @@ Fixed limits (code constants, not settings):
 | --- | --- |
 | Compressed upload | 32 MiB (`MAX_UPLOAD_BYTES`) |
 | Decompression ratio | 200:1 |
+| Parts in one multi-part upload | 32 (`MAX_UPLOAD_PARTS`). The server parses every part when the last arrives, so this bounds its memory. Parts wait in `connector_upload_parts` for up to 24 hours. |
 | Upload rate | 30 uploads per 60 seconds per token. The counter is per server process, so with several workers the effective limit is higher. |
 
 The connector token needs no other server setting. Apply the migration `backend/alembic/versions/20261028_connector_tokens.py` (connector tokens and the entity Tally binding columns) before first use, for example `cd backend && alembic upgrade head`.

@@ -412,3 +412,28 @@ def test_503_does_not_open_circuit_breaker(env):
     env.api.script += [("status", 503, {"detail": "down"})] * 3
     summary = env.run([])
     assert [i.status for i in summary.items] == ["spooled", "uploaded"]
+
+
+def _distinct_vouchers(count: int) -> bytes:
+    one = ft.voucher_xml(1)[len(ft.VOUCHER_HEAD):-len(ft.VOUCHER_TAIL)]
+    return ft.VOUCHER_HEAD + b"".join(one.replace(b"xxxxxx", b"%06d" % i, 1) for i in range(count)) + ft.VOUCHER_TAIL
+
+
+def test_large_export_goes_up_in_parts_and_imports_after_the_last(env, monkeypatch):
+    from tally_connector import tally
+    monkeypatch.setattr(sync, "PART_XML_BYTES", tally._SUFFIX_RESERVE_BYTES + 4000)
+    env.tally.ledger_reply = _distinct_vouchers(10)
+    summary = env.run([_req(entity_id=1)])
+    statuses = [(i.status, i.import_batch_id) for i in summary.items]
+    assert len(statuses) == 4 and summary.exit_code == 0
+    assert all(status == "uploaded" for status, _ in statuses)
+    assert [batch_id for _, batch_id in statuses][:3] == [None, None, None] and statuses[-1][1] is not None
+    assert "part 1 of 4 sent" in summary.items[0].message
+    metas = sorted((b["metadata"] for b in env.api.batches.values()), key=lambda m: m["part_index"])
+    assert [m["part_index"] for m in metas] == [0, 1, 2, 3]
+    assert {m["upload_id"] for m in metas} == {hashlib.sha256(_distinct_vouchers(10)).hexdigest()}
+    assert {m["part_count"] for m in metas} == {4}
+    assert {m["report_type"] for m in metas} == {"ledger_vouchers_part"}
+    assert all(m["entity_id"] == 1 for m in metas)
+    assert env.spool.pending() == []
+    assert os.listdir(os.path.join(env.cfg.config_dir, "work")) == []
