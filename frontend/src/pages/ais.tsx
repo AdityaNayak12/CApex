@@ -24,6 +24,7 @@ import { money } from "../lib/live/tds";
 import { CODE_LABEL, METHOD_LABEL } from "../lib/live/ais";
 import type { AisExceptionState, AisMappings, AisPartyLinks, AisRun, AisSource } from "../lib/live/ais";
 import { AlertTriangle, Play, Upload } from "lucide-react";
+import { LedgerPicker } from "../components/LedgerPicker";
 
 const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const buttonCls = "rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50";
@@ -264,25 +265,13 @@ export default function AisPage() {
                         <span className="text-[12px] text-muted-foreground">Shown for information; not reconciled in this version.</span>
                       ) : (
                         <>
-                          <fieldset className="max-h-28 min-w-64 overflow-y-auto rounded-md border bg-elevated px-2 py-1 text-[12px]">
-                            <legend className="sr-only">Ledgers for {c.label}</legend>
-                            {/* Saved ledgers first, so what is ticked shows without scrolling; the order does not move while editing. */}
-                            {[...mappings.ledgers].sort((a, b) => Number(c.ledger_account_ids.includes(b.id)) - Number(c.ledger_account_ids.includes(a.id))).map((l) => {
-                              const picked = categoryDraft[c.category] ?? [];
-                              return (
-                                <label key={l.id} className="flex items-center gap-1.5 py-0.5">
-                                  <input
-                                    type="checkbox"
-                                    disabled={!canWrite}
-                                    checked={picked.includes(l.id)}
-                                    onChange={(ev) => setCategoryDraft({ ...categoryDraft, [c.category]: ev.target.checked ? [...picked, l.id] : picked.filter((id) => id !== l.id) })}
-                                  />
-                                  <span>{l.name}</span>
-                                  {l.group_name && <span className="text-muted-foreground">· {l.group_name}</span>}
-                                </label>
-                              );
-                            })}
-                          </fieldset>
+                          <LedgerPicker
+                            label={c.label}
+                            ledgers={mappings.ledgers}
+                            picked={categoryDraft[c.category] ?? []}
+                            disabled={!canWrite}
+                            onChange={(ids) => setCategoryDraft({ ...categoryDraft, [c.category]: ids })}
+                          />
                           {(categoryDraft[c.category] ?? []).length === 0 && <div className="mt-1 text-[11px] text-muted-foreground">None selected: confirms "not in the books".</div>}
                         </>
                       )}
