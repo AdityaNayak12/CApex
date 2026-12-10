@@ -60,7 +60,7 @@ Precedence: defaults, then `config.json`, then environment variables.
 | `ingest_base_url` (none) | `TALLY_CONNECTOR_INGEST_URL` |
 | `tally_host` `127.0.0.1` | `TALLY_HOST` |
 | `tally_port` `9000` | `TALLY_PORT` |
-| `tally_timeout_s` `300` | `TALLY_CONNECTOR_TALLY_TIMEOUT` |
+| `tally_timeout_s` `1800` | `TALLY_CONNECTOR_TALLY_TIMEOUT` |
 | `api_timeout_s` `60` | `TALLY_CONNECTOR_API_TIMEOUT` |
 | `max_retries` `6` | none |
 

@@ -455,6 +455,16 @@ export function listTdsChallans(baseUrl: string, authFetch: AuthFetch, engagemen
   return requestJson<TdsChallanSource[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/challans`));
 }
 
+export type ClientTbLine = { ledger_account_id: number | null; name: string; row_number: number | null; client_closing: number | null; books_closing: number | null; difference: number; status: "agrees" | "differs" | "missing_in_client_tb" | "missing_in_books" | "not_in_books" };
+export type ClientTbComparison = { filename: string; lines: ClientTbLine[]; counts: Partial<Record<ClientTbLine["status"], number>>; finding_count: number };
+
+// Agrees the client's closing trial balance to the books; each difference is raised as a finding.
+export function compareClientTrialBalance(baseUrl: string, authFetch: AuthFetch, engagementId: number, file: File) {
+  const form = new FormData();
+  form.append("file", file);
+  return requestJson<ClientTbComparison>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics/client-trial-balance`), { method: "POST", body: form });
+}
+
 export function uploadTdsChallans(baseUrl: string, authFetch: AuthFetch, engagementId: number, files: File[]) {
   const form = new FormData();
   for (const file of files) form.append("files", file);
@@ -883,11 +893,13 @@ export async function uploadXlsxGl(baseUrl: string, authFetch: AuthFetch, entity
   return settleJob((path) => authFetch(endpoint(baseUrl, path)), response, onQueued);
 }
 
-export function uploadXlsxBaseline(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string, signedPdf?: File | null) {
+// A trial balance export works too; balanceColumn picks its closing (last year's TB) or opening (this year's TB) figures.
+export function uploadXlsxBaseline(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string, signedPdf?: File | null, balanceColumn: "closing" | "opening" = "closing") {
   const form = new FormData();
   form.append("file", file);
   form.append("target_period_start", periodStart);
   form.append("target_period_end", periodEnd);
+  form.append("balance_column", balanceColumn);
   if (signedPdf) form.append("signed_pdf", signedPdf);
   return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-xlsx/baseline`), { method: "POST", body: form });
 }

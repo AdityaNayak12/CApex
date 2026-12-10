@@ -18,7 +18,7 @@ def test_defaults_without_file_or_env(tmp_path):
     cfg = load_config(env={"TALLY_CONNECTOR_HOME": str(tmp_path)})
     assert cfg.ingest_base_url == ""
     assert (cfg.tally_host, cfg.tally_port) == ("127.0.0.1", 9000)
-    assert (cfg.tally_timeout_s, cfg.api_timeout_s, cfg.max_retries) == (300.0, 60.0, 6)
+    assert (cfg.tally_timeout_s, cfg.api_timeout_s, cfg.max_retries) == (1800.0, 60.0, 6)
     assert cfg.config_dir == str(tmp_path)
     assert cfg.spool_dir == os.path.join(str(tmp_path), "spool")
 
@@ -31,6 +31,13 @@ def test_file_overrides_defaults(tmp_path):
     assert cfg.tally_port == 9100
     assert cfg.api_timeout_s == 5.0
     assert cfg.tally_host == "127.0.0.1"
+
+
+def test_saved_legacy_300s_timeout_becomes_the_new_default(tmp_path):
+    write(str(tmp_path / "config.json"), {"ingest_base_url": "https://a.test", "tally_timeout_s": 300.0})
+    assert load_config(env={"TALLY_CONNECTOR_HOME": str(tmp_path)}).tally_timeout_s == 1800.0
+    write(str(tmp_path / "config.json"), {"ingest_base_url": "https://a.test", "tally_timeout_s": 900})
+    assert load_config(env={"TALLY_CONNECTOR_HOME": str(tmp_path)}).tally_timeout_s == 900.0
 
 
 def test_env_overrides_file(tmp_path):

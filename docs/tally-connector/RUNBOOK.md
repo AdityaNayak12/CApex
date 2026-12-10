@@ -110,7 +110,7 @@ Each company gets one line: uploaded (voucher and ledger counts and the import b
 | Spool (exports waiting to upload) | `spool\` (each export is `<key>.xml.gz` plus `<key>.json`) |
 | Temporary pulls | `work\` |
 
-`config.json` keys: `ingest_base_url`, `tally_host` (default `127.0.0.1`), `tally_port` (`9000`), `tally_timeout_s` (`300`), `api_timeout_s` (`60`), `max_retries` (`6`). Environment variables override the file:
+`config.json` keys: `ingest_base_url`, `tally_host` (default `127.0.0.1`), `tally_port` (`9000`), `tally_timeout_s` (`1800`; a saved `300`, the old default, is read as `1800`), `api_timeout_s` (`60`), `max_retries` (`6`). Environment variables override the file:
 
 | Setting | Environment variable |
 | --- | --- |

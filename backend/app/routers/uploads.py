@@ -2,7 +2,7 @@
 
 import json
 import logging
-from typing import Optional
+from typing import Literal, Optional
 from datetime import date
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Query, Form, status
 from sqlalchemy.orm import Session
@@ -759,12 +759,16 @@ def upload_xlsx_baseline(
     target_period_end: date = Form(...),
     expected_balance_date: Optional[date] = Form(None),
     expected_currency: Optional[str] = Form(None),
+    balance_column: Literal["opening", "closing"] = Form("closing"),
     file: UploadFile = File(...),
     signed_pdf: Optional[UploadFile] = File(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Upload the structured signed opening baseline for the GL workflow."""
+    """Upload the opening baseline for the GL workflow: the 4-column template or a trial balance export.
+
+    For a trial balance, balance_column picks its opening or closing figures (closing for last year's TB).
+    """
     require_auditor(current_user)
     if not (file.filename or "").lower().endswith(".xlsx"):
         raise HTTPException(
@@ -837,6 +841,7 @@ def upload_xlsx_baseline(
                     expected_balance_date=expected_balance_date,
                     signed_pdf_bytes=signed_pdf_bytes,
                     signed_pdf_filename=signed_pdf.filename if signed_pdf is not None else None,
+                    balance_column=balance_column,
                 )
             except ValueError as error:
                 safe_error = _failure_error(error, SourceFamily.GL_UPLOAD.value)
@@ -865,6 +870,7 @@ def upload_xlsx_baseline(
                     signed_pdf_bytes=signed_pdf_bytes,
                     signed_pdf_filename=signed_pdf.filename if signed_pdf is not None else None,
                     activate=True,
+                    balance_column=balance_column,
                 )
             except ValueError as error:
                 failure_report = dict(batch.validation_report or {})

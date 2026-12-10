@@ -93,6 +93,11 @@ CATALOGUE: dict[str, NextStep] = {
     "ANALYTICS-VARIANCE": NextStep("Unusual movement", "Obtain reviewer support for the movement."),
     "ANALYTICS-MAPPING": NextStep("Account not mapped", "Map the account to its Schedule III line and have the mapping reviewed."),
     "ANALYTICS-CONTINUITY": NextStep("Opening balance does not match last year's closing", "Post a prior period adjustment or fix the trial balance import."),
+    "ANALYTICS-TB-AGREEMENT": NextStep(
+        "Client's trial balance does not agree to the books",
+        "Trace the difference to unposted or later vouchers, a renamed or merged ledger, or an export taken on a different date.",
+        ("Client's reconciliation of the trial balance to the ledger", "Ledger account for the period"),
+    ),
     # TDS defaults (Form 3CD clause 34).
     "TDS-NOT_DEDUCTED": NextStep(
         "TDS not deducted",

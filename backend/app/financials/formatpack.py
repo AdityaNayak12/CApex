@@ -131,8 +131,10 @@ def _build(raw: bytes) -> FormatPack:
             raise FormatPackError(f"pack references unknown line item {code}")
     if line_items[data["profit_carried_to"]]["statement"] != "balance_sheet":
         raise FormatPackError("profit must be carried to a balance sheet line")
+    _add_sub_heads(data, line_items)
     _check_notes(data, line_items)
     _check_rounding(data, line_items)
+    _check_eps(data)
     _check_cash_flow(data, line_items)
     if not set(data.get("constitutions", ())) <= set(CONSTITUTIONS):
         raise FormatPackError("pack names an unknown constitution")
@@ -166,6 +168,8 @@ def _check_notes(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) ->
             raise FormatPackError(f"note {note['code']} names unknown form {note['form']}")
         if note.get("tie") and (note["tie"] not in TIES or not note.get("form")):
             raise FormatPackError(f"note {note['code']} names unknown tie {note['tie']} or has no form")
+        if note.get("tie_head") and not any(note["tie_head"] in {h["code"] for h in data.get("sub_heads", {}).get(code, {}).get("heads", ())} for code in note.get("lines", ())):
+            raise FormatPackError(f"note {note['code']} ties to unknown sub-head {note['tie_head']}")
         if note.get("allocate") and (note["allocate"] != "partners" or note.get("form") != "partners"):
             raise FormatPackError(f"note {note['code']} allocates without the partners form")
         if not set(note.get("extra_forms", ())) <= set(forms):
@@ -193,6 +197,48 @@ def _check_notes(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) ->
     # Notes are numbered in pack order, so they must follow the face, or note numbers jump about.
     if list(placed) != [code for code in line_items if code in placed]:
         raise FormatPackError("notes must list line items in the order they appear on the face")
+
+
+SUB_HEAD_FORM = "note_classification"
+
+
+def sub_head_option(line_label: str, head_label: str) -> str:
+    return f"{line_label}: {head_label}"
+
+
+def _add_sub_heads(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) -> None:
+    """Check the Schedule III sub-heads each note line splits into, and add the form that moves a ledger between them.
+
+    The form and its place on the notes are built here, so its options cannot drift from the sub-heads.
+    """
+    sub_heads = data.get("sub_heads")
+    if not sub_heads:
+        return
+    reclass_codes = {rule["code"] for rule in data["reclassifications"]}
+    options = []
+    for code, setup in sub_heads.items():
+        heads = [head["code"] for head in setup.get("heads", ())]
+        if code not in line_items or not heads or len(heads) != len(set(heads)) or setup.get("default") not in heads:
+            raise FormatPackError(f"sub_heads for {code} need a known line, unique heads and a default head")
+        for rule in setup.get("rules", ()):
+            if rule.get("head") not in heads or not (rule.keys() & {"groups", "contains", "keys", "reclass"}) or not set(rule.get("reclass", ())) <= reclass_codes:
+                raise FormatPackError(f"sub_heads for {code} have a bad rule {rule}")
+        if any(head.get("club_small") and not (head.get("itemise") and data.get("materiality")) for head in setup["heads"]):
+            raise FormatPackError(f"sub_heads for {code} club small items without itemising or a materiality setting")
+        options += [sub_head_option(line_items[code]["label"], head["label"]) for head in setup["heads"]]
+    if len(options) != len(set(options)):
+        raise FormatPackError("sub-head labels must be unique within a line")
+    data.setdefault("forms", []).append({
+        "code": SUB_HEAD_FORM,
+        "title": "Classification of ledgers within notes",
+        "fields": [{"name": "ledgers", "label": "Ledgers to move to another sub-head", "type": "table", "columns": [
+            {"name": "ledger", "label": "Ledger", "type": "ledger", "required": True},
+            {"name": "sub_head", "label": "Show under", "type": "enum", "required": True, "options": options},
+        ]}],
+    })
+    for note in data.get("notes", ()):
+        if set(note.get("lines", ())) & set(sub_heads):
+            note["extra_forms"] = [*note.get("extra_forms", ()), SUB_HEAD_FORM]
 
 
 def _check_ratios(data: dict[str, Any], line_items: dict[str, dict[str, Any]], forms: dict[str, dict[str, dict[str, Any]]]) -> None:
@@ -235,6 +281,18 @@ def _check_rounding(data: dict[str, Any], line_items: dict[str, dict[str, Any]])
     unit_field = next((f for f in (general or {}).get("fields", ()) if f["name"] == "rounding_unit"), None)
     if unit_field is None or set(unit_field["options"]) != set(units):
         raise FormatPackError("the general form's rounding_unit options must match the rounding units")
+
+
+def _check_eps(data: dict[str, Any]) -> None:
+    """EPS reads the weighted share counts, this year's and last year's, from number fields on one form."""
+    eps = data.get("eps")
+    if not eps:
+        return
+    form = next((f for f in data.get("forms", ()) if f["code"] == eps["form"]), None)
+    types = {field["name"]: field["type"] for field in (form or {}).get("fields", ())}
+    names = [eps["basic"], eps["diluted"], f"{eps['basic']}_prior", f"{eps['diluted']}_prior"]
+    if any(types.get(name) != "number" for name in names):
+        raise FormatPackError(f"eps needs number fields {', '.join(names)} on form {eps['form']}")
 
 
 def _check_cash_flow(data: dict[str, Any], line_items: dict[str, dict[str, Any]]) -> None:
