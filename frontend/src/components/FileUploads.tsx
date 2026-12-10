@@ -1,9 +1,9 @@
-// Drop zone and file list shared by the TDS page's challan, 26AS and statement cards.
+// Drop zone and file list for multi-file uploads (TDS sources, GST portal files).
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { Trash2, Upload } from "lucide-react";
 import { cn } from "../lib/utils";
-import { acceptedFiles } from "../lib/live/tds";
+import { acceptedFiles } from "../lib/files";
 
 export function FileDrop({
   accept,

@@ -323,3 +323,100 @@ def test_purchase_register_added_after_a_2b_only_reconciliation_gives_the_plante
     assert added.status_code == 200, added.text
     assert len(added.json()["matches"]) == 8
     assert {e["code"] for e in added.json()["exceptions"]} == set().union(*fx.PLANTED.values())
+
+
+def _2b_xlsx(month=fx.MONTH, gstin=None):
+    """The synthetic 2B with another tax period (or taxpayer GSTIN) on its Read me sheet."""
+    workbook = load_workbook(io.BytesIO(fx.gstr2b_xlsx()))
+    for row in workbook["Read me"].iter_rows():
+        for cell in row:
+            if cell.value == fx.MONTH:
+                cell.value = month
+            elif gstin and cell.value == fx.COMPANY["gstin"]:
+                cell.value = gstin
+    output = io.BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _import(headers, engagement_id, files):
+    from test_reconciliation_api import client
+
+    book = ("book_file", ("purchase_register.xlsx", fx.purchase_register_xlsx(), XLSX))
+    return client.post(f"/engagements/{engagement_id}/reconciliations/import", headers=headers, data={"kind": "gst_2b_purchases"}, files=[*files, book])
+
+
+def test_import_takes_one_2b_per_month_as_one_reconciliation():
+    from test_reconciliation_api import _entity_and_engagement, _register
+
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    jan, feb = _2b_xlsx(), _2b_xlsx("February")
+    response = _import(headers, engagement_id, [("files", ("2B_jan.xlsx", jan, XLSX)), ("files", ("2B_feb.xlsx", feb, XLSX)), ("files", ("2B_jan_copy.xlsx", jan, XLSX))])
+    assert response.status_code == 201, response.text
+    body = response.json()
+    statutory = [s for s in body["sources"] if s["source_role"] == "statutory"]
+    assert [s["original_filename"] for s in statutory] == ["2B_jan.xlsx", "2B_feb.xlsx"]  # the copy is the same file
+    ids = [row["row_id"] for s in statutory for row in s["rows"]]
+    assert len(ids) == len(set(ids)) and statutory[0]["row_count"] == statutory[1]["row_count"] > 0
+    assert all(i.startswith("F1:") for i in (r["row_id"] for r in statutory[0]["rows"]))
+    # February repeats January's invoices, so every January match now has a second 2B line for the same invoice.
+    assert len(body["matches"]) == 8 and body["exceptions"]
+
+    rerun = client_post_run(headers, engagement_id, body["id"])
+    assert rerun.status_code == 200 and len(rerun.json()["matches"]) == 8  # re-match reads both files
+
+
+def client_post_run(headers, engagement_id, reconciliation_id):
+    from test_reconciliation_api import client
+
+    return client.post(f"/engagements/{engagement_id}/reconciliations/{reconciliation_id}/run", headers=headers)
+
+
+def test_import_rejects_mixed_taxpayers_repeated_periods_and_pdf_with_exports():
+    from test_reconciliation_api import _entity_and_engagement, _register
+
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    jan = ("files", ("2B_jan.xlsx", _2b_xlsx(), XLSX))
+
+    other = _import(headers, engagement_id, [jan, ("files", ("2B_other.xlsx", _2b_xlsx("February", fx.gstin("29", "AAACZ9999Z")), XLSX))])
+    assert other.status_code == 422 and other.json()["detail"].startswith("2B_other.xlsx: GSTIN ")
+
+    twice = _import(headers, engagement_id, [jan, ("files", ("2B_jan_edit.xlsx", _2b_xlsx(fx.MONTH + " "), XLSX))])  # other bytes, same period
+    assert twice.status_code == 422 and twice.json()["detail"] == "2B_jan_edit.xlsx: gstr2b_portal 2025-26 January is already in 2B_jan.xlsx. Upload each return period once."
+
+    mixed = _import(headers, engagement_id, [jan, ("files", ("GSTR3B_012026.pdf", fx.gstr3b_pdf(), "application/pdf"))])
+    assert mixed.status_code == 422 and "separate reconciliations" in mixed.json()["detail"]
+
+    bank = client_import_bank(headers, engagement_id)
+    assert bank.status_code == 422 and bank.json()["detail"] == "Upload one file at a time for this reconciliation."
+
+
+def client_import_bank(headers, engagement_id):
+    from test_reconciliation_api import client
+
+    statement = b"Date,Narration,Withdrawal Amt.,Deposit Amt.,Closing Balance\n01/04/2025,Opening,,100,100\n"
+    return client.post(f"/engagements/{engagement_id}/reconciliations/import", headers=headers, data={"kind": "bank", "adapter": "bank_statement"}, files=[("files", ("a.csv", statement, "text/csv")), ("files", ("b.csv", statement + b"\n", "text/csv"))])
+
+
+def test_import_takes_several_return_pdfs_as_evidence(monkeypatch):
+    from test_reconciliation_api import _entity_and_engagement, _register, client
+
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    jan = fx.gstr3b_pdf()
+    monkeypatch.setattr(fx, "MONTH", "February")
+    feb = fx.gstr3b_pdf()
+    url = f"/engagements/{engagement_id}/reconciliations/import"
+    response = client.post(url, headers=headers, data={"kind": "gstr3b_books"}, files=[("files", ("3B_jan.pdf", jan, "application/pdf")), ("files", ("3B_feb.pdf", feb, "application/pdf"))])
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "imported"
+    assert [s["evidence_reference"]["return_summary"]["period"] for s in body["sources"]] == ["January", "February"]
+    monkeypatch.setattr(fx, "MONTH", "January")
+    again = client.post(url, headers=headers, data={"kind": "gstr3b_books"}, files=[("files", ("3B_jan.pdf", jan, "application/pdf")), ("files", ("3B_jan_2.pdf", fx.gstr3b_pdf() + b"\n", "application/pdf"))])
+    assert again.status_code == 422 and "is already in 3B_jan.pdf" in again.json()["detail"]

@@ -51,8 +51,8 @@ export const booksFileRequired = (sourceFileName: string | null | undefined): bo
 
 // A reconciliation imported without books reports every source row as missing until the books file is added.
 export function needsBooksFile(r: Reconciliation): boolean {
-  const statutory = r.sources.find((s) => s.source_role === "statutory");
-  return r.status !== "approved" && r.status !== "discarded" && !r.sources.some((s) => s.source_role === "book") && !!statutory && statutory.row_count > 0 && statutory.validation_status !== "evidence_only";
+  const statutory = sourcesOf(r, "statutory");
+  return r.status !== "approved" && r.status !== "discarded" && !r.sources.some((s) => s.source_role === "book") && statutory.some((s) => s.row_count > 0 && s.validation_status !== "evidence_only");
 }
 
 export function reconCode(id: number): string {
@@ -69,8 +69,13 @@ export function matchedLines(r: Reconciliation): number {
   return r.matches.reduce((sum, m) => sum + (m.source_row_ids.length || 1), 0);
 }
 
+// The statutory side can be several files (one per return period); the books side is one.
+function sourcesOf(r: Reconciliation, role: string) {
+  return r.sources.filter((s) => s.source_role === role);
+}
+
 function sourceOf(r: Reconciliation, role: string) {
-  return r.sources.find((s) => s.source_role === role);
+  return sourcesOf(r, role)[0];
 }
 
 export interface ReconRow {
@@ -89,7 +94,8 @@ export interface ReconRow {
 
 export function reconRow(r: Reconciliation): ReconRow {
   const books = sourceOf(r, "book")?.row_count ?? 0;
-  const source = sourceOf(r, "statutory")?.row_count ?? 0;
+  const statutory = sourcesOf(r, "statutory");
+  const source = statutory.reduce((sum, s) => sum + s.row_count, 0);
   const matched = matchedLines(r);
   const denom = Math.max(books, source);
   return {
@@ -103,7 +109,7 @@ export function reconRow(r: Reconciliation): ReconRow {
     openExceptions: r.exceptions.filter((e) => e.status === "open").length,
     pct: denom ? Math.min(100, Math.round((matched / denom) * 100)) : 0,
     status: r.status,
-    input: sourceOf(r, "statutory")?.original_filename ?? "—",
+    input: statutory.length === 0 ? "—" : statutory.length === 1 ? statutory[0].original_filename : `${statutory[0].original_filename} +${statutory.length - 1} more`,
   };
 }
 
@@ -157,7 +163,7 @@ function numeric(value: unknown): number | null {
 }
 
 function findRow(r: Reconciliation, role: string, ids: readonly string[]): Record<string, unknown> | null {
-  const rows = sourceOf(r, role)?.rows ?? [];
+  const rows = sourcesOf(r, role).flatMap((s) => s.rows ?? []);
   for (const id of ids) {
     const hit = rows.find((row) => row.row_id === id);
     if (hit) return hit;

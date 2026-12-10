@@ -194,7 +194,7 @@ def _fingerprint(kind: str, source_rows: list[dict[str, Any]], book_rows: list[d
             return None
         filename, media_type, metadata, content = value
         return {"filename": filename, "media_type": media_type, "metadata": metadata, "sha256": hashlib.sha256(content).hexdigest() if content is not None else None}
-    body = {"kind": kind, "source": source_rows, "book": book_rows, "tolerances": {"amount": format(amount_tolerance, "f"), "date_days": date_tolerance_days, "timing_days": timing_tolerance_days}, "evidence_reference": evidence_reference or {}, "source_file": file_identity(source_file), "book_file": file_identity(book_file)}
+    body = {"kind": kind, "source": source_rows, "book": book_rows, "tolerances": {"amount": format(amount_tolerance, "f"), "date_days": date_tolerance_days, "timing_days": timing_tolerance_days}, "evidence_reference": evidence_reference or {}, "source_file": [file_identity(item) for item in source_file] if isinstance(source_file, list) else file_identity(source_file), "book_file": file_identity(book_file)}
     body = json.dumps(body, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(body.encode()).hexdigest()
 
@@ -354,12 +354,18 @@ def _ledger_books(db: Session, engagement: Engagement, ledger_id: int) -> tuple[
     return rows, (f"{account.name} (books).json", "application/json", metadata, None)
 
 
-def _create(db: Session, engagement: Engagement, user: User, payload: ReconciliationInput, *, source_rows: list[dict[str, Any]] | None = None, book_rows: list[dict[str, Any]] | None = None, source_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, book_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, response: Response | None = None) -> Reconciliation:
+def _create(db: Session, engagement: Engagement, user: User, payload: ReconciliationInput, *, source_rows: list[dict[str, Any]] | None = None, book_rows: list[dict[str, Any]] | None = None, source_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, book_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, source_parts: list[tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]] | None = None, response: Response | None = None) -> Reconciliation:
+    """source_parts: several statutory files (e.g. one GSTR-2B per month), each stored as its own source and matched together."""
     require_role(user, *WRITE_ROLES)
     require_mutable_engagement(engagement)
-    source_rows = _row_payload(source_rows if source_rows is not None else payload.source_rows, "source")
+    if source_parts is not None:
+        parts = [(_row_payload(rows, "source"), file_data) for rows, file_data in source_parts]
+        source_rows = [row for rows, _ in parts for row in rows]
+    else:
+        source_rows = _row_payload(source_rows if source_rows is not None else payload.source_rows, "source")
+        parts = [(source_rows, source_file)]
     book_rows = _row_payload(book_rows if book_rows is not None else payload.book_rows, "book")
-    fingerprint = _fingerprint(payload.kind, source_rows, book_rows, amount_tolerance=payload.amount_tolerance, date_tolerance_days=payload.date_tolerance_days, timing_tolerance_days=payload.timing_tolerance_days, evidence_reference=payload.evidence_reference, source_file=source_file, book_file=book_file)
+    fingerprint = _fingerprint(payload.kind, source_rows, book_rows, amount_tolerance=payload.amount_tolerance, date_tolerance_days=payload.date_tolerance_days, timing_tolerance_days=payload.timing_tolerance_days, evidence_reference=payload.evidence_reference, source_file=[file_data for _, file_data in parts] if source_parts is not None else source_file, book_file=book_file)
     if payload.idempotency_key:
         existing = db.scalar(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind == payload.kind, Reconciliation.idempotency_key == payload.idempotency_key))
         if existing is not None:
@@ -386,7 +392,7 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
     db.add(reconciliation)
     db.flush()
     source_ids: list[int] = []
-    for role, rows, file_data in (("statutory", source_rows, source_file), ("book", book_rows, book_file)):
+    for role, rows, file_data in [*(("statutory", rows, file_data) for rows, file_data in parts), ("book", book_rows, book_file)]:
         if not rows and file_data is None:
             continue
         filename, media_type, metadata, raw_evidence = file_data or (
@@ -411,7 +417,7 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
         db.add(source)
         db.flush()
         source_ids.append(source.id)
-    if any(file_data is not None and str(file_data[2].get("validation_status", "validated")) == "evidence_only" for file_data in (source_file, book_file)):
+    if any(file_data is not None and str(file_data[2].get("validation_status", "validated")) == "evidence_only" for file_data in (*(file_data for _, file_data in parts), book_file)):
         reconciliation.status = "imported"
         reconciliation.source_total = Decimal("0")
         reconciliation.matched_total = Decimal("0")
@@ -485,6 +491,7 @@ def import_reconciliation(
     kind: str = Form(...),
     adapter: str = Form("generic"),
     file: UploadFile | None = File(None),
+    files: list[UploadFile] | None = File(None),
     source_file: UploadFile | None = File(None),
     statutory_file: UploadFile | None = File(None),
     statutory: UploadFile | None = File(None),
@@ -498,31 +505,54 @@ def import_reconciliation(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    selected_source = source_file or statutory_file or statutory or file
-    if selected_source is None:
+    single = source_file or statutory_file or statutory or file
+    uploads = list(files or ([single] if single is not None else []))
+    if not uploads:
         raise HTTPException(status_code=422, detail="A CSV, XLSX, or PDF evidence file is required")
+    if len(uploads) > MAX_SOURCE_FILES:
+        raise HTTPException(status_code=413, detail=f"Upload at most {MAX_SOURCE_FILES} files at a time.")
     try:
         normalized_kind = normalize_kind(kind)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
-    try:
-        source_bytes = read_upload_limited(selected_source, MAX_UPLOAD_BYTES)
-    except ValueError as exc:
-        raise HTTPException(status_code=413, detail=public_detail(exc)) from exc
-    try:
-        adapter_key = adapter.strip().lower()
-        if adapter_key == "bank_statement":
-            parsed_source = parse_bank_statement(source_bytes, selected_source.filename)
-            source_rows, source_media, source_status, source_metadata, source_evidence = list(parsed_source.source_rows), parsed_source.media_type, parsed_source.validation_status, {"row_count": parsed_source.row_count, "content_sha256": parsed_source.content_sha256, "source_family": parsed_source.source_family}, source_bytes
-        elif adapter_key == "challan":
-            parsed_source = parse_challan(source_bytes, selected_source.filename)
-            source_rows, source_media, source_status, source_metadata, source_evidence = list(parsed_source.source_rows), parsed_source.media_type, parsed_source.validation_status, {"row_count": parsed_source.row_count, "content_sha256": parsed_source.content_sha256, "source_family": parsed_source.source_family}, source_bytes
-        elif adapter_key == "generic":
-            source_rows, source_media, source_status, source_metadata, source_evidence = parse_reconciliation_file(selected_source.filename or "source", source_bytes)
-        else:
-            raise ValueError("Unsupported reconciliation source adapter")
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
+    adapter_key = adapter.strip().lower()
+    if len(uploads) > 1 and adapter_key != "generic":
+        raise HTTPException(status_code=422, detail="Upload one file at a time for this reconciliation.")
+
+    def named(name: str, message: str) -> str:
+        return f"{name}: {message}" if len(uploads) > 1 else message
+
+    parsed: list[tuple[str, list[dict[str, Any]], str, str, dict[str, Any], bytes | None]] = []
+    seen: set[str] = set()
+    total = 0
+    for upload in uploads:
+        name = upload.filename or "source"
+        try:
+            source_bytes = read_upload_limited(upload, MAX_UPLOAD_BYTES - total)
+        except ValueError as exc:
+            raise HTTPException(status_code=413, detail=named(name, public_detail(exc))) from exc
+        total += len(source_bytes)
+        digest = hashlib.sha256(source_bytes).hexdigest()
+        if digest in seen:
+            continue  # the same file picked twice
+        seen.add(digest)
+        try:
+            if adapter_key == "bank_statement":
+                parsed_source = parse_bank_statement(source_bytes, upload.filename)
+                parsed.append((name, list(parsed_source.source_rows), parsed_source.media_type, parsed_source.validation_status, {"row_count": parsed_source.row_count, "content_sha256": parsed_source.content_sha256, "source_family": parsed_source.source_family}, source_bytes))
+            elif adapter_key == "challan":
+                parsed_source = parse_challan(source_bytes, upload.filename)
+                parsed.append((name, list(parsed_source.source_rows), parsed_source.media_type, parsed_source.validation_status, {"row_count": parsed_source.row_count, "content_sha256": parsed_source.content_sha256, "source_family": parsed_source.source_family}, source_bytes))
+            elif adapter_key == "generic":
+                parsed.append((name, *parse_reconciliation_file(name, source_bytes)))
+            else:
+                raise ValueError("Unsupported reconciliation source adapter")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=named(name, public_detail(exc))) from exc
+    if len(parsed) > 1:
+        _check_portal_files(parsed)
+    source_rows = [row for _, rows, *_ in parsed for row in rows]
+    source_status = "evidence_only" if parsed[0][3] == "evidence_only" else "validated"
     book_data = None
     book_rows: list[dict[str, Any]] = []
     selected_book = book_file or book or books
@@ -538,9 +568,47 @@ def import_reconciliation(
         raise HTTPException(status_code=422, detail="A books file (book_file) is required to reconcile the source rows.")
     if selected_book is not None:
         book_rows, book_data = _read_book_file(selected_book)
-    payload = ReconciliationInput(kind=normalized_kind, amount_tolerance=amount_tolerance, date_tolerance_days=date_tolerance_days, idempotency_key=idempotency_key, evidence_reference={"source_sha256": hashlib.sha256(source_evidence).hexdigest() if source_evidence else None})
-    row = _create(db, engagement, current_user, payload, source_rows=source_rows, book_rows=book_rows, source_file=(selected_source.filename or "source", source_media, {**source_metadata, "validation_status": source_status}, source_evidence), book_file=book_data, response=response)
+    files_data = [(name, media, {**metadata, "validation_status": status_}, evidence) for name, _, media, status_, metadata, evidence in parsed]
+    shas = [hashlib.sha256(evidence).hexdigest() if evidence else None for *_, evidence in files_data]
+    if len(parsed) == 1:
+        payload = ReconciliationInput(kind=normalized_kind, amount_tolerance=amount_tolerance, date_tolerance_days=date_tolerance_days, idempotency_key=idempotency_key, evidence_reference={"source_sha256": shas[0]})
+        row = _create(db, engagement, current_user, payload, source_rows=source_rows, book_rows=book_rows, source_file=files_data[0], book_file=book_data, response=response)
+    else:
+        payload = ReconciliationInput(kind=normalized_kind, amount_tolerance=amount_tolerance, date_tolerance_days=date_tolerance_days, idempotency_key=idempotency_key, evidence_reference={"source_sha256": shas})
+        row = _create(db, engagement, current_user, payload, book_rows=book_rows, source_parts=[(rows, file_data) for (_, rows, *_), file_data in zip(parsed, files_data)], book_file=book_data, response=response)
     return _response(row)
+
+
+MAX_SOURCE_FILES = 200
+
+
+def _portal_identity(metadata: dict[str, Any]) -> tuple[str | None, str | None]:
+    """GSTIN and return (form, year, period) of a GST portal file, when its parser read them: 2B workbook or 3B / GSTR-1 PDF."""
+    info = metadata.get("return_summary") or metadata
+    period = info.get("tax_period") or info.get("period")
+    form = info.get("form") or info.get("source_family")
+    return info.get("gstin"), (f"{form} {info.get('financial_year') or ''} {period}".strip() if period else None)
+
+
+def _check_portal_files(parsed: list[tuple[str, list[dict[str, Any]], str, str, dict[str, Any], bytes | None]]) -> None:
+    """Several statutory files make one reconciliation: same kind of file, one taxpayer, no period twice; row ids made unique per file."""
+    if len({status_ == "evidence_only" for _, _, _, status_, _, _ in parsed}) > 1:
+        raise HTTPException(status_code=422, detail="Upload the PDF returns and the CSV/XLSX exports as separate reconciliations: PDFs are kept as evidence, exports are matched.")
+    gstin_from: dict[str, str] = {}
+    period_from: dict[str, str] = {}
+    for index, (name, rows, _, _, metadata, _) in enumerate(parsed, 1):
+        gstin, period = _portal_identity(metadata)
+        if gstin:
+            other = next(iter(gstin_from.items()), None)
+            if other and other[0] != gstin:
+                raise HTTPException(status_code=422, detail=f"{name}: GSTIN {gstin} differs from {other[0]} in {other[1]}. Upload one taxpayer's files together.")
+            gstin_from.setdefault(gstin, name)
+        if period:
+            if period in period_from:
+                raise HTTPException(status_code=422, detail=f"{name}: {period} is already in {period_from[period]}. Upload each return period once.")
+            period_from[period] = name
+        for row in rows:  # 2B ids are sheet:row, and CSV ids fall back to row order: both repeat across files
+            row["row_id"] = f"F{index}:{row['row_id']}"
 
 
 @router.get("/engagements/{engagement_id}/reconciliations/bank-ledgers")
@@ -560,9 +628,13 @@ def get_reconciliation(engagement_id: int, reconciliation_id: int, db: Session =
     return _response(row)
 
 
+def _statutory_rows(row: Reconciliation) -> list[dict[str, Any]]:
+    return [item for source in row.sources if source.source_role == "statutory" for item in source.rows]
+
+
 def _rematch(db: Session, row: Reconciliation) -> None:
     """Rebuild matches and exceptions from the stored sources (explanations on the old exceptions are discarded)."""
-    statutory = next((source.rows for source in row.sources if source.source_role == "statutory"), [])
+    statutory = _statutory_rows(row)
     books = next((source.rows for source in row.sources if source.source_role == "book"), [])
     if any(source.validation_status == "evidence_only" for source in row.sources):
         row.status = "imported"
@@ -625,7 +697,7 @@ def add_reconciliation_books(engagement_id: int, reconciliation_id: int, book_fi
     if any(source.source_role == "book" for source in row.sources):
         raise HTTPException(status_code=409, detail="This reconciliation already has a books file; import a new reconciliation to use a different one")
     try:  # validate the books (e.g. numeric fields) before anything is stored
-        _match(row, next((source.rows for source in row.sources if source.source_role == "statutory"), []), rows, [])
+        _match(row, _statutory_rows(row), rows, [])
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
     content_sha256 = _source_hash(rows, evidence)
