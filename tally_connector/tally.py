@@ -374,3 +374,121 @@ def pull_ledger_vouchers(cfg: Config, company: Union[Company, str], start: date,
             os.remove(part)
         raise
     return PullResult(path=dest_path, bytes=size, sha256=sha256, voucher_count=count, line_count=lines)
+
+
+# --- Splitting a large export ---------------------------------------------------
+
+# Vouchers sit inside <DATA>; DESC/CMPINFO before it holds a <VOUCHER>0</VOUCHER> count, not a voucher.
+_DATA_OPEN = re.compile(r"<DATA[\s>]", re.IGNORECASE)
+_VOUCHER_OPEN = re.compile(r"<VOUCHER[\s>]", re.IGNORECASE)
+_VOUCHER_CLOSE = re.compile(r"</VOUCHER\s*>", re.IGNORECASE)
+_LEADING_XML_DECL = re.compile(r"^\s*<\?xml[^>]*\?>")
+_SUFFIX_RESERVE_BYTES = 64 * 1024  # room for the closing tags after the last voucher
+
+
+def _decoded_chunks(path: str):
+    decoder = None
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(READ_CHUNK_BYTES)
+            if not chunk:
+                break
+            if decoder is None:
+                decoder = codecs.getincrementaldecoder(sniff_codec(chunk[:4096]))("replace")
+                yield decoder.decode(chunk).lstrip("﻿")
+            else:
+                yield decoder.decode(chunk)
+    if decoder is not None:
+        yield decoder.decode(b"", True)
+
+
+def split_export(path: str, max_part_bytes: int) -> List[str]:
+    """Cut a pulled export into UTF-8 files of at most max_part_bytes.
+
+    Every part repeats the text around the vouchers (envelope, groups, ledgers) and carries a run of
+    whole vouchers, so each one parses on its own. Returns [] when the export fits in one part or has
+    no vouchers; the caller then uploads the original file. Streams: memory holds the masters and one
+    read chunk, never the whole export.
+    """
+    budget = max_part_bytes - _SUFFIX_RESERVE_BYTES
+    parts: List[str] = []
+    out = None
+    out_size = 0
+    prefix = b""
+    buf = ""
+    scan = 0  # where the next head search starts
+    data_at = -1
+    in_vouchers = False
+    try:
+        for text in _decoded_chunks(path):
+            buf += text
+            if not in_vouchers:
+                if data_at < 0:
+                    found = _DATA_OPEN.search(buf, scan)
+                    data_at = found.end() if found else -1
+                opened = _VOUCHER_OPEN.search(buf, max(scan, data_at)) if data_at >= 0 else None
+                if opened is None:
+                    if len(buf) > budget:
+                        raise TallyError("The ledgers and groups alone are too large to upload. Send connector.log to support.")
+                    scan = max(0, len(buf) - 16)  # a tag split across chunks is found next time
+                    continue
+                prefix = _LEADING_XML_DECL.sub("", buf[:opened.start()], count=1).encode("utf-8")
+                if len(prefix) >= budget:
+                    raise TallyError("The ledgers and groups alone are too large to upload. Send connector.log to support.")
+                buf = buf[opened.start():]
+                in_vouchers = True
+            pos = 0
+            while True:
+                closed = _VOUCHER_CLOSE.search(buf, pos)
+                if closed is None:
+                    break
+                voucher = buf[pos:closed.end()].encode("utf-8")
+                pos = closed.end()
+                if out is None or out_size + len(voucher) > budget:
+                    if out is not None:
+                        out.close()
+                    if len(prefix) + len(voucher) > budget:
+                        raise TallyError("One voucher is too large to upload. Send connector.log to support.")
+                    parts.append("{}.part{}.xml".format(path, len(parts)))
+                    out = open(parts[-1], "wb")
+                    out.write(prefix)
+                    out_size = len(prefix)
+                out.write(voucher)
+                out_size += len(voucher)
+            buf = buf[pos:]
+            if len(buf) > budget:
+                raise TallyError("One voucher is too large to upload. Send connector.log to support.")
+        if out is not None:
+            out.close()
+            out = None
+        suffix = buf.encode("utf-8")
+        if len(suffix) > _SUFFIX_RESERVE_BYTES:
+            raise TallyError("Tally sent unexpected data after the vouchers. Send connector.log to support.")
+        if len(parts) < 2:
+            _remove_files(parts)
+            return []
+        for part in parts:
+            with open(part, "ab") as handle:
+                handle.write(suffix)
+        return parts
+    except BaseException:
+        if out is not None:
+            out.close()
+        _remove_files(parts)
+        raise
+
+
+def _remove_files(paths: List[str]) -> None:
+    for path in paths:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(READ_CHUNK_BYTES), b""):
+            digest.update(chunk)
+    return digest.hexdigest()

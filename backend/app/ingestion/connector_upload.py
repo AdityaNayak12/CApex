@@ -13,7 +13,7 @@ import threading
 import time
 import zlib
 from collections import deque
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Deque, Dict, Literal, Optional
 
 from fastapi import HTTPException, UploadFile, status
@@ -24,14 +24,15 @@ from sqlalchemy.orm import Session
 from app import settings
 from app.audit.activity import require_auditor
 from app.audit.immutability import LOCKED_ENGAGEMENT_MESSAGE
-from app.db.models import ConnectorToken, Entity, ImportBatch, User
+from app.clock import utcnow
+from app.db.models import ConnectorToken, ConnectorUploadPart, Entity, ImportBatch, User
 from app.ingestion.limits import (
     MAX_UPLOAD_BYTES,
     UploadTooLargeError,
     read_upload_limited,
 )
 from app.ingestion.tally_http import validate_parsed_tally
-from app.ingestion.tally_parser import parse_tally_xml
+from app.ingestion.tally_parser import TallyConnectorError, parse_tally_xml
 from app.ingestion.schema import SourceFamily
 from app.observability import error_origin
 from app.ingestion.pipeline import (
@@ -51,6 +52,11 @@ UPLOAD_RATE_WINDOW_SECONDS = 60
 MAX_GZIP_RATIO = 200
 _GZIP_CHUNK_BYTES = 1024 * 1024
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
+# shortcut: every part of a set is parsed and held in memory at once, so the count bounds RAM;
+# move assembly to a background job if real exports need more.
+MAX_UPLOAD_PARTS = 32
+# An incomplete set older than this is dropped; the connector re-pulls on the next sync.
+UPLOAD_PART_TTL = timedelta(hours=24)
 
 
 def error(status_code: int, code: str, message: str, headers: Optional[Dict[str, str]] = None, **extra: Any) -> HTTPException:
@@ -134,11 +140,16 @@ class UploadMetadata(BaseModel):
     company_guid: str = Field(min_length=1, max_length=64)
     company_name: str = Field(min_length=1, max_length=255)
     entity_id: Optional[int] = None
-    report_type: Literal["ledger_vouchers"]
+    # A part has its own type so a server without multi-part support refuses it instead of importing a fragment.
+    report_type: Literal["ledger_vouchers", "ledger_vouchers_part"]
     period_start: date
     period_end: date
     connector_version: str = Field(min_length=1, max_length=32)
     idempotency_key: str
+    # Multi-part uploads: upload_id is the sha256 of the whole pull; idempotency_key is this part's.
+    upload_id: Optional[str] = None
+    part_index: Optional[int] = Field(default=None, ge=0)
+    part_count: Optional[int] = Field(default=None, ge=1, le=MAX_UPLOAD_PARTS)
 
     @field_validator("company_guid", "company_name", "connector_version")
     @classmethod
@@ -148,10 +159,10 @@ class UploadMetadata(BaseModel):
             raise ValueError("must not be blank")
         return value
 
-    @field_validator("idempotency_key")
+    @field_validator("idempotency_key", "upload_id")
     @classmethod
-    def _hex(cls, value: str) -> str:
-        if not _HEX64.match(value):
+    def _hex(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and not _HEX64.match(value):
             raise ValueError("must be 64 lowercase hex characters")
         return value
 
@@ -160,6 +171,21 @@ class UploadMetadata(BaseModel):
         if self.period_start > self.period_end:
             raise ValueError("period_start must be on or before period_end")
         return self
+
+    @model_validator(mode="after")
+    def _parts(self) -> "UploadMetadata":
+        fields = (self.upload_id, self.part_index, self.part_count)
+        if any(value is None for value in fields) and any(value is not None for value in fields):
+            raise ValueError("upload_id, part_index and part_count go together")
+        if (self.report_type == "ledger_vouchers_part") != (self.part_count is not None):
+            raise ValueError("report_type ledger_vouchers_part needs upload_id, part_index and part_count")
+        if self.part_count is not None and self.part_index >= self.part_count:
+            raise ValueError("part_index must be below part_count")
+        return self
+
+    @property
+    def multipart(self) -> bool:
+        return self.part_count is not None and self.part_count > 1
 
 
 def parse_metadata(raw: str) -> UploadMetadata:
@@ -225,7 +251,13 @@ def get_org_entity(db: Session, org_id: int, entity_id: int) -> Entity:
 
 def parse_and_validate_upload(xml: bytes, meta: "UploadMetadata") -> dict:
     """Parse + validate decompressed XML exactly as the server-side Tally pull does."""
-    parsed = parse_tally_xml(
+    parsed = _parse_upload(xml, meta)
+    _validate_upload(parsed, meta)
+    return parsed
+
+
+def _parse_upload(xml: bytes, meta: "UploadMetadata") -> dict:
+    return parse_tally_xml(
         xml,
         fallback_entity_name=meta.company_name,
         fallback_period_start=meta.period_start,
@@ -235,13 +267,86 @@ def parse_and_validate_upload(xml: bytes, meta: "UploadMetadata") -> dict:
         # Tally ignores the requested dates for voucher collections and can send vouchers from outside the period.
         keep_period=(meta.period_start, meta.period_end),
     )
+
+
+def _validate_upload(parsed: dict, meta: "UploadMetadata") -> None:
     validate_parsed_tally(
         parsed,
         company_name=meta.company_name,
         period_start=meta.period_start,
         period_end=meta.period_end,
     )
-    return parsed
+
+
+# --- multi-part uploads ---
+
+
+def _stage_part(db: Session, entity: Entity, meta: UploadMetadata, raw: bytes) -> int:
+    """Store one part of a set (a retried part is a no-op). Returns how many parts of the set are stored."""
+    db.query(ConnectorUploadPart).filter(
+        ConnectorUploadPart.created_at < utcnow() - UPLOAD_PART_TTL
+    ).delete(synchronize_session=False)
+    rows = (
+        db.query(ConnectorUploadPart)
+        .filter(ConnectorUploadPart.entity_id == entity.id, ConnectorUploadPart.upload_id == meta.upload_id)
+        .all()
+    )
+    if any((row.part_count, row.period_start, row.period_end) != (meta.part_count, meta.period_start, meta.period_end)
+           for row in rows):
+        raise error(422, "part_mismatch", "This part does not match the parts of this export already received.")
+    same = next((row for row in rows if row.part_index == meta.part_index), None)
+    if same is not None and same.xml_sha256 != meta.idempotency_key:
+        raise error(422, "part_mismatch", "A different part with this number was already received for this export.")
+    if same is None:
+        db.add(ConnectorUploadPart(
+            entity_id=entity.id,
+            upload_id=meta.upload_id,
+            part_index=meta.part_index,
+            part_count=meta.part_count,
+            period_start=meta.period_start,
+            period_end=meta.period_end,
+            xml_sha256=meta.idempotency_key,
+            gz_bytes=raw,
+        ))
+    try:
+        db.commit()
+    except IntegrityError:  # the same part arrived twice at once; the other request stored it
+        db.rollback()
+    return (
+        db.query(ConnectorUploadPart)
+        .filter(ConnectorUploadPart.entity_id == entity.id, ConnectorUploadPart.upload_id == meta.upload_id)
+        .count()
+    )
+
+
+def _assemble_parts(db: Session, entity: Entity, meta: UploadMetadata) -> tuple[bytes, dict]:
+    """Parse each stored part and merge them into one export. Returns (raw gzip of all parts, parsed)."""
+    # Row locks serialize a retried last part behind the first attempt, which then finds the batch and replays.
+    rows = (
+        db.query(ConnectorUploadPart)
+        .filter(ConnectorUploadPart.entity_id == entity.id, ConnectorUploadPart.upload_id == meta.upload_id)
+        .order_by(ConnectorUploadPart.part_index)
+        .with_for_update()
+        .all()
+    )
+    merged: Optional[dict] = None
+    seen: set = set()
+    for row in rows:
+        part = _parse_upload(read_gzip_bounded(row.gz_bytes, settings.max_connector_xml_bytes()), meta)
+        for voucher in part["vouchers"]:
+            if voucher["source_voucher_id"] in seen:
+                raise TallyConnectorError(
+                    f"Tally response contains duplicate voucher identifier '{voucher['source_voucher_id']}'."
+                )
+            seen.add(voucher["source_voucher_id"])
+        if merged is None:
+            merged = part  # every part repeats the same groups and ledgers
+        else:
+            merged["vouchers"].extend(part["vouchers"])
+            merged["vouchers_outside_period"] += part["vouchers_outside_period"]
+    assert merged is not None  # called only once part_count parts are stored
+    # Concatenated gzip members are one valid gzip stream: the raw record of the whole set.
+    return b"".join(row.gz_bytes for row in rows), merged
 
 
 def resolve_uploader(db: Session, token: ConnectorToken) -> User:
@@ -344,9 +449,28 @@ def process_upload(
             "Idempotency key does not match the uploaded export.",
         )
 
-    # 6. parse + validate (same path as the server-side pull)
+    # 6. parse + validate (same path as the server-side pull); a multi-part set waits for its last part
+    contents = xml
+    if meta.multipart:
+        received = _stage_part(db, entity, meta, raw)
+        if received < meta.part_count:
+            logger.info("connector upload part token_id=%s part=%s/%s", token_id, meta.part_index + 1, meta.part_count)
+            return {
+                "import_batch_id": None,
+                "entity_id": entity.id,
+                "idempotent_replay": False,
+                "ledgers": 0,
+                "vouchers": 0,
+                "parts_received": received,
+                "part_count": meta.part_count,
+                "message": f"Part {meta.part_index + 1} of {meta.part_count} received; waiting for the rest.",
+            }
     try:
-        parsed = parse_and_validate_upload(xml, meta)
+        if meta.multipart:
+            contents, parsed = _assemble_parts(db, entity, meta)
+            _validate_upload(parsed, meta)
+        else:
+            parsed = parse_and_validate_upload(xml, meta)
     except Exception as exc:  # noqa: BLE001 - every parser failure is a client data problem
         logger.warning("Connector upload rejected: %s", error_origin(exc))
         raise error(
@@ -354,7 +478,7 @@ def process_upload(
         ) from None
 
     # 7. replay pre-check; a SUPERSEDED or FAILED duplicate is re-activated or retried by the ingest below
-    existing = _existing_import_batch(db, entity.id, xml)
+    existing = _existing_import_batch(db, entity.id, contents)
     if existing is not None and existing.status == "ACTIVE":
         # Duplicates are scoped by content only; the same bytes must not stand in for another period's import.
         if (existing.coverage_start, existing.coverage_end) != (meta.period_start, meta.period_end):
@@ -386,7 +510,7 @@ def process_upload(
             entity=entity,
             current_user=uploader,
             parsed_data=parsed,
-            contents=xml,
+            contents=contents,
             period_start=meta.period_start,
             period_end=meta.period_end,
             source="tally_connector",
@@ -397,8 +521,9 @@ def process_upload(
                 "connector_version": meta.connector_version,
                 "company_guid": meta.company_guid,
                 "company_name": meta.company_name,
-                "idempotency_key": meta.idempotency_key,
-                "report_type": meta.report_type,
+                "idempotency_key": meta.upload_id if meta.multipart else meta.idempotency_key,
+                "report_type": "ledger_vouchers",
+                **({"part_count": meta.part_count, "raw_format": "gzip_parts"} if meta.multipart else {}),
             },
         )
     except _BatchIngestionError as exc:

@@ -178,6 +178,28 @@ class ConnectorToken(Base):
     created_by: Mapped[Optional["User"]] = relationship("User", foreign_keys=[created_by_user_id])
 
 
+class ConnectorUploadPart(Base):
+    """
+    One gzip part of a Tally export too large for a single connector upload.
+    Parts wait here until the whole set has arrived, then ingest as one batch.
+    """
+    __tablename__ = "connector_upload_parts"
+    __table_args__ = (
+        UniqueConstraint("entity_id", "upload_id", "part_index", name="uq_connector_upload_part"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    upload_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    part_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    part_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    period_start: Mapped[date] = mapped_column(Date, nullable=False)
+    period_end: Mapped[date] = mapped_column(Date, nullable=False)
+    xml_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    gz_bytes: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=utcnow)
+
+
 class FinancialPeriod(Base):
     """
     Represents a financial period for an entity and its data source.

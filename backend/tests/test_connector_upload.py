@@ -644,3 +644,129 @@ def test_list_entities_requires_valid_token_owner():
     response = client.get("/connector/entities", headers=_bearer(ctx["token"]))
     assert response.status_code == 403
     assert response.json()["detail"]["code"] == "token_owner_invalid"
+
+
+# --- multi-part uploads ---
+
+
+def _split_fixture(sizes: tuple[int, ...]) -> list[bytes]:
+    """Cut the fixture into parts that each repeat the masters and carry `sizes` vouchers in turn."""
+    xml = _xml()
+    start = xml.index(b"<VOUCHER REMOTEID")
+    end = xml.rindex(b"</VOUCHER>") + len(b"</VOUCHER>")
+    vouchers = re.findall(rb"\s*<VOUCHER REMOTEID.*?</VOUCHER>", xml[start - 5:end], flags=re.S)
+    assert sum(sizes) == len(vouchers) == 7
+    parts, taken = [], 0
+    for size in sizes:
+        parts.append(xml[:start] + b"".join(vouchers[taken:taken + size]) + xml[end:])
+        taken += size
+    return parts
+
+
+def _upload_part(token: str, parts: list[bytes], index: int, xml: bytes | None = None, **overrides):
+    upload_id = hashlib.sha256(_xml()).hexdigest()
+    return _upload(token, xml=parts[index] if xml is None else xml, report_type="ledger_vouchers_part",
+                   upload_id=upload_id, part_index=index, part_count=len(parts), **overrides)
+
+
+def test_multipart_upload_ingests_one_batch_after_the_last_part():
+    ctx = _setup()
+    single = _setup()
+    expected = _upload(single["token"], entity_id=single["entity_id"]).json()
+    parts = _split_fixture((3, 2, 2))
+
+    first = _upload_part(ctx["token"], parts, 0, entity_id=ctx["entity_id"])
+    second = _upload_part(ctx["token"], parts, 1, entity_id=ctx["entity_id"])
+    assert first.status_code == 200, first.text
+    assert first.json()["import_batch_id"] is None
+    assert (first.json()["parts_received"], second.json()["parts_received"]) == (1, 2)
+    assert second.json()["part_count"] == 3
+    assert _batches(ctx["entity_id"]) == []
+
+    last = _upload_part(ctx["token"], parts, 2, entity_id=ctx["entity_id"])
+    assert last.status_code == 200, last.text
+    body = last.json()
+    assert body["import_batch_id"] is not None
+    assert (body["vouchers"], body["ledgers"], body["vouchers_outside_period"]) == (
+        expected["vouchers"], expected["ledgers"], expected["vouchers_outside_period"])
+    [batch] = _batches(ctx["entity_id"])
+    assert batch.status == "ACTIVE"
+    assert gzip.decompress(batch.raw_source_bytes) == b"".join(parts)
+    assert batch.source_metadata["idempotency_key"] == hashlib.sha256(_xml()).hexdigest()
+    assert batch.source_metadata["part_count"] == 3
+
+
+def test_multipart_parts_arrive_in_any_order_and_retries_replay():
+    ctx = _setup()
+    parts = _split_fixture((4, 3))
+    assert _upload_part(ctx["token"], parts, 1, entity_id=ctx["entity_id"]).json()["parts_received"] == 1
+    assert _upload_part(ctx["token"], parts, 1, entity_id=ctx["entity_id"]).json()["parts_received"] == 1
+
+    done = _upload_part(ctx["token"], parts, 0, entity_id=ctx["entity_id"])
+    assert done.status_code == 200, done.text
+    assert done.json()["idempotent_replay"] is False
+
+    again = _upload_part(ctx["token"], parts, 1, entity_id=ctx["entity_id"])
+    assert again.status_code == 200, again.text
+    assert again.json()["idempotent_replay"] is True
+    assert again.json()["import_batch_id"] == done.json()["import_batch_id"]
+    assert len(_batches(ctx["entity_id"])) == 1
+
+
+def test_multipart_rejects_a_different_part_under_the_same_number():
+    ctx = _setup()
+    parts = _split_fixture((4, 3))
+    assert _upload_part(ctx["token"], parts, 0, entity_id=ctx["entity_id"]).status_code == 200
+    clash = _upload_part(ctx["token"], parts, 0, xml=parts[1], entity_id=ctx["entity_id"])
+    assert clash.status_code == 422
+    assert clash.json()["detail"]["code"] == "part_mismatch"
+
+
+def test_multipart_metadata_fields_go_together():
+    ctx = _setup()
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"], part_index=0)
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_metadata"
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"], report_type="ledger_vouchers_part",
+                       upload_id="a" * 64, part_index=2, part_count=2)
+    assert response.status_code == 422
+    # Part fields under the whole-export type are refused, as an older server refuses the part type.
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"], upload_id="a" * 64, part_index=0, part_count=2)
+    assert response.status_code == 422
+
+
+def test_multipart_rejects_a_voucher_repeated_across_parts():
+    ctx = _setup()
+    parts = _split_fixture((4, 3))
+    overlap = _split_fixture((3, 4))[1]  # holds voucher 4 again
+    assert _upload_part(ctx["token"], parts, 0, entity_id=ctx["entity_id"]).status_code == 200
+    response = _upload_part(ctx["token"], parts, 1, xml=overlap, entity_id=ctx["entity_id"])
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "invalid_tally_data"
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_multipart_accepts_the_connectors_own_split(tmp_path):
+    import os
+    import sys
+    repo_root = str(Path(__file__).resolve().parents[2])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from tally_connector.tally import _SUFFIX_RESERVE_BYTES, split_export
+
+    ctx = _setup()
+    single = _setup()
+    expected = _upload(single["token"], entity_id=single["entity_id"]).json()
+    source = tmp_path / "pull.xml"
+    source.write_bytes(_xml())
+    masters = _xml().index(b"<VOUCHER REMOTEID")
+    paths = split_export(str(source), masters + 6000 + _SUFFIX_RESERVE_BYTES)  # about three vouchers a part
+    assert len(paths) >= 2
+    parts = [Path(path).read_bytes() for path in paths]
+    for path in paths:
+        os.remove(path)
+    replies = [_upload_part(ctx["token"], parts, index, entity_id=ctx["entity_id"]) for index in range(len(parts))]
+    assert all(reply.status_code == 200 for reply in replies), [reply.text for reply in replies]
+    final = replies[-1].json()
+    assert final["import_batch_id"] is not None
+    assert (final["vouchers"], final["ledgers"]) == (expected["vouchers"], expected["ledgers"])

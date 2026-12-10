@@ -148,12 +148,14 @@ class BindCompanyRequest(BaseModel):
 
 
 class UploadResponse(BaseModel):
-    import_batch_id: int
+    import_batch_id: Optional[int] = None  # None while a multi-part set still waits for parts
     entity_id: int
     idempotent_replay: bool
     ledgers: int
     vouchers: int
     vouchers_outside_period: int = 0
+    parts_received: Optional[int] = None
+    part_count: Optional[int] = None
     message: str
 
 
