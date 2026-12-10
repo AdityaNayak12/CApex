@@ -465,10 +465,15 @@ export function compareClientTrialBalance(baseUrl: string, authFetch: AuthFetch,
   return requestJson<ClientTbComparison>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics/client-trial-balance`), { method: "POST", body: form });
 }
 
-export function uploadTdsChallans(baseUrl: string, authFetch: AuthFetch, engagementId: number, file: File) {
+export function uploadTdsChallans(baseUrl: string, authFetch: AuthFetch, engagementId: number, files: File[]) {
   const form = new FormData();
-  form.append("file", file);
-  return requestJson<TdsChallanSource>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/challans`), { method: "POST", body: form });
+  for (const file of files) form.append("files", file);
+  return requestJson<TdsChallanSource[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/challans`), { method: "POST", body: form });
+}
+
+export async function deleteTdsSource(baseUrl: string, authFetch: AuthFetch, engagementId: number, sourceId: number) {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/tds/sources/${sourceId}`), { method: "DELETE" });
+  if (!response.ok) throw new Error(`Remove failed (HTTP ${response.status})`);
 }
 
 export type FsPriorYear = { prior_release_version: number | null; uploaded: { filename: string | null; lines: number; uploaded_at: string | null } | null; source: "prior_release" | "signed_statements" | null };
@@ -498,11 +503,18 @@ export function listTdsFiles(baseUrl: string, authFetch: AuthFetch, engagementId
   return requestJson<TdsSourceFile[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/${kind}`));
 }
 
-export function uploadTdsFile(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: "statements" | "form26as", file: File, date: string) {
+export function uploadTdsStatement(baseUrl: string, authFetch: AuthFetch, engagementId: number, file: File, filedOn: string) {
   const form = new FormData();
   form.append("file", file);
-  form.append(kind === "statements" ? "filed_on" : "as_of", date);
-  return requestJson<TdsSourceFile>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/${kind}`), { method: "POST", body: form });
+  form.append("filed_on", filedOn);
+  return requestJson<TdsSourceFile>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/statements`), { method: "POST", body: form });
+}
+
+export function uploadTdsForm26as(baseUrl: string, authFetch: AuthFetch, engagementId: number, files: File[], asOf: string) {
+  const form = new FormData();
+  for (const file of files) form.append("files", file);
+  form.append("as_of", asOf);
+  return requestJson<TdsSourceFile[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/form26as`), { method: "POST", body: form });
 }
 
 export function getTdsClause34(baseUrl: string, authFetch: AuthFetch, engagementId: number, runId: number) {

@@ -185,33 +185,79 @@ def put_nature_mapping(engagement_id: int, payload: NatureMappingInput, db: Sess
     return {"ledger_account_id": account.id, "nature_code": row.nature_code, "rationale": row.rationale}
 
 
+MAX_FILES_PER_UPLOAD = 200
+
+
 def _source_payload(row: TdsSource) -> dict[str, Any]:
     return {"id": row.id, "kind": row.kind, "original_filename": row.original_filename, "content_sha256": row.content_sha256, "row_count": row.row_count, "rows": row.rows, "meta": row.meta or {}, "created_at": row.created_at}
 
 
-def _store_source(db: Session, engagement: Engagement, user: User, response: Response, *, kind: str, file: UploadFile, parse, action: str) -> dict[str, Any]:
-    """Shared upload path: size limit, parse, idempotent on content hash, evidence kept, activity logged."""
+def _overlap_check(sources: list[TdsSource], key, message):
+    """Reject a file whose rows are already loaded from another file (stored, or earlier in the same upload)."""
+    loaded = {key(source.meta or {}, row): source.original_filename for source in sources for row in source.rows}
+
+    def check(name: str, rows: list[dict[str, Any]], meta: dict[str, Any]) -> str | None:
+        keys = [key(meta, row) for row in rows]
+        hit = next((k for k in keys if k in loaded), None)
+        if hit is not None:
+            return message(hit, loaded[hit])
+        loaded.update(dict.fromkeys(keys, name))
+        return None
+
+    return check
+
+
+def _form26as_key(meta: dict[str, Any], row: dict[str, Any]) -> tuple:
+    """A 26AS credit line within one download date; Decimal so '500000' (CSV) and '500000.00' (text) agree."""
+    return (meta["as_of"], row["tan"], row["section"], row["transaction_date"], Decimal(row["amount_paid"]), Decimal(row["tax_deducted"]))
+
+
+def _store_sources(db: Session, engagement: Engagement, user: User, response: Response, *, kind: str, files: list[UploadFile], parse, action: str, clash=None) -> list[dict[str, Any]]:
+    """Shared upload path for one or many files: all stored or none, size capped across the files, idempotent on content hash, evidence kept, activity logged."""
     require_role(user, *WRITE_ROLES)
     require_mutable_engagement(engagement)
-    try:
-        content = read_upload_limited(file, MAX_UPLOAD_BYTES)
-    except ValueError as exc:
-        raise HTTPException(status_code=413, detail=public_detail(exc)) from exc
-    sha = hashlib.sha256(content).hexdigest()
-    existing = db.scalar(select(TdsSource).where(TdsSource.engagement_id == engagement.id, TdsSource.kind == kind, TdsSource.content_sha256 == sha))
-    if existing is not None:
-        response.status_code = status.HTTP_200_OK
-        return _source_payload(existing)
-    try:
-        rows, meta = parse(content)
-    except AdapterValidationError as exc:
-        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
-    source = TdsSource(organization_id=user.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, kind=kind, original_filename=file.filename or kind, content_sha256=sha, row_count=len(rows), rows=_jsonable(rows), meta=_jsonable(meta), raw_evidence=content, uploaded_by_user_id=user.id)
-    db.add(source)
+    if len(files) > MAX_FILES_PER_UPLOAD:
+        raise HTTPException(status_code=413, detail=f"Upload at most {MAX_FILES_PER_UPLOAD} files at a time.")
+    results: list[TdsSource] = []
+    new: list[TdsSource] = []
+    seen: set[str] = set()
+    total = 0
+    for file in files:
+        name = file.filename or kind
+        try:
+            content = read_upload_limited(file, MAX_UPLOAD_BYTES - total)
+        except ValueError as exc:
+            raise HTTPException(status_code=413, detail=f"{name}: the files together exceed {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB.") from exc
+        total += len(content)
+        sha = hashlib.sha256(content).hexdigest()
+        if sha in seen:
+            continue
+        seen.add(sha)
+        try:
+            rows, meta = parse(content, name)
+        except AdapterValidationError as exc:
+            raise HTTPException(status_code=422, detail=f"{name}: {public_detail(exc)}") from exc
+        rows, meta = _jsonable(rows), _jsonable(meta)
+        existing = db.scalar(select(TdsSource).where(TdsSource.engagement_id == engagement.id, TdsSource.kind == kind, TdsSource.content_sha256 == sha))
+        if existing is not None:
+            if (existing.meta or {}) != meta:  # same bytes under another filing or download date
+                raise HTTPException(status_code=409, detail=f"{name}: the same file is already loaded as {existing.original_filename} with a different date. Delete it first to load it again.")
+            results.append(existing)
+            continue
+        problem = clash(name, rows, meta) if clash else None
+        if problem:
+            raise HTTPException(status_code=409, detail=f"{name}: {problem}")
+        source = TdsSource(organization_id=user.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, kind=kind, original_filename=name, content_sha256=sha, row_count=len(rows), rows=rows, meta=meta, raw_evidence=content, uploaded_by_user_id=user.id)
+        new.append(source)
+        results.append(source)
+    db.add_all(new)
     db.flush()
-    append_activity(db, actor_id=user.id, organization_id=user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action=action, object_type="tds_source", object_id=source.id, metadata={"rows": len(rows), "sha256": sha, **{k: v for k, v in _jsonable(meta).items() if k in ("quarter", "filed_on", "as_of")}})
+    for source in new:
+        append_activity(db, actor_id=user.id, organization_id=user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action=action, object_type="tds_source", object_id=source.id, metadata={"rows": source.row_count, "sha256": source.content_sha256, **{k: v for k, v in source.meta.items() if k in ("quarter", "filed_on", "as_of")}})
     db.commit()
-    return _source_payload(source)
+    if not new:
+        response.status_code = status.HTTP_200_OK
+    return [_source_payload(source) for source in results]
 
 
 @router.post("/engagements/{engagement_id}/tds/statements", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
@@ -219,19 +265,20 @@ def upload_statement(engagement_id: int, response: Response, file: UploadFile = 
     """26Q statement text (.txt/.fvu) plus the date it was filed, which the file does not carry."""
     engagement = _engagement(db, engagement_id, current_user)
 
-    def parse(content: bytes):
+    def parse(content: bytes, _name: str):
         statement = parse_statement(content)
         deductees = statement.pop("deductees")
         return deductees, {**statement, "filed_on": filed_on}
 
-    return _store_source(db, engagement, current_user, response, kind="statement", file=file, parse=parse, action="tds.statement.uploaded")
+    return _store_sources(db, engagement, current_user, response, kind="statement", files=[file], parse=parse, action="tds.statement.uploaded")[0]
 
 
 @router.post("/engagements/{engagement_id}/tds/form26as", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
-def upload_form26as(engagement_id: int, response: Response, file: UploadFile = File(...), as_of: date = Form(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """26AS (TRACES text or CSV/XLSX) plus the date it was downloaded; the latest upload is used."""
+def upload_form26as(engagement_id: int, response: Response, files: list[UploadFile] = File(...), as_of: date = Form(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """26AS files (TRACES text or CSV/XLSX) plus the date they were downloaded; a run uses every file of the latest download date."""
     engagement = _engagement(db, engagement_id, current_user)
-    return _store_source(db, engagement, current_user, response, kind="form26as", file=file, parse=lambda content: (parse_form26as(content, file.filename), {"as_of": as_of}), action="tds.form26as.uploaded")
+    clash = _overlap_check(_sources(db, engagement, "form26as"), _form26as_key, lambda _key, other: f"its entries are already loaded from {other} for the same download date. Delete that file first, or use the later download date.")
+    return _store_sources(db, engagement, current_user, response, kind="form26as", files=files, parse=lambda content, name: (parse_form26as(content, name), {"as_of": as_of}), action="tds.form26as.uploaded", clash=clash)
 
 
 @router.get("/engagements/{engagement_id}/tds/form26as")
@@ -245,38 +292,31 @@ def list_statements(engagement_id: int, db: Session = Depends(get_db), current_u
 
 
 @router.post("/engagements/{engagement_id}/tds/challans", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
-def upload_challans(engagement_id: int, response: Response, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def upload_challans(engagement_id: int, response: Response, files: list[UploadFile] = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Challan exports (CSV/XLSX) or e-Pay Tax challan receipt PDFs, many at once."""
     engagement = _engagement(db, engagement_id, current_user)
-    require_role(current_user, *WRITE_ROLES)
-    require_mutable_engagement(engagement)
-    try:
-        content = read_upload_limited(file, MAX_UPLOAD_BYTES)
-    except ValueError as exc:
-        raise HTTPException(status_code=413, detail=public_detail(exc)) from exc
-    try:
-        rows = parse_challans(content, file.filename)
-    except AdapterValidationError as exc:
-        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
-    sha = hashlib.sha256(content).hexdigest()
-    existing = db.scalar(select(TdsSource).where(TdsSource.engagement_id == engagement.id, TdsSource.kind == "challan", TdsSource.content_sha256 == sha))
-    if existing is not None:
-        response.status_code = status.HTTP_200_OK
-        return _source_payload(existing)
-    known = {row["cin"] for source in _challans(db, engagement) for row in source.rows}
-    clash = sorted(known & {row["cin"] for row in rows})
-    if clash:
-        raise HTTPException(status_code=409, detail=f"Challan {clash[0]} is already loaded from another file")
-    source = TdsSource(organization_id=current_user.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, kind="challan", original_filename=file.filename or "challans", content_sha256=sha, row_count=len(rows), rows=_jsonable(rows), raw_evidence=content, uploaded_by_user_id=current_user.id)
-    db.add(source)
-    db.flush()
-    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="tds.challans.uploaded", object_type="tds_source", object_id=source.id, metadata={"rows": len(rows), "sha256": sha})
-    db.commit()
-    return _source_payload(source)
+    clash = _overlap_check(_challans(db, engagement), lambda _meta, row: row["cin"], lambda cin, other: f"challan {cin} is already loaded from {other}")
+    return _store_sources(db, engagement, current_user, response, kind="challan", files=files, parse=lambda content, name: (parse_challans(content, name), {}), action="tds.challans.uploaded", clash=clash)
 
 
 @router.get("/engagements/{engagement_id}/tds/challans")
 def list_challans(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     return [_source_payload(row) for row in _challans(db, _engagement(db, engagement_id, current_user))]
+
+
+@router.delete("/engagements/{engagement_id}/tds/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_source(engagement_id: int, source_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Remove a wrongly uploaded challan, statement or 26AS file; earlier runs keep their stored results."""
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    source = db.scalar(select(TdsSource).where(TdsSource.id == source_id, TdsSource.engagement_id == engagement.id))
+    if source is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="tds.source.deleted", object_type="tds_source", object_id=source.id, metadata={"kind": source.kind, "filename": source.original_filename, "rows": source.row_count, "sha256": source.content_sha256})
+    db.delete(source)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 class RunInput(BaseModel):
@@ -334,9 +374,11 @@ def create_run(engagement_id: int, payload: RunInput, response: Response, db: Se
         for source in _challans(db, engagement) for row in source.rows
     ]
     statements = _latest_statements(db, engagement)
-    latest_26as = (_sources(db, engagement, "form26as") or [None])[-1]
-    form26as = [{**r, "transaction_date": date.fromisoformat(r["transaction_date"])} for r in latest_26as.rows] if latest_26as else []
-    form26as_as_of = date.fromisoformat(latest_26as.meta["as_of"]) if latest_26as else None
+    # Every file of the latest download date is one 26AS (TRACES text plus parts); older downloads are superseded.
+    form26as_sources = _sources(db, engagement, "form26as")
+    latest_as_of = max((source.meta["as_of"] for source in form26as_sources), default=None)
+    form26as = [{**r, "transaction_date": date.fromisoformat(r["transaction_date"])} for source in form26as_sources if source.meta["as_of"] == latest_as_of for r in source.rows]
+    form26as_as_of = date.fromisoformat(latest_as_of) if latest_as_of else None
     config = {"as_of": as_of.isoformat()}
     fingerprint = _digest({"pack": pack.sha256, "config": config, "accounts": accounts, "entries": entries, "overrides": overrides, "challans": challans, "statements": statements, "form26as": form26as, "form26as_as_of": form26as_as_of})
     existing = db.scalar(select(TdsRun).where(TdsRun.engagement_id == engagement.id, TdsRun.input_fingerprint == fingerprint))
