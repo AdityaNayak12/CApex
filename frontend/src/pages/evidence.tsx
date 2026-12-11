@@ -12,6 +12,7 @@ import {
   createEvidenceFolder,
   createEvidenceRequest,
   downloadEvidence,
+  downloadEvidenceChecklist,
   downloadEvidenceVersion,
   getEvidence,
   linkEvidence,
@@ -20,6 +21,7 @@ import {
   deleteEvidenceFolder,
   deleteEvidenceRequest,
   removeEvidenceRequestFile,
+  sendEvidenceRequests,
   updateEvidenceRequest,
   uploadEvidence,
   uploadEvidenceRequest,
@@ -31,7 +33,12 @@ import { buildEvidenceRows, downloadFilename, evidenceStats, filterEvidenceRows,
 import type { EvidenceTab } from "../lib/live/evidence";
 import type { EvidenceRoom, EvidenceTargetType } from "../types";
 import { cn } from "@/lib/utils";
-import { Check, Download, FileSpreadsheet, FileText, FolderPlus, History, Send, ShieldCheck, Upload, X } from "lucide-react";
+import { Check, Download, FileSpreadsheet, FileText, FolderPlus, History, Plus, Send, ShieldCheck, Upload, X } from "lucide-react";
+
+const SECTIONS = ["Standard", "Ledger", "Finding", "Other"] as const;
+const STATUS_LABEL: Record<string, string> = { not_applicable: "not to be received" };
+// Only requests nobody has answered yet can be sent or ruled out in bulk.
+const bulkable = (r: { requestId: number | null; status: string }) => r.requestId !== null && r.status === "requested";
 
 const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const btnCls = "flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated disabled:opacity-50";
@@ -54,12 +61,16 @@ export default function EvidencePage() {
   const [selKey, setSelKey] = useState<string | null>(null);
   const [tab, setTab] = useState<EvidenceTab>("all");
   const [folderId, setFolderId] = useState<number | null>(null);
-  const [panel, setPanel] = useState<"request" | "upload" | null>(null);
+  const [section, setSection] = useState<string | null>(null);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  // "Ask client" elsewhere links here with ?ask=<title>, which opens a new request with that title.
+  const [askTitle] = useState(() => new URLSearchParams(window.location.search).get("ask")?.slice(0, 255) ?? "");
+  const [panel, setPanel] = useState<"request" | "upload" | null>(askTitle ? "request" : null);
   const [showVersions, setShowVersions] = useState(false);
 
   const [folderName, setFolderName] = useState("");
   const [folderParent, setFolderParent] = useState("");
-  const [reqTitle, setReqTitle] = useState("");
+  const [reqTitle, setReqTitle] = useState(askTitle);
   const [reqDescription, setReqDescription] = useState("");
   const [reqAssignee, setReqAssignee] = useState("");
   const [reqDue, setReqDue] = useState("");
@@ -97,12 +108,13 @@ export default function EvidencePage() {
   useEffect(() => {
     setSelKey(null);
     setFolderId(null);
-    setPanel(null);
+    setPicked(new Set());
+    setPanel((p) => (p === "request" && askTitle ? p : null));
     void load();
-  }, [load]);
+  }, [load, askTitle]);
 
   const allRows = useMemo(() => (room ? buildEvidenceRows(room) : []), [room]);
-  const rows = useMemo(() => filterEvidenceRows(allRows, tab, folderId), [allRows, tab, folderId]);
+  const rows = useMemo(() => filterEvidenceRows(allRows, tab, folderId, section), [allRows, tab, folderId, section]);
   const stats = useMemo(() => evidenceStats(allRows), [allRows]);
   const sel = allRows.find((r) => r.key === selKey) ?? rows[0] ?? null;
 
@@ -211,9 +223,10 @@ export default function EvidencePage() {
 
   const transition = (target: string) => {
     if (engagementId === null || !canManage || !selRequest) return;
-    const note = target === "rejected" ? reviewNote.trim() : undefined;
-    if (target === "rejected" && !note) {
-      toast("Review note required", "Add a review note before rejecting evidence.", "info");
+    const needsNote = target === "rejected" || target === "not_applicable";
+    const note = needsNote ? reviewNote.trim() : undefined;
+    if (needsNote && !note) {
+      toast(target === "rejected" ? "Review note required" : "Reason required", target === "rejected" ? "Add a review note before rejecting evidence." : "Say why the client need not send this.", "info");
       return;
     }
     void run(async () => {
@@ -221,6 +234,39 @@ export default function EvidencePage() {
       setReviewNote("");
     }, "Request updated");
   };
+
+  // Send drafts to the client: the picked ones, or every draft still to be received.
+  const sendDrafts = async (ids?: number[]) => {
+    if (engagementId === null || !canManage) return;
+    const ok = await run(async () => {
+      const sent = await sendEvidenceRequests(BASE_URL, authFetch, engagementId, ids);
+      toast(sent.length ? `Sent ${sent.length} request${sent.length === 1 ? "" : "s"} to the client` : "Nothing to send");
+    });
+    if (ok) setPicked(new Set());
+  };
+
+  const markNotApplicable = async (ids: number[]) => {
+    if (engagementId === null || !canManage || ids.length === 0) return;
+    const reason = window.prompt(`Why need the client not send ${ids.length === 1 ? "this document" : `these ${ids.length} documents`}?`)?.trim();
+    if (!reason) return;
+    const ok = await run(async () => {
+      for (const id of ids) await transitionEvidenceRequest(BASE_URL, authFetch, engagementId, id, "not_applicable", reason);
+    }, `Marked ${ids.length} not to be received`);
+    if (ok) setPicked(new Set());
+  };
+
+  const exportChecklist = () => {
+    if (engagementId === null) return;
+    void downloadBlob(() => downloadEvidenceChecklist(BASE_URL, authFetch, engagementId), `documents-engagement-${engagementId}.xlsx`);
+  };
+
+  const togglePick = (id: number) =>
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   const submitRequestUpdate = async (e: FormEvent) => {
     e.preventDefault();
@@ -287,6 +333,9 @@ export default function EvidencePage() {
   const otherLinks = room && selFile ? room.links.filter((l) => l.evidence_file_id === selFile.id && l.target_type !== "exception") : [];
   const selComments = room && sel ? room.comments.filter((c) => (selRequest && c.evidence_request_id === selRequest.id) || (selFile && c.evidence_file_id === selFile.id)) : [];
   const selFolder = room?.folders.find((f) => f.id === folderId);
+  const pickable = rows.filter(bulkable);
+  const pickedRows = allRows.filter((r) => r.requestId !== null && picked.has(r.requestId) && bulkable(r));
+  const pickedDrafts = pickedRows.filter((r) => r.draft).map((r) => r.requestId as number);
 
   return (
     <Shell>
@@ -297,8 +346,18 @@ export default function EvidencePage() {
         actions={
           <>
             {canManage && (
+              <button onClick={exportChecklist} disabled={saving || !room} className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated disabled:opacity-50">
+                <FileSpreadsheet className="size-4" /> Export checklist
+              </button>
+            )}
+            {canManage && (
               <button onClick={() => setPanel((p) => (p === "request" ? null : "request"))} className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated">
-                <Send className="size-4" /> Send request list
+                <Plus className="size-4" /> New request
+              </button>
+            )}
+            {canManage && stats.drafts > 0 && (
+              <button onClick={() => void sendDrafts()} disabled={saving} className="flex items-center gap-1.5 rounded-md border border-teal px-3 py-2 text-sm font-semibold text-teal hover:bg-teal/10 disabled:opacity-50">
+                <Send className="size-4" /> Send {stats.drafts} draft{stats.drafts === 1 ? "" : "s"} to client
               </button>
             )}
             {canUpload && (
@@ -311,10 +370,10 @@ export default function EvidencePage() {
       />
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <Stat label="Requested from client" value={loading && !room ? "—" : stats.requested} tone="high" sub="Visible on client portal" />
+        <Stat label="Yet to be received" value={loading && !room ? "—" : stats.requested + stats.rejected} tone="high" sub={canManage && stats.drafts ? `+${stats.drafts} drafts not sent · ${stats.rejected} rejected` : `Sent to client · ${stats.rejected} rejected`} />
         <Stat label="Awaiting staff review" value={loading && !room ? "—" : stats.review} tone="teal" sub="Uploaded, not yet accepted" />
         <Stat label="Accepted" value={loading && !room ? "—" : stats.accepted} tone="success" sub="Accepted by reviewer" />
-        <Stat label="Rejected" value={loading && !room ? "—" : stats.rejected} tone="critical" sub="Client sees reason, can resubmit" />
+        <Stat label="Not to be received" value={loading && !room ? "—" : stats.notApplicable} tone="neutral" sub="Ruled out by the firm, with a reason" />
       </div>
 
       {loading && !room ? (
@@ -353,20 +412,46 @@ export default function EvidencePage() {
               </Card>
             )}
             <Card pad={false}>
-              <div className="flex items-center gap-1 border-b px-3 py-2">
+              <div className="flex flex-wrap items-center gap-1 border-b px-3 py-2">
                 {(
                   [
                     ["all", "All"],
-                    ["requested", "Requested / rejected"],
+                    ...(canManage ? ([["drafts", `Drafts${stats.drafts ? ` · ${stats.drafts}` : ""}`]] as const) : []),
+                    ["requested", "Yet to be received"],
                     ["review", "To review"],
                     ["accepted", "Accepted"],
+                    ["not_applicable", "Not to be received"],
                   ] as const
                 ).map(([k, l]) => (
                   <button key={k} onClick={() => setTab(k)} className={cn("rounded-md px-3 py-1.5 text-[12px]", tab === k ? "bg-teal/15 font-semibold text-teal" : "text-muted-foreground hover:bg-elevated")}>
                     {l}
                   </button>
                 ))}
+                <select value={section ?? ""} onChange={(e) => setSection(e.target.value || null)} aria-label="Section" className="ml-auto rounded-md border bg-elevated px-2 py-1 text-[12px]">
+                  <option value="">All sections</option>
+                  {SECTIONS.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
               </div>
+              {canManage && pickedRows.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 border-b bg-teal/5 px-3 py-2 text-[12px]">
+                  <span className="font-semibold">{pickedRows.length} selected</span>
+                  {pickedDrafts.length > 0 && (
+                    <button onClick={() => void sendDrafts(pickedDrafts)} disabled={saving} className={btnCls}>
+                      <Send className="size-3.5" /> Send {pickedDrafts.length} to client
+                    </button>
+                  )}
+                  <button onClick={() => void markNotApplicable(pickedRows.map((r) => r.requestId as number))} disabled={saving} className={btnCls}>
+                    Not to be received…
+                  </button>
+                  <button onClick={() => setPicked(new Set())} className="ml-auto text-muted-foreground hover:underline">
+                    Clear
+                  </button>
+                </div>
+              )}
               {rows.length === 0 ? (
                 <div className="p-4">
                   <Empty text={allRows.length === 0 ? "No evidence requests or files yet." : "Nothing matches this view."} />
@@ -375,6 +460,17 @@ export default function EvidencePage() {
                 <table className="w-full">
                   <thead>
                     <tr className="border-b">
+                      {canManage && (
+                        <Th>
+                          <input
+                            type="checkbox"
+                            aria-label="Select every open request shown"
+                            disabled={pickable.length === 0}
+                            checked={pickable.length > 0 && pickable.every((r) => picked.has(r.requestId as number))}
+                            onChange={(e) => setPicked(e.target.checked ? new Set(pickable.map((r) => r.requestId as number)) : new Set())}
+                          />
+                        </Th>
+                      )}
                       <Th>Document</Th>
                       <Th>Linked to</Th>
                       <Th>Status</Th>
@@ -387,13 +483,23 @@ export default function EvidencePage() {
                       const ids = findingLinkIds(room.links, e.fileId);
                       return (
                         <tr key={e.key} onClick={() => setSelKey(e.key)} className={cn("cursor-pointer border-b last:border-0 hover:bg-elevated/60", sel?.key === e.key && "bg-teal/5")}>
+                          {canManage && (
+                            <Td>
+                              {bulkable(e) && (
+                                <input type="checkbox" aria-label={`Select ${e.title}`} checked={picked.has(e.requestId as number)} onClick={(ev) => ev.stopPropagation()} onChange={() => togglePick(e.requestId as number)} />
+                              )}
+                            </Td>
+                          )}
                           <Td>
                             <div className="flex items-center gap-2">
                               {e.type === "XLSX" ? <FileSpreadsheet className="size-4 text-success" /> : <FileText className="size-4 text-critical" />}
                               <div>
                                 <div className="max-w-[260px] truncate font-medium">{e.title}</div>
                                 <div className="mono text-[11px] text-muted-foreground">
-                                  {e.code} · {e.type} {e.size ? `· ${e.size}` : ""}
+                                  {e.code}
+                                  {e.requestId !== null && ` · ${e.source}`}
+                                  {e.fileId !== null && ` · ${e.type}${e.size ? ` · ${e.size}` : ""}`}
+                                  {e.draft && <span className="ml-1.5 rounded border px-1 font-sans font-semibold text-high">Draft</span>}
                                 </div>
                               </div>
                             </div>
@@ -413,7 +519,7 @@ export default function EvidencePage() {
                             )}
                           </Td>
                           <Td>
-                            <Pill state={e.status} />
+                            <Pill state={e.status}>{STATUS_LABEL[e.status]}</Pill>
                           </Td>
                           <Td mono>{e.version ? `v${e.version}` : "—"}</Td>
                           <Td>
@@ -440,7 +546,7 @@ export default function EvidencePage() {
                 <Empty text="Select a request or file to see its details." />
               </Card>
             ) : (
-              <Card title={sel.code} action={<Pill state={selStatus} />}>
+              <Card title={sel.code} action={<Pill state={selStatus}>{STATUS_LABEL[selStatus]}</Pill>}>
                 <div
                   onDragOver={canUploadToRequest ? (e) => { e.preventDefault(); setDragOver(true); } : undefined}
                   onDragLeave={canUploadToRequest ? () => setDragOver(false) : undefined}
@@ -463,6 +569,17 @@ export default function EvidencePage() {
                 <div className="mt-3 text-[13px] font-semibold">{sel.title}</div>
                 {selRequest?.description && <div className="mt-1 whitespace-pre-line text-[12px] text-muted-foreground">{selRequest.description}</div>}
                 {selRequest?.rejection_note && <div className="mt-1 text-[12px] text-critical">Review note: {selRequest.rejection_note}</div>}
+                {selRequest?.status === "not_applicable" && <div className="mt-1 text-[12px] text-muted-foreground">Not to be received: {selRequest.na_reason}</div>}
+                {canManage && selRequest && sel.draft && (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-high/40 px-2 py-1.5 text-[12px] text-high">
+                    Draft: the client cannot see this yet.
+                    {selRequest.status === "requested" && (
+                      <button onClick={() => void sendDrafts([selRequest.id])} disabled={saving} className="shrink-0 font-semibold hover:underline disabled:opacity-50">
+                        Send to client
+                      </button>
+                    )}
+                  </div>
+                )}
                 <dl className="mt-2 space-y-1.5 text-[12px]">
                   <div className="flex justify-between gap-3">
                     <dt className="shrink-0 text-muted-foreground">Linked finding</dt>
@@ -487,7 +604,7 @@ export default function EvidencePage() {
                   {selRequest && <R k="Assigned to" v={uploaderLabel(selRequest.assigned_to_user_id)} />}
                 </dl>
 
-                {selRequest && (
+                {selRequest && selRequest.status !== "not_applicable" && (
                   <div className="mt-4">
                     <div className="caps mb-1.5">Lifecycle</div>
                     <StateFlow states={["requested", "uploaded", "under_review", "accepted"]} current={selStatus} branches={["rejected", "resubmitted"]} />
@@ -496,6 +613,9 @@ export default function EvidencePage() {
 
                 {canManage && selRequest && actions.includes("rejected") && (
                   <textarea value={reviewNote} onChange={(e) => setReviewNote(e.target.value)} aria-label="Review note" placeholder="Review note (required to reject)" className={cn(inputCls, "mt-4 min-h-16")} />
+                )}
+                {canManage && selRequest && actions.includes("not_applicable") && (
+                  <textarea value={reviewNote} onChange={(e) => setReviewNote(e.target.value)} aria-label="Reason not to be received" placeholder="Reason, if the client need not send this" className={cn(inputCls, "mt-4 min-h-12")} />
                 )}
 
                 <div className="mt-4 grid grid-cols-2 gap-2">
@@ -518,6 +638,16 @@ export default function EvidencePage() {
                         </button>
                       )}
                     </>
+                  )}
+                  {canManage && selRequest && actions.includes("not_applicable") && (
+                    <button onClick={() => transition("not_applicable")} disabled={saving || !reviewNote.trim()} className="col-span-2 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated disabled:opacity-50">
+                      Not to be received
+                    </button>
+                  )}
+                  {canManage && selRequest && selRequest.status === "not_applicable" && (
+                    <button onClick={() => transition("requested")} disabled={saving} className="col-span-2 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated disabled:opacity-50">
+                      Ask for it again
+                    </button>
                   )}
                   {canManage && selRequest && selRequest.status === "rejected" && (
                     <button onClick={() => transition("resubmitted")} disabled={saving} className="col-span-2 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated disabled:opacity-50">

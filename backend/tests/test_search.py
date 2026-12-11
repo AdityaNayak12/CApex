@@ -9,6 +9,7 @@ from app.audit.evidence import EvidenceFile, EvidenceRequest
 from app.audit.planning import EngagementMember
 from app.audit.reconciliations import Reconciliation
 from app.audit.workpapers import Workpaper
+from app.clock import utcnow
 from app.auth.security import create_access_token, hash_password
 from app.db.models import AuditException, User
 from app.main import app
@@ -44,7 +45,8 @@ def _engagement(headers) -> tuple[int, int]:
 def _seed(org: int, engagement: int, entity: int, tag: str):
     with TestingSessionLocal() as db:
         db.add_all([
-            EvidenceRequest(organization_id=org, engagement_id=engagement, title=f"{tag} bank statement", status="requested"),
+            EvidenceRequest(organization_id=org, engagement_id=engagement, title=f"{tag} bank statement", status="requested", published_at=utcnow()),
+            EvidenceRequest(organization_id=org, engagement_id=engagement, title=f"{tag} draft ledger request", status="requested"),
             EvidenceFile(organization_id=org, engagement_id=engagement, name=f"{tag}-confirmation.pdf"),
             Workpaper(organization_id=org, engagement_id=engagement, entity_id=entity, workpaper_type="lead_schedule", name=f"{tag} lead schedule"),
             ReviewPoint(organization_id=org, engagement_id=engagement, title=f"Check {tag} cut-off"),
@@ -72,7 +74,7 @@ def test_search_finds_each_kind_in_the_engagement():
 
     results = client.get(f"/engagements/{engagement}/search?q=kotak", headers=headers).json()["results"]
 
-    assert sorted(r["kind"] for r in results) == ["evidence_file", "evidence_request", "finding", "reconciliation", "review_point", "workpaper"]
+    assert sorted(r["kind"] for r in results) == ["evidence_file", "evidence_request", "evidence_request", "finding", "reconciliation", "review_point", "workpaper"]
     finding = next(r for r in results if r["kind"] == "finding")
     assert "Kotak Traders" in finding["title"] and finding["detail"].startswith("Finding F-")
     assert client.get(f"/engagements/{engagement}/search?q=nomatch", headers=headers).json() == {"results": []}
@@ -116,5 +118,5 @@ def test_a_client_finds_only_evidence_on_their_own_engagement():
 
     mine = client.get(f"/engagements/{engagement}/search?q=kotak", headers=client_headers).json()["results"]
 
-    assert sorted(r["kind"] for r in mine) == ["evidence_file", "evidence_request"]
+    assert sorted(r["kind"] for r in mine) == ["evidence_file", "evidence_request"]  # the unsent draft stays hidden
     assert client.get(f"/engagements/{other}/search?q=kotak", headers=client_headers).status_code == 404

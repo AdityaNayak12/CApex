@@ -116,7 +116,27 @@ test("filters and stats", () => {
   assert.deepEqual(filterEvidenceRows(rows, "requested", null).map((r) => r.key), ["request-1"]);
   assert.deepEqual(filterEvidenceRows(rows, "review", null).map((r) => r.key), ["request-2"]);
   assert.deepEqual(filterEvidenceRows(rows, "all", 3).map((r) => r.key), ["file-6"]);
-  assert.deepEqual(evidenceStats(rows), { requested: 1, review: 1, accepted: 0, rejected: 0 });
+  assert.deepEqual(evidenceStats(rows), { requested: 1, drafts: 0, notApplicable: 0, review: 1, accepted: 0, rejected: 0 });
+});
+
+test("checklist drafts, not-to-be-received rows and sections filter apart", () => {
+  const checklist = {
+    ...room,
+    requests: [
+      request(1, "requested", { source: "Standard", published_at: null }),
+      request(2, "requested", { source: "Ledger", published_at: "2026-03-02T00:00:00Z" }),
+      request(3, "not_applicable", { source: "Standard", published_at: null, na_reason: "None" }),
+      request(4, "rejected", { source: "Finding", published_at: "2026-03-02T00:00:00Z" }),
+    ],
+  };
+  const rows = buildEvidenceRows(checklist);
+  const keys = (tab, source = null) => filterEvidenceRows(rows, tab, null, source).map((r) => r.key);
+  assert.deepEqual(keys("drafts"), ["request-1"]);
+  assert.deepEqual(keys("requested"), ["request-2", "request-4"]); // yet to be received excludes unsent drafts
+  assert.deepEqual(keys("not_applicable"), ["request-3"]);
+  assert.deepEqual(keys("all", "Standard"), ["request-1", "request-3"]);
+  assert.equal(rows.find((r) => r.key === "file-6").source, "File");
+  assert.deepEqual(evidenceStats(rows), { requested: 1, drafts: 1, notApplicable: 1, review: 0, accepted: 0, rejected: 1 });
 });
 
 import { downloadFilename } from "./src/lib/live/evidence.ts";

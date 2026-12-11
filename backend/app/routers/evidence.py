@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -30,10 +30,12 @@ from app.audit.evidence import (
     store_evidence_version,
     transition_request,
 )
+from app.audit.checklist import to_xlsx as checklist_xlsx
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.audit.planning import AuditTask, Engagement
-from app.db.models import AuditException, JournalEntry, User
+from app.clock import utcnow
+from app.db.models import AuditException, Entity, JournalEntry, User
 from app.db.session import get_db
 from app.errors import public_detail
 
@@ -161,10 +163,20 @@ class EvidenceRequestResponse(BaseModel):
     assigned_to_user_id: int | None
     due_date: date | None
     rejection_note: str | None
+    finding_fingerprint: str | None = None
+    checklist_key: str | None = None
+    na_reason: str | None = None
+    published_at: Any = None
+    source: str
     created_at: Any
     updated_at: Any
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class SendRequestsInput(BaseModel):
+    # None sends every draft still to be received.
+    request_ids: list[int] | None = None
 
 
 class EvidenceFolderResponse(BaseModel):
@@ -229,11 +241,19 @@ def _file(db: Session, engagement: Engagement, file_id: int) -> EvidenceFile:
     return row
 
 
-def _request(db: Session, engagement: Engagement, request_id: int) -> EvidenceRequest:
+def _request(db: Session, engagement: Engagement, request_id: int, user: User) -> EvidenceRequest:
     row = db.scalar(select(EvidenceRequest).where(EvidenceRequest.id == request_id, EvidenceRequest.engagement_id == engagement.id, EvidenceRequest.organization_id == engagement.organization_id))
-    if row is None:
+    if row is None or (user.role == "client" and row.published_at is None):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence request not found")
     return row
+
+
+def _visible_requests(engagement: Engagement, user: User):
+    """The engagement's requests this user may see: client users never see drafts the firm has not sent."""
+    query = select(EvidenceRequest).where(EvidenceRequest.engagement_id == engagement.id)
+    if user.role == "client":
+        query = query.where(EvidenceRequest.published_at.is_not(None))
+    return query.order_by(EvidenceRequest.id)
 
 
 def _activity(db: Session, engagement: Engagement, user: User, action: str, object_type: str, object_id: int, metadata: dict[str, Any] | None = None) -> None:
@@ -327,8 +347,11 @@ def get_evidence_room(engagement_id: int, db: Session = Depends(get_db), current
     engagement = _engagement(db, engagement_id, current_user)
     folders = db.scalars(select(EvidenceFolder).where(EvidenceFolder.engagement_id == engagement.id).order_by(EvidenceFolder.id)).all()
     files = db.scalars(select(EvidenceFile).where(EvidenceFile.engagement_id == engagement.id).order_by(EvidenceFile.id)).all()
-    requests = db.scalars(select(EvidenceRequest).where(EvidenceRequest.engagement_id == engagement.id).order_by(EvidenceRequest.id)).all()
+    requests = db.scalars(_visible_requests(engagement, current_user)).all()
     comments = db.scalars(select(EvidenceComment).where(EvidenceComment.engagement_id == engagement.id).order_by(EvidenceComment.id)).all()
+    if current_user.role == "client":
+        shown = {row.id for row in requests}
+        comments = [c for c in comments if c.evidence_request_id is None or c.evidence_request_id in shown]
     links = db.scalars(select(EvidenceLink).where(EvidenceLink.engagement_id == engagement.id).order_by(EvidenceLink.id)).all()
     return {"folders": folders, "files": [_file_response(db, file) for file in files], "requests": requests, "comments": comments, "links": links}
 
@@ -516,13 +539,13 @@ def download_version(engagement_id: int, version_id: int, db: Session = Depends(
 @router.get("/engagements/{engagement_id}/evidence/requests", response_model=list[EvidenceRequestResponse])
 def list_requests(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
-    return db.scalars(select(EvidenceRequest).where(EvidenceRequest.engagement_id == engagement.id).order_by(EvidenceRequest.id)).all()
+    return db.scalars(_visible_requests(engagement, current_user)).all()
 
 
 @router.get("/engagements/{engagement_id}/evidence/requests/{request_id}", response_model=EvidenceRequestResponse)
 def get_request(engagement_id: int, request_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
-    return _request(db, engagement, request_id)
+    return _request(db, engagement, request_id, current_user)
 
 
 @router.post("/engagements/{engagement_id}/evidence/requests", response_model=EvidenceRequestResponse, status_code=status.HTTP_201_CREATED)
@@ -535,7 +558,7 @@ def create_request(engagement_id: int, payload: RequestInput, db: Session = Depe
         assigned = db.scalar(select(User).where(User.id == payload.assigned_to_user_id, User.organization_id == engagement.organization_id))
         if assigned is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assigned user not found")
-    row = EvidenceRequest(organization_id=engagement.organization_id, engagement_id=engagement.id, title=payload.title.strip(), description=payload.description, folder_id=payload.folder_id, requested_by_user_id=current_user.id, assigned_to_user_id=payload.assigned_to_user_id, due_date=payload.due_date)
+    row = EvidenceRequest(organization_id=engagement.organization_id, engagement_id=engagement.id, title=payload.title.strip(), description=payload.description, folder_id=payload.folder_id, requested_by_user_id=current_user.id, assigned_to_user_id=payload.assigned_to_user_id, due_date=payload.due_date, published_at=utcnow())
     db.add(row)
     db.flush()
     _activity(db, engagement, current_user, "evidence.request_created", "evidence_request", row.id, {"title": row.title})
@@ -544,12 +567,48 @@ def create_request(engagement_id: int, payload: RequestInput, db: Session = Depe
     return row
 
 
+@router.post("/engagements/{engagement_id}/evidence/requests/send", response_model=list[EvidenceRequestResponse])
+def send_requests(engagement_id: int, payload: SendRequestsInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Send draft requests to the client: they appear in the client's evidence room, with one notification for the batch."""
+    engagement = _engagement(db, engagement_id, current_user)
+    require_mutable_engagement(engagement)
+    require_role(current_user, "admin", "partner", "manager", "preparer")
+    # Not-to-be-received drafts stay with the firm; there is nothing for the client to do on them.
+    query = select(EvidenceRequest).where(EvidenceRequest.engagement_id == engagement.id, EvidenceRequest.published_at.is_(None), EvidenceRequest.status != "not_applicable")
+    if payload.request_ids is not None:
+        query = query.where(EvidenceRequest.id.in_(payload.request_ids))
+    rows = db.scalars(query.order_by(EvidenceRequest.id)).all()
+    if not rows:
+        return []
+    now = utcnow()
+    for row in rows:
+        row.published_at = now
+    _activity(db, engagement, current_user, "evidence.requests_sent", "engagement", engagement.id, {"count": len(rows), "request_ids": [row.id for row in rows]})
+    db.commit()
+    return rows
+
+
+@router.get("/engagements/{engagement_id}/evidence/checklist.xlsx")
+def export_checklist(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Every document request as a spreadsheet, for clients who answer by email rather than in the evidence room."""
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, "admin", "partner", "manager", "preparer")
+    rows = db.scalars(_visible_requests(engagement, current_user)).all()
+    order = {"Standard": 0, "Ledger": 1, "Finding": 2, "Other": 3}
+    rows = sorted(rows, key=lambda row: (order[row.source], row.id))
+    entity = db.get(Entity, engagement.entity_id)
+    period = f"{engagement.period_start:%d %b %Y} to {engagement.period_end:%d %b %Y}" if engagement.period_start and engagement.period_end else "not set"
+    content = checklist_xlsx(rows, entity_name=entity.name if entity else "Client", period=period)
+    return Response(content=content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="documents-engagement-{engagement.id}.xlsx"'})
+
+
 @router.patch("/engagements/{engagement_id}/evidence/requests/{request_id}", response_model=EvidenceRequestResponse)
 def update_request(engagement_id: int, request_id: int, payload: RequestUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer")
-    row = _request(db, engagement, request_id)
+    row = _request(db, engagement, request_id, current_user)
     _folder(db, engagement, payload.folder_id)
     if payload.assigned_to_user_id is not None:
         assigned = db.scalar(select(User).where(User.id == payload.assigned_to_user_id, User.organization_id == engagement.organization_id))
@@ -571,7 +630,7 @@ def delete_request(engagement_id: int, request_id: int, db: Session = Depends(ge
     engagement = _engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer")
-    row = _request(db, engagement, request_id)
+    row = _request(db, engagement, request_id, current_user)
     if row.evidence_file_id:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This request has an uploaded file. Remove the file first, or keep the request as the record.")
     db.execute(delete(EvidenceComment).where(EvidenceComment.evidence_request_id == row.id))
@@ -586,7 +645,7 @@ def delete_request(engagement_id: int, request_id: int, db: Session = Depends(ge
 def change_request_status(engagement_id: int, request_id: int, payload: RequestTransitionInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)
-    row = _request(db, engagement, request_id)
+    row = _request(db, engagement, request_id, current_user)
     if payload.status in {"uploaded", "resubmitted"}:
         require_role(current_user, "admin", "partner", "manager", "preparer", "client")
     else:
@@ -603,14 +662,22 @@ def change_request_status(engagement_id: int, request_id: int, payload: RequestT
         )
     except ValueError as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=public_detail(error))
-    if payload.status == "rejected":
+    if payload.status == "not_applicable":
+        if not payload.note:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Say why this document is not to be received")
+        row.na_reason = payload.note
+    elif payload.status == "requested":
+        row.na_reason = None
+    elif payload.status == "rejected":
         if not payload.note or not payload.note.strip():
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Rejection note is required")
         row.rejection_note = payload.note.strip()
         row.rejected_version_id = latest_version.id if latest_version is not None else None
     elif payload.status in {"uploaded", "resubmitted", "under_review", "accepted"}:
         row.rejection_note = None if payload.status != "under_review" else row.rejection_note
-    _activity(db, engagement, current_user, "evidence.request_transition", "evidence_request", row.id, {"from_status": previous, "to_status": row.status, "note": payload.note})
+    # A draft's moves are the firm's own housekeeping: the client hears nothing until it is sent.
+    action = "evidence.request_transition" if row.published_at is not None else "evidence.draft_transition"
+    _activity(db, engagement, current_user, action, "evidence_request", row.id, {"from_status": previous, "to_status": row.status, "note": payload.note})
     db.commit()
     db.refresh(row)
     return row
@@ -629,7 +696,7 @@ def upload_request_evidence(
     engagement = _engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer", "client")
-    request_row = _request(db, engagement, request_id)
+    request_row = _request(db, engagement, request_id, current_user)
     if request_row.status not in {"requested", "resubmitted", "uploaded"}:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Request is not accepting uploads")
     try:
@@ -660,7 +727,7 @@ def remove_request_evidence(engagement_id: int, request_id: int, db: Session = D
     engagement = _engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer", "client")
-    request_row = _request(db, engagement, request_id)
+    request_row = _request(db, engagement, request_id, current_user)
     # Once review starts, evidence is part of the audit record and stays; this only undoes a wrong upload.
     if request_row.status != "uploaded" or not request_row.evidence_file_id:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only an uploaded file that has not entered review can be removed")
@@ -723,7 +790,7 @@ def comment_on_file(engagement_id: int, file_id: int, payload: CommentInput, db:
     require_mutable_engagement(engagement)
     _file(db, engagement, file_id)
     if payload.evidence_request_id is not None:
-        request_row = _request(db, engagement, payload.evidence_request_id)
+        request_row = _request(db, engagement, payload.evidence_request_id, current_user)
         if request_row.evidence_file_id != file_id:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Evidence request is not attached to this file")
     comment = EvidenceComment(organization_id=engagement.organization_id, engagement_id=engagement.id, evidence_file_id=file_id, evidence_request_id=payload.evidence_request_id, author_id=current_user.id, body=payload.body.strip())
@@ -739,7 +806,7 @@ def comment_on_file(engagement_id: int, file_id: int, payload: CommentInput, db:
 def comment_on_request(engagement_id: int, request_id: int, payload: CommentInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)
-    _request(db, engagement, request_id)
+    _request(db, engagement, request_id, current_user)
     comment = EvidenceComment(organization_id=engagement.organization_id, engagement_id=engagement.id, evidence_request_id=request_id, author_id=current_user.id, body=payload.body.strip())
     db.add(comment)
     db.flush()
