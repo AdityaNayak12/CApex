@@ -3,7 +3,7 @@ import { Link, useLocation } from "wouter";
 import { cn } from "@/lib/utils";
 import { useTheme } from "./theme";
 import { useSession } from "./session";
-import { engagementCode, fiscalYearLabel } from "../lib/live/session";
+import { branchesOf, engagementCode, fiscalYearLabel, orderEngagements } from "../lib/live/session";
 import { Pill } from "./ui/bits";
 import { NotificationBell } from "./NotificationBell";
 import { datasetPillState } from "../lib/live/dataset";
@@ -52,7 +52,7 @@ function EngagementSwitcher({ open, setOpen }: { open: boolean; setOpen: (open: 
     <div ref={ref} className="relative mx-3 mb-2 rounded-md border bg-elevated px-3 py-2">
       <div className="caps text-[9px]">Client entity</div>
       <button onClick={() => setOpen(!open)} aria-haspopup="listbox" aria-expanded={open} title="Change company / period (F2, F3)" className="mt-0.5 flex w-full items-center justify-between text-left text-[13px] font-semibold">
-        <span className="truncate">{activeEntity?.name ?? "No engagement"}</span>
+        <span className="truncate">{activeEntity ? `${activeEntity.name}${branchesOf(entities, activeEntity.id).length ? " · whole company" : ""}` : "No engagement"}</span>
         <ChevronDown className="size-3.5 text-muted-foreground" />
       </button>
       <div className="mono mt-0.5 text-[11px] text-muted-foreground">
@@ -61,8 +61,9 @@ function EngagementSwitcher({ open, setOpen }: { open: boolean; setOpen: (open: 
       {open && (
         <div role="listbox" aria-label="Engagements" className="card absolute left-0 right-0 top-full z-40 mt-1 max-h-[300px] overflow-y-auto p-1.5 shadow-xl">
           {engagements.length === 0 && <div className="px-2 py-2 text-[12px] text-muted-foreground">No engagements yet.</div>}
-          {engagements.map((eng) => {
+          {orderEngagements(engagements, entities).map(({ engagement: eng, depth }) => {
             const ent = entities.find((x) => x.id === eng.entity_id);
+            const branchCount = branchesOf(entities, eng.entity_id).length;
             return (
               <button
                 key={eng.id}
@@ -74,13 +75,13 @@ function EngagementSwitcher({ open, setOpen }: { open: boolean; setOpen: (open: 
                   setActiveEngagementId(eng.id);
                   setOpen(false);
                 }}
-                className={cn("flex w-full items-start gap-2 rounded-md px-2 py-2 text-left hover:bg-elevated", eng.id === activeEngagement?.id && "bg-teal/10")}
+                className={cn("flex w-full items-start gap-2 rounded-md px-2 py-2 text-left hover:bg-elevated", depth === 1 && "pl-6", eng.id === activeEngagement?.id && "bg-teal/10")}
               >
                 <span className={cn("mt-1 size-2 shrink-0 rounded-full", eng.id === activeEngagement?.id ? "bg-teal" : "bg-muted")} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[13px] font-semibold">{ent?.name ?? eng.name}</span>
                   <span className="mono block text-[11px] text-muted-foreground">
-                    {[fiscalYearLabel(eng.period_start, eng.period_end), engagementCode(eng.id)].filter(Boolean).join(" · ")}
+                    {[branchCount ? `Whole company · ${branchCount} branch${branchCount === 1 ? "" : "es"}` : depth === 1 ? "Branch" : null, fiscalYearLabel(eng.period_start, eng.period_end), engagementCode(eng.id)].filter(Boolean).join(" · ")}
                   </span>
                 </span>
               </button>

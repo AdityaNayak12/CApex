@@ -121,5 +121,18 @@ def parse_pan(value: Optional[str]) -> Optional[str]:
     return pan
 
 
+TAN_PATTERN = re.compile(r"[A-Z]{4}\d{5}[A-Z]")
+
+
+def parse_tan(value: Optional[str]) -> Optional[str]:
+    """Upper-cased TAN, None for blank; raises GstinError for anything else."""
+    tan = (value or "").strip().upper()
+    if not tan:
+        return None
+    if not TAN_PATTERN.fullmatch(tan):
+        raise GstinError("TAN must be 10 characters: four letters, five digits and a letter.")
+    return tan
+
+
 def mask_pan(pan: Optional[str]) -> Optional[str]:
     return f"{pan[:5]}****{pan[-1]}" if pan else None

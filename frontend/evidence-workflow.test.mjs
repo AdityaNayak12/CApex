@@ -5,7 +5,8 @@ import { readFileSync } from "node:fs";
 import { canStartEvidenceReview, downloadEvidence, exportAuditPack, nextEvidenceRequestActions } from "./src/audit-api.ts";
 
 test("evidence requests expose the supported review path", () => {
-  assert.deepEqual(nextEvidenceRequestActions("requested"), ["uploaded"]);
+  assert.deepEqual(nextEvidenceRequestActions("requested"), ["uploaded", "not_applicable"]);
+  assert.deepEqual(nextEvidenceRequestActions("not_applicable"), ["requested"]);
   assert.deepEqual(nextEvidenceRequestActions("uploaded"), ["under_review", "rejected"]);
   assert.deepEqual(nextEvidenceRequestActions("rejected"), ["resubmitted"]);
   assert.deepEqual(nextEvidenceRequestActions("accepted"), []);

@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, false, func, or_, select
 from sqlalchemy.orm import Session, defer, joinedload
 
 from app.audit.activity import get_engagement, require_auditor
@@ -13,6 +13,7 @@ from app.audit.correction_request import correction_item, to_xlsx
 from app.audit.evidence import EvidenceRequest
 from app.audit.findings import FINDING_STATES, LEGACY_FINDING_STATES, engagement_finding_scope, finding_payload, linked_evidence, update_finding
 from app.audit.next_steps import OPEN_STATES
+from app.audit.planning import Engagement
 from app.auth.security import get_current_user
 from app.db.models import AuditException, Entity, FinancialPeriod, LedgerAccount, ScrutinyRun, User
 from app.db.session import get_db
@@ -86,17 +87,48 @@ class FindingSummary(BaseModel):
     by_severity: dict[str, int]
 
 
-def _scoped_query(db: Session, engagement: Any):
+def _scope_clause(db: Session, engagement: Any):
     """Every finding row in this engagement's scope: its period and the latest completed run (plus lineaged analytics / TDS rows)."""
-    query = select(AuditException).where(AuditException.entity_id == engagement.entity_id, engagement_finding_scope(db, engagement))
+    terms = [AuditException.entity_id == engagement.entity_id, engagement_finding_scope(db, engagement)]
     if engagement.period_start is not None:
-        query = query.where(AuditException.period_start == engagement.period_start)
+        terms.append(AuditException.period_start == engagement.period_start)
     if engagement.period_end is not None:
-        query = query.where(AuditException.period_end == engagement.period_end)
+        terms.append(AuditException.period_end == engagement.period_end)
     # Analytics findings are source-backed shared-workflow rows and do not
     # belong to a ScrutinyRun. Keep only their stable rule IDs and
     # analytics rule version; stale/manual null-run rows stay hidden.
-    return query.where(_finding_scope(_latest_run_id(db, engagement)))
+    terms.append(_finding_scope(_latest_run_id(db, engagement)))
+    return and_(*terms)
+
+
+def _scoped_query(db: Session, engagement: Any):
+    return select(AuditException).where(_scope_clause(db, engagement))
+
+
+def branch_engagements(db: Session, engagement: Any) -> list[Engagement]:
+    """Engagements of a group's branches for the same period; empty unless the engagement is on a group entity."""
+    if engagement.period_start is None or engagement.period_end is None:
+        return []
+    return list(db.scalars(
+        select(Engagement)
+        .join(Entity, Entity.id == Engagement.entity_id)
+        .where(
+            Entity.parent_entity_id == engagement.entity_id,
+            Engagement.organization_id == engagement.organization_id,
+            Engagement.period_start == engagement.period_start,
+            Engagement.period_end == engagement.period_end,
+        )
+        .order_by(Engagement.id)
+    ))
+
+
+def _queue_scope(db: Session, engagement: Any, branch_entity_id: int | None):
+    """The queue's engagements and their findings query: on a group, the group plus every branch for the period (read-only view)."""
+    engagements = [engagement, *branch_engagements(db, engagement)]
+    if branch_entity_id is not None:
+        engagements = [e for e in engagements if e.entity_id == branch_entity_id]
+    clauses = [_scope_clause(db, e) for e in engagements]
+    return engagements, select(AuditException).where(or_(*clauses) if clauses else false())
 
 
 def _rows(db: Session, engagement_id: int, current_user: User, *, finding_id: int):
@@ -188,12 +220,14 @@ def list_findings(
     pack: Literal["Core", "Compliance", "Manufacturing", "Forensic"] | None = None,
     q: str | None = Query(None, max_length=200, description="Search code, message, rule code or account name"),
     sort: Literal["id", "severity"] = Query("id", description="id: newest first; severity: Critical first, newest first within a bucket"),
+    branch_entity_id: int | None = Query(None, description="On a group engagement, only this branch's findings"),
     page: Page = Depends(page_params),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     engagement = get_engagement(db, engagement_id, current_user)
-    query = _scoped_query(db, engagement).options(
+    engagements, query = _queue_scope(db, engagement, branch_entity_id)
+    query = query.options(
         joinedload(AuditException.ledger_account),
         # Prose and JSON blobs are not in the slim payload, so do not read them.
         defer(AuditException.explanation),
@@ -206,15 +240,22 @@ def list_findings(
     )
     order = (SEVERITY_RANK.desc(), AuditException.id.desc()) if sort == "severity" else (AuditException.id.desc(),)
     rows = paginate(db, _filtered(query, finding_status, severity, rule_name, severity_bucket, pack, q).order_by(*order), page, response)
-    evidence = linked_evidence(db, engagement_id, [row.id for row in rows])
+    evidence: dict[int, list[dict[str, Any]]] = {}
+    for scoped in engagements:  # evidence links belong to the branch's own engagement
+        evidence.update(linked_evidence(db, scoped.id, [row.id for row in rows if row.entity_id == scoped.entity_id]))
     return [finding_payload(row, evidence.get(row.id, []), slim=True) for row in rows]
 
 
 @router.get("/engagements/{engagement_id}/findings/summary", response_model=FindingSummary)
-def findings_summary(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def findings_summary(
+    engagement_id: int,
+    branch_entity_id: int | None = Query(None, description="On a group engagement, only this branch's findings"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     """Counts over every finding in scope, so the queue's totals stay right when the list is capped."""
     engagement = get_engagement(db, engagement_id, current_user)
-    scoped = _scoped_query(db, engagement).order_by(None).subquery()
+    scoped = _queue_scope(db, engagement, branch_entity_id)[1].order_by(None).subquery()
     by_status: dict[str, int] = {}
     for state, count in db.execute(select(scoped.c.status, func.count()).group_by(scoped.c.status)):
         normalized = LEGACY_FINDING_STATES.get(state, state)

@@ -74,6 +74,7 @@ export interface Labels {
 
 export interface FindingLike {
   id: number;
+  entity_id?: number;
   rule_name: string;
   rule_id?: string;
   severity: string;
@@ -117,6 +118,8 @@ export interface FindingView {
   notes: string | null;
   evidenceCount: number;
   evidenceFileIds: number[];
+  /** The entity the finding was raised on: tells branches apart in a group's queue. */
+  entityId: number | null;
   source: FindingSource;
 }
 
@@ -196,6 +199,7 @@ export function toFindingView(f: FindingLike, source: FindingSource, labels: Lab
     notes: f.auditor_notes,
     evidenceCount: f.evidence_refs?.length ?? 0,
     evidenceFileIds: evidenceFileIds(f.evidence_refs),
+    entityId: f.entity_id ?? null,
     source,
   };
 }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
@@ -9,7 +9,8 @@ import { BASE_URL, requestErrorMessage } from "../utils";
 import { useFindingsPage } from "../components/use-findings-page";
 import { Avatar, Card, Empty, FlowRail, PageHeader, Pill, SeverityDot, Stat, Th, Td } from "../components/ui/bits";
 import { inr } from "../lib/format";
-import { summaryFromCounts } from "../lib/live/findings";
+import { summaryFromCounts, type FindingView } from "../lib/live/findings";
+import { branchEngagementId, branchesOf } from "../lib/live/session";
 import { cn } from "@/lib/utils";
 import { ArrowRight, Download, Filter, Search } from "lucide-react";
 
@@ -20,8 +21,21 @@ const packs = ["All", "Core", "Compliance", "Manufacturing", "Forensic"];
 const PAGE_ROWS = 100;
 
 export default function FindingsPage() {
-  const { activeEngagement, authFetch, loading: sessionLoading } = useSession();
+  const { activeEngagement, activeEntity, entities, engagements, setActiveEngagementId, authFetch, loading: sessionLoading } = useSession();
   const { toast } = useToast();
+  const [, nav] = useLocation();
+  // On a group, the queue reads every branch; a branch's findings open under that branch's own engagement.
+  const branches = branchesOf(entities, activeEntity?.id);
+  const isGroup = branches.length > 0;
+  const [branch, setBranch] = useState<number | null>(null);
+  useEffect(() => setBranch(null), [activeEngagement?.id]);
+  const branchName = (id: number | null) => entities.find((e) => e.id === id)?.name ?? "—";
+  const openFinding = (f: FindingView) => {
+    const target = isGroup && activeEngagement && f.entityId !== null && f.entityId !== activeEngagement.entity_id ? branchEngagementId(engagements, f.entityId, activeEngagement) : activeEngagement?.id;
+    if (target == null) return toast("No engagement for this branch", "Add the branch's engagement for this year to open its findings.", "info");
+    if (target !== activeEngagement?.id) setActiveEngagementId(target);
+    nav(`/app/findings/${f.id}`);
+  };
   const [sev, setSev] = useState("All");
   const [st, setSt] = useState("All");
   const [pack, setPack] = useState("All");
@@ -29,7 +43,7 @@ export default function FindingsPage() {
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<string[]>([]);
   const [page, setPage] = useState(0);
-  const { rows, total, summary: serverSummary, loading, loaded } = useFindingsPage({ sev, st, pack, q }, page, PAGE_ROWS);
+  const { rows, total, summary: serverSummary, loading, loaded } = useFindingsPage({ sev, st, pack, q, branch }, page, PAGE_ROWS);
 
   // Query the server only after typing pauses, so each keystroke does not fire a request.
   useEffect(() => {
@@ -37,7 +51,7 @@ export default function FindingsPage() {
     return () => clearTimeout(t);
   }, [qDraft]);
 
-  useEffect(() => setPage(0), [sev, st, pack, q]);
+  useEffect(() => setPage(0), [sev, st, pack, q, branch]);
 
   const summary = useMemo(() => summaryFromCounts(serverSummary?.by_status ?? {}), [serverSummary]);
   const { open, closed } = summary;
@@ -81,7 +95,7 @@ export default function FindingsPage() {
         desc="Every finding carries its rule ID, severity, explanation, suggested action and a place for notes. Reruns keep statuses and notes; nothing here is AI-generated."
         actions={
           <>
-            <button onClick={exportCorrections} className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated" title={sel.length ? "Selected findings only" : "Every unresolved finding"}>
+            <button onClick={exportCorrections} disabled={isGroup} className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated disabled:opacity-50" title={isGroup ? "Pick a branch in the engagement list to export its correction list" : sel.length ? "Selected findings only" : "Every unresolved finding"}>
               <Download className="size-4" /> Client correction list
             </button>
             <Link to="/app/evidence" className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90">
@@ -106,6 +120,16 @@ export default function FindingsPage() {
           <Filter className="ml-2 size-4 text-muted-foreground" />
           <Seg value={sev} set={setSev} opts={severities} />
           <Seg value={pack} set={setPack} opts={packs} />
+          {isGroup && (
+            <select aria-label="Branch" value={branch ?? ""} onChange={(e) => setBranch(e.target.value ? Number(e.target.value) : null)} className="rounded-md border bg-elevated px-2 py-1.5 text-[12px]">
+              <option value="">All branches</option>
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          )}
           <select value={st} onChange={(e) => setSt(e.target.value)} className="rounded-md border bg-elevated px-2 py-1.5 text-[12px]">
             {statuses.map((s) => (
               <option key={s} value={s}>
@@ -142,6 +166,7 @@ export default function FindingsPage() {
               <tr className="border-b">
                 <Th className="w-8" />
                 <Th>Finding</Th>
+                {isGroup && <Th>Branch</Th>}
                 <Th>Pack</Th>
                 <Th>Severity</Th>
                 <Th right>Amount</Th>
@@ -154,7 +179,7 @@ export default function FindingsPage() {
             <tbody>
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="p-4">
+                  <td colSpan={isGroup ? 10 : 9} className="p-4">
                     {loading || !loaded ? <div className="text-sm text-muted-foreground">Loading findings…</div> : <Empty text={serverSummary?.total === 0 ? "No findings for this engagement. Run scrutiny to generate them." : "No findings match these filters."} />}
                   </td>
                 </tr>
@@ -165,13 +190,18 @@ export default function FindingsPage() {
                     <input type="checkbox" checked={sel.includes(f.id)} onChange={() => toggle(f.id)} className="accent-teal" />
                   </Td>
                   <Td>
-                    <Link to={`/app/findings/${f.id}`} className="block hover:text-teal">
+                    <a href={`/app/findings/${f.id}`} onClick={(e) => (e.preventDefault(), openFinding(f))} className="block hover:text-teal">
                       <div className="font-medium">{f.title}</div>
                       <div className="mono text-[11px] text-muted-foreground">
                         {f.code} · {f.date}
                       </div>
-                    </Link>
+                    </a>
                   </Td>
+                  {isGroup && (
+                    <Td>
+                      <div className="text-[12px]">{branchName(f.entityId)}</div>
+                    </Td>
+                  )}
                   <Td>
                     <div className="text-[12px] text-muted-foreground">{f.pack}</div>
                   </Td>
@@ -200,9 +230,9 @@ export default function FindingsPage() {
                     )}
                   </Td>
                   <Td>
-                    <Link to={`/app/findings/${f.id}`} className="text-muted-foreground hover:text-teal">
+                    <a href={`/app/findings/${f.id}`} onClick={(e) => (e.preventDefault(), openFinding(f))} aria-label={`Open ${f.code}`} className="text-muted-foreground hover:text-teal">
                       <ArrowRight className="size-4" />
-                    </Link>
+                    </a>
                   </Td>
                 </tr>
               ))}

@@ -110,7 +110,8 @@ export const planningActionPath = (target: PlanningStatus) => ({
 }[target]);
 
 const EVIDENCE_REQUEST_ACTIONS: Record<string, string[]> = {
-  requested: ["uploaded"],
+  requested: ["uploaded", "not_applicable"],
+  not_applicable: ["requested"],
   uploaded: ["under_review", "rejected"],
   under_review: ["accepted", "rejected"],
   rejected: ["resubmitted"],
@@ -176,7 +177,7 @@ export function listSectors(baseUrl: string, authFetch: AuthFetch) {
 export function createEntity(
   baseUrl: string,
   authFetch: AuthFetch,
-  payload: { name: string; materiality_threshold: number; gstin?: string; sector?: string; rule_pack?: string },
+  payload: { name: string; materiality_threshold: number; gstin?: string; sector?: string; rule_pack?: string; parent_entity_id?: number; tan?: string },
 ) {
   return requestJson<Entity>(authFetch, endpoint(baseUrl, "/entities"), json(payload));
 }
@@ -186,7 +187,7 @@ export function updateEntity(
   baseUrl: string,
   authFetch: AuthFetch,
   entityId: number,
-  payload: { name?: string; materiality_threshold?: number; pan?: string | null; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null },
+  payload: { name?: string; materiality_threshold?: number; pan?: string | null; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null; parent_entity_id?: number | null; tan?: string | null },
 ) {
   return requestJson<Entity>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json(payload), method: "PATCH" });
 }
@@ -203,6 +204,8 @@ export interface FindingsQuery {
   sort?: "id" | "severity";
   limit?: number;
   offset?: number;
+  /** On a group engagement, only this branch's findings. */
+  branchEntityId?: number;
 }
 
 export function listFindings(baseUrl: string, authFetch: AuthFetch, engagementId: number, query: FindingsQuery = {}) {
@@ -214,6 +217,7 @@ export function listFindings(baseUrl: string, authFetch: AuthFetch, engagementId
   if (query.sort) params.set("sort", query.sort);
   if (query.limit !== undefined) params.set("limit", String(query.limit));
   if (query.offset) params.set("offset", String(query.offset));
+  if (query.branchEntityId !== undefined) params.set("branch_entity_id", String(query.branchEntityId));
   const qs = params.toString();
   return requestPage<Finding>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings${qs ? `?${qs}` : ""}`));
 }
@@ -222,8 +226,9 @@ export function getFinding(baseUrl: string, authFetch: AuthFetch, engagementId: 
   return requestJson<Finding>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings/${findingId}`));
 }
 
-export function getFindingsSummary(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
-  return requestJson<FindingsSummary>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings/summary`));
+export function getFindingsSummary(baseUrl: string, authFetch: AuthFetch, engagementId: number, branchEntityId?: number) {
+  const qs = branchEntityId === undefined ? "" : `?branch_entity_id=${branchEntityId}`;
+  return requestJson<FindingsSummary>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings/summary${qs}`));
 }
 
 export function getAnalytics(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
@@ -721,6 +726,17 @@ export function uploadEvidenceRequest(baseUrl: string, authFetch: AuthFetch, eng
 
 export function transitionEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number, status: string, note?: string) {
   return requestJson<EvidenceRequest>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}/transition`), json({ status, note }));
+}
+
+// Send drafts to the client; no ids sends every draft still to be received.
+export function sendEvidenceRequests(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestIds?: number[]) {
+  return requestJson<EvidenceRequest[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/send`), json({ request_ids: requestIds ?? null }));
+}
+
+export async function downloadEvidenceChecklist(baseUrl: string, authFetch: AuthFetch, engagementId: number): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/checklist.xlsx`));
+  if (!response.ok) throw await failure(response);
+  return response.blob();
 }
 
 export function linkEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, fileId: number, payload: { target_type: EvidenceTargetType; target_id: number }) {

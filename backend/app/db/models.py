@@ -126,6 +126,11 @@ class Entity(Base):
     forensic_settings: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
     tally_company_guid: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     tally_company_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # Set on a branch (head office included): the group entity whose books are read together with it.
+    parent_entity_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("entities.id", name="fk_entities_parent_entity_id_entities", ondelete="SET NULL"), nullable=True, index=True
+    )
+    tan: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
 
     # Relationships
     organization: Mapped["Organization"] = relationship("Organization", back_populates="entities")

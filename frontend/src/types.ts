@@ -11,6 +11,9 @@ export interface Entity {
   constitution?: string | null;
   tally_company_guid?: string | null;
   tally_company_name?: string | null;
+  // Set on a branch (head office included): its group entity.
+  parent_entity_id?: number | null;
+  tan?: string | null;
 }
 
 export interface Exception {
@@ -378,7 +381,7 @@ export interface EvidenceFile {
   versions: EvidenceVersion[];
 }
 
-export type EvidenceRequestStatus = "requested" | "uploaded" | "under_review" | "accepted" | "rejected" | "resubmitted";
+export type EvidenceRequestStatus = "requested" | "uploaded" | "under_review" | "accepted" | "rejected" | "resubmitted" | "not_applicable";
 
 export interface EvidenceRequest {
   id: number;
@@ -393,6 +396,11 @@ export interface EvidenceRequest {
   assigned_to_user_id: number | null;
   due_date: string | null;
   rejection_note: string | null;
+  finding_fingerprint?: string | null;
+  checklist_key?: string | null;
+  na_reason?: string | null;
+  published_at?: string | null;
+  source?: "Standard" | "Ledger" | "Finding" | "Other";
   created_at: string;
   updated_at: string;
 }

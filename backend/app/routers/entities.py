@@ -6,7 +6,7 @@ from decimal import Decimal
 from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.db.session import get_db
@@ -17,7 +17,7 @@ from app.audit.planning import Engagement
 from app.db.models import Entity, FinancialPeriod, ImportBatch, TrialBalanceSnapshot, User
 from app.auth.security import get_current_user
 from app.errors import public_detail
-from app.gstin import GstinError, mask_pan, parse_gstin, parse_pan, suggest_constitution
+from app.gstin import GstinError, mask_pan, parse_gstin, parse_pan, parse_tan, suggest_constitution
 from app.rules.rulepack import SECTOR_IDS, SECTORS, get_pack
 
 logger = logging.getLogger(__name__)
@@ -36,6 +36,9 @@ class EntityCreate(BaseModel):
     sector: Optional[str] = None
     rule_pack: Optional[str] = None
     constitution: Optional[Constitution] = None
+    # Makes the new entity a branch (head office included) of this group entity.
+    parent_entity_id: Optional[int] = None
+    tan: Optional[str] = None
 
 
 class EntityUpdate(BaseModel):
@@ -49,6 +52,9 @@ class EntityUpdate(BaseModel):
     sector: Optional[str] = None
     rule_pack: Optional[str] = None
     constitution: Optional[Constitution] = None
+    # null detaches the branch from its group.
+    parent_entity_id: Optional[int] = None
+    tan: Optional[str] = None
 
 
 class EntityResponse(BaseModel):
@@ -62,6 +68,8 @@ class EntityResponse(BaseModel):
     constitution: Optional[str] = None
     tally_company_guid: Optional[str] = None
     tally_company_name: Optional[str] = None
+    parent_entity_id: Optional[int] = None
+    tan: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -124,6 +132,44 @@ def _entity_pan(pan: Optional[str], gstin: Optional[str]) -> Optional[str]:
     return pan or (gstin[2:12] if gstin else None)
 
 
+def _check_parent(db: Session, organization_id: int, parent_id: Optional[int], entity_id: Optional[int] = None) -> None:
+    """A branch sits one level under a group: the parent must be in the firm, not a branch itself, and the entity must have no branches of its own."""
+    if parent_id is None:
+        return
+    if parent_id == entity_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="An entity cannot be its own branch.")
+    parent = db.execute(select(Entity).where(Entity.id == parent_id, Entity.organization_id == organization_id)).scalar_one_or_none()
+    if parent is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Group entity not found.")
+    if parent.parent_entity_id is not None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{parent.name} is itself a branch; add branches to its group instead.")
+    if entity_id is not None and db.scalar(select(Entity.id).where(Entity.parent_entity_id == entity_id).limit(1)) is not None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This entity has branches of its own, so it cannot become a branch.")
+
+
+def _company_pans(db: Session, organization_id: int, group_id: int, exclude_id: Optional[int]) -> set[str]:
+    """PANs already on the company: the group and its branches, leaving out the entity being changed."""
+    query = select(Entity.pan).where(
+        Entity.organization_id == organization_id,
+        or_(Entity.id == group_id, Entity.parent_entity_id == group_id),
+        Entity.pan.is_not(None),
+    )
+    if exclude_id is not None:
+        query = query.where(Entity.id != exclude_id)
+    return set(db.scalars(query))
+
+
+def _check_company_pan(db: Session, organization_id: int, *, entity_id: Optional[int], parent_id: Optional[int], pan: Optional[str]) -> None:
+    """A company has one PAN: every branch, and the group, must carry the same one (a GSTIN's PAN included)."""
+    group_id = parent_id if parent_id is not None else entity_id
+    if pan is None or group_id is None:
+        return
+    others = _company_pans(db, organization_id, group_id, entity_id)
+    if others and others != {pan}:
+        company = ", ".join(sorted(mask_pan(p) for p in others))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"A company and its branches share one PAN ({company}); this one is {mask_pan(pan)}. Check the GSTIN or PAN.")
+
+
 @router.post("/entities", response_model=EntityResponse, status_code=status.HTTP_201_CREATED)
 def create_entity(
     entity_in: EntityCreate,
@@ -135,6 +181,7 @@ def create_entity(
     try:
         gstin = parse_gstin(entity_in.gstin)["gstin"] if entity_in.gstin and entity_in.gstin.strip() else None
         pan = _entity_pan(entity_in.pan, gstin)
+        tan = parse_tan(entity_in.tan)
     except GstinError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_detail(exc)) from exc
     if entity_in.sector is not None and entity_in.sector not in SECTOR_IDS:
@@ -144,6 +191,11 @@ def create_entity(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported scrutiny rule pack.")
     if pack and pack.sectors and entity_in.sector not in pack.sectors:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Rule pack {pack.name} requires sector: {', '.join(pack.sectors)}.")
+    _check_parent(db, current_user.organization_id, entity_in.parent_entity_id)
+    if entity_in.parent_entity_id is not None:
+        if pan is None:  # a branch with no GSTIN or PAN of its own takes the company's
+            pan = next(iter(_company_pans(db, current_user.organization_id, entity_in.parent_entity_id, None)), None)
+        _check_company_pan(db, current_user.organization_id, entity_id=None, parent_id=entity_in.parent_entity_id, pan=pan)
     entity = Entity(
         organization_id=current_user.organization_id,
         name=entity_in.name,
@@ -153,6 +205,8 @@ def create_entity(
         sector=entity_in.sector,
         rule_pack=entity_in.rule_pack,
         constitution=entity_in.constitution,
+        parent_entity_id=entity_in.parent_entity_id,
+        tan=tan,
     )
     db.add(entity)
     db.commit()
@@ -193,6 +247,17 @@ def update_entity(
             changes["pan"] = _entity_pan(pan, gstin)
         except GstinError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_detail(exc)) from exc
+    if "tan" in changes:
+        try:
+            changes["tan"] = parse_tan(changes["tan"])
+        except GstinError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_detail(exc)) from exc
+    if "parent_entity_id" in changes:
+        _check_parent(db, current_user.organization_id, changes["parent_entity_id"], entity.id)
+    if changes.get("parent_entity_id") is not None and changes.get("pan", entity.pan) is None:
+        changes["pan"] = next(iter(_company_pans(db, current_user.organization_id, changes["parent_entity_id"], entity.id)), None)
+    if "pan" in changes or "parent_entity_id" in changes:
+        _check_company_pan(db, current_user.organization_id, entity_id=entity.id, parent_id=changes.get("parent_entity_id", entity.parent_entity_id), pan=changes.get("pan", entity.pan))
     if changes.get("sector") is not None and changes["sector"] not in SECTOR_IDS:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported sector.")
     if changes.get("rule_pack") is not None and get_pack(changes["rule_pack"]) is None:
@@ -236,6 +301,8 @@ def delete_entity(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Entity with ID {entity_id} not found."
         )
+    if db.scalar(select(Entity.id).where(Entity.parent_entity_id == entity.id).limit(1)) is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Delete or detach this group's branches first.")
     engagement_ids = []
     # FOR UPDATE: a concurrent lock transition must not commit between this check and the delete.
     for engagement in db.scalars(select(Engagement).where(Engagement.entity_id == entity.id).order_by(Engagement.id).with_for_update().execution_options(populate_existing=True)).all():

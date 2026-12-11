@@ -2,7 +2,7 @@
 
 Static on purpose: the same finding always gets the same advice, and a reviewer can read every word of it here.
 A finding that stores its own suggested_action (forensic and analytics rules) keeps it; the catalogue fills the rest.
-A rule with documents raises one evidence request per open finding, so the client sees what to upload.
+A rule with documents raises one draft evidence request per open finding; the client sees it once the firm sends it.
 """
 
 from __future__ import annotations
@@ -214,7 +214,8 @@ def request_documents(db: Session, engagement: Any, actor: User, findings: list[
         db.add(row)
         db.flush()
         append_activity(db, actor_id=actor.id, organization_id=engagement.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id,
-                        action="evidence.request_created", object_type="evidence_request", object_id=row.id,
+                        # Drafted, not created: the client is told when the firm sends it, not before.
+                        action="evidence.request_drafted", object_type="evidence_request", object_id=row.id,
                         metadata={"title": row.title, "finding_fingerprint": finding.fingerprint, "automatic": True})
         created.append(row)
     return created
