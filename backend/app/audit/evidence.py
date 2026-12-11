@@ -31,9 +31,11 @@ from app.settings import evidence_max_upload_bytes as evidence_size_limit
 logger = logging.getLogger(__name__)
 
 MAX_EVIDENCE_BYTES = EVIDENCE_MAX_BYTES_DEFAULT
-REQUEST_STATES = ("requested", "uploaded", "under_review", "accepted", "rejected", "resubmitted")
+REQUEST_STATES = ("requested", "uploaded", "under_review", "accepted", "rejected", "resubmitted", "not_applicable")
 REQUEST_TRANSITIONS: dict[str, set[str]] = {
-    "requested": {"uploaded"},
+    "requested": {"uploaded", "not_applicable"},
+    # Not to be received: the firm decided the client need not send it; reopening asks for it again.
+    "not_applicable": {"requested"},
     "uploaded": {"under_review", "rejected"},
     "under_review": {"accepted", "rejected"},
     "rejected": {"resubmitted"},
@@ -390,8 +392,9 @@ class EvidenceVersion(Base):
 class EvidenceRequest(Base):
     __tablename__ = "evidence_requests"
     __table_args__ = (
-        CheckConstraint("status IN ('requested', 'uploaded', 'under_review', 'accepted', 'rejected', 'resubmitted')", name="ck_evidence_request_status"),
+        CheckConstraint("status IN ('requested', 'uploaded', 'under_review', 'accepted', 'rejected', 'resubmitted', 'not_applicable')", name="ck_evidence_request_status"),
         UniqueConstraint("engagement_id", "finding_fingerprint", name="uq_evidence_request_finding"),
+        UniqueConstraint("engagement_id", "checklist_key", name="uq_evidence_request_checklist"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -409,11 +412,26 @@ class EvidenceRequest(Base):
     rejection_note: Mapped[str | None] = mapped_column(String(2000), nullable=True)
     # Set when the request was raised from a finding; the fingerprint survives scrutiny re-runs, the finding row does not.
     finding_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Set when the client document checklist raised it ("std:<code>" or "ledger:<kind>:<ledger>"); re-runs skip known keys.
+    checklist_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    na_reason: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    # None while a generated request is a draft the client cannot see; "Send to client" stamps it.
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now())
 
     engagement: Mapped[Engagement] = relationship("Engagement")
     evidence_file: Mapped[EvidenceFile | None] = relationship("EvidenceFile")
+
+    @property
+    def source(self) -> str:
+        """Where the request came from: Standard or Ledger (the checklist), Finding, or Other (raised by hand)."""
+        key = self.checklist_key or ""
+        if key.startswith("std:"):
+            return "Standard"
+        if key.startswith("ledger:"):
+            return "Ledger"
+        return "Finding" if self.finding_fingerprint else "Other"
 
 
 class EvidenceComment(Base):

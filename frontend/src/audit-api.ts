@@ -110,7 +110,8 @@ export const planningActionPath = (target: PlanningStatus) => ({
 }[target]);
 
 const EVIDENCE_REQUEST_ACTIONS: Record<string, string[]> = {
-  requested: ["uploaded"],
+  requested: ["uploaded", "not_applicable"],
+  not_applicable: ["requested"],
   uploaded: ["under_review", "rejected"],
   under_review: ["accepted", "rejected"],
   rejected: ["resubmitted"],
@@ -721,6 +722,17 @@ export function uploadEvidenceRequest(baseUrl: string, authFetch: AuthFetch, eng
 
 export function transitionEvidenceRequest(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestId: number, status: string, note?: string) {
   return requestJson<EvidenceRequest>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/${requestId}/transition`), json({ status, note }));
+}
+
+// Send drafts to the client; no ids sends every draft still to be received.
+export function sendEvidenceRequests(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestIds?: number[]) {
+  return requestJson<EvidenceRequest[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/send`), json({ request_ids: requestIds ?? null }));
+}
+
+export async function downloadEvidenceChecklist(baseUrl: string, authFetch: AuthFetch, engagementId: number): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/evidence/checklist.xlsx`));
+  if (!response.ok) throw await failure(response);
+  return response.blob();
 }
 
 export function linkEvidence(baseUrl: string, authFetch: AuthFetch, engagementId: number, fileId: number, payload: { target_type: EvidenceTargetType; target_id: number }) {

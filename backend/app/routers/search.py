@@ -42,7 +42,10 @@ def search_engagement(
     results: list[dict] = []
 
     # Client users are evidence-only, so evidence is all they can find.
-    for row in db.scalars(select(EvidenceRequest).where(EvidenceRequest.engagement_id == engagement.id, EvidenceRequest.title.icontains(text, autoescape=True)).order_by(EvidenceRequest.id.desc()).limit(PER_KIND)):
+    requests = select(EvidenceRequest).where(EvidenceRequest.engagement_id == engagement.id, EvidenceRequest.title.icontains(text, autoescape=True))
+    if current_user.role == "client":
+        requests = requests.where(EvidenceRequest.published_at.is_not(None))  # drafts the firm has not sent
+    for row in db.scalars(requests.order_by(EvidenceRequest.id.desc()).limit(PER_KIND)):
         results.append({"kind": "evidence_request", "id": row.id, "title": _short(row.title), "detail": f"Evidence request · {row.status.replace('_', ' ')}"})
     for row in db.scalars(select(EvidenceFile).where(EvidenceFile.engagement_id == engagement.id, EvidenceFile.name.icontains(text, autoescape=True)).order_by(EvidenceFile.id.desc()).limit(PER_KIND)):
         results.append({"kind": "evidence_file", "id": row.id, "title": _short(row.name), "detail": "Evidence file"})

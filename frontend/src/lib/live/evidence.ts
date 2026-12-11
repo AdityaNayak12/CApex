@@ -25,6 +25,9 @@ export interface EvidenceRequestLike {
   status: string;
   due_date: string | null;
   assigned_to_user_id: number | null;
+  // Standard | Ledger | Finding | Other; older servers send neither field.
+  source?: string;
+  published_at?: string | null;
 }
 export interface EvidenceLinkLike {
   evidence_file_id: number;
@@ -94,6 +97,9 @@ export interface EvidenceRowView {
   hash: string;
   fullHash: string | null;
   due: string | null;
+  source: string;
+  // A generated request the client cannot see until the firm sends it.
+  draft: boolean;
 }
 
 const pad = (prefix: string, id: number) => `${prefix}-${String(id).padStart(4, "0")}`;
@@ -127,33 +133,41 @@ export function buildEvidenceRows(room: EvidenceRoomLike): EvidenceRowView[] {
       requestId: r.id,
       folderId: file?.folder_id ?? r.folder_id,
       due: r.due_date,
+      source: r.source ?? "Other",
+      draft: r.published_at === null,
       ...fileFields(file),
     });
   }
   for (const f of room.files) {
     if (requested.has(f.id)) continue;
-    rows.push({ key: `file-${f.id}`, code: pad("EF", f.id), title: f.name, status: "on_file", requestId: null, folderId: f.folder_id, due: null, ...fileFields(f) });
+    rows.push({ key: `file-${f.id}`, code: pad("EF", f.id), title: f.name, status: "on_file", requestId: null, folderId: f.folder_id, due: null, source: "File", draft: false, ...fileFields(f) });
   }
   return rows;
 }
 
-export type EvidenceTab = "all" | "requested" | "review" | "accepted";
+export type EvidenceTab = "all" | "drafts" | "requested" | "review" | "accepted" | "not_applicable";
 const REVIEW = ["uploaded", "under_review", "resubmitted"];
+const YET_TO_RECEIVE = ["requested", "rejected"];
 
-export function filterEvidenceRows(rows: EvidenceRowView[], tab: EvidenceTab, folderId: number | null): EvidenceRowView[] {
+export function filterEvidenceRows(rows: EvidenceRowView[], tab: EvidenceTab, folderId: number | null, source: string | null = null): EvidenceRowView[] {
   return rows.filter((r) => {
     if (folderId !== null && r.folderId !== folderId) return false;
-    if (tab === "requested") return r.status === "requested" || r.status === "rejected";
+    if (source !== null && r.source !== source) return false;
+    if (tab === "drafts") return r.draft && r.status !== "not_applicable";
+    if (tab === "not_applicable") return r.status === "not_applicable";
+    if (tab === "requested") return !r.draft && YET_TO_RECEIVE.includes(r.status);
     if (tab === "review") return REVIEW.includes(r.status);
     if (tab === "accepted") return r.status === "accepted";
     return true;
   });
 }
 
-export function evidenceStats(rows: ReadonlyArray<{ status: string }>) {
-  const n = (f: (s: string) => boolean) => rows.filter((r) => f(r.status)).length;
+export function evidenceStats(rows: ReadonlyArray<{ status: string; draft?: boolean }>) {
+  const n = (f: (s: string) => boolean, draft = false) => rows.filter((r) => f(r.status) && !!r.draft === draft).length;
   return {
     requested: n((s) => s === "requested"),
+    drafts: n((s) => s !== "not_applicable", true),
+    notApplicable: rows.filter((r) => r.status === "not_applicable").length,
     review: n((s) => REVIEW.includes(s)),
     accepted: n((s) => s === "accepted"),
     rejected: n((s) => s === "rejected"),

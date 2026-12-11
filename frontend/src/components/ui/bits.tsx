@@ -38,6 +38,7 @@ const stateTone: Record<string, Tone> = {
   accepted: "success",
   rejected: "critical",
   resubmitted: "teal",
+  not_applicable: "low",
   // recon
   not_started: "neutral",
   imported: "teal",

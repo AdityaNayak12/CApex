@@ -727,7 +727,7 @@ export function ReconDetailPage() {
                                 Explain
                               </button>
                             )}
-                            <Link to="/app/evidence" className="whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated">
+                            <Link to={`/app/evidence?ask=${encodeURIComponent(`${e.ref}: ${e.reason}`.slice(0, 255))}`} className="whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated">
                               Ask client
                             </Link>
                           </div>

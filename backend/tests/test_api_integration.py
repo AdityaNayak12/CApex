@@ -881,7 +881,10 @@ def test_scrutiny_findings_request_client_documents_once():
 
     requests = client.get(f"/engagements/{engagement_id}/evidence/requests", headers=headers).json()
     findings = client.get(f"/engagements/{engagement_id}/findings", headers=headers).json()
-    assert len(requests) == run.json()["exceptions_count"] == 4
+    assert len([r for r in requests if r["source"] == "Finding"]) == run.json()["exceptions_count"] == 4
+    assert all(r["published_at"] is None for r in requests)  # drafts until the firm sends them
+    checklist = sorted(r["checklist_key"] for r in requests if r["checklist_key"])
+    assert len(checklist) == len(set(checklist)) and "std:form_26as" in checklist  # the checklist is raised once too
     cash = next(r for r in requests if r["title"] == "Negative cash balance: Cash-in-hand")
     assert cash["status"] == "requested" and "- Cash count certificate as at the year end" in cash["description"]
 

@@ -35,6 +35,7 @@ PHRASES = {
     "workpaper.review_note_added": "added a review note on a workpaper",
     "reconciliation.status_changed": "moved a reconciliation to {to}",
     "evidence.request_created": "requested evidence",
+    "evidence.requests_sent": "sent document requests",
     "evidence.request_transition": "moved an evidence request to {to}",
     "evidence.version_uploaded": "uploaded evidence",
     "evidence.comment_added": "commented on evidence",
