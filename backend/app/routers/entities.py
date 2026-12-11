@@ -6,7 +6,7 @@ from decimal import Decimal
 from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.db.session import get_db
@@ -147,6 +147,29 @@ def _check_parent(db: Session, organization_id: int, parent_id: Optional[int], e
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This entity has branches of its own, so it cannot become a branch.")
 
 
+def _company_pans(db: Session, organization_id: int, group_id: int, exclude_id: Optional[int]) -> set[str]:
+    """PANs already on the company: the group and its branches, leaving out the entity being changed."""
+    query = select(Entity.pan).where(
+        Entity.organization_id == organization_id,
+        or_(Entity.id == group_id, Entity.parent_entity_id == group_id),
+        Entity.pan.is_not(None),
+    )
+    if exclude_id is not None:
+        query = query.where(Entity.id != exclude_id)
+    return set(db.scalars(query))
+
+
+def _check_company_pan(db: Session, organization_id: int, *, entity_id: Optional[int], parent_id: Optional[int], pan: Optional[str]) -> None:
+    """A company has one PAN: every branch, and the group, must carry the same one (a GSTIN's PAN included)."""
+    group_id = parent_id if parent_id is not None else entity_id
+    if pan is None or group_id is None:
+        return
+    others = _company_pans(db, organization_id, group_id, entity_id)
+    if others and others != {pan}:
+        company = ", ".join(sorted(mask_pan(p) for p in others))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"A company and its branches share one PAN ({company}); this one is {mask_pan(pan)}. Check the GSTIN or PAN.")
+
+
 @router.post("/entities", response_model=EntityResponse, status_code=status.HTTP_201_CREATED)
 def create_entity(
     entity_in: EntityCreate,
@@ -169,6 +192,10 @@ def create_entity(
     if pack and pack.sectors and entity_in.sector not in pack.sectors:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Rule pack {pack.name} requires sector: {', '.join(pack.sectors)}.")
     _check_parent(db, current_user.organization_id, entity_in.parent_entity_id)
+    if entity_in.parent_entity_id is not None:
+        if pan is None:  # a branch with no GSTIN or PAN of its own takes the company's
+            pan = next(iter(_company_pans(db, current_user.organization_id, entity_in.parent_entity_id, None)), None)
+        _check_company_pan(db, current_user.organization_id, entity_id=None, parent_id=entity_in.parent_entity_id, pan=pan)
     entity = Entity(
         organization_id=current_user.organization_id,
         name=entity_in.name,
@@ -227,6 +254,10 @@ def update_entity(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_detail(exc)) from exc
     if "parent_entity_id" in changes:
         _check_parent(db, current_user.organization_id, changes["parent_entity_id"], entity.id)
+    if changes.get("parent_entity_id") is not None and changes.get("pan", entity.pan) is None:
+        changes["pan"] = next(iter(_company_pans(db, current_user.organization_id, changes["parent_entity_id"], entity.id)), None)
+    if "pan" in changes or "parent_entity_id" in changes:
+        _check_company_pan(db, current_user.organization_id, entity_id=entity.id, parent_id=changes.get("parent_entity_id", entity.parent_entity_id), pan=changes.get("pan", entity.pan))
     if changes.get("sector") is not None and changes["sector"] not in SECTOR_IDS:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported sector.")
     if changes.get("rule_pack") is not None and get_pack(changes["rule_pack"]) is None:
