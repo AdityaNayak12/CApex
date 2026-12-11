@@ -203,6 +203,8 @@ export interface FindingsQuery {
   sort?: "id" | "severity";
   limit?: number;
   offset?: number;
+  /** On a group engagement, only this branch's findings. */
+  branchEntityId?: number;
 }
 
 export function listFindings(baseUrl: string, authFetch: AuthFetch, engagementId: number, query: FindingsQuery = {}) {
@@ -214,6 +216,7 @@ export function listFindings(baseUrl: string, authFetch: AuthFetch, engagementId
   if (query.sort) params.set("sort", query.sort);
   if (query.limit !== undefined) params.set("limit", String(query.limit));
   if (query.offset) params.set("offset", String(query.offset));
+  if (query.branchEntityId !== undefined) params.set("branch_entity_id", String(query.branchEntityId));
   const qs = params.toString();
   return requestPage<Finding>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings${qs ? `?${qs}` : ""}`));
 }
@@ -222,8 +225,9 @@ export function getFinding(baseUrl: string, authFetch: AuthFetch, engagementId: 
   return requestJson<Finding>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings/${findingId}`));
 }
 
-export function getFindingsSummary(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
-  return requestJson<FindingsSummary>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings/summary`));
+export function getFindingsSummary(baseUrl: string, authFetch: AuthFetch, engagementId: number, branchEntityId?: number) {
+  const qs = branchEntityId === undefined ? "" : `?branch_entity_id=${branchEntityId}`;
+  return requestJson<FindingsSummary>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings/summary${qs}`));
 }
 
 export function getAnalytics(baseUrl: string, authFetch: AuthFetch, engagementId: number) {

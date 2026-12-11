@@ -13,6 +13,8 @@ export interface QueueFilters {
   st: string;
   pack: string;
   q: string;
+  /** On a group engagement, one branch's entity id; null reads every branch. */
+  branch?: number | null;
 }
 
 const unlessAll = (value: string) => (value === "All" || value === "" ? undefined : value);
@@ -29,6 +31,7 @@ export function useFindingsPage(filters: QueueFilters, page: number, pageSize: n
   const [loaded, setLoaded] = useState(false);
   const seq = useRef(0);
   const { sev, st, pack, q } = filters;
+  const branch = filters.branch ?? undefined;
 
   useEffect(() => {
     const mine = ++seq.current;
@@ -48,6 +51,7 @@ export function useFindingsPage(filters: QueueFilters, page: number, pageSize: n
       sort: "severity",
       limit: pageSize,
       offset: page * pageSize,
+      branchEntityId: branch,
     })
       .then((res) => {
         if (mine !== seq.current) return;
@@ -65,20 +69,20 @@ export function useFindingsPage(filters: QueueFilters, page: number, pageSize: n
         setLoading(false);
         setLoaded(true);
       });
-  }, [authFetch, engagementId, sev, st, pack, q, page, pageSize, toast]);
+  }, [authFetch, engagementId, sev, st, pack, q, branch, page, pageSize, toast]);
 
-  // Totals do not depend on the filters, so they load once per engagement.
+  // Totals do not depend on the other filters, so they load once per engagement and branch.
   useEffect(() => {
     setSummary(null);
     if (engagementId === null) return;
     let live = true;
-    getFindingsSummary(BASE_URL, authFetch, engagementId)
+    getFindingsSummary(BASE_URL, authFetch, engagementId, branch)
       .then((res) => live && setSummary(res))
       .catch(() => {}); // the stat cards just stay blank
     return () => {
       live = false;
     };
-  }, [authFetch, engagementId]);
+  }, [authFetch, engagementId, branch]);
 
   return useMemo(() => ({ rows, total, summary, loading, loaded }), [rows, total, summary, loading, loaded]);
 }
