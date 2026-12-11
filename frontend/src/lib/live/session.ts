@@ -123,3 +123,38 @@ export function planRenewal(token: string | null | undefined, nowMs: number, fre
 }
 
 export const wasRecentlyActive = (lastActivityMs: number, nowMs: number): boolean => nowMs - lastActivityMs <= ACTIVITY_WINDOW_MS;
+
+// --- Group and branch entities. A branch (head office included) has parent_entity_id set to its group. ---
+
+type BranchEntity = { id: number; name: string; parent_entity_id?: number | null };
+type PeriodEngagement = { id: number; entity_id: number; period_start: string | null; period_end: string | null };
+
+export const branchesOf = <E extends BranchEntity>(entities: ReadonlyArray<E>, groupId: number | null | undefined): E[] =>
+  groupId == null ? [] : entities.filter((e) => e.parent_entity_id === groupId);
+
+/** Picker order: each group's engagement with its branches' same-period engagements under it (depth 1); everything else as listed. */
+export function orderEngagements<G extends PeriodEngagement>(engagements: ReadonlyArray<G>, entities: ReadonlyArray<BranchEntity>): { engagement: G; depth: 0 | 1 }[] {
+  const parentOf = new Map(entities.map((e) => [e.id, e.parent_entity_id ?? null]));
+  const placed = new Set<number>();
+  const out: { engagement: G; depth: 0 | 1 }[] = [];
+  for (const eng of engagements) {
+    if (placed.has(eng.id)) continue;
+    const parent = parentOf.get(eng.entity_id) ?? null;
+    // A branch engagement waits for its group's engagement of the same period, unless there is none.
+    if (parent !== null && engagements.some((g) => g.entity_id === parent && g.period_start === eng.period_start && g.period_end === eng.period_end)) continue;
+    out.push({ engagement: eng, depth: 0 });
+    placed.add(eng.id);
+    for (const child of engagements) {
+      if (!placed.has(child.id) && parentOf.get(child.entity_id) === eng.entity_id && child.period_start === eng.period_start && child.period_end === eng.period_end) {
+        out.push({ engagement: child, depth: 1 });
+        placed.add(child.id);
+      }
+    }
+  }
+  return out;
+}
+
+/** The branch's engagement for the same period as the group's, or null when it has none. */
+export function branchEngagementId(engagements: ReadonlyArray<PeriodEngagement>, branchId: number, group: PeriodEngagement): number | null {
+  return engagements.find((e) => e.entity_id === branchId && e.period_start === group.period_start && e.period_end === group.period_end)?.id ?? null;
+}

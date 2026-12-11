@@ -11,6 +11,9 @@ export interface Entity {
   constitution?: string | null;
   tally_company_guid?: string | null;
   tally_company_name?: string | null;
+  // Set on a branch (head office included): its group entity.
+  parent_entity_id?: number | null;
+  tan?: string | null;
 }
 
 export interface Exception {

@@ -177,7 +177,7 @@ export function listSectors(baseUrl: string, authFetch: AuthFetch) {
 export function createEntity(
   baseUrl: string,
   authFetch: AuthFetch,
-  payload: { name: string; materiality_threshold: number; gstin?: string; sector?: string; rule_pack?: string },
+  payload: { name: string; materiality_threshold: number; gstin?: string; sector?: string; rule_pack?: string; parent_entity_id?: number; tan?: string },
 ) {
   return requestJson<Entity>(authFetch, endpoint(baseUrl, "/entities"), json(payload));
 }
@@ -187,7 +187,7 @@ export function updateEntity(
   baseUrl: string,
   authFetch: AuthFetch,
   entityId: number,
-  payload: { name?: string; materiality_threshold?: number; pan?: string | null; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null },
+  payload: { name?: string; materiality_threshold?: number; pan?: string | null; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null; parent_entity_id?: number | null; tan?: string | null },
 ) {
   return requestJson<Entity>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json(payload), method: "PATCH" });
 }
