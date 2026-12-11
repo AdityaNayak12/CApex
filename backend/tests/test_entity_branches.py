@@ -52,6 +52,40 @@ def test_branch_rules_one_level_same_firm_valid_tan():
     assert client.delete(f"/entities/{group}", headers=headers).status_code == 204
 
 
+
+MUMBAI = "27AAPFU0939F1ZV"  # PAN AAPFU0939F
+SURAT = "24AAPFU0939F1Z1"  # same PAN, Gujarat
+OTHER = "27AABCS1429B1ZU"  # PAN AABCS1429B
+
+
+def test_branches_share_the_company_pan():
+    headers = _register()
+    group = _entity(headers, name="Group", gstin=MUMBAI).json()["id"]
+    # Same PAN in another state: fine. No GSTIN: takes the company's PAN.
+    assert _entity(headers, name="Surat", parent_entity_id=group, gstin=SURAT).json()["pan"] == "AAPFU0939F"
+    bare = _entity(headers, name="Depot", parent_entity_id=group)
+    assert bare.json()["pan"] == "AAPFU0939F"
+    # A GSTIN or PAN carrying another PAN is refused, on create and on edit.
+    refused = _entity(headers, name="Typo", parent_entity_id=group, gstin=OTHER)
+    assert refused.status_code == 400 and "share one PAN" in refused.json()["detail"]
+    assert _entity(headers, parent_entity_id=group, pan="AABCS1429B").status_code == 400
+    assert client.patch(f"/entities/{bare.json()['id']}", headers=headers, json={"gstin": OTHER}).status_code == 400
+    assert client.patch(f"/entities/{group}", headers=headers, json={"gstin": OTHER}).status_code == 400  # the group too
+    # Attaching an entity with another PAN is refused; one with no PAN is fine.
+    stranger = _entity(headers, name="Other Co", gstin=OTHER).json()["id"]
+    assert client.patch(f"/entities/{stranger}", headers=headers, json={"parent_entity_id": group}).status_code == 400
+    loose = _entity(headers, name="Loose").json()["id"]
+    attached = client.patch(f"/entities/{loose}", headers=headers, json={"parent_entity_id": group})
+    assert attached.status_code == 200 and attached.json()["pan"] == "AAPFU0939F"
+
+
+def test_first_branch_sets_the_pan_when_the_group_has_none():
+    headers = _register()
+    group = _entity(headers, name="Group").json()["id"]
+    assert _entity(headers, name="HO", parent_entity_id=group, gstin=MUMBAI).status_code == 201
+    assert _entity(headers, name="Typo", parent_entity_id=group, gstin=OTHER).status_code == 400
+    assert _entity(headers, name="Depot", parent_entity_id=group).json()["pan"] == "AAPFU0939F"
+
 def _finding(db, entity, code):
     row = AuditException(entity_id=entity.id, period_start=FY[0], period_end=FY[1], rule_name=code, rule_id="ANALYTICS-MAPPING",
                          rule_version="analytics-v1", severity="warning", message=code, status="open")
