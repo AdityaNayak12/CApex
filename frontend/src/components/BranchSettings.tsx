@@ -74,27 +74,29 @@ export function BranchSettings() {
   return (
     <Card title="Branches">
       <p className="text-[12px] text-muted-foreground">
-        Add the head office and each branch that keeps its own books. Each is imported and scrutinised on its own; picking {activeEntity.name} in the engagement list reads them together.
+        Add the head office and each branch that keeps its own books. All of them share the company's PAN{activeEntity.pan ? ` (${activeEntity.pan})` : branches.find((b) => b.pan) ? ` (${branches.find((b) => b.pan)?.pan})` : ""}. Each is imported and scrutinised on its own; picking {activeEntity.name} in the engagement list reads them together.
       </p>
       {branches.length > 0 && (
         <table className="mt-3 w-full text-[13px]">
           <thead>
             <tr className="border-b text-left text-[11px] text-muted-foreground">
-              <th className="py-1.5 font-medium">Branch</th>
-              <th className="py-1.5 font-medium">GSTIN</th>
-              <th className="py-1.5 font-medium">TAN</th>
-              <th className="py-1.5 font-medium">Tally company</th>
-              <th className="py-1.5 font-medium">{fy ?? "Engagement"}</th>
+              <th className="py-1.5 pr-3 font-medium">Branch</th>
+              <th className="py-1.5 pr-3 font-medium">GSTIN</th>
+              <th className="py-1.5 pr-3 font-medium">PAN</th>
+              <th className="py-1.5 pr-3 font-medium">TAN</th>
+              <th className="py-1.5 pr-3 font-medium">Tally company</th>
+              <th className="py-1.5 pr-3 font-medium">{fy ?? "Engagement"}</th>
             </tr>
           </thead>
           <tbody>
             {branches.map((b) => (
               <tr key={b.id} className="border-b last:border-0">
-                <td className="py-1.5 font-medium">{b.name}</td>
-                <td className="mono py-1.5">{b.gstin ?? "—"}</td>
-                <td className="mono py-1.5">{b.tan ?? "—"}</td>
-                <td className="py-1.5">{b.tally_company_name ?? "Not linked"}</td>
-                <td className="py-1.5">{activeEngagement && branchEngagementId(engagements, b.id, activeEngagement) !== null ? "Set up" : "None"}</td>
+                <td className="py-1.5 pr-3 font-medium">{b.name}</td>
+                <td className="mono py-1.5 pr-3">{b.gstin ?? "—"}</td>
+                <td className="mono py-1.5 pr-3">{b.pan ?? "—"}</td>
+                <td className="mono py-1.5 pr-3">{b.tan ?? "—"}</td>
+                <td className="py-1.5 pr-3">{b.tally_company_name ?? "Not linked"}</td>
+                <td className="py-1.5 pr-3">{activeEngagement && branchEngagementId(engagements, b.id, activeEngagement) !== null ? "Set up" : "None"}</td>
               </tr>
             ))}
           </tbody>
