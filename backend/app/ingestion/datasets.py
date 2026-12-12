@@ -439,18 +439,25 @@ def resolve_active_dataset(
     selected_ids = [batch.id for batch, _start, _end in selected_journals]
     movements: dict[int, Decimal] = defaultdict(lambda: Decimal("0"))
     if selected_ids:
+        # Only the columns read below: whole rows carry per-line metadata and cost gigabytes on large books.
         entries = session.execute(
-            select(JournalEntry)
+            select(JournalEntry.id, JournalEntry.entity_id, JournalEntry.posting_date)
             .where(JournalEntry.import_batch_id.in_(selected_ids))
             .order_by(JournalEntry.posting_date, JournalEntry.id)
-        ).scalars().all()
+        ).all()
         entry_by_id = {entry.id: entry for entry in entries}
         lines = session.execute(
-            select(JournalLine)
+            select(
+                JournalLine.id,
+                JournalLine.journal_entry_id,
+                JournalLine.ledger_account_id,
+                JournalLine.amount,
+                JournalLine.side,
+            )
             .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
             .where(JournalEntry.import_batch_id.in_(selected_ids))
             .order_by(JournalEntry.posting_date, JournalEntry.id, JournalLine.source_row_number)
-        ).scalars().all()
+        ).all()
         journal_errors: list[str] = []
         for entry in entries:
             if entry.entity_id != entity_id:
