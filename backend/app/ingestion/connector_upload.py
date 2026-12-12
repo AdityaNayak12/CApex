@@ -322,8 +322,38 @@ def _stage_part(db: Session, entity: Entity, meta: UploadMetadata, raw: bytes) -
     )
 
 
-def _assemble_parts(db: Session, entity: Entity, meta: UploadMetadata) -> tuple[bytes, dict]:
+def _drop_parts(db: Session, entity_id: int, upload_id: str) -> None:
+    """Delete a set's staged parts once its batch holds the raw export; otherwise they double its storage."""
+    db.query(ConnectorUploadPart).filter(
+        ConnectorUploadPart.entity_id == entity_id, ConnectorUploadPart.upload_id == upload_id
+    ).delete(synchronize_session=False)
+    db.commit()
+
+
+def _imported_set(db: Session, entity_id: int, meta: UploadMetadata) -> Optional[ImportBatch]:
+    """The active batch a multi-part set was already imported as, found by upload id (its parts are deleted).
+
+    Same period only: the same export sent for another period goes on to the duplicate_period_mismatch 409.
+    """
+    return (
+        db.query(ImportBatch)
+        .filter(
+            ImportBatch.entity_id == entity_id,
+            ImportBatch.source == "tally_connector",
+            ImportBatch.status == "ACTIVE",
+            ImportBatch.source_metadata["idempotency_key"].as_string() == meta.upload_id,
+            ImportBatch.coverage_start == meta.period_start,
+            ImportBatch.coverage_end == meta.period_end,
+        )
+        .order_by(ImportBatch.id.desc())
+        .first()
+    )
+
+
+def _assemble_parts(db: Session, entity: Entity, meta: UploadMetadata) -> Optional[tuple[bytes, dict]]:
     """Check every stored part, then return (raw gzip of all parts, parsed export with vouchers read part by part).
+
+    None when the parts are gone: a concurrent attempt imported the set and deleted them while this one waited.
 
     Only one part is parsed at a time: once here to validate the whole set before anything is written,
     and again while the import streams its vouchers.
@@ -336,6 +366,8 @@ def _assemble_parts(db: Session, entity: Entity, meta: UploadMetadata) -> tuple[
         .with_for_update()
         .all()
     )
+    if len(rows) < meta.part_count:
+        return None
     blobs = [row.gz_bytes for row in rows]
 
     def parse(blob: bytes) -> dict:
@@ -397,14 +429,17 @@ def resolve_uploader(db: Session, token: ConnectorToken) -> User:
     return user
 
 
-def _replay_response(batch: ImportBatch, entity: Entity, parsed: dict) -> dict:
+def _replay_response(batch: ImportBatch, entity: Entity, parsed: Optional[dict]) -> dict:
+    """parsed is None for a part of a set imported earlier: its other parts are gone, so counts come from the batch."""
+    report = batch.validation_report or {}
     return {
         "import_batch_id": batch.id,
         "entity_id": entity.id,
         "idempotent_replay": True,
-        "ledgers": len(parsed["ledgers"]),
-        "vouchers": len(parsed["vouchers"]),
-        "vouchers_outside_period": parsed["vouchers_outside_period"],
+        "ledgers": len(parsed["ledgers"]) if parsed else report.get("ledger_count", 0),
+        "vouchers": len(parsed["vouchers"]) if parsed else report.get("voucher_count", 0),
+        "vouchers_outside_period": (parsed["vouchers_outside_period"] if parsed
+                                    else report.get("vouchers_outside_period", 0)),
         "message": "This export was already imported; returning the existing batch.",
     }
 
@@ -483,6 +518,10 @@ def process_upload(
     # 6. parse + validate (same path as the server-side pull); a multi-part set waits for its last part
     contents = xml
     if meta.multipart:
+        done = _imported_set(db, entity.id, meta)
+        if done is not None:  # a part re-sent after its set was imported
+            logger.info("connector upload replay token_id=%s batch_id=%s", token_id, done.id)
+            return _replay_response(done, entity, None)
         received = _stage_part(db, entity, meta, raw)
         if received < meta.part_count:
             logger.info("connector upload part token_id=%s part=%s/%s", token_id, meta.part_index + 1, meta.part_count)
@@ -500,7 +539,14 @@ def process_upload(
         _wait_for_entity_upload(db, entity.id)
     try:
         if meta.multipart:
-            contents, parsed = _assemble_parts(db, entity, meta)
+            assembled = _assemble_parts(db, entity, meta)
+            if assembled is None:
+                done = _imported_set(db, entity.id, meta)
+                if done is None:
+                    raise TallyConnectorError("Some parts of this export are missing. Send the export again.")
+                logger.info("connector upload replay token_id=%s batch_id=%s", token_id, done.id)
+                return _replay_response(done, entity, None)
+            contents, parsed = assembled
             _validate_upload(parsed, meta)
         else:
             parsed = parse_and_validate_upload(xml, meta)
@@ -525,6 +571,8 @@ def process_upload(
             apply_binding(db, entity, meta.company_guid, meta.company_name)
             db.commit()
         logger.info("connector upload replay token_id=%s batch_id=%s", token_id, existing.id)
+        if meta.multipart:
+            _drop_parts(db, entity.id, meta.upload_id)
         return _replay_response(existing, entity, parsed)
 
     # 8. ingest; binding rides in the same transaction.
@@ -585,6 +633,8 @@ def process_upload(
         db.rollback()
         raise
 
+    if meta.multipart:
+        _drop_parts(db, entity.id, meta.upload_id)
     summary = _ingestion_response(db, entity, batch, message="Tally connector import successful")
     logger.info("connector upload ok token_id=%s batch_id=%s", token_id, batch.id)
     return {
