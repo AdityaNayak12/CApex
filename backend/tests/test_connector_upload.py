@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 
-from app.db.models import Entity, ImportBatch, User
+from app.db.models import ConnectorUploadPart, Entity, ImportBatch, User
 from app.ingestion import connector_upload
 from app.main import app
 from conftest import TestingSessionLocal, engine
@@ -98,6 +98,11 @@ def _upload(token: str, *, xml: bytes | None = None, gz: bytes | None = None, ra
 def _batches(entity_id: int) -> list[ImportBatch]:
     with TestingSessionLocal() as db:
         return list(db.scalars(select(ImportBatch).where(ImportBatch.entity_id == entity_id).order_by(ImportBatch.id)))
+
+
+def _staged_parts(entity_id: int) -> int:
+    with TestingSessionLocal() as db:
+        return db.query(ConnectorUploadPart).filter(ConnectorUploadPart.entity_id == entity_id).count()
 
 
 def _entity_row(entity_id: int) -> Entity:
@@ -713,6 +718,7 @@ def test_multipart_upload_ingests_one_batch_after_the_last_part():
     assert gzip.decompress(batch.raw_source_bytes) == b"".join(parts)
     assert batch.source_metadata["idempotency_key"] == hashlib.sha256(_xml()).hexdigest()
     assert batch.source_metadata["part_count"] == 3
+    assert _staged_parts(ctx["entity_id"]) == 0  # the batch holds the raw export; the parts would double it
 
 
 def test_multipart_parts_arrive_in_any_order_and_retries_replay():
@@ -729,7 +735,20 @@ def test_multipart_parts_arrive_in_any_order_and_retries_replay():
     assert again.status_code == 200, again.text
     assert again.json()["idempotent_replay"] is True
     assert again.json()["import_batch_id"] == done.json()["import_batch_id"]
+    assert (again.json()["vouchers"], again.json()["ledgers"]) == (done.json()["vouchers"], done.json()["ledgers"])
     assert len(_batches(ctx["entity_id"])) == 1
+    assert _staged_parts(ctx["entity_id"]) == 0  # the re-sent part is not staged again
+
+
+def test_multipart_last_part_whose_parts_vanished_asks_for_the_export_again(monkeypatch):
+    ctx = _setup()
+    parts = _split_fixture((4, 3))
+    assert _upload_part(ctx["token"], parts, 0, entity_id=ctx["entity_id"]).status_code == 200
+    monkeypatch.setattr(connector_upload, "_assemble_parts", lambda *args: None)  # parts gone, no batch
+    reply = _upload_part(ctx["token"], parts, 1, entity_id=ctx["entity_id"])
+    assert reply.status_code == 422, reply.text
+    assert reply.json()["detail"]["code"] == "invalid_tally_data"
+    assert _batches(ctx["entity_id"]) == []
 
 
 def test_multipart_rejects_a_different_part_under_the_same_number():
