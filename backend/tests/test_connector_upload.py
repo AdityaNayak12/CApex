@@ -3,18 +3,19 @@ import hashlib
 import json
 import logging
 import re
+import threading
 import zlib
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.db.models import Entity, ImportBatch, User
 from app.ingestion import connector_upload
 from app.main import app
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, engine
 from test_connector_tokens import INVALID_BODY, _make_user, _mint
 
 client = TestClient(app)
@@ -644,6 +645,24 @@ def test_list_entities_requires_valid_token_owner():
     response = client.get("/connector/entities", headers=_bearer(ctx["token"]))
     assert response.status_code == 403
     assert response.json()["detail"]["code"] == "token_owner_invalid"
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="advisory locks need Postgres")
+def test_single_upload_waits_for_the_upload_already_running_on_its_entity():
+    ctx = _setup()
+    key = {"ns": connector_upload._UPLOAD_LOCK_NAMESPACE, "entity_id": ctx["entity_id"]}
+    replies = []
+    with engine.connect() as running:  # stands in for an earlier attempt still importing
+        running.execute(text("SELECT pg_advisory_lock(:ns, :entity_id)"), key)
+        retry = threading.Thread(target=lambda: replies.append(_upload(ctx["token"], entity_id=ctx["entity_id"])))
+        retry.start()
+        retry.join(1.0)
+        assert retry.is_alive()
+        running.execute(text("SELECT pg_advisory_unlock(:ns, :entity_id)"), key)
+        retry.join(30)
+    [reply] = replies
+    assert reply.status_code == 200, reply.text
+    assert len(_batches(ctx["entity_id"])) == 1
 
 
 # --- multi-part uploads ---

@@ -18,6 +18,7 @@ from typing import Any, Deque, Dict, Literal, Optional
 
 from fastapi import HTTPException, UploadFile, status
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -55,6 +56,8 @@ _GZIP_CHUNK_BYTES = 1024 * 1024
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 # Parts are parsed one at a time, so this bounds storage and import time, not memory.
 MAX_UPLOAD_PARTS = 32
+# First key of the per-entity upload advisory lock; the second is the entity id.
+_UPLOAD_LOCK_NAMESPACE = 0x7A11
 # An incomplete set older than this is dropped; the connector re-pulls on the next sync.
 UPLOAD_PART_TTL = timedelta(hours=24)
 
@@ -364,6 +367,19 @@ def _assemble_parts(db: Session, entity: Entity, meta: UploadMetadata) -> tuple[
     return b"".join(blobs), parsed
 
 
+def _wait_for_entity_upload(db: Session, entity_id: int) -> None:
+    """Hold one connector upload per entity until this transaction ends.
+
+    A connector that times out retries while the first attempt is still importing; without this the retry
+    imports the same export in parallel in the same worker, which ran production out of memory on 2026-12-12.
+    The retry now waits, then finds the committed batch and replays it.
+    shortcut: Postgres only (SQLite runs one request at a time in dev and tests).
+    """
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:ns, :entity_id)"),
+                   {"ns": _UPLOAD_LOCK_NAMESPACE, "entity_id": entity_id})
+
+
 def resolve_uploader(db: Session, token: ConnectorToken) -> User:
     """The token's creator, or 403 token_owner_invalid when they may no longer upload."""
     denied = error(
@@ -480,6 +496,8 @@ def process_upload(
                 "part_count": meta.part_count,
                 "message": f"Part {meta.part_index + 1} of {meta.part_count} received; waiting for the rest.",
             }
+    if not meta.multipart:  # the last part of a set is serialized by its part-row locks instead
+        _wait_for_entity_upload(db, entity.id)
     try:
         if meta.multipart:
             contents, parsed = _assemble_parts(db, entity, meta)
