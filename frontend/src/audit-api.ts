@@ -393,7 +393,7 @@ export function createReconciliation(baseUrl: string, authFetch: AuthFetch, enga
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations`), json(payload));
 }
 
-export function importReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: ReconciliationKind, sourceFiles: File[], bookFile?: File | null, idempotencyKey?: string, bookLedgerId?: number | null) {
+export function importReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: ReconciliationKind, sourceFiles: File[], bookFile?: File | null, idempotencyKey?: string, bookLedgerId?: number | null, tolerance?: { amount: string; days: number }) {
   const form = new FormData();
   form.append("kind", kind);
   // Several statutory files (e.g. one GSTR-2B per month) make one reconciliation.
@@ -401,13 +401,20 @@ export function importReconciliation(baseUrl: string, authFetch: AuthFetch, enga
   else for (const file of sourceFiles) form.append("files", file);
   if (kind === "bank") {
     form.append("adapter", "bank_statement");
-    // Bank and books dates differ by clearing time; 3 days covers cheques and NEFT.
-    form.append("date_tolerance_days", "3");
     if (bookLedgerId != null) form.append("book_ledger_id", String(bookLedgerId));
   }
+  if (tolerance) form.append("amount_tolerance", tolerance.amount);
+  // Bank and books dates differ by clearing time; 3 days covers cheques and NEFT.
+  form.append("date_tolerance_days", String(tolerance?.days ?? (kind === "bank" ? 3 : 0)));
   if (bookFile) form.append("book_file", bookFile);
   if (idempotencyKey?.trim()) form.append("idempotency_key", idempotencyKey.trim());
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/import`), { method: "POST", body: form });
+}
+
+export async function exportReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number): Promise<Blob> {
+  const response = await authFetch(endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}/export`));
+  if (!response.ok) throw new Error(`Export failed (HTTP ${response.status})`);
+  return response.blob();
 }
 
 export function listBankLedgers(baseUrl: string, authFetch: AuthFetch, engagementId: number) {

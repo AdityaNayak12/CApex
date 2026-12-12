@@ -198,93 +198,6 @@ export default function TdsPage() {
         <Stat label="Open exceptions" value={run ? totals.open : "—"} tone="high" sub={run ? `interest ${inr(totals.interest)}` : undefined} />
       </div>
 
-      {run?.gates && (
-        <Card className="mt-4" title="Reconciliation gates" action={<Pill state={run.reconciled ? "pass" : "fail"}>{run.reconciled ? "Reconciled" : "Not reconciled"}</Pill>}>
-          <ul className="space-y-2 text-[12px]">
-            {run.gates.map((g) => (
-              <li key={g.key} className="flex flex-wrap items-center gap-2">
-                <Pill state={gatePill(g.status)}>{g.status}</Pill>
-                <span className="font-medium">{g.label}</span>
-                <span className="text-muted-foreground">{g.detail}</span>
-              </li>
-            ))}
-          </ul>
-          <p className="mt-2 text-[11px] text-muted-foreground">A failed gate is waived once every exception behind it is dispositioned. Column arithmetic can never be waived.</p>
-        </Card>
-      )}
-
-      <Card className="mt-4" title="Exceptions" action={run && <Chip>run #{run.id} · as of {run.config.as_of}</Chip>} pad={false}>
-        {!run ? (
-          <div className="p-4 text-[12px] text-muted-foreground">No run yet.</div>
-        ) : exceptions.length === 0 ? (
-          <div className="p-4 text-[12px] text-muted-foreground">No exceptions: books liability, deduction and deposit agree.</div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr className="border-b">
-                  <Th>Code</Th>
-                  <Th>Deductee / section</Th>
-                  <Th>Period</Th>
-                  <Th right>Amount</Th>
-                  <Th right>Interest</Th>
-                  <Th>Explanation</Th>
-                  <Th>State</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {exceptions.map((e: TdsException) => (
-                  <tr key={e.id} className="border-b align-top last:border-0">
-                    <Td>
-                      <div className="font-medium">{tdsCodeLabel(e.code)}</div>
-                      <div className="mono text-[11px] text-muted-foreground">owner: {e.owner}</div>
-                    </Td>
-                    <Td>
-                      {e.party ?? "—"}
-                      <div className="mono text-[11px] text-muted-foreground">{e.section ?? ""}</div>
-                    </Td>
-                    <Td mono>{e.period ?? "FY"}</Td>
-                    <Td right mono>{inr(money(e.amount))}</Td>
-                    <Td right mono>{money(e.interest) ? inr(money(e.interest)) : "—"}</Td>
-                    <Td className="max-w-md text-[12px] text-muted-foreground">
-                      {e.explanation}
-                      {e.rationale && <div className="mt-1 text-foreground">Disposition: {e.rationale}</div>}
-                    </Td>
-                    <Td>
-                      {disposition?.id === e.id ? (
-                        <div className="flex min-w-56 flex-col gap-1">
-                          <label className="sr-only" htmlFor={`state-${e.id}`}>State</label>
-                          <select id={`state-${e.id}`} value={disposition.value} onChange={(ev) => setDisposition({ ...disposition, value: ev.target.value })} className={inputCls}>
-                            {STATES.map((s) => (
-                              <option key={s} value={s}>{s}</option>
-                            ))}
-                          </select>
-                          <label className="sr-only" htmlFor={`rationale-${e.id}`}>Rationale</label>
-                          <input id={`rationale-${e.id}`} value={disposition.rationale} onChange={(ev) => setDisposition({ ...disposition, rationale: ev.target.value })} placeholder="Rationale (required)" className={inputCls} />
-                          <div className="flex gap-2">
-                            <button onClick={saveDisposition} disabled={busy || disposition.rationale.trim().length < 3} className="text-[12px] font-semibold text-teal disabled:opacity-50">Save</button>
-                            <button onClick={() => setDisposition(null)} className="text-[12px] text-muted-foreground">Cancel</button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex flex-col items-start gap-1">
-                          <Pill state={e.state} />
-                          {canWrite && (
-                            <button onClick={() => setDisposition({ id: e.id, value: e.state, rationale: "" })} className="text-[12px] text-teal hover:underline">
-                              Disposition
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </Td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
-
       <Card
         className="mt-4"
         title="Ledger data from Tally"
@@ -498,6 +411,93 @@ export default function TdsPage() {
             )}
           </div>
         </div>
+      </Card>
+
+      {run?.gates && (
+        <Card className="mt-4" title="Reconciliation gates" action={<Pill state={run.reconciled ? "pass" : "fail"}>{run.reconciled ? "Reconciled" : "Not reconciled"}</Pill>}>
+          <ul className="space-y-2 text-[12px]">
+            {run.gates.map((g) => (
+              <li key={g.key} className="flex flex-wrap items-center gap-2">
+                <Pill state={gatePill(g.status)}>{g.status}</Pill>
+                <span className="font-medium">{g.label}</span>
+                <span className="text-muted-foreground">{g.detail}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-[11px] text-muted-foreground">A failed gate is waived once every exception behind it is dispositioned. Column arithmetic can never be waived.</p>
+        </Card>
+      )}
+
+      <Card className="mt-4" title="Exceptions" action={run && <Chip>run #{run.id} · as of {run.config.as_of}</Chip>} pad={false}>
+        {!run ? (
+          <div className="p-4 text-[12px] text-muted-foreground">No run yet.</div>
+        ) : exceptions.length === 0 ? (
+          <div className="p-4 text-[12px] text-muted-foreground">No exceptions: books liability, deduction and deposit agree.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead>
+                <tr className="border-b">
+                  <Th>Code</Th>
+                  <Th>Deductee / section</Th>
+                  <Th>Period</Th>
+                  <Th right>Amount</Th>
+                  <Th right>Interest</Th>
+                  <Th>Explanation</Th>
+                  <Th>State</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {exceptions.map((e: TdsException) => (
+                  <tr key={e.id} className="border-b align-top last:border-0">
+                    <Td>
+                      <div className="font-medium">{tdsCodeLabel(e.code)}</div>
+                      <div className="mono text-[11px] text-muted-foreground">owner: {e.owner}</div>
+                    </Td>
+                    <Td>
+                      {e.party ?? "—"}
+                      <div className="mono text-[11px] text-muted-foreground">{e.section ?? ""}</div>
+                    </Td>
+                    <Td mono>{e.period ?? "FY"}</Td>
+                    <Td right mono>{inr(money(e.amount))}</Td>
+                    <Td right mono>{money(e.interest) ? inr(money(e.interest)) : "—"}</Td>
+                    <Td className="max-w-md text-[12px] text-muted-foreground">
+                      {e.explanation}
+                      {e.rationale && <div className="mt-1 text-foreground">Disposition: {e.rationale}</div>}
+                    </Td>
+                    <Td>
+                      {disposition?.id === e.id ? (
+                        <div className="flex min-w-56 flex-col gap-1">
+                          <label className="sr-only" htmlFor={`state-${e.id}`}>State</label>
+                          <select id={`state-${e.id}`} value={disposition.value} onChange={(ev) => setDisposition({ ...disposition, value: ev.target.value })} className={inputCls}>
+                            {STATES.map((s) => (
+                              <option key={s} value={s}>{s}</option>
+                            ))}
+                          </select>
+                          <label className="sr-only" htmlFor={`rationale-${e.id}`}>Rationale</label>
+                          <input id={`rationale-${e.id}`} value={disposition.rationale} onChange={(ev) => setDisposition({ ...disposition, rationale: ev.target.value })} placeholder="Rationale (required)" className={inputCls} />
+                          <div className="flex gap-2">
+                            <button onClick={saveDisposition} disabled={busy || disposition.rationale.trim().length < 3} className="text-[12px] font-semibold text-teal disabled:opacity-50">Save</button>
+                            <button onClick={() => setDisposition(null)} className="text-[12px] text-muted-foreground">Cancel</button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-start gap-1">
+                          <Pill state={e.state} />
+                          {canWrite && (
+                            <button onClick={() => setDisposition({ id: e.id, value: e.state, rationale: "" })} className="text-[12px] text-teal hover:underline">
+                              Disposition
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Card>
 
       {run?.liabilities && run.liabilities.length > 0 && (
