@@ -24,6 +24,7 @@ from app.db.session import get_db
 from app.ingestion.limits import MAX_UPLOAD_BYTES, read_upload_limited
 from app.ingestion.source_common import AdapterValidationError
 from app.routers.analytics import _dataset_for_engagement
+from app.audit.tally_books import is_tds_receivable as _is_tds_receivable
 from app.routers.reconciliations import WRITE_ROLES, _engagement
 from app.rules.account_groups import account_in_group
 from app.tds import clause34, rulepack
@@ -39,13 +40,6 @@ from app.clock import utcnow
 router = APIRouter(tags=["tds"])
 
 PARTY_GROUPS = ("Sundry Creditors", "Sundry Debtors", "Capital Account", "Current Liabilities", "Loans (Liability)", "Unsecured Loans")
-RECEIVABLE_GROUPS = ("Loans & Advances (Asset)", "Current Assets", "Deposits (Asset)")
-
-
-def _is_tds_receivable(account: LedgerAccount) -> bool:
-    """Customer-deducted TDS sits in an asset ledger named for TDS; the TDS payable duty ledger is excluded."""
-    details = account.tax_details or {}
-    return "tds" in account.name.casefold() and str(details.get("tax_type") or "").upper() != "TDS" and account_in_group(account, *RECEIVABLE_GROUPS)
 CASH_BANK_GROUPS = ("Bank Accounts", "Cash-in-hand", "Bank OD A/c")
 
 
