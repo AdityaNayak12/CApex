@@ -23,6 +23,7 @@ import {
   defaultDayWindow,
   isEvidenceOnly,
   returnSummaries,
+  TALLY_BOOK_KINDS,
 } from "./src/lib/live/reconciliations.ts";
 
 const source = (role, rows, extra = {}) => ({
@@ -234,6 +235,27 @@ test("PDF returns show the figures read, the read error, or that the PDF is not 
   assert.match(bad.error, /table 3\.1\(a\) not found/);
   assert.match(letter.error, /Not a GSTR-3B or GSTR-1/);
   assert.deepEqual(returnSummaries(recon()), []);
+});
+
+test("PDF returns show the Tally books figures beside each table, flagging differences", () => {
+  const pdf = (tables) => source("statutory", [], { original_filename: "r.pdf", validation_status: "evidence_only", evidence_reference: { extraction: "gstr1", return_summary: { form: "gstr1", tables } } });
+  const r = recon({
+    kind: "gstr1_sales",
+    status: "imported",
+    sources: [
+      pdf({ "4A": { value: "200.00", igst: "36.00" }, "5": { value: "0.00", igst: "0.00" }, "7": { value: "450.00", igst: "27.00" } }),
+      source("book", [{ row_id: "tally:4A", reference: "4A", value: "200.00", igst: "36.00" }, { row_id: "tally:B2C", reference: "B2C", value: "460.00", igst: "27.00" }]),
+    ],
+  });
+  const [view] = returnSummaries(r);
+  assert.equal(view.hasBooks, true);
+  const byCode = Object.fromEntries(view.rows.map((row) => [row.code, row]));
+  assert.deepEqual(byCode["4A"].differs, []);
+  assert.equal(byCode["5"].books, null);
+  assert.deepEqual(byCode["5 + 7"].values, { value: "450.00", igst: "27.00" });
+  assert.deepEqual(byCode["5 + 7"].differs, ["value"]);
+  assert.equal(TALLY_BOOK_KINDS.has("pf"), false);
+  assert.equal(TALLY_BOOK_KINDS.has("gstr3b_books"), true);
 });
 
 test("every exception on a row shows that row's amount, not the 0 kept for totals", () => {
