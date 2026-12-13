@@ -12,6 +12,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.ais.service import gst_ledger_ids, party_ledger_ids
 from app.audit.activity import append_activity, require_role, get_engagement
 from app.audit.immutability import require_mutable_engagement
 from app.audit.lineage import journal_line_scoped
@@ -355,6 +356,56 @@ def _ledger_books(db: Session, engagement: Engagement, ledger_id: int) -> tuple[
     return rows, (f"{account.name} (books).json", "application/json", metadata, None)
 
 
+def _tally_purchase_books(db: Session, engagement: Engagement) -> tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]:
+    """Purchase register from the active Tally import: one row per voucher in the engagement period that debits a GST ledger and credits a party."""
+    ledgers = {account.id: account for account in db.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id))}
+    gst_ids, party_ids = gst_ledger_ids(ledgers.values()), party_ledger_ids(ledgers.values())
+    active = set(resolve_active_dataset(db, engagement.entity_id, _financial_year(engagement)).get("active_batch_ids", ()))
+    period = [JournalEntry.import_batch_id.in_(active or {-1})]
+    if engagement.period_start is not None:
+        period.append(JournalEntry.posting_date >= engagement.period_start)
+    if engagement.period_end is not None:
+        period.append(JournalEntry.posting_date <= engagement.period_end)
+    input_gst = (
+        select(JournalLine.journal_entry_id)
+        .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
+        .where(JournalLine.ledger_account_id.in_(gst_ids or {-1}), JournalLine.side == "debit", *period)
+    )
+    query = (
+        select(JournalLine, JournalEntry)
+        .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
+        .where(JournalLine.journal_entry_id.in_(input_gst), JournalLine.ledger_account_id.in_(party_ids or {-1}), JournalLine.side == "credit")
+        .order_by(JournalEntry.posting_date, JournalEntry.id, JournalLine.amount)
+    )
+    party_line: dict[int, tuple[JournalLine, JournalEntry]] = {}
+    for line, entry in db.execute(query).all():
+        party_line[entry.id] = (line, entry)  # ordered by amount, so the largest credit (the supplier) wins
+    rows, no_reference = [], 0
+    for line, entry in party_line.values():
+        meta = line.source_metadata or {}
+        invoice = meta.get("tally_reference")
+        if not invoice:
+            no_reference += 1
+            invoice = meta.get("tally_voucher_number") or entry.source_document_id
+        party = ledgers[line.ledger_account_id]
+        rows.append({
+            "row_id": f"voucher:{entry.id}",
+            "journal_line_id": line.id,
+            "gstin": (party.tax_details or {}).get("gstin") or "",
+            "supplier": party.name,
+            "invoice_number": invoice,
+            # Tally's reference date is the supplier's invoice date; the posting date would raise false date differences.
+            "invoice_date": entry.document_date.isoformat() if entry.document_date else "",
+            "invoice_value": format(abs(line.amount), "f"),
+            "voucher": entry.source_document_id,
+            "voucher_type": entry.document_type,
+        })
+    if not rows:
+        raise HTTPException(status_code=422, detail="No purchase vouchers with input GST were found in the Tally import for this period. Pull from Tally first, or upload a purchase register.")
+    metadata = {"validation_status": "validated", "row_count": len(rows), "source_family": "tally", "rows_without_supplier_invoice_no": no_reference}
+    return rows, ("Purchase register (Tally).json", "application/json", metadata, None)
+
+
 def _create(db: Session, engagement: Engagement, user: User, payload: ReconciliationInput, *, source_rows: list[dict[str, Any]] | None = None, book_rows: list[dict[str, Any]] | None = None, source_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, book_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, source_parts: list[tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]] | None = None, response: Response | None = None) -> Reconciliation:
     """source_parts: several statutory files (e.g. one GSTR-2B per month), each stored as its own source and matched together."""
     require_role(user, *WRITE_ROLES)
@@ -500,6 +551,7 @@ def import_reconciliation(
     book: UploadFile | None = File(None),
     books: UploadFile | None = File(None),
     book_ledger_id: int | None = Form(None),
+    books_from_tally: bool = Form(False),
     idempotency_key: str | None = Form(None),
     amount_tolerance: Decimal = Form(Decimal("0.01")),
     date_tolerance_days: int = Form(0),
@@ -564,6 +616,12 @@ def import_reconciliation(
         if selected_book is not None:
             raise HTTPException(status_code=422, detail="Send either a books file or a bank ledger, not both.")
         book_rows, book_data = _ledger_books(db, engagement, book_ledger_id)
+    elif books_from_tally:
+        if normalized_kind != "gst_2b_purchases":
+            raise HTTPException(status_code=422, detail="Books from Tally are only for GSTR-2B purchase reconciliations.")
+        if selected_book is not None:
+            raise HTTPException(status_code=422, detail="Send either a books file or books from Tally, not both.")
+        book_rows, book_data = _tally_purchase_books(db, engagement)
     elif selected_book is None and source_rows and source_status != "evidence_only":
         # Without books every source row would be reported MISSING; a PDF source is evidence only and needs none.
         raise HTTPException(status_code=422, detail="A books file (book_file) is required to reconcile the source rows.")

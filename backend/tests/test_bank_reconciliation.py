@@ -101,3 +101,50 @@ def test_bank_reconciliation_from_the_imported_bank_ledger():
 
     not_bank = client.post(f"/engagements/{engagement_id}/reconciliations/import", headers=headers, data={**form, "kind": "pf"}, files={"source_file": ("statement.csv", statement, "text/csv")})
     assert not_bank.status_code == 422
+
+
+_PURCHASE_TALLY = b"""<ENVELOPE><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Ledger Entries</REPORTNAME></REQUESTDESC><REQUESTDATA>
+<COMPANY><RENAME>Ledger Fixture Co</RENAME><BOOKSFROM>20250401</BOOKSFROM><BOOKSTO>20260331</BOOKSTO></COMPANY>
+<TALLYMESSAGE><LEDGER NAME="Purchases"><PARENT>Purchase Accounts</PARENT><OPENINGBALANCE>0.00 Dr</OPENINGBALANCE><CLOSINGBALANCE>1300.00 Dr</CLOSINGBALANCE></LEDGER></TALLYMESSAGE>
+<TALLYMESSAGE><LEDGER NAME="Input CGST"><PARENT>Duties &amp; Taxes</PARENT><OPENINGBALANCE>0.00 Dr</OPENINGBALANCE><CLOSINGBALANCE>90.00 Dr</CLOSINGBALANCE></LEDGER></TALLYMESSAGE>
+<TALLYMESSAGE><LEDGER NAME="Input SGST"><PARENT>Duties &amp; Taxes</PARENT><OPENINGBALANCE>0.00 Dr</OPENINGBALANCE><CLOSINGBALANCE>90.00 Dr</CLOSINGBALANCE></LEDGER></TALLYMESSAGE>
+<TALLYMESSAGE><LEDGER NAME="Acme Supplies"><PARENT>Sundry Creditors</PARENT><PARTYGSTIN>29ABCDE1234F1Z5</PARTYGSTIN><OPENINGBALANCE>0.00 Cr</OPENINGBALANCE><CLOSINGBALANCE>1480.00 Cr</CLOSINGBALANCE></LEDGER></TALLYMESSAGE>
+<TALLYMESSAGE><VOUCHER VCHTYPE="Purchase"><DATE>20250630</DATE><VOUCHERNUMBER>P-1</VOUCHERNUMBER><REFERENCE>INV/77</REFERENCE><REFERENCEDATE>20250628</REFERENCEDATE>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>Purchases</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-1000.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>Input CGST</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-90.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>Input SGST</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-90.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>Acme Supplies</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>1180.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+</VOUCHER></TALLYMESSAGE>
+<TALLYMESSAGE><VOUCHER VCHTYPE="Journal"><DATE>20250701</DATE><VOUCHERNUMBER>J-1</VOUCHERNUMBER>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>Purchases</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-300.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>Acme Supplies</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>300.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+</VOUCHER></TALLYMESSAGE>
+</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>"""
+
+
+def test_gstr2b_reconciliation_takes_the_purchase_register_from_tally():
+    from test_engagement_api import _engagement, _entity, _register, client
+
+    headers = _register()
+    entity_id = _entity(headers)
+    engagement_id = _engagement(headers, entity_id)["id"]
+    url = f"/engagements/{engagement_id}/reconciliations/import"
+    gstr2b = b"gstin,invoice_number,invoice_date,invoice_value\n29ABCDE1234F1Z5,INV-77,28/06/2025,1180.00\n29ABCDE1234F1Z5,INV-99,02/07/2025,500.00\n"
+    form = {"kind": "gst_2b_purchases", "books_from_tally": "true"}
+    files = {"source_file": ("2b.csv", gstr2b, "text/csv")}
+
+    nothing = client.post(url, headers=headers, data=form, files=files)
+    assert nothing.status_code == 422 and "Tally" in nothing.json()["detail"]
+
+    assert client.post(f"/entities/{entity_id}/upload", headers=headers, files={"file": ("books.xml", _PURCHASE_TALLY, "text/xml")}).status_code == 200
+    response = client.post(url, headers=headers, data=form, files=files)
+    assert response.status_code == 201, response.text
+    body = response.json()
+    # Only the voucher that debits input GST is a purchase-register line; it matches on the supplier invoice number.
+    assert len(body["matches"]) == 1 and body["matches"][0]["journal_line_id"] is not None
+    assert [(e["code"], e["source_amount"]) for e in body["exceptions"]] == [("MISSING", "500.00")]
+    book = next(s for s in body["sources"] if s["source_role"] == "book")
+    assert (book["original_filename"], book["row_count"]) == ("Purchase register (Tally).json", 1)
+
+    not_2b = client.post(url, headers=headers, data={**form, "kind": "gstr1_sales"}, files=files)
+    assert not_2b.status_code == 422
