@@ -19,6 +19,10 @@ import {
   needsBooksFile,
   canDiscardRecon,
   bankStatementLines,
+  RECON_GUIDES,
+  defaultDayWindow,
+  isEvidenceOnly,
+  returnSummaries,
 } from "./src/lib/live/reconciliations.ts";
 
 const source = (role, rows, extra = {}) => ({
@@ -192,4 +196,52 @@ test("bank exceptions put books-only items in the books column and the statement
   const lines = bankStatementLines({ ledger_account_id: 1, ledger_name: "HDFC", book_closing_balance: "1000.00", cheques_not_presented: "0.00", deposits_not_credited: "0.00", bank_credits_not_in_books: "0.00", bank_debits_not_in_books: "50.00", expected_bank_balance: "950.00", statement_closing_balance: "950.00", difference: "0.00" });
   assert.equal(lines[0].label, "Balance as per books (HDFC)");
   assert.deepEqual(lines.at(-1), { label: "Unexplained difference", value: "0.00", total: true });
+});
+
+test("every kind has a guide; TDS kinds point to the TDS page; only bank gets a day window", () => {
+  for (const { value } of RECON_KIND_OPTIONS) {
+    const g = RECON_GUIDES[value];
+    assert.ok(g.source && g.books && g.matchedOn, value);
+  }
+  assert.equal(RECON_GUIDES.tds_26as.note.to, "/app/tds");
+  assert.equal(RECON_GUIDES.gst_2b_purchases.note, undefined);
+  assert.match(RECON_GUIDES.bank.books, /no extra file/);
+  assert.equal(defaultDayWindow("bank"), 3);
+  assert.equal(defaultDayWindow("gst_2b_purchases"), 0);
+});
+
+test("PDF returns show the figures read, the read error, or that the PDF is not a return", () => {
+  const pdf = (name, ref) => source("statutory", [], { original_filename: name, validation_status: "evidence_only", evidence_reference: ref });
+  const r = recon({
+    kind: "gstr3b_books",
+    status: "imported",
+    sources: [
+      pdf("3b-apr.pdf", { extraction: "gstr3b", return_summary: { form: "gstr3b", gstin: "27AAA", period: "April", tables: { "3.1(a)": { taxable_value: "1000.00", igst: "180.00", cgst: null, sgst: null, cess: "0.00" }, "4C": { igst: "50.00", cgst: "0.00", sgst: "0.00", cess: "0.00" } } } }),
+      pdf("bad.pdf", { extraction: "failed", extraction_error: "table 3.1(a) not found" }),
+      pdf("letter.pdf", { extraction: "not_performed" }),
+    ],
+  });
+  assert.equal(isEvidenceOnly(r), true);
+  assert.equal(isEvidenceOnly(recon()), false);
+  const [threeB, bad, letter] = returnSummaries(r);
+  assert.equal(threeB.form, "GSTR-3B");
+  assert.equal(threeB.error, null);
+  assert.deepEqual(threeB.columns.map((c) => c.key), ["taxable_value", "igst", "cgst", "sgst", "cess"]);
+  assert.equal(threeB.rows[0].label, "Outward taxable supplies");
+  assert.equal(threeB.rows[0].values.igst, "180.00");
+  assert.equal(threeB.rows[0].values.cgst, null);
+  assert.equal(threeB.rows[1].values.taxable_value, null);
+  assert.match(bad.error, /table 3\.1\(a\) not found/);
+  assert.match(letter.error, /Not a GSTR-3B or GSTR-1/);
+  assert.deepEqual(returnSummaries(recon()), []);
+});
+
+test("every exception on a row shows that row's amount, not the 0 kept for totals", () => {
+  const r = recon({
+    exceptions: [
+      exception(1, { code: "TAXABLE_MISMATCH", source_row_ids: ["s1"], book_row_ids: ["b1"], source_amount: "100.00" }),
+      exception(2, { code: "TAX_MISMATCH", source_row_ids: ["s1"], book_row_ids: ["b1"], source_amount: "0" }),
+    ],
+  });
+  assert.deepEqual(exceptionRows(r).map((e) => [e.books, e.source, e.delta]), [[236, 100, 136], [236, 100, 136]]);
 });

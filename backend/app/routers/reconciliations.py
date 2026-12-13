@@ -16,6 +16,7 @@ from app.audit.activity import append_activity, require_role, get_engagement
 from app.audit.immutability import require_mutable_engagement
 from app.audit.lineage import journal_line_scoped
 from app.audit.planning import Engagement
+from app.audit.reconciliations import to_xlsx as reconciliation_xlsx
 from app.audit.reconciliations import (
     DISCARDABLE_STATES,
     bank_summary,
@@ -626,6 +627,15 @@ def get_reconciliation(engagement_id: int, reconciliation_id: int, db: Session =
     if row is None:
         raise HTTPException(status_code=404, detail="Reconciliation not found")
     return _response(row)
+
+
+@router.get("/engagements/{engagement_id}/reconciliations/{reconciliation_id}/export", dependencies=[Depends(limit_heavy)])
+def export_reconciliation(engagement_id: int, reconciliation_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    row = db.scalar(select(Reconciliation).where(Reconciliation.id == reconciliation_id, Reconciliation.engagement_id == engagement.id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Reconciliation not found")
+    return Response(reconciliation_xlsx(row), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f'attachment; filename="RC-{row.id:02d}-{row.kind}.xlsx"'})
 
 
 def _statutory_rows(row: Reconciliation) -> list[dict[str, Any]]:

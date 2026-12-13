@@ -9,6 +9,7 @@ import {
   addReconciliationBooks,
   createReconciliation,
   discardReconciliation,
+  exportReconciliation,
   getReconciliation,
   importReconciliation,
   isReconciliationKind,
@@ -21,14 +22,17 @@ import {
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import {
+  RECON_GUIDES,
   RECON_KIND_OPTIONS,
   bankStatementLines,
   bookFileLabel,
   booksFileRequired,
   canDiscardRecon,
+  defaultDayWindow,
   exceptionReasonCounts,
   exceptionRows,
   groupReconRows,
+  isEvidenceOnly,
   needsBooksFile,
   nextReconStatuses,
   parseRowsJson,
@@ -37,8 +41,11 @@ import {
   reconRow,
   reconStats,
   reconTransitionAllowed,
+  returnSummaries,
   sourceFileLabel,
 } from "../lib/live/reconciliations";
+import type { ReconGuide } from "../lib/live/reconciliations";
+import { saveBlob } from "../lib/download";
 import type { BankLedger, Reconciliation, ReconciliationKind, ReconciliationStatus } from "../types";
 import { inr } from "../lib/format";
 import { cn } from "@/lib/utils";
@@ -70,6 +77,8 @@ export default function ReconciliationsPage() {
   const [bookFile, setBookFile] = useState<File | null>(null);
   const [bankLedgers, setBankLedgers] = useState<BankLedger[]>([]);
   const [bookLedgerId, setBookLedgerId] = useState<number | null>(null);
+  const [amountTolerance, setAmountTolerance] = useState("0.01");
+  const [dayWindow, setDayWindow] = useState(String(defaultDayWindow("gst_2b_purchases")));
   const [sourceJson, setSourceJson] = useState("");
   const [bookJson, setBookJson] = useState("");
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
@@ -121,7 +130,10 @@ export default function ReconciliationsPage() {
   const groups = useMemo(() => groupReconRows(recons), [recons]);
 
   const openPanel = (k?: ReconciliationKind) => {
-    if (k) setKind(k);
+    if (k) {
+      setKind(k);
+      setDayWindow(String(defaultDayWindow(k)));
+    }
     setPanel(true);
   };
 
@@ -131,6 +143,7 @@ export default function ReconciliationsPage() {
       return;
     }
     setKind(value);
+    setDayWindow(String(defaultDayWindow(value)));
     if (value === "bank") setSourceFiles((prev) => prev.slice(0, 1)); // a bank statement is matched one file at a time
     setIdempotencyKey(newIdempotencyKey());
   };
@@ -147,6 +160,12 @@ export default function ReconciliationsPage() {
       toast(`${bookFileLabel(kind)} required`, "Without it every source row is reported as missing. It is optional only for a PDF source.", "info");
       return;
     }
+    const amount = amountTolerance.trim() || "0";
+    const days = Number(dayWindow || "0");
+    if (!/^\d+(\.\d{1,2})?$/.test(amount) || !Number.isInteger(days) || days < 0 || days > 366) {
+      toast("Check the tolerance", "Amount: rupees, up to 2 decimals. Day window: a whole number from 0 to 366.", "info");
+      return;
+    }
     let sourceRows: Array<Record<string, unknown>> = [];
     let bookRows: Array<Record<string, unknown>> = [];
     if (mode === "rows") {
@@ -161,7 +180,7 @@ export default function ReconciliationsPage() {
     }
     setImporting(true);
     try {
-      if (mode === "files" && sourceFiles.length) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFiles, ledgerBooks ? null : bookFile, idempotencyKey, ledgerBooks ? bookLedgerId : null);
+      if (mode === "files" && sourceFiles.length) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFiles, ledgerBooks ? null : bookFile, idempotencyKey, ledgerBooks ? bookLedgerId : null, { amount, days });
       else await createReconciliation(BASE_URL, authFetch, engagementId, { kind, source_rows: sourceRows, book_rows: bookRows, idempotency_key: idempotencyKey });
       toast(mode === "files" ? "Reconciliation imported" : "Reconciliation created");
       setSourceFiles([]);
@@ -247,6 +266,7 @@ export default function ReconciliationsPage() {
                 ))}
               </select>
             </label>
+            <ReconGuideBox guide={RECON_GUIDES[kind]} className="md:col-span-2" />
             {mode === "files" ? (
               <>
                 <div className={cn(labelCls, "md:col-span-2")}>
@@ -324,6 +344,20 @@ export default function ReconciliationsPage() {
                 </label>
               </>
             )}
+            {mode === "files" && (
+              <div className="grid grid-cols-2 gap-3 md:col-span-2">
+                <label className={labelCls}>
+                  Amount tolerance (₹)
+                  <input inputMode="decimal" value={amountTolerance} onChange={(e) => setAmountTolerance(e.target.value)} className={cn(inputCls, "mono")} />
+                  <span className="text-[11px]">Differences up to this amount count as matched. Use 1 or 10 to absorb rounding.</span>
+                </label>
+                <label className={labelCls}>
+                  Day window
+                  <input inputMode="numeric" value={dayWindow} onChange={(e) => setDayWindow(e.target.value)} className={cn(inputCls, "mono")} />
+                  <span className="text-[11px]">Dates this many days apart still match. {kind === "bank" ? "3 covers cheque and NEFT clearing." : "0 means the dates must agree."}</span>
+                </label>
+              </div>
+            )}
             <div className="flex items-end md:col-span-2">
               <button type="submit" disabled={importing} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">
                 <Upload className="size-4" /> {importing ? "Working…" : mode === "files" ? "Import and reconcile" : "Create and reconcile"}
@@ -341,7 +375,7 @@ export default function ReconciliationsPage() {
         <div className="mt-4 text-sm text-muted-foreground">Loading reconciliations…</div>
       ) : recons.length === 0 ? (
         <div className="mt-4">
-          <Empty text="No reconciliation imports for this engagement." />
+          <Empty text="No reconciliations yet. Click Upload recon input and pick a kind: it lists the files that kind needs." />
         </div>
       ) : (
         <div className="mt-4 space-y-4">
@@ -510,7 +544,18 @@ export function ReconDetailPage() {
   const next = nextReconStatuses(status);
   const reviewStep = next.find((s) => s === "reviewed" || s === "approved") ?? null;
   const reviewAllowed = reviewStep !== null && reconTransitionAllowed(role, reviewStep);
-  const otherSteps = next.filter((s) => s !== reviewStep && reconTransitionAllowed(role, s));
+  // Matched / exceptions are set by the matcher. Only a PDF kept as evidence needs the reviewer to record the outcome.
+  const evidenceOnly = isEvidenceOnly(recon);
+  const otherSteps = evidenceOnly ? next.filter((s) => s !== reviewStep && reconTransitionAllowed(role, s)) : [];
+  const stepLabel = (s: ReconciliationStatus) => (s === "matched" ? "Figures agree with books" : s === "exceptions" ? "Differences found" : `Mark ${s.replace(/_/g, " ")}`);
+  const guide = RECON_GUIDES[recon.kind];
+  const summaries = returnSummaries(recon);
+  const exportXlsx = () => {
+    if (engagementId === null) return;
+    void exportReconciliation(BASE_URL, authFetch, engagementId, recon.id)
+      .then((blob) => saveBlob(blob, `${reconCode(recon.id)}-${recon.kind}.xlsx`))
+      .catch((err: unknown) => toast("Export failed", requestErrorMessage(err), "info"));
+  };
   const transition = (s: ReconciliationStatus) => {
     if (engagementId === null) return;
     void run(() => transitionReconciliation(BASE_URL, authFetch, engagementId, recon.id, s), `Marked ${s.replace(/_/g, " ")}`);
@@ -563,10 +608,10 @@ export function ReconDetailPage() {
       <PageHeader
         eyebrow={`${reconCode(recon.id)} · input ${row.input}`}
         title={reconKindLabel(recon.kind)}
-        desc="Books side comes from your imported ledger; source side from the uploaded statutory file. Matching keys: GSTIN + invoice number, then amount within tolerance."
+        desc={`${guide.books} Matched on: ${guide.matchedOn}`}
         actions={
           <>
-            <button disabled title="Not available from API" className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50">
+            <button onClick={exportXlsx} className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated">
               <Download className="size-4" /> Export XLSX
             </button>
             {reviewStep && reviewAllowed && (
@@ -591,7 +636,7 @@ export function ReconDetailPage() {
             <Chip>{tol === null ? "—" : `±₹${tol}`}</Chip>
             {otherSteps.map((s) => (
               <button key={s} disabled={saving} onClick={() => transition(s)} className="rounded-md border px-2 py-1 hover:bg-elevated disabled:opacity-50">
-                Mark {s.replace(/_/g, " ")}
+                {stepLabel(s)}
               </button>
             ))}
             {canWrite && !closed && (
@@ -646,6 +691,43 @@ export function ReconDetailPage() {
         <Stat label="Matched" value={row.matched} tone="success" sub={`${row.pct}% of lines`} />
         <Stat label="Exceptions" value={open} tone="high" sub={`${explained} explained`} />
       </div>
+
+      {summaries.map((sum) => (
+        <Card key={sum.file} className="mt-4" title={sum.form ? `${sum.form} figures read from the PDF` : "PDF kept as evidence"} action={<Chip>{sum.file}</Chip>} pad={false}>
+          <div className="px-4 py-3 text-[12px] text-muted-foreground">
+            {sum.error ?? `${sum.gstin ?? "GSTIN not read"} · ${sum.period ?? "period not read"}. A PDF is not matched line by line: compare these totals with the books, then record the outcome above. To match invoice by invoice, upload the portal Excel export as its own reconciliation.`}
+          </div>
+          {sum.rows.length > 0 && (
+            <table className="w-full">
+              <thead>
+                <tr className="border-y">
+                  <Th>Table</Th>
+                  {sum.columns.map((c) => (
+                    <Th key={c.key} right>
+                      {c.label}
+                    </Th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {sum.rows.map((r) => (
+                  <tr key={r.code} className="border-b last:border-0">
+                    <Td>
+                      <span className="mono mr-2 text-muted-foreground">{r.code}</span>
+                      {r.label}
+                    </Td>
+                    {sum.columns.map((c) => (
+                      <Td key={c.key} right mono>
+                        {r.values[c.key] === null || r.values[c.key] === undefined ? "—" : inr(Number(r.values[c.key]))}
+                      </Td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Card>
+      ))}
 
       {recon.bank_summary && (
         <Card className="mt-4" title="Bank reconciliation statement" pad={false}>
@@ -783,5 +865,29 @@ export function ReconDetailPage() {
         </Card>
       </div>
     </Shell>
+  );
+}
+
+function ReconGuideBox({ guide, className }: { guide: ReconGuide; className?: string }) {
+  return (
+    <div className={cn("rounded-md border bg-elevated/50 p-3 text-[12px]", className)}>
+      <div className="caps mb-1.5 text-[10px]">What you need</div>
+      <dl className="grid gap-1.5 md:grid-cols-[110px_1fr]">
+        <dt className="text-muted-foreground">Source file</dt>
+        <dd>{guide.source}</dd>
+        <dt className="text-muted-foreground">Books side</dt>
+        <dd>{guide.books}</dd>
+        <dt className="text-muted-foreground">Matched on</dt>
+        <dd>{guide.matchedOn}</dd>
+      </dl>
+      {guide.note && (
+        <div className="mt-2 text-muted-foreground">
+          {guide.note.text}{" "}
+          <Link to={guide.note.to} className="text-teal hover:underline">
+            {guide.note.link} →
+          </Link>
+        </div>
+      )}
+    </div>
   );
 }

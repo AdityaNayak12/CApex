@@ -802,3 +802,92 @@ def result_for_kind(kind: str, source_rows: Iterable[Mapping[str, Any]], book_ro
     if normalized.startswith("tds"):
         return match_tds(source_rows, book_rows, kind=normalized, **options)
     return match_payroll_challan(source_rows, book_rows, kind=normalized, **options)
+
+
+# --- XLSX export: the working a CA files or sends to the client. ---
+
+_PARTY_KEYS = ("gstin", "supplier_gstin", "customer_gstin", "tan", "deductor_tan", "pan", "employee_id", "deductee_name")
+_DOC_KEYS = ("invoice_number", "invoice_no", "document_no", "challan_number", "certificate_no", "deduction_id", "cheque_number", "reference", "voucher", "narration")
+_DATE_KEYS = ("invoice_date", "date", "posting_date", "txn_date", "transaction_date", "deduction_date", "deposit_date", "payment_date", "period")
+
+
+def _pick(row: Mapping[str, Any] | None, keys: Sequence[str]) -> Any:
+    for key in keys:
+        value = (row or {}).get(key)
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _number(value: Any) -> float | None:
+    try:
+        return float(Decimal(str(value))) if value not in (None, "") else None
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _append(sheet: Any, values: Sequence[Any]) -> None:
+    sheet.append(list(values))
+    for cell in sheet[sheet.max_row]:
+        # Client file text is data: a value starting with "=" must not become a live formula.
+        if isinstance(cell.value, str) and cell.value.startswith("="):
+            cell.data_type = "s"
+
+
+def to_xlsx(reconciliation: Any) -> bytes:
+    from openpyxl import Workbook
+
+    rows_by_id = {(source.source_role, str(row.get("row_id"))): row for source in reconciliation.sources for row in (source.rows or [])}
+    find = lambda role, ids: next((rows_by_id[(role, str(i))] for i in ids if (role, str(i)) in rows_by_id), None)
+    tolerance = reconciliation.tolerance_config or {}
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Summary"
+    for label, value in (
+        ("Reconciliation", f"RC-{reconciliation.id:02d}"),
+        ("Kind", reconciliation.kind),
+        ("Status", reconciliation.status),
+        ("Amount tolerance", _number(tolerance.get("amount_tolerance"))),
+        ("Day window", tolerance.get("date_tolerance_days")),
+        ("Source total", _number(reconciliation.source_total)),
+        ("Matched total", _number(reconciliation.matched_total)),
+        ("Exception total", _number(reconciliation.exception_total)),
+        ("Matched pairs", len(reconciliation.matches)),
+        ("Exceptions", len(reconciliation.exceptions)),
+        ("Open exceptions", sum(1 for item in reconciliation.exceptions if item.status == "open")),
+    ):
+        _append(sheet, (label, value))
+    _append(sheet, ())
+    _append(sheet, ("Input files", "Side", "Rows", "Status"))
+    for source in reconciliation.sources:
+        _append(sheet, (source.original_filename, "Books" if source.source_role == "book" else "Source", source.row_count, source.validation_status))
+
+    sheet = book.create_sheet("Exceptions")
+    _append(sheet, ("Code", "Reason", "Status", "Party", "Document", "Date", "Books amount", "Source amount", "Explanation", "Resolution"))
+    for item in reconciliation.exceptions:
+        source_row, book_row = find("statutory", item.source_row_ids), find("book", item.book_row_ids)
+        ref_row = book_row or source_row
+        if reconciliation.kind == ReconciliationKind.BANK.value:
+            # One side only: a books-only item carries its signed books amount in source_amount.
+            books_only = item.code == BOOKS_ONLY
+            books_amount, source_amount = (_number(item.source_amount), None) if books_only else (None, _number(item.source_amount))
+        else:
+            # source_amount is the row's amount on its first exception only (0 on the rest, so totals add up): show each row's own amount.
+            books_amount = _number(_amount(book_row, reconciliation.kind)) if book_row else None
+            source_amount = _number(_amount(source_row, reconciliation.kind)) if source_row else _number(item.source_amount)
+        _append(sheet, (
+            item.code, item.rule_explanation, item.status,
+            _pick(ref_row, _PARTY_KEYS), _pick(ref_row, _DOC_KEYS), _pick(ref_row, _DATE_KEYS),
+            books_amount, source_amount,
+            item.explanation, item.resolution,
+        ))
+
+    sheet = book.create_sheet("Matched")
+    _append(sheet, ("Party", "Document", "Date", "Source amount", "Books amount", "Difference"))
+    for match in reconciliation.matches:
+        ref_row = find("statutory", match.source_row_ids) or find("book", match.book_row_ids)
+        _append(sheet, (_pick(ref_row, _PARTY_KEYS), _pick(ref_row, _DOC_KEYS), _pick(ref_row, _DATE_KEYS), _number(match.source_amount), _number(match.book_amount), _number(match.amount_difference)))
+
+    buffer = io.BytesIO()
+    book.save(buffer)
+    return buffer.getvalue()
