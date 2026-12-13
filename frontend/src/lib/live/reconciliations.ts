@@ -46,6 +46,116 @@ const BOOK_FILE_LABELS: Record<ReconciliationKind, string> = {
 export const sourceFileLabel = (kind: ReconciliationKind): string => SOURCE_FILE_LABELS[kind];
 export const bookFileLabel = (kind: ReconciliationKind): string => BOOK_FILE_LABELS[kind];
 
+// What a CA needs for each kind: where the files come from and how lines are paired (mirrors the backend matcher).
+export interface ReconGuide {
+  source: string;
+  books: string;
+  matchedOn: string;
+  note?: { text: string; to: string; link: string };
+}
+
+const TDS_PAGE_NOTE = { text: "TDS this entity deducts (26Q, challans, 201(1A) interest, Form 3CD Clause 34) is reconciled on the TDS page.", to: "/app/tds", link: "Open TDS reconciliation" };
+
+export const RECON_GUIDES: Record<ReconciliationKind, ReconGuide> = {
+  gst_2b_purchases: {
+    source: "GSTR-2B Excel from the GST portal (Returns Dashboard → GSTR-2B → Download Excel). Pick all months together.",
+    books: "Purchase register exported from Tally to Excel or CSV, with supplier GSTIN, invoice number, date and invoice value.",
+    matchedOn: "Supplier GSTIN + invoice number, then invoice value within the amount tolerance.",
+  },
+  gstr1_sales: {
+    source: "GSTR-1 Excel / CSV export from the GST portal. A filed GSTR-1 PDF is read and its table totals shown, but not matched line by line.",
+    books: "Sales register exported from Tally, with customer GSTIN, invoice number, date and invoice value.",
+    matchedOn: "Customer GSTIN + invoice number, then invoice value within the amount tolerance.",
+  },
+  gstr3b_books: {
+    source: "Filed GSTR-3B PDF from the GST portal (its table figures are read and shown), or a CSV / XLSX summary to match.",
+    books: "GST ledger extract from Tally (output and input tax ledgers) for the same months.",
+    matchedOn: "Row reference, then total amount within the amount tolerance.",
+  },
+  tds_26as: {
+    source: "Form 26AS from TRACES as CSV / XLSX: TDS others deducted from this entity.",
+    books: "TDS receivable ledger extract from Tally.",
+    matchedOn: "Certificate or deduction ID, else deductor TAN, then TDS amount within the amount tolerance.",
+    note: TDS_PAGE_NOTE,
+  },
+  tds_deductor_deductee: {
+    source: "Form 26Q deductee file (CSV / XLSX).",
+    books: "Deductee-wise TDS ledger extract from Tally.",
+    matchedOn: "Deduction ID, else deductee name, then TDS amount within the amount tolerance.",
+    note: TDS_PAGE_NOTE,
+  },
+  pf: { source: "PF payroll or ECR file (CSV / XLSX).", books: "PF challan file.", matchedOn: "Employee ID, else challan number, then amount within the amount tolerance." },
+  pt: { source: "PT payroll file (CSV / XLSX).", books: "PT challan file.", matchedOn: "Employee ID, else challan number, then amount within the amount tolerance." },
+  esi: { source: "ESI payroll file (CSV / XLSX).", books: "ESI challan file.", matchedOn: "Employee ID, else challan number, then amount within the amount tolerance." },
+  bank: {
+    source: "Bank statement as CSV / XLSX from net banking. One statement per reconciliation.",
+    books: "Pick the bank ledger already imported from Tally: no extra file needed. Upload a books file only if the ledger is not imported.",
+    matchedOn: "Amount within the amount tolerance and date within the day window; same-amount ties go to the same cheque number, then the nearest date.",
+  },
+};
+
+// Bank and books dates differ by clearing time; 3 days covers cheques and NEFT. Other kinds compare exact dates.
+export const defaultDayWindow = (kind: ReconciliationKind): number => (kind === "bank" ? 3 : 0);
+
+// A PDF source is kept as evidence: nothing is matched, so the matched / exceptions state is the reviewer's call.
+export const isEvidenceOnly = (r: Reconciliation): boolean => sourcesOf(r, "statutory").some((s) => s.validation_status === "evidence_only");
+
+const TABLE_LABELS: Record<string, string> = {
+  "3.1(a)": "Outward taxable supplies",
+  "3.1(b)": "Outward zero-rated supplies",
+  "3.1(c)": "Nil-rated and exempted supplies",
+  "3.1(d)": "Inward supplies under reverse charge",
+  "3.1(e)": "Non-GST outward supplies",
+  "4A(1)": "ITC: import of goods",
+  "4A(2)": "ITC: import of services",
+  "4A(3)": "ITC: reverse charge (other)",
+  "4A(4)": "ITC: inward supplies from ISD",
+  "4A(5)": "ITC: all other",
+  "4B(1)": "ITC reversed: rules 38, 42, 43 and s.17(5)",
+  "4B(2)": "ITC reversed: others",
+  "4C": "Net ITC available",
+  "4A": "B2B supplies",
+  "4B": "B2B supplies under reverse charge",
+  "5": "B2C large invoices",
+  "6A": "Exports",
+  "6B": "Supplies to SEZ",
+  "6C": "Deemed exports",
+  "7": "B2C others",
+  "8": "Nil-rated, exempted and non-GST",
+  "9B-CDNR": "Credit / debit notes (registered)",
+  "9B-CDNUR": "Credit / debit notes (unregistered)",
+};
+const COLUMN_ORDER = ["taxable_value", "value", "igst", "cgst", "sgst", "cess", "nil", "exempted", "non_gst"] as const;
+const COLUMN_LABELS: Record<string, string> = { taxable_value: "Taxable value", value: "Value", igst: "IGST", cgst: "CGST", sgst: "SGST", cess: "Cess", nil: "Nil", exempted: "Exempted", non_gst: "Non-GST" };
+
+export interface ReturnSummaryView {
+  file: string;
+  form: string | null;
+  period: string | null;
+  gstin: string | null;
+  error: string | null;
+  columns: Array<{ key: string; label: string }>;
+  rows: Array<{ code: string; label: string; values: Record<string, string | null> }>;
+}
+
+const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
+
+// What the server read from each PDF return: the table figures, the reason it could not, or that it is not a GST return.
+export function returnSummaries(r: Reconciliation): ReturnSummaryView[] {
+  return sourcesOf(r, "statutory")
+    .filter((s) => s.validation_status === "evidence_only")
+    .map((s) => {
+      const ref = s.evidence_reference ?? {};
+      const summary = (ref.return_summary ?? null) as Record<string, unknown> | null;
+      const tables = (summary?.tables ?? {}) as Record<string, Record<string, unknown>>;
+      const present = new Set(Object.values(tables).flatMap((t) => Object.keys(t)));
+      const columns = COLUMN_ORDER.filter((c) => present.has(c)).map((key) => ({ key, label: COLUMN_LABELS[key] }));
+      const rows = Object.entries(tables).map(([code, values]) => ({ code, label: TABLE_LABELS[code] ?? code, values: Object.fromEntries(columns.map((c) => [c.key, str(values[c.key])])) }));
+      const error = ref.extraction === "failed" ? `Figures could not be read: ${str(ref.extraction_error) ?? "unknown layout"}` : summary ? null : "Not a GSTR-3B or GSTR-1 PDF: kept as evidence only.";
+      return { file: s.original_filename, form: summary ? String(summary.form ?? "").toUpperCase().replace("GSTR", "GSTR-") : null, period: str(summary?.period), gstin: str(summary?.gstin), error, columns, rows };
+    });
+}
+
 // A CSV/XLSX source has rows to match, so the books file is required; a PDF source is kept as evidence only.
 export const booksFileRequired = (sourceFileName: string | null | undefined): boolean => !!sourceFileName && !/\.pdf$/i.test(sourceFileName);
 
@@ -222,7 +332,8 @@ export function exceptionRows(r: Reconciliation): ExceptionRow[] {
     // A bank BOOKS_ONLY item carries its signed books amount in source_amount; there is no bank side.
     const booksOnly = e.code === "BOOKS_ONLY";
     const books = booksOnly ? numeric(e.source_amount) : rowAmount(bookRow);
-    const source = booksOnly ? null : numeric(e.source_amount) ?? rowAmount(srcRow);
+    // source_amount is the row's amount on its first exception only (0 on the rest, so totals add up): prefer the row itself.
+    const source = booksOnly ? null : rowAmount(srcRow) ?? numeric(e.source_amount);
     return {
       id: e.id,
       ref: rowRef(bookRow) ?? rowRef(srcRow) ?? e.book_row_ids[0] ?? e.source_row_ids[0] ?? e.code,

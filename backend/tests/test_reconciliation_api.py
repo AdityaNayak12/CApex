@@ -375,3 +375,63 @@ def test_discard_frees_the_idempotency_key_for_a_corrected_import():
 
     assert again.status_code == 201, again.text
     assert again.json()["id"] != first["id"]
+
+
+def test_export_writes_summary_exceptions_and_matches_without_live_formulas():
+    import io
+
+    from openpyxl import load_workbook
+
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = client.post(
+        f"/engagements/{engagement_id}/reconciliations",
+        headers=headers,
+        json={
+            "kind": "gst_2b_purchases",
+            "source_rows": [
+                {"row_id": "s1", "gstin": "27AAAAA0000A1Z5", "invoice_number": "INV-1", "amount": "100"},
+                {"row_id": "s2", "gstin": "=HYPERLINK(\"x\")", "invoice_number": "INV-2", "amount": "50"},
+            ],
+            "book_rows": [{"row_id": "b1", "gstin": "27AAAAA0000A1Z5", "invoice_number": "inv-1", "amount": "100"}],
+        },
+    )
+    assert created.status_code == 201, created.text
+    recon_id = created.json()["id"]
+    response = client.get(f"/engagements/{engagement_id}/reconciliations/{recon_id}/export", headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("application/vnd.openxmlformats")
+    book = load_workbook(io.BytesIO(response.content))
+    assert book.sheetnames == ["Summary", "Exceptions", "Matched"]
+    summary = {row[0]: row[1] for row in book["Summary"].iter_rows(values_only=True) if row and row[0]}
+    assert summary["Kind"] == "gst_2b_purchases" and summary["Matched pairs"] == 1 and summary["Exceptions"] == 1
+    exception = list(book["Exceptions"].iter_rows(min_row=2, values_only=True))
+    assert len(exception) == 1 and exception[0][4] == "INV-2" and exception[0][7] == 50
+    party = book["Exceptions"]["D2"]
+    assert party.data_type == "s" and party.value.startswith("=")  # client text stays text
+    assert list(book["Matched"].iter_rows(min_row=2, values_only=True))[0][:2] == ("27AAAAA0000A1Z5", "INV-1")
+    foreign = _register()
+    assert client.get(f"/engagements/{engagement_id}/reconciliations/{recon_id}/export", headers=foreign).status_code == 404
+
+
+def test_export_shows_the_row_amount_on_every_exception_of_that_row():
+    import io
+
+    from openpyxl import load_workbook
+
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = client.post(
+        f"/engagements/{engagement_id}/reconciliations",
+        headers=headers,
+        json={
+            "kind": "gst_2b_purchases",
+            "source_rows": [{"row_id": "s1", "gstin": "27AAAAA0000A1Z5", "invoice_number": "INV-1", "taxable_amount": "100", "tax_amount": "18", "total_amount": "118"}],
+            "book_rows": [{"row_id": "b1", "gstin": "27AAAAA0000A1Z5", "invoice_number": "INV-1", "taxable_amount": "120", "tax_amount": "21.60", "total_amount": "141.60"}],
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert len(created.json()["exceptions"]) > 1
+    response = client.get(f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/export", headers=headers)
+    rows = list(load_workbook(io.BytesIO(response.content))["Exceptions"].iter_rows(min_row=2, values_only=True))
+    assert {(row[6], row[7]) for row in rows} == {(141.6, 118.0)}
