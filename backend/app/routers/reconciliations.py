@@ -375,11 +375,11 @@ def _tally_purchase_books(db: Session, engagement: Engagement) -> tuple[list[dic
         select(JournalLine, JournalEntry)
         .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
         .where(JournalLine.journal_entry_id.in_(input_gst), JournalLine.ledger_account_id.in_(party_ids or {-1}), JournalLine.side == "credit")
-        .order_by(JournalEntry.posting_date, JournalEntry.id, JournalLine.amount)
+        .order_by(JournalEntry.posting_date, JournalEntry.id, JournalLine.amount.desc())
     )
     party_line: dict[int, tuple[JournalLine, JournalEntry]] = {}
     for line, entry in db.execute(query).all():
-        party_line[entry.id] = (line, entry)  # ordered by amount, so the largest credit (the supplier) wins
+        party_line[entry.id] = (line, entry)  # credits are negative: descending puts the largest credit (the supplier) last
     rows, no_reference = [], 0
     for line, entry in party_line.values():
         meta = line.source_metadata or {}
