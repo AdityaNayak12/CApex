@@ -1,13 +1,15 @@
 """Client entities: create, list, update, delete, and the periods each one has data for."""
 
 import logging
+import re
 from typing import List, Literal, Optional
 from decimal import Decimal
 from datetime import date, datetime
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, select
-from pydantic import BaseModel, ConfigDict, Field
+from email_validator import EmailNotValidError, validate_email
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.db.session import get_db
 from app.audit.activity import append_activity, require_auditor, require_role
@@ -55,6 +57,37 @@ class EntityUpdate(BaseModel):
     # null detaches the branch from its group.
     parent_entity_id: Optional[int] = None
     tan: Optional[str] = None
+    contact_name: Optional[str] = Field(None, max_length=255)
+    contact_email: Optional[str] = Field(None, max_length=255)
+    contact_phone: Optional[str] = Field(None, max_length=30)
+
+    @field_validator("contact_name")
+    @classmethod
+    def _name(cls, value: Optional[str]) -> Optional[str]:
+        return (value or "").strip() or None
+
+    @field_validator("contact_email")
+    @classmethod
+    def _email(cls, value: Optional[str]) -> Optional[str]:
+        value = (value or "").strip().lower()
+        if not value:
+            return None
+        try:
+            return validate_email(value, check_deliverability=False).normalized
+        except EmailNotValidError as exc:
+            raise ValueError("Enter a valid client email address") from exc
+
+    @field_validator("contact_phone")
+    @classmethod
+    def _phone(cls, value: Optional[str]) -> Optional[str]:
+        """Kept as + and digits only, the form a WhatsApp link needs; a bare 10-digit number is Indian."""
+        value = (value or "").strip()
+        if not value:
+            return None
+        digits = re.sub(r"[\s()-]", "", value)
+        if not re.fullmatch(r"\+?\d{10,15}", digits):
+            raise ValueError("Enter the client's phone number with its country code, for example +91 98200 12345")
+        return digits if digits.startswith("+") else f"+91{digits}" if len(digits) == 10 else f"+{digits}"
 
 
 class EntityResponse(BaseModel):
@@ -70,6 +103,9 @@ class EntityResponse(BaseModel):
     tally_company_name: Optional[str] = None
     parent_entity_id: Optional[int] = None
     tan: Optional[str] = None
+    contact_name: Optional[str] = None
+    contact_email: Optional[str] = None
+    contact_phone: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

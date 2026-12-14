@@ -21,6 +21,8 @@ class Organization(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # The firm's official address: document requests to clients open as Gmail drafts in this account.
+    email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(), default=utcnow
     )
@@ -131,6 +133,10 @@ class Entity(Base):
         ForeignKey("entities.id", name="fk_entities_parent_entity_id_entities", ondelete="SET NULL"), nullable=True, index=True
     )
     tan: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    # Who document requests go to, by email or WhatsApp; the client need not have a CAPEX account.
+    contact_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    contact_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    contact_phone: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
 
     # Relationships
     organization: Mapped["Organization"] = relationship("Organization", back_populates="entities")
