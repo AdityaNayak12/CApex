@@ -429,6 +429,10 @@ export interface EvidenceRequestInput {
   folder_id?: number | null;
   assigned_to_user_id?: number | null;
   due_date?: string | null;
+  // Waits on the documents required list until requested; otherwise the client sees it at once.
+  draft?: boolean;
+  // A standard item from the shared pool (its code), so a later scrutiny run never asks twice.
+  pool_code?: string;
 }
 
 export interface EvidenceLink {

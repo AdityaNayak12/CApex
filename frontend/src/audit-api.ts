@@ -737,8 +737,19 @@ export function transitionEvidenceRequest(baseUrl: string, authFetch: AuthFetch,
 }
 
 // Send drafts to the client; no ids sends every draft still to be received.
-export function sendEvidenceRequests(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestIds?: number[]) {
-  return requestJson<EvidenceRequest[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/send`), json({ request_ids: requestIds ?? null }));
+export function sendEvidenceRequests(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestIds?: number[], channel?: "email" | "whatsapp") {
+  return requestJson<EvidenceRequest[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/send`), json({ request_ids: requestIds ?? null, channel: channel ?? null }));
+}
+
+export interface DocumentPoolItem {
+  code: string;
+  title: string;
+  description: string;
+  on_list: boolean;
+}
+
+export function getDocumentPool(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<DocumentPoolItem[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/pool`));
 }
 
 export interface FirmSettings {
