@@ -381,7 +381,7 @@ export default function ImportPage() {
                     <Th>Coverage</Th>
                     <Th right>Docs</Th>
                     <Th>Status</Th>
-                    <Th>Uploaded</Th>
+                    <Th>Imported on</Th>
                   </tr>
                 </thead>
                 <tbody>
@@ -416,7 +416,7 @@ export default function ImportPage() {
                     ["Source type", batch.family],
                     ["Coverage", batch.coverage],
                     ["Documents / lines", `${batch.entries?.toLocaleString("en-IN") ?? "—"} / ${batch.lines?.toLocaleString("en-IN") ?? "—"}`],
-                    ["Uploaded by", `${batch.uploadedBy} · ${batch.at}`],
+                    ["Imported", batch.uploadedBy === "—" ? batch.at : `${batch.uploadedBy} · ${batch.at}`],
                   ].map(([k, v]) => (
                     <div key={k} className="grid grid-cols-[130px_1fr] gap-2 border-b pb-2">
                       <dt className="text-muted-foreground">{k}</dt>

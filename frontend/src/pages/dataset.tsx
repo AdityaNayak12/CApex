@@ -176,6 +176,7 @@ export default function DatasetPage() {
                       <span className="mono font-semibold">{b.id}</span>
                     </div>
                     <div className="text-muted-foreground">{b.source} · {b.coverage}</div>
+                    {b.file !== "—" && <div className="text-muted-foreground">{b.file} · imported {b.at}</div>}
                   </li>
                 ))}
                 {superseded.map((id) => (
