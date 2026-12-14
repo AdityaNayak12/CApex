@@ -59,7 +59,7 @@ const TDS_PAGE_NOTE = { text: "TDS this entity deducts (26Q, challans, 201(1A) i
 export const RECON_GUIDES: Record<ReconciliationKind, ReconGuide> = {
   gst_2b_purchases: {
     source: "GSTR-2B Excel from the GST portal (Returns Dashboard → GSTR-2B → Download Excel). Pick all months together.",
-    books: "Purchase register exported from Tally to Excel or CSV, with supplier GSTIN, invoice number, date and invoice value.",
+    books: "Taken from the purchase vouchers imported from Tally: supplier GSTIN from the party ledger, invoice number and date from the voucher's supplier invoice reference. Upload a purchase register (Excel / CSV) only if the books are not imported.",
     matchedOn: "Supplier GSTIN + invoice number, then invoice value within the amount tolerance.",
   },
   gstr1_sales: {

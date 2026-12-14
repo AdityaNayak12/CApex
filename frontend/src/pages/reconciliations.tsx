@@ -125,6 +125,10 @@ export default function ReconciliationsPage() {
     };
   }, [authFetch, engagementId, kind, panel]);
   const ledgerBooks = kind === "bank" && bookLedgerId !== null;
+  // A GSTR-2B purchase reconciliation reads the purchase register from the imported Tally vouchers unless a file is chosen instead.
+  const [tallyBooks, setTallyBooks] = useState(true);
+  const fromTally = kind === "gst_2b_purchases" && tallyBooks;
+  const noBookFile = ledgerBooks || fromTally;
 
   const stats = useMemo(() => reconStats(recons), [recons]);
   const groups = useMemo(() => groupReconRows(recons), [recons]);
@@ -156,7 +160,7 @@ export default function ReconciliationsPage() {
       toast("Source file required", "Choose a CSV, XLSX, or PDF evidence file first.", "info");
       return;
     }
-    if (mode === "files" && !bookFile && !ledgerBooks && sourceFiles.some((f) => booksFileRequired(f.name))) {
+    if (mode === "files" && !bookFile && !noBookFile && sourceFiles.some((f) => booksFileRequired(f.name))) {
       toast(`${bookFileLabel(kind)} required`, "Without it every source row is reported as missing. It is optional only for a PDF source.", "info");
       return;
     }
@@ -180,7 +184,7 @@ export default function ReconciliationsPage() {
     }
     setImporting(true);
     try {
-      if (mode === "files" && sourceFiles.length) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFiles, ledgerBooks ? null : bookFile, idempotencyKey, ledgerBooks ? bookLedgerId : null, { amount, days });
+      if (mode === "files" && sourceFiles.length) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFiles, noBookFile ? null : bookFile, idempotencyKey, ledgerBooks ? bookLedgerId : null, { amount, days }, fromTally);
       else await createReconciliation(BASE_URL, authFetch, engagementId, { kind, source_rows: sourceRows, book_rows: bookRows, idempotency_key: idempotencyKey });
       toast(mode === "files" ? "Reconciliation imported" : "Reconciliation created");
       setSourceFiles([]);
@@ -315,15 +319,28 @@ export default function ReconciliationsPage() {
                     </select>
                   </label>
                 )}
-                <label className={cn(labelCls, ledgerBooks && "opacity-50")}>
+                {kind === "gst_2b_purchases" && (
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={tallyBooks}
+                      onChange={(e) => {
+                        setTallyBooks(e.target.checked);
+                        setIdempotencyKey(newIdempotencyKey());
+                      }}
+                    />
+                    Purchase register from the imported Tally books
+                  </label>
+                )}
+                <label className={cn(labelCls, noBookFile && "opacity-50")}>
                   <span>
-                    {bookFileLabel(kind)} {ledgerBooks ? <span>(not needed: using the bank ledger)</span> : sourceFiles.some((f) => booksFileRequired(f.name)) ? <span className="text-high">*</span> : <span>(optional for a PDF source)</span>}
+                    {bookFileLabel(kind)} {ledgerBooks ? <span>(not needed: using the bank ledger)</span> : fromTally ? <span>(not needed: using the Tally books)</span> : sourceFiles.some((f) => booksFileRequired(f.name)) ? <span className="text-high">*</span> : <span>(optional for a PDF source)</span>}
                   </span>
                   <input
                     key={`b${fileInputs}`}
                     type="file"
                     accept=".csv,.xlsx,.pdf"
-                    disabled={ledgerBooks}
+                    disabled={noBookFile}
                     className={inputCls}
                     onChange={(e) => {
                       setBookFile(e.target.files?.[0] ?? null);
