@@ -32,8 +32,11 @@ HEAD = ParagraphStyle("head", parent=STYLES["Heading3"], fontSize=11, spaceBefor
 TITLE = ParagraphStyle("title", parent=STYLES["Title"], fontSize=16)
 # Face statements list every Schedule III item, nil ones too: a tighter line keeps the balance sheet on one page.
 FACE = ParagraphStyle("face", parent=BODY, fontSize=8, leading=9.5)
+# Every table is boxed and ruled by column, as the signed accounts are.
 GRID = TableStyle([
     ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+    ("BOX", (0, 0), (-1, -1), 0.6, colors.black),
+    ("LINEAFTER", (0, 0), (-2, -1), 0.4, colors.black),
     ("LINEBELOW", (0, 0), (-1, 0), 0.6, colors.black),
     ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
     ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -70,6 +73,7 @@ class _Units:
         self.divisor = _d(rounding["divisor"]) if rounding else Decimal("1")
         # The base PDF fonts have no rupee glyph.
         self.caption = f"(All amounts in Rs. {rounding['unit']}, unless stated otherwise)" if rounding else "(All amounts in Rs., unless stated otherwise)"
+        self.short = f"(Rs. in {rounding['unit']})" if rounding else "(Amount in Rs.)"
 
     def value(self, amount: Any) -> Decimal:
         return (_d(amount) / self.divisor).quantize(CENT, ROUND_HALF_UP)
@@ -89,8 +93,13 @@ def _p(text: Any, style: ParagraphStyle = BODY, markup: bool = False) -> Paragra
     return Paragraph(str(text) if markup else _esc(text), style)
 
 
+HEADER = ParagraphStyle("header", parent=BODY, fontName="Helvetica-Bold", fontSize=8.5, leading=10)
+
+
 def _table(rows: list[list[Any]], widths: list[float], bold_rows: tuple[int, ...] = ()) -> Table:
-    table = Table(rows, colWidths=widths, repeatRows=1)
+    # Text headings wrap, so a dated column heading ("As at 31 March 2026") stays inside its narrow column.
+    head = [_p(cell, ParagraphStyle(f"header{min(i, 1)}", parent=HEADER, alignment=2 if i else 0)) if isinstance(cell, str) else cell for i, cell in enumerate(rows[0])]
+    table = Table([head, *rows[1:]], colWidths=widths, repeatRows=1)
     style = TableStyle(GRID.getCommands() + [("FONTNAME", (0, r), (-1, r), "Helvetica-Bold") for r in (0, *bold_rows)])
     table.setStyle(style)
     return table
@@ -144,8 +153,6 @@ def _face_table(rows: list[list[Any]], bold: list[int], ruled: list[int], tail: 
     rows = [[_p(cell, heading) for cell in rows[0]], *rows[1:], *([text, note or "", *blank] for text, note in tail)]
     table = _table(rows, widths, tuple(bold))
     table.setStyle(TableStyle([
-        ("BOX", (0, 0), (-1, -1), 0.6, colors.black),
-        ("LINEAFTER", (0, 0), (-2, -1), 0.4, colors.black),
         ("ALIGN", (1, 0), (1, -1), "CENTER"),
         ("VALIGN", (0, 0), (-1, 0), "MIDDLE"),
         ("FONTSIZE", (0, 0), (-1, -1), 8),
@@ -248,9 +255,9 @@ def _signatures(statements: Mapping[str, Any], meta: Mapping[str, Any]) -> Table
     return table
 
 
-def _note_lines(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units: _Units, has_prior: bool) -> list[Any]:
+def _note_lines(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units: _Units, has_prior: bool, heads: tuple[str, str]) -> list[Any]:
     """The sub-heads or ledgers behind each line, rounded to the unit, with a rounding row where they do not add up to the face."""
-    rows: list[list[Any]] = [["Particulars", "Current year", *(["Previous year"] if has_prior else [])]]
+    rows: list[list[Any]] = [["Particulars", heads[0], *([heads[1]] if has_prior else [])]]
     bold = []
     for line in note["lines"]:
         rows.append([line["label"], "", *([""] if has_prior else [])])
@@ -312,17 +319,25 @@ def _inputs(form: Mapping[str, Any] | None, payload: Mapping[str, Any], names: M
     return out
 
 
-def _note(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units: _Units, has_prior: bool, forms: Mapping[str, Any], names: Mapping[int, str]) -> list[Any]:
-    parts: list[Any] = [_p(f"Note {note['number']}: {note['title']}", HEAD)]
+def _note_title(text: str, caption: str) -> Table:
+    """The note's heading with its unit at the right, as the signed accounts print it."""
+    table = Table([[_p(text, HEAD), _p(caption, ParagraphStyle("note_unit", parent=SMALL, alignment=2))]], colWidths=[140 * mm, 30 * mm])
+    table.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "BOTTOM"), ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
+    return table
+
+
+def _note(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units: _Units, has_prior: bool, forms: Mapping[str, Any], names: Mapping[int, str], heads: tuple[str, str]) -> list[Any]:
+    amounts = note["lines"] or note.get("inputs") or any(note.get(key) for key in ("movement", "split", "allocation", "ageing"))
+    parts: list[Any] = [_note_title(f"Note {note['number']}: {note['title']}", units.short if amounts else "")]
     if note["lines"]:
-        parts += _note_lines(note, face, units, has_prior)
+        parts += _note_lines(note, face, units, has_prior, heads)
     if note.get("movement"):
         parts.append(_table([["Movement during the year", "Opening", "Profit for the year", "Other movements", "Closing"],
                              *([_p(row["label"], SMALL), *(units.show(row[key]) for key in ("opening", "profit", "other", "closing"))] for row in note["movement"])],
                             [62 * mm, 27 * mm, 27 * mm, 27 * mm, 27 * mm]))
     split = note.get("split")
     if split:
-        parts.append(_table([["Of which", "Current year", *(["Previous year"] if has_prior else [])]] + [
+        parts.append(_table([["Of which", heads[0], *([heads[1]] if has_prior else [])]] + [
             [_p(split[f"{side}_label"]), units.show(split[f"{side}_total"]), *([units.show(split[f"{side}_prior"])] if has_prior else [])] for side in ("in", "out")
         ], [110 * mm, 30 * mm, 30 * mm][: 3 if has_prior else 2]))
     if note.get("allocation"):
@@ -330,7 +345,7 @@ def _note(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units:
             [row["name"], f"{_d(row['share_percent']).normalize()}%", units.show(row["capital"]), units.show(row["current"]), units.show(row["profit_share"]), units.show(row["closing"])] for row in note["allocation"]
         ], [50 * mm, 16 * mm, 26 * mm, 26 * mm, 26 * mm, 26 * mm]))
     if note.get("ratios"):
-        rows = [["Ratio", "Current year", *(["Previous year", "Change"] if has_prior else []), "Reason for a change over 25%"]]
+        rows = [["Ratio", heads[0], *([heads[1], "Change"] if has_prior else []), _p("Reason for a change over 25%", HEADER)]]
         for row in note["ratios"]:
             shown = lambda v, n: (f"{_d(v)}{'%' if row['unit'] == 'percent' else ''}" if v is not None else (n or "n/a"))
             rows.append([
@@ -358,12 +373,12 @@ def _note(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units:
     return [KeepTogether(parts[:3]), *parts[3:]]
 
 
-def _cash_flow_table(flow: Mapping[str, Any], units: _Units) -> Table:
+def _cash_flow_table(flow: Mapping[str, Any], units: _Units, heads: tuple[str, str]) -> Table:
     """Indirect-method cash flow; the previous year comes from last year's released draft when there is one."""
     prior = flow.get("prior")
     prior_rows = {s["code"]: {r["label"]: r["amount"] for r in s["rows"]} for s in (prior or {}).get("sections", ())}
     prior_totals = {s["code"]: s["total"] for s in (prior or {}).get("sections", ())}
-    head = ["Particulars", "Current year", *(["Previous year"] if prior else [])]
+    head = ["Particulars", heads[0], *([heads[1]] if prior else [])]
     rows: list[list[Any]] = [head]
     bold = []
     for section in flow["sections"]:
@@ -450,9 +465,10 @@ def to_pdf(statements: Mapping[str, Any], meta: Mapping[str, Any], forms: Mappin
     sign = statements.get("presentation") or {}
     splits = _face_splits(statements, [bs, pl], units, rounding is not None, has_prior)
     pl_heads = (f"Year ended {year_end}", f"Year ended {prior_year_end}")
+    bs_heads = (f"As at {year_end}", f"As at {prior_year_end}")
     tail = tail_notes(statements.get("notes", ()))
     for title, (rows, bold, ruled) in (
-        (f"Balance Sheet as at {year_end}", _face(bs, refs, units, has_prior, rounding is not None, (f"As at {year_end}", f"As at {prior_year_end}"), splits)),
+        (f"Balance Sheet as at {year_end}", _face(bs, refs, units, has_prior, rounding is not None, bs_heads, splits)),
         (f"Statement of Profit and Loss for the year ended {year_end}", (*_profit_and_loss_rows(statements, pl, refs, units, has_prior, rounding is not None, pl_heads), [])),
     ):
         story += [*_entity_header(meta, sign), _p(title, ParagraphStyle("statement_title", parent=HEAD, alignment=1)), _p(units.caption, ParagraphStyle("caption", parent=SMALL, alignment=2)), Spacer(1, 4),
@@ -461,12 +477,15 @@ def to_pdf(statements: Mapping[str, Any], meta: Mapping[str, Any], forms: Mappin
 
     flow = statements.get("cash_flow")
     if flow and flow.get("required"):
-        story += [_p(f"Cash Flow Statement for the year ended {year_end}", HEAD), _p(units.caption, SMALL), Spacer(1, 4), _cash_flow_table(flow, units), Spacer(1, 14), _signatures(statements, meta), PageBreak()]
+        story += [_p(f"Cash Flow Statement for the year ended {year_end}", HEAD), _p(units.caption, SMALL), Spacer(1, 4), _cash_flow_table(flow, units, pl_heads), Spacer(1, 14), _signatures(statements, meta), PageBreak()]
 
     face = _face_lines([bs, pl]) if rounding else {}
+    # A note on a profit and loss line reads "Year ended"; ratios cover the year too; the rest are balances "As at".
+    pl_codes = set(_face_lines([pl]))
     story += [_p("Notes to the financial statements", HEAD), _p(units.caption, SMALL)]
     for note in statements.get("notes", ()):
-        story += _note(note, face, units, has_prior, forms, names)
+        in_year = note.get("ratios") or any(line["code"] in pl_codes for line in note["lines"])
+        story += _note(note, face, units, has_prior, forms, names, pl_heads if in_year else bs_heads)
     story += [Spacer(1, 14), _signatures(statements, meta)]
 
     buffer = io.BytesIO()
