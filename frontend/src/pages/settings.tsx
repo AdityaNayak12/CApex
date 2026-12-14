@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { Moon, Sun } from "lucide-react";
 import TeamSettings from "../components/TeamSettings";
 import { BranchSettings } from "../components/BranchSettings";
+import { ClientContactSettings, FirmEmailSettings } from "../components/RequestContactSettings";
 import { canManageTeam } from "../lib/live/team";
 import { canWriteAudit } from "../permissions";
 import { updateEntity } from "../audit-api";
@@ -119,6 +120,8 @@ export default function SettingsPage() {
             <p className="mt-2 text-[12px] text-muted-foreground">Scrutiny uses the engagement's performance materiality from Planning. This amount applies only when Planning has none.</p>
           </Card>
         )}
+        {canWriteAudit(role) && <FirmEmailSettings />}
+        <ClientContactSettings />
       </div>
       <div className="mt-4">
         <BranchSettings />

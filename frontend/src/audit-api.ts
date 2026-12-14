@@ -187,7 +187,7 @@ export function updateEntity(
   baseUrl: string,
   authFetch: AuthFetch,
   entityId: number,
-  payload: { name?: string; materiality_threshold?: number; pan?: string | null; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null; parent_entity_id?: number | null; tan?: string | null },
+  payload: { name?: string; materiality_threshold?: number; pan?: string | null; gstin?: string | null; sector?: string | null; rule_pack?: string | null; constitution?: string | null; parent_entity_id?: number | null; tan?: string | null; contact_name?: string | null; contact_email?: string | null; contact_phone?: string | null },
 ) {
   return requestJson<Entity>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json(payload), method: "PATCH" });
 }
@@ -739,6 +739,19 @@ export function transitionEvidenceRequest(baseUrl: string, authFetch: AuthFetch,
 // Send drafts to the client; no ids sends every draft still to be received.
 export function sendEvidenceRequests(baseUrl: string, authFetch: AuthFetch, engagementId: number, requestIds?: number[]) {
   return requestJson<EvidenceRequest[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/evidence/requests/send`), json({ request_ids: requestIds ?? null }));
+}
+
+export interface FirmSettings {
+  name: string;
+  email: string | null;
+}
+
+export function getFirmSettings(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<FirmSettings>(authFetch, endpoint(baseUrl, "/org/settings"));
+}
+
+export function updateFirmSettings(baseUrl: string, authFetch: AuthFetch, payload: { email: string | null }) {
+  return requestJson<FirmSettings>(authFetch, endpoint(baseUrl, "/org/settings"), { ...json(payload), method: "PATCH" });
 }
 
 export async function downloadEvidenceChecklist(baseUrl: string, authFetch: AuthFetch, engagementId: number): Promise<Blob> {
