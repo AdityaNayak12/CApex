@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation } from "wouter";
+import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
@@ -8,6 +8,7 @@ import { Card, Empty, FlowRail, Notice, PageHeader, Pill, Progress, Stat } from 
 import { runScrutiny } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import EntityTallyBinding from "../components/EntityTallyBinding";
+import { DocumentsRequired } from "../components/DocumentsRequired";
 import { BASE_URL, requestErrorMessage, responseError } from "../utils";
 import { datasetPillState, ingestionMatchesPeriod, periodKey } from "../lib/live/dataset";
 import { nextProgress, scrutinyBlocked, stageFor } from "../lib/live/findings";
@@ -19,7 +20,6 @@ import { ArrowRight, Check, Play, RotateCcw } from "lucide-react";
 type RunRecord = { run: number; at: string; by: string; findings: number };
 
 export default function ScrutinyPage() {
-  const [, nav] = useLocation();
   const { authFetch, user, activeEngagement, activeEntity, activePeriod, lastIngestion, loading: sessionLoading } = useSession();
   const { toast } = useToast();
   const { views: findings, loading: findingsLoading, reload, notice } = useFindingsData();
@@ -30,7 +30,6 @@ export default function ScrutinyPage() {
   const [history, setHistory] = useState<RunRecord[]>([]);
   const stage = stageFor(pct);
   const mounted = useRef(true);
-  const navTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runSeq = useRef(0);
   const canWrite = canWriteAudit(user?.role ?? null);
   const datasetState = datasetPillState(activePeriod, lastIngestion);
@@ -42,7 +41,6 @@ export default function ScrutinyPage() {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      if (navTimer.current) clearTimeout(navTimer.current);
     };
   }, []);
 
@@ -79,10 +77,9 @@ export default function ScrutinyPage() {
       setHistory((h) => [{ run: summary.scrutiny_run_id ?? h.length + 1, at, by: user?.email ?? "—", findings: summary.exceptions_count }, ...h]);
       await reload();
       if (mine !== runSeq.current || !mounted.current) return;
-      toast("Scrutiny complete", `${summary.exceptions_count} findings`);
-      navTimer.current = setTimeout(() => {
-        if (mounted.current) nav("/app/findings");
-      }, 500);
+      setRunning(false);
+      // The documents required come first; the findings follow from "Continue to findings".
+      toast("Scrutiny complete", `${summary.exceptions_count} findings. Review the documents required first.`);
     } catch (err: unknown) {
       if (mine !== runSeq.current) return;
       setRunning(false);
@@ -165,6 +162,17 @@ export default function ScrutinyPage() {
               </li>
             ))}
           </ol>
+        </div>
+      )}
+
+      {lastRun && !running && (
+        <div className="mb-4">
+          <DocumentsRequired engagementId={activeEngagement.id} periodEnd={activePeriod.period_end} />
+          <div className="mt-3 flex justify-end">
+            <Link to="/app/findings" className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90">
+              Continue to findings ({lastRun.summary.exceptions_count}) <ArrowRight className="size-4" />
+            </Link>
+          </div>
         </div>
       )}
 
