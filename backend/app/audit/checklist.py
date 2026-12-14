@@ -135,6 +135,12 @@ def checklist_items(entity: Any, snapshots: list[Any], materiality: Decimal | No
     return items
 
 
+def pool_item(code: str) -> Item | None:
+    """A standard item by its code, whether or not it applies to the entity: the pool "Add document" picks from."""
+    item = next((s for s in STANDARD if s.code == code), None)
+    return Item(f"std:{item.code}", item.title, _docs("Standard document for the tax audit.", item.documents)) if item else None
+
+
 def build_checklist(db: Session, engagement: Any, actor: Any, items: list[Item]) -> dict[str, int]:
     """Raise a draft request for each new item; drop drafts nobody touched whose item no longer applies.
 
@@ -198,4 +204,4 @@ def to_xlsx(rows: list[Any], *, entity_name: str, period: str) -> bytes:
     return out.getvalue()
 
 
-__all__ = ["BUCKETS", "STANDARD", "Item", "build_checklist", "checklist_items", "to_xlsx"]
+__all__ = ["BUCKETS", "STANDARD", "Item", "build_checklist", "checklist_items", "pool_item", "to_xlsx"]
