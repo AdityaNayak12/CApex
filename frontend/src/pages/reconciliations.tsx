@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, useParams } from "wouter";
 import { Shell } from "../components/shell";
@@ -34,6 +34,7 @@ import {
   groupReconRows,
   isEvidenceOnly,
   needsBooksFile,
+  TALLY_BOOK_KINDS,
   nextReconStatuses,
   parseRowsJson,
   reconCode,
@@ -125,6 +126,10 @@ export default function ReconciliationsPage() {
     };
   }, [authFetch, engagementId, kind, panel]);
   const ledgerBooks = kind === "bank" && bookLedgerId !== null;
+  // GST and TDS kinds read their books from the imported Tally vouchers unless a file is chosen instead.
+  const [tallyBooks, setTallyBooks] = useState(true);
+  const fromTally = TALLY_BOOK_KINDS.has(kind) && tallyBooks;
+  const noBookFile = ledgerBooks || fromTally;
 
   const stats = useMemo(() => reconStats(recons), [recons]);
   const groups = useMemo(() => groupReconRows(recons), [recons]);
@@ -156,7 +161,7 @@ export default function ReconciliationsPage() {
       toast("Source file required", "Choose a CSV, XLSX, or PDF evidence file first.", "info");
       return;
     }
-    if (mode === "files" && !bookFile && !ledgerBooks && sourceFiles.some((f) => booksFileRequired(f.name))) {
+    if (mode === "files" && !bookFile && !noBookFile && sourceFiles.some((f) => booksFileRequired(f.name))) {
       toast(`${bookFileLabel(kind)} required`, "Without it every source row is reported as missing. It is optional only for a PDF source.", "info");
       return;
     }
@@ -180,7 +185,7 @@ export default function ReconciliationsPage() {
     }
     setImporting(true);
     try {
-      if (mode === "files" && sourceFiles.length) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFiles, ledgerBooks ? null : bookFile, idempotencyKey, ledgerBooks ? bookLedgerId : null, { amount, days });
+      if (mode === "files" && sourceFiles.length) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFiles, noBookFile ? null : bookFile, idempotencyKey, ledgerBooks ? bookLedgerId : null, { amount, days }, fromTally);
       else await createReconciliation(BASE_URL, authFetch, engagementId, { kind, source_rows: sourceRows, book_rows: bookRows, idempotency_key: idempotencyKey });
       toast(mode === "files" ? "Reconciliation imported" : "Reconciliation created");
       setSourceFiles([]);
@@ -315,15 +320,28 @@ export default function ReconciliationsPage() {
                     </select>
                   </label>
                 )}
-                <label className={cn(labelCls, ledgerBooks && "opacity-50")}>
+                {TALLY_BOOK_KINDS.has(kind) && (
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={tallyBooks}
+                      onChange={(e) => {
+                        setTallyBooks(e.target.checked);
+                        setIdempotencyKey(newIdempotencyKey());
+                      }}
+                    />
+                    {bookFileLabel(kind)} from the imported Tally books
+                  </label>
+                )}
+                <label className={cn(labelCls, noBookFile && "opacity-50")}>
                   <span>
-                    {bookFileLabel(kind)} {ledgerBooks ? <span>(not needed: using the bank ledger)</span> : sourceFiles.some((f) => booksFileRequired(f.name)) ? <span className="text-high">*</span> : <span>(optional for a PDF source)</span>}
+                    {bookFileLabel(kind)} {ledgerBooks ? <span>(not needed: using the bank ledger)</span> : fromTally ? <span>(not needed: using the Tally books)</span> : sourceFiles.some((f) => booksFileRequired(f.name)) ? <span className="text-high">*</span> : <span>(optional for a PDF source)</span>}
                   </span>
                   <input
                     key={`b${fileInputs}`}
                     type="file"
                     accept=".csv,.xlsx,.pdf"
-                    disabled={ledgerBooks}
+                    disabled={noBookFile}
                     className={inputCls}
                     onChange={(e) => {
                       setBookFile(e.target.files?.[0] ?? null);
@@ -695,7 +713,8 @@ export function ReconDetailPage() {
       {summaries.map((sum) => (
         <Card key={sum.file} className="mt-4" title={sum.form ? `${sum.form} figures read from the PDF` : "PDF kept as evidence"} action={<Chip>{sum.file}</Chip>} pad={false}>
           <div className="px-4 py-3 text-[12px] text-muted-foreground">
-            {sum.error ?? `${sum.gstin ?? "GSTIN not read"} · ${sum.period ?? "period not read"}. A PDF is not matched line by line: compare these totals with the books, then record the outcome above. To match invoice by invoice, upload the portal Excel export as its own reconciliation.`}
+            {sum.error ??
+              `${sum.gstin ?? "GSTIN not read"} · ${sum.period ?? "period not read"}. A PDF is not matched line by line: ${sum.hasBooks ? "the books figures under each table are worked out from the imported Tally vouchers; figures in red differ. Review them" : "compare these totals with the books"}, then record the outcome above. To match invoice by invoice, upload the portal Excel export as its own reconciliation.`}
           </div>
           {sum.rows.length > 0 && (
             <table className="w-full">
@@ -711,17 +730,31 @@ export function ReconDetailPage() {
               </thead>
               <tbody>
                 {sum.rows.map((r) => (
-                  <tr key={r.code} className="border-b last:border-0">
-                    <Td>
-                      <span className="mono mr-2 text-muted-foreground">{r.code}</span>
-                      {r.label}
-                    </Td>
-                    {sum.columns.map((c) => (
-                      <Td key={c.key} right mono>
-                        {r.values[c.key] === null || r.values[c.key] === undefined ? "—" : inr(Number(r.values[c.key]))}
+                  <Fragment key={r.code}>
+                    <tr className={cn(!r.books && "border-b last:border-0")}>
+                      <Td>
+                        <span className="mono mr-2 text-muted-foreground">{r.code}</span>
+                        {r.label}
                       </Td>
-                    ))}
-                  </tr>
+                      {sum.columns.map((c) => (
+                        <Td key={c.key} right mono>
+                          {r.values[c.key] === null || r.values[c.key] === undefined ? "—" : inr(Number(r.values[c.key]))}
+                        </Td>
+                      ))}
+                    </tr>
+                    {r.books && (
+                      <tr className="border-b text-[12px] text-muted-foreground last:border-0">
+                        <Td>
+                          <span className="ml-8">Books (Tally)</span>
+                        </Td>
+                        {sum.columns.map((c) => (
+                          <Td key={c.key} right mono>
+                            <span className={cn(r.differs.includes(c.key) && "font-semibold text-high")}>{r.books?.[c.key] == null ? "—" : inr(Number(r.books[c.key]))}</span>
+                          </Td>
+                        ))}
+                      </tr>
+                    )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

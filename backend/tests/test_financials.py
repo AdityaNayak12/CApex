@@ -613,7 +613,7 @@ def test_pdf_face_shows_cin_dated_columns_and_the_trade_payables_split():
     }
     statements = engine.jsonable(engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.CCE", 2: "BS.SF.SC", 3: "BS.CL.TP", 4: "BS.CL.TP"}, adjustments=[], pack=PACK, disclosures=disclosures))
     text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(statements, {"entity": "Karan Smartex Pvt Ltd", "constitution": "company", "period_end": "2026-03-31"}, PACK.forms))).pages)
-    assert "CIN: U51909DL2023PTC409599" in text and "Regd. office: A-8, South Extension, Delhi" in text and "As at 31 March 2026" in text
+    assert "CIN: U51909DL2023PTC409599" in text and "Regd. office: A-8, South Extension, Delhi" in text and "As at 31 March 2026" in " ".join(text.split())  # the column heading wraps
     assert "Total outstanding dues of micro and small enterprises" in text and "15,000.00" in text and "25,000.00" in text
 
 
@@ -770,6 +770,23 @@ def test_pdf_profit_and_loss_follows_schedule_iii_with_tax_split_and_eps():
     order = ["III. Total income", "IV. Expenses", "V. Profit before exceptional", "IX. Profit before tax", "X. Tax expense", "(1) Current tax\n15,000.00", "(2) Deferred tax\n2,000.00", "XI. Profit (Loss) for the period (IX - X)\n43,000.00", "(1) Basic\n8.60"]
     positions = [face.index(item) for item in order]
     assert positions == sorted(positions)
+
+
+def test_faces_show_every_schedule_iii_item_with_nil_as_a_dash():
+    pypdf = pytest.importorskip("pypdf")
+    from app.financials import pdf, render
+    statements = _taxed_company(prior=False)
+    text = "\n".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf.to_pdf(engine.jsonable(statements), {"entity": "Rao Pvt Ltd", "constitution": "company", "period_end": "2026-03-31"}, PACK.forms))).pages)
+    # Nothing is mapped to these lines, yet Schedule III prints them, nil as a dash.
+    for item in ["I. EQUITY AND LIABILITIES", "(1) Shareholders' funds", "(a) Share capital", "(c) Money received against share warrants\n-", "(2) Share application money pending allotment\n-",
+                 "(a) Long-term borrowings\n-", "(b) Inventories\n-", "Cost of materials consumed\n-", "XII. Profit/(loss) from discontinuing operations\n-", "XV. Profit (Loss) for the period (XI + XIV)\n43,000.00"]:
+        assert item in text, item
+    book = load_workbook(io.BytesIO(render.to_xlsx(statements, {"entity": "Rao Pvt Ltd", "period_end": "2026-03-31"}, PACK.forms)))
+    labels = {str(row[0].value).strip(): row for row in book["Balance Sheet"].iter_rows() if row[0].value}
+    assert labels["(a) Long-term borrowings"][2].value == 0 and "2. Share application money pending allotment" in labels and "1. Shareholders' funds" in labels
+    assert "(b) Inventories" in labels and "Share application money pending allotment" not in {k[4:] for k in labels if k.startswith("(")}
+    pl = {str(row[0].value).strip(): row for row in book["Profit and Loss"].iter_rows() if row[0].value}
+    assert pl["Cost of materials consumed"][2].value == 0 and pl["XV. Profit (Loss) for the period (XI + XIV)"][2].value.startswith("=C")
 
 
 def test_xlsx_tax_parts_link_to_the_tax_note():

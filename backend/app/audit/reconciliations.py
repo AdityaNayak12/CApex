@@ -466,7 +466,9 @@ def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *,
         ):
             if source.get(source_key) is not None and target.get(target_key) is not None and abs(_decimal(source.get(source_key)) - _decimal(target.get(target_key))) > amount_tolerance:
                 differences.append((code, f"The {label} is outside the configured tolerance."))
-        if abs(_amount(source, kind) - _amount(target, kind)) > amount_tolerance:
+        # Under reverse charge the books credit the supplier without tax and post the tax apart, so only taxable value compares.
+        reverse_charge_books = _norm(source.get("reverse_charge")) in {"YES", "Y"} and target.get("tax_amount") in (None, "") and target.get("taxable_amount") not in (None, "")
+        if not reverse_charge_books and abs(_amount(source, kind) - _amount(target, kind)) > amount_tolerance:
             differences.append(("AMOUNT_MISMATCH", "The selected GST amount basis is outside the configured tolerance."))
         gap = _date_gap(source, target, kind)
         if gap is not None and gap > date_tolerance_days:

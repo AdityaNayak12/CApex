@@ -460,6 +460,9 @@ def _parse_vouchers(
             "narration": narration,
             "entries": entries,
         }
+        reference = _text(voucher, "REFERENCE")  # supplier's invoice number on a purchase voucher
+        if reference:
+            parsed_voucher["reference"] = reference
         vouchers.append(parsed_voucher)
     return vouchers, skipped
 

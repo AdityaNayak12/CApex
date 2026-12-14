@@ -21,7 +21,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from app.financials.notes import display_rows, face_parts
+from app.financials.notes import display_rows, face_parts, full_face, tail_notes
 
 BANNER = "DRAFT: prepared from the books of account, subject to approval and adoption by management."
 CENT = Decimal("0.01")
@@ -30,6 +30,8 @@ BODY = ParagraphStyle("body", parent=STYLES["BodyText"], fontSize=8.5, leading=1
 SMALL = ParagraphStyle("small", parent=BODY, fontSize=7.5, leading=9.5, textColor=colors.HexColor("#555555"))
 HEAD = ParagraphStyle("head", parent=STYLES["Heading3"], fontSize=11, spaceBefore=6, spaceAfter=4)
 TITLE = ParagraphStyle("title", parent=STYLES["Title"], fontSize=16)
+# Face statements list every Schedule III item, nil ones too: a tighter line keeps the balance sheet on one page.
+FACE = ParagraphStyle("face", parent=BODY, fontSize=8, leading=9.5)
 GRID = TableStyle([
     ("FONTSIZE", (0, 0), (-1, -1), 8.5),
     ("LINEBELOW", (0, 0), (-1, 0), 0.6, colors.black),
@@ -46,8 +48,9 @@ def _d(value: Any) -> Decimal:
 
 
 def _indian(value: Decimal) -> str:
-    """1234567.5 -> 12,34,567.50 (Indian digit grouping)."""
-    sign = "-" if value < 0 else ""
+    """1234567.5 -> 12,34,567.50 (Indian digit grouping); nil prints as a dash and a negative in brackets, as signed accounts do."""
+    if value == 0:
+        return "-"
     whole, _, fraction = f"{abs(value):.2f}".partition(".")
     head, tail = whole[:-3], whole[-3:]
     groups = []
@@ -56,7 +59,8 @@ def _indian(value: Decimal) -> str:
         head = head[:-2]
     if head:
         groups.insert(0, head)
-    return sign + ",".join([*groups, tail]) + "." + fraction
+    shown = ",".join([*groups, tail]) + "." + fraction
+    return f"({shown})" if value < 0 else shown
 
 
 class _Units:
@@ -92,27 +96,64 @@ def _table(rows: list[list[Any]], widths: list[float], bold_rows: tuple[int, ...
     return table
 
 
+def _roman(number: int) -> str:
+    return ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"][number - 1]
+
+
 def _face(
     tree: list[Mapping[str, Any]], refs: Mapping[str, int], units: _Units, has_prior: bool, rounded: bool,
     heads: tuple[str, str] = ("Current year", "Previous year"), splits: Mapping[str, list[tuple[str, Decimal, Decimal | None]]] | None = None,
-) -> tuple[list[list[Any]], list[int]]:
-    rows: list[list[Any]] = [["Particulars", "Note", heads[0], *([heads[1]] if has_prior else [])]]
-    bold = []
-    for node in tree:
-        if not node["lines"] and not node["groups"]:
-            continue
-        rows.append([node["label"], "", "", *([""] if has_prior else [])])
+) -> tuple[list[list[Any]], list[int], list[int]]:
+    """The balance sheet as Schedule III lays it out: I. side, (1) sub-section, (a) line item, nil items included,
+    a subtotal under each sub-section and a total per side. Returns the rows, bold rows and ruled (subtotal) rows."""
+    rows: list[list[Any]] = [["Particulars", "Note No.", heads[0], *([heads[1]] if has_prior else [])]]
+    bold: list[int] = []
+    ruled: list[int] = []
+    blank = [""] * (2 if has_prior else 1)
+    amounts = lambda item: [units.show(item["current"], rounded), *([units.show(item["prior"], rounded)] if has_prior else [])]
+    for number, node in enumerate(tree, start=1):
+        rows.append([f"{_roman(number)}. {node['label']}", "", *blank])
         bold.append(len(rows) - 1)
-        for group in [{"label": None, "lines": node["lines"]}, *node["groups"]]:
+        for index, group in enumerate([{"label": None, "lines": node["lines"]}, *node["groups"]]):
+            lines = group["lines"]
+            if group["label"] and len(lines) == 1 and lines[0]["label"].lower() == group["label"].lower():
+                # A sub-section that is its own line item (share application money pending allotment) prints once.
+                rows.append([f"({index}) {group['label']}", refs.get(lines[0]["code"], ""), *amounts(lines[0])])
+                bold.append(len(rows) - 1)
+                continue
             if group["label"]:
-                rows.append([f"  {group['label']}", "", "", *([""] if has_prior else [])])
-            for line in group["lines"]:
-                rows.append([_p(f"&nbsp;&nbsp;&nbsp;&nbsp;{_esc(line['label'])}", markup=True), refs.get(line["code"], ""), units.show(line["current"], rounded), *([units.show(line["prior"], rounded)] if has_prior else [])])
+                rows.append([f"({index}) {group['label']}", "", *blank])
+                bold.append(len(rows) - 1)
+            for position, line in enumerate(lines):
+                rows.append([_p(f"&nbsp;&nbsp;&nbsp;&nbsp;({chr(ord('a') + position)}) {_esc(line['label'])}", FACE, markup=True), refs.get(line["code"], ""), *amounts(line)])
                 for label, current, prior in (splits or {}).get(line["code"], ()):
-                    rows.append([_p(f"{'&nbsp;' * 10}{_esc(label)}", SMALL, markup=True), "", units.show(current, True), *([units.show(prior, True)] if has_prior else [])])
-        rows.append([f"Total {node['label'].lower()}", "", units.show(node["current"], rounded), *([units.show(node["prior"], rounded)] if has_prior else [])])
+                    rows.append([_p(f"{'&nbsp;' * 12}{_esc(label)}", SMALL, markup=True), "", units.show(current, True), *([units.show(prior, True)] if has_prior else [])])
+            if group["label"]:
+                rows.append(["", "", *amounts(group)])
+                ruled.append(len(rows) - 1)
+        rows.append(["Total", "", *amounts(node)])
         bold.append(len(rows) - 1)
-    return rows, bold
+        ruled.append(len(rows) - 1)
+    return rows, bold, ruled
+
+
+def _face_table(rows: list[list[Any]], bold: list[int], ruled: list[int], tail: list[tuple[str, Any]], widths: list[float]) -> Table:
+    """A face statement boxed and ruled by column like the signed accounts, with the notes and policies rows at its foot."""
+    blank = [""] * (len(rows[0]) - 2)
+    heading = ParagraphStyle("face_head", parent=FACE, fontName="Helvetica-Bold", alignment=1)
+    rows = [[_p(cell, heading) for cell in rows[0]], *rows[1:], *([text, note or "", *blank] for text, note in tail)]
+    table = _table(rows, widths, tuple(bold))
+    table.setStyle(TableStyle([
+        ("BOX", (0, 0), (-1, -1), 0.6, colors.black),
+        ("LINEAFTER", (0, 0), (-2, -1), 0.4, colors.black),
+        ("ALIGN", (1, 0), (1, -1), "CENTER"),
+        ("VALIGN", (0, 0), (-1, 0), "MIDDLE"),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("TOPPADDING", (0, 1), (-1, -1), 1),
+        ("BOTTOMPADDING", (0, 1), (-1, -1), 1),
+        *(("LINEABOVE", (2, r), (-1, r), 0.4, colors.black) for r in ruled),
+    ]))
+    return table
 
 
 def _profit_and_loss_rows(
@@ -167,6 +208,12 @@ def _profit_and_loss_rows(
         line("X. Tax expense", "PL.BT.TAX")
     total("XI. Profit (Loss) for the period (IX - X)", before_tax[0] - tax[0], before_tax[1] - tax[1])
     eps = statements.get("eps")
+    if eps is not None:
+        # Schedule III items XII-XV: the engine has no discontinuing operations, so they print nil and XV equals XI.
+        nil = Decimal("0")
+        for label in ("XII. Profit/(loss) from discontinuing operations", "XIII. Tax expense of discontinuing operations", "XIV. Profit/(loss) from discontinuing operations (after tax) (XII - XIII)"):
+            add(label, "", nil, nil if has_prior else None)
+        total("XV. Profit (Loss) for the period (XI + XIV)", before_tax[0] - tax[0], before_tax[1] - tax[1])
     if eps:
         add("XVI. Earnings per equity share (in Rs.):", strong=True)
         for number, kind in ((1, "basic"), (2, "diluted")):
@@ -382,7 +429,7 @@ def to_pdf(statements: Mapping[str, Any], meta: Mapping[str, Any], forms: Mappin
     names = {row["ledger_account_id"]: row["name"] for row in statements["adjusted_trial_balance"] if row["ledger_account_id"] is not None}
     period_end = meta["period_end"] if isinstance(meta["period_end"], date) else date.fromisoformat(str(meta["period_end"]))
     year_end = f"{period_end.day} {period_end.strftime('%B %Y')}"
-    bs, pl = (rounding or statements)["balance_sheet"], (rounding or statements)["profit_and_loss"]
+    bs, pl = (full_face(statements, (rounding or statements)[key]) for key in ("balance_sheet", "profit_and_loss"))
 
     def page(canvas: Any, doc: Any) -> None:
         canvas.saveState()
@@ -403,11 +450,13 @@ def to_pdf(statements: Mapping[str, Any], meta: Mapping[str, Any], forms: Mappin
     sign = statements.get("presentation") or {}
     splits = _face_splits(statements, [bs, pl], units, rounding is not None, has_prior)
     pl_heads = (f"Year ended {year_end}", f"Year ended {prior_year_end}")
-    for title, (rows, bold) in (
+    tail = tail_notes(statements.get("notes", ()))
+    for title, (rows, bold, ruled) in (
         (f"Balance Sheet as at {year_end}", _face(bs, refs, units, has_prior, rounding is not None, (f"As at {year_end}", f"As at {prior_year_end}"), splits)),
-        (f"Statement of Profit and Loss for the year ended {year_end}", _profit_and_loss_rows(statements, pl, refs, units, has_prior, rounding is not None, pl_heads)),
+        (f"Statement of Profit and Loss for the year ended {year_end}", (*_profit_and_loss_rows(statements, pl, refs, units, has_prior, rounding is not None, pl_heads), [])),
     ):
-        story += [*_entity_header(meta, sign), _p(title, ParagraphStyle("statement_title", parent=HEAD, alignment=1)), _p(units.caption, SMALL), Spacer(1, 4), _table(rows, [100 * mm, 14 * mm, 28 * mm, 28 * mm][: len(rows[0])], tuple(bold))]
+        story += [*_entity_header(meta, sign), _p(title, ParagraphStyle("statement_title", parent=HEAD, alignment=1)), _p(units.caption, ParagraphStyle("caption", parent=SMALL, alignment=2)), Spacer(1, 4),
+                  _face_table(rows, bold, ruled, tail, [100 * mm, 14 * mm, 28 * mm, 28 * mm][: len(rows[0])])]
         story += [Spacer(1, 4), _p("The accompanying notes form an integral part of the financial statements.", SMALL), Spacer(1, 14), _signatures(statements, meta), PageBreak()]
 
     flow = statements.get("cash_flow")

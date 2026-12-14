@@ -14,7 +14,7 @@ from typing import Any, Mapping
 
 from app.financials.ageing import age
 from app.financials.disclosures import TIES, ZERO
-from app.financials.formatpack import SUB_HEAD_FORM, FormatPack, _canon, sub_head_option
+from app.financials.formatpack import SUB_HEAD_FORM, FormatPack, FormatPackError, _canon, load, sub_head_option
 from app.financials.ratios import compute as compute_ratios
 
 CENT = Decimal("0.01")
@@ -146,6 +146,47 @@ def display_rows(line: Mapping[str, Any]) -> list[tuple[str, Decimal, Decimal | 
                 rows.append((head["label"], total("amount"), None if head["prior"] is None else total("prior"), None))
         else:
             rows.append((head["label"], head["amount"], head["prior"], head["code"]))
+    return rows
+
+
+def full_face(statements: Mapping[str, Any], tree: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """A face tree with every section and line item of the pack, in its order: Schedule III prints nil items too.
+
+    The engine keeps only lines with a balance; the lines it left out come back here at zero, with no ledgers.
+    """
+    try:
+        pack = load(statements["pack"]["pack"])
+    except (KeyError, TypeError, FormatPackError):
+        return list(tree)
+    if not tree or tree[0]["code"] not in pack.sections:
+        return list(tree)
+    nil = ZERO if any(node["prior"] is not None for node in tree) else None
+    lines = {line["code"]: line for node in tree for line in [*node["lines"], *(l for group in node["groups"] for l in group["lines"])]}
+    held = {section["code"]: section for node in tree for section in (node, *node["groups"])}
+    statement = pack.sections[tree[0]["code"]]["statement"]
+
+    def section(spec: Mapping[str, Any]) -> dict[str, Any]:
+        found = held.get(spec["code"]) or {"code": spec["code"], "label": spec["label"], "current": ZERO, "prior": nil}
+        items = [lines.get(code) or {"code": code, "label": item["label"], "current": ZERO, "prior": nil, "ledgers": []} for code, item in pack.line_items.items() if item["section"] == spec["code"]]
+        return {**found, "lines": items}
+
+    return [
+        {**section(top), "groups": [section(child) for child in pack.data["sections"] if child.get("parent") == top["code"]]}
+        for top in pack.data["sections"] if not top.get("parent") and top.get("statement") == statement
+    ]
+
+
+def tail_notes(notes: Any) -> list[tuple[str, Any]]:
+    """The 'contingent liabilities', 'significant accounting policies' and 'notes 1-N' rows printed under each face."""
+    numbers = {note["code"]: note["number"] for note in notes}
+    rows = []
+    contingencies = next((n["number"] for n in notes if n.get("form") == "contingencies"), None)
+    if contingencies:
+        rows.append(("Contingent Liabilities & Commitments", contingencies))
+    if "N.POLICIES" in numbers:
+        rows.append(("Significant Accounting Policies", numbers["N.POLICIES"]))
+    if notes:
+        rows.append((f"Notes forming part of financial statements from 1-{max(n['number'] for n in notes)}", None))
     return rows
 
 

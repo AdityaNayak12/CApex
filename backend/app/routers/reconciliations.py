@@ -16,6 +16,7 @@ from app.audit.activity import append_activity, require_role, get_engagement
 from app.audit.immutability import require_mutable_engagement
 from app.audit.lineage import journal_line_scoped
 from app.audit.planning import Engagement
+from app.audit import tally_books
 from app.audit.reconciliations import to_xlsx as reconciliation_xlsx
 from app.audit.reconciliations import (
     DISCARDABLE_STATES,
@@ -355,6 +356,36 @@ def _ledger_books(db: Session, engagement: Engagement, ledger_id: int) -> tuple[
     return rows, (f"{account.name} (books).json", "application/json", metadata, None)
 
 
+def _tally_entries(db: Session, engagement: Engagement, ledger_ids: set[int]) -> list[dict[str, Any]]:
+    """Active-import vouchers in the engagement period that touch any of ledger_ids, with all their lines."""
+    active = set(resolve_active_dataset(db, engagement.entity_id, _financial_year(engagement)).get("active_batch_ids", ()))
+    scope = [JournalEntry.import_batch_id.in_(active or {-1})]
+    if engagement.period_start is not None:
+        scope.append(JournalEntry.posting_date >= engagement.period_start)
+    if engagement.period_end is not None:
+        scope.append(JournalEntry.posting_date <= engagement.period_end)
+    touching = select(JournalLine.journal_entry_id).join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id).where(JournalLine.ledger_account_id.in_(ledger_ids or {-1}), *scope)
+    query = (
+        select(JournalLine, JournalEntry)
+        .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
+        .where(JournalLine.journal_entry_id.in_(touching))
+        .order_by(JournalEntry.posting_date, JournalEntry.id, JournalLine.source_row_number)
+    )
+    entries: dict[int, dict[str, Any]] = {}
+    for line, entry in db.execute(query).all():
+        row = entries.setdefault(entry.id, {"id": entry.id, "posting_date": entry.posting_date, "document_date": entry.document_date, "source_document_id": entry.source_document_id, "document_type": entry.document_type, "lines": []})
+        row["lines"].append({"id": line.id, "ledger_account_id": line.ledger_account_id, "amount": line.amount, "meta": line.source_metadata or {}})
+    return list(entries.values())
+
+
+def _tally_books(db: Session, engagement: Engagement, kind: str, *, summary: bool) -> tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]:
+    """Books side built from the imported Tally vouchers; summary: table totals for a PDF return."""
+    ledgers = tally_books.classify(db.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id)))
+    entries = _tally_entries(db, engagement, ledgers.trigger_ids(kind))
+    rows, metadata, name = tally_books.build(kind, entries, ledgers, summary=summary)
+    return rows, (name, "application/json", metadata, None)
+
+
 def _create(db: Session, engagement: Engagement, user: User, payload: ReconciliationInput, *, source_rows: list[dict[str, Any]] | None = None, book_rows: list[dict[str, Any]] | None = None, source_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, book_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, source_parts: list[tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]] | None = None, response: Response | None = None) -> Reconciliation:
     """source_parts: several statutory files (e.g. one GSTR-2B per month), each stored as its own source and matched together."""
     require_role(user, *WRITE_ROLES)
@@ -500,6 +531,7 @@ def import_reconciliation(
     book: UploadFile | None = File(None),
     books: UploadFile | None = File(None),
     book_ledger_id: int | None = Form(None),
+    books_from_tally: bool = Form(False),
     idempotency_key: str | None = Form(None),
     amount_tolerance: Decimal = Form(Decimal("0.01")),
     date_tolerance_days: int = Form(0),
@@ -564,6 +596,17 @@ def import_reconciliation(
         if selected_book is not None:
             raise HTTPException(status_code=422, detail="Send either a books file or a bank ledger, not both.")
         book_rows, book_data = _ledger_books(db, engagement, book_ledger_id)
+    elif books_from_tally:
+        if normalized_kind not in tally_books.BOOK_NAMES:
+            raise HTTPException(status_code=422, detail="Books from Tally are not available for this reconciliation kind.")
+        if selected_book is not None:
+            raise HTTPException(status_code=422, detail="Send either a books file or books from Tally, not both.")
+        pdf_return = source_status == "evidence_only"
+        book_rows, book_data = _tally_books(db, engagement, normalized_kind, summary=pdf_return)
+        if not book_rows:
+            if not pdf_return:  # a PDF return needs no books; rows to match do
+                raise HTTPException(status_code=422, detail=f"{tally_books.EMPTY[normalized_kind]} were found in the Tally import for this period. Pull from Tally first, or upload a books file instead.")
+            book_data = None
     elif selected_book is None and source_rows and source_status != "evidence_only":
         # Without books every source row would be reported MISSING; a PDF source is evidence only and needs none.
         raise HTTPException(status_code=422, detail="A books file (book_file) is required to reconcile the source rows.")

@@ -19,7 +19,7 @@ from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.properties import PageSetupProperties
 
-from app.financials.notes import display_rows, face_parts
+from app.financials.notes import display_rows, face_parts, full_face, tail_notes
 
 BOLD = Font(bold=True)
 MONEY = "#,##0.00"
@@ -273,20 +273,6 @@ def _sign_off(sheet: Any, info: Mapping[str, Any], columns: tuple[int, int], ban
                 cell.alignment = Alignment(horizontal="center")
 
 
-def _tail_notes(notes: Any) -> list[tuple[str, Any]]:
-    """The 'contingent liabilities', 'significant accounting policies' and 'notes 1-N' rows printed under each face."""
-    numbers = {note["code"]: note["number"] for note in notes}
-    rows = []
-    contingencies = next((n["number"] for n in notes if n.get("form") == "contingencies"), None)
-    if contingencies:
-        rows.append(("Contingent Liabilities & Commitments", contingencies))
-    if "N.POLICIES" in numbers:
-        rows.append(("Significant Accounting Policies", numbers["N.POLICIES"]))
-    if notes:
-        rows.append((f"Notes forming part of financial statements from 1-{max(n['number'] for n in notes)}", None))
-    return rows
-
-
 def _balance_sheet(book: Workbook, statements: Mapping[str, Any], info: Mapping[str, Any], refs: Mapping[str, tuple[str, str | None]], divisor: float, caption: str) -> None:
     sheet = book.create_sheet("Balance Sheet")
     has_prior = statements.get("prior_profit") is not None
@@ -324,7 +310,7 @@ def _balance_sheet(book: Workbook, statements: Mapping[str, Any], info: Mapping[
             bold_rows.add(sheet.max_row)
         return sheet.max_row
 
-    for number, node in enumerate((n for n in statements["balance_sheet"] if n["lines"] or n["groups"]), start=1):
+    for number, node in enumerate(full_face(statements, statements["balance_sheet"]), start=1):
         add()
         add(f"{_roman(number)}. {node['label']}", bold=True)
         group_totals: list[int] = []
@@ -332,14 +318,17 @@ def _balance_sheet(book: Workbook, statements: Mapping[str, Any], info: Mapping[
         group_number = 0
         for label, lines in (b for b in blocks if b[1]):
             add()
+            # A sub-section that is its own line item (share application money pending allotment) prints once.
+            single = bool(label) and len(lines) == 1 and lines[0]["label"].lower() == label.lower()
             if label:
                 group_number += 1
-                add(f"{group_number}. {label}", bold=True)
+                if not single:
+                    add(f"{group_number}. {label}", bold=True)
             first = sheet.max_row + 1
             for position, line in enumerate(lines):
                 parts = [refs.get(f"{line['code']}#in"), refs.get(f"{line['code']}#out")]
                 split = parts[0] and parts[1] and line["code"] in split_labels
-                add(f"{_alpha(position)} {line['label']}", None if split else statements["note_refs"].get(line["code"]), None if split else _cells(line["code"], line["current"], line["prior"], refs, divisor, has_prior))
+                add(f"{group_number}. {label}" if single else f"{_alpha(position)} {line['label']}", None if split else statements["note_refs"].get(line["code"]), None if split else _cells(line["code"], line["current"], line["prior"], refs, divisor, has_prior), bold=single)
                 if split:
                     for part_ref, side in zip(parts, ("in", "out")):
                         add(f"        {split_labels[line['code']][f'{side}_label']}", statements["note_refs"].get(line["code"]), [f"={ref}" for ref in part_ref if ref][: 2 if has_prior else 1])
@@ -352,7 +341,7 @@ def _balance_sheet(book: Workbook, statements: Mapping[str, Any], info: Mapping[
         add("TOTAL", subtotal=["=" + "+".join(f"D{r}" for r in group_totals), *(["=" + "+".join(f"F{r}" for r in group_totals)] if has_prior else [])], bold=True)
         edges.append(sheet.max_row)
     add()
-    for text, note in _tail_notes(statements.get("notes", ())):
+    for text, note in tail_notes(statements.get("notes", ())):
         add(text, note)
     last_row = sheet.max_row
     _frame(sheet, top, last_row, columns, edges=(top + 1, *edges))
@@ -387,7 +376,7 @@ def _profit_and_loss(book: Workbook, statements: Mapping[str, Any], info: Mappin
     for column in range(1, columns + 1):
         sheet.cell(top, column).font = Font(name=FONT, size=12, bold=True)
         sheet.cell(top, column).alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    nodes = {node["code"]: node for node in statements["profit_and_loss"]}
+    nodes = {node["code"]: node for node in full_face(statements, statements["profit_and_loss"])}
     bold_rows: set[int] = {top}
     edges: list[int] = []
     cols = [get_column_letter(3 + i) for i in range(2 if has_prior else 1)]
@@ -446,15 +435,25 @@ def _profit_and_loss(book: Workbook, statements: Mapping[str, Any], info: Mappin
         tax = named("     Tax expense", "PL.BT.TAX")
         tax_total = lambda c: f"{c}{tax}"
     add()
-    total("XI. Profit (Loss) for the period (IX - X)", lambda c: f"={c}{before_tax}-{tax_total(c)}")
+    profit = total("XI. Profit (Loss) for the period (IX - X)", lambda c: f"={c}{before_tax}-{tax_total(c)}")
     add()
     eps = statements.get("eps")
+    if eps is not None:
+        # Schedule III items XII-XV: the engine has no discontinuing operations, so they print nil and XV equals XI.
+        discontinuing = add("XII. Profit/(loss) from discontinuing operations", values=[0] * len(cols))
+        add()
+        discontinuing_tax = add("XIII. Tax expense of discontinuing operations", values=[0] * len(cols))
+        add()
+        after_tax = total("XIV. Profit/(loss) from discontinuing operations (after tax) (XII - XIII)", lambda c: f"={c}{discontinuing}-{c}{discontinuing_tax}")
+        add()
+        total("XV. Profit (Loss) for the period (XI + XIV)", lambda c: f"={c}{profit}+{c}{after_tax}")
+        add()
     if eps:
         add("XVI. Earnings per equity share (in Rs.):", bold=True)
         for number, kind in ((1, "basic"), (2, "diluted")):
             add(f"     ({number}) {kind.capitalize()}", values=[_n(eps[kind]), *([_n(eps[f"{kind}_prior"])] if has_prior else [])])
         add()
-    for text, note in _tail_notes(statements.get("notes", ())):
+    for text, note in tail_notes(statements.get("notes", ())):
         add(text, note)
     last_row = sheet.max_row
     _frame(sheet, top, last_row, columns, edges=tuple(edges))
