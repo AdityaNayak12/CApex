@@ -236,6 +236,9 @@ def test_draft_statements_end_to_end():
     assert "Cash Flow Statement for the year ended 31 March 2026" in text
     assert "subject to approval and adoption by management" in text
     assert "Balance Sheet as at 31 March 2026" in text and "Note 4: Trade payables" in text
+    # Notes head their columns with the date, as the face does: balances "As at", profit and loss lines "Year ended".
+    flat = " ".join(text.split())
+    assert "Current year" not in flat and flat.count("Year ended 31 March 2026") > 2 and flat.count("As at 31 March 2026") > 2
     assert "1,55,000.00" in text and "Draft v1" in text
     assert "Net profit ratio" in text and "Margins fell on higher salaries" in text
     assert client.get(f"{base}/statements", headers=headers, params={"format": "xlsx"}).content[:2] == b"PK"
