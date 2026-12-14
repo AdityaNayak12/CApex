@@ -135,6 +135,11 @@ export const TDS_CODE_LABELS: Record<string, string> = {
 
 export const tdsCodeLabel = (code: string) => TDS_CODE_LABELS[code] ?? code;
 
+// Form 26AS findings (TDS others deducted from this entity); every other code is the 26Q / deductor side.
+export const FORM26AS_CODES: ReadonlySet<string> = new Set(["CREDIT_NOT_IN_26AS", "CREDIT_NOT_IN_BOOKS", "TIMING"]);
+export type TdsView = "26q" | "26as";
+export const tdsView = (code: string): TdsView => (FORM26AS_CODES.has(code) ? "26as" : "26q");
+
 // Money arrives as decimal strings so it never passes through float on the server.
 export const money = (value: string | null | undefined) => Number(value ?? 0);
 
