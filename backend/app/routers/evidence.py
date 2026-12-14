@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, Response
@@ -30,7 +30,7 @@ from app.audit.evidence import (
     store_evidence_version,
     transition_request,
 )
-from app.audit.checklist import to_xlsx as checklist_xlsx
+from app.audit.checklist import STANDARD, pool_item, to_xlsx as checklist_xlsx
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.audit.planning import AuditTask, Engagement
@@ -73,6 +73,10 @@ class RequestInput(BaseModel):
     folder_id: int | None = None
     assigned_to_user_id: int | None = None
     due_date: date | None = None
+    # A draft waits on the documents required list until someone requests it; by default the client sees it at once.
+    draft: bool = False
+    # Adds a standard item from the shared pool under its checklist key, so a later scrutiny run never asks twice.
+    pool_code: str | None = Field(None, max_length=64)
 
     @field_validator("title")
     @classmethod
@@ -177,6 +181,15 @@ class EvidenceRequestResponse(BaseModel):
 class SendRequestsInput(BaseModel):
     # None sends every draft still to be received.
     request_ids: list[int] | None = None
+    # How the firm told the client, for the activity log; the app itself sends nothing.
+    channel: Literal["email", "whatsapp"] | None = None
+
+
+class PoolItemResponse(BaseModel):
+    code: str
+    title: str
+    description: str
+    on_list: bool
 
 
 class EvidenceFolderResponse(BaseModel):
@@ -558,7 +571,23 @@ def create_request(engagement_id: int, payload: RequestInput, db: Session = Depe
         assigned = db.scalar(select(User).where(User.id == payload.assigned_to_user_id, User.organization_id == engagement.organization_id))
         if assigned is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assigned user not found")
-    row = EvidenceRequest(organization_id=engagement.organization_id, engagement_id=engagement.id, title=payload.title.strip(), description=payload.description, folder_id=payload.folder_id, requested_by_user_id=current_user.id, assigned_to_user_id=payload.assigned_to_user_id, due_date=payload.due_date, published_at=utcnow())
+    title, description, key = payload.title.strip(), payload.description, None
+    if payload.pool_code is not None:
+        item = pool_item(payload.pool_code)
+        if item is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not a document in the standard list")
+        title, description, key = item.title, item.description, item.key
+        existing = db.scalar(select(EvidenceRequest).where(EvidenceRequest.engagement_id == engagement.id, EvidenceRequest.checklist_key == key))
+        if existing is not None:
+            if existing.status != "not_applicable":
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This document is already on the list")
+            # Removed earlier: bring the same request back rather than raise a second one.
+            existing.status, existing.na_reason = "requested", None
+            _activity(db, engagement, current_user, "evidence.request_restored", "evidence_request", existing.id, {"title": existing.title})
+            db.commit()
+            db.refresh(existing)
+            return existing
+    row = EvidenceRequest(organization_id=engagement.organization_id, engagement_id=engagement.id, title=title, description=description, folder_id=payload.folder_id, requested_by_user_id=current_user.id, assigned_to_user_id=payload.assigned_to_user_id, due_date=payload.due_date, checklist_key=key, published_at=None if payload.draft else utcnow())
     db.add(row)
     db.flush()
     _activity(db, engagement, current_user, "evidence.request_created", "evidence_request", row.id, {"title": row.title})
@@ -583,9 +612,20 @@ def send_requests(engagement_id: int, payload: SendRequestsInput, db: Session = 
     now = utcnow()
     for row in rows:
         row.published_at = now
-    _activity(db, engagement, current_user, "evidence.requests_sent", "engagement", engagement.id, {"count": len(rows), "request_ids": [row.id for row in rows]})
+    _activity(db, engagement, current_user, "evidence.requests_sent", "engagement", engagement.id, {"count": len(rows), "request_ids": [row.id for row in rows], "channel": payload.channel})
     db.commit()
     return rows
+
+
+@router.get("/engagements/{engagement_id}/evidence/pool", response_model=list[PoolItemResponse])
+def document_pool(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """The standard documents "Add document" offers, including those the checklist left out for this entity."""
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, "admin", "partner", "manager", "preparer")
+    listed = set(db.scalars(select(EvidenceRequest.checklist_key).where(
+        EvidenceRequest.engagement_id == engagement.id, EvidenceRequest.checklist_key.like("std:%"), EvidenceRequest.status != "not_applicable")))
+    items = [pool_item(standard.code) for standard in STANDARD]
+    return [PoolItemResponse(code=item.key.removeprefix("std:"), title=item.title, description=item.description, on_list=item.key in listed) for item in items]
 
 
 @router.get("/engagements/{engagement_id}/evidence/checklist.xlsx")

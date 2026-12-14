@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.audit.activity import append_activity, require_role
 from app.auth import invites
 from app.auth.security import get_current_user, revoke_sessions
-from app.db.models import User, UserInvite
+from app.db.models import Organization, User, UserInvite
 from app.db.session import get_db
 
 router = APIRouter(prefix="/org", tags=["users"])
@@ -75,6 +75,34 @@ def _team_user(user: User) -> TeamUser:
 def _log(db: Session, admin: User, action: str, object_type: str, object_id: int, metadata: dict) -> None:
     append_activity(db, actor_id=admin.id, organization_id=admin.organization_id, action=action,
                     object_type=object_type, object_id=object_id, metadata=metadata)
+
+
+class FirmSettings(BaseModel):
+    name: str
+    email: Optional[str]
+
+
+class FirmSettingsPatch(BaseModel):
+    # null clears it; document requests then cannot open a Gmail draft until it is set again.
+    email: Optional[NormalizedEmail] = None
+
+
+@router.get("/settings", response_model=FirmSettings)
+def firm_settings(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The firm's name and official email, which every auditor needs to draft a document request."""
+    require_role(user, "admin", "partner", "manager", "preparer")
+    org = db.get(Organization, user.organization_id)
+    return FirmSettings(name=org.name, email=org.email)
+
+
+@router.patch("/settings", response_model=FirmSettings)
+def update_firm_settings(payload: FirmSettingsPatch, admin: User = Depends(_admin), db: Session = Depends(get_db)):
+    org = db.get(Organization, admin.organization_id)
+    if "email" in payload.model_fields_set and payload.email != org.email:
+        _log(db, admin, "organization.email_changed", "organization", org.id, {"before": org.email, "after": payload.email})
+        org.email = payload.email
+    db.commit()
+    return FirmSettings(name=org.name, email=org.email)
 
 
 @router.get("/users", response_model=list[TeamUser])

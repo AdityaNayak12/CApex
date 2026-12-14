@@ -14,6 +14,10 @@ export interface Entity {
   // Set on a branch (head office included): its group entity.
   parent_entity_id?: number | null;
   tan?: string | null;
+  // Who document requests go to, by email or WhatsApp.
+  contact_name?: string | null;
+  contact_email?: string | null;
+  contact_phone?: string | null;
 }
 
 export interface Exception {
@@ -425,6 +429,10 @@ export interface EvidenceRequestInput {
   folder_id?: number | null;
   assigned_to_user_id?: number | null;
   due_date?: string | null;
+  // Waits on the documents required list until requested; otherwise the client sees it at once.
+  draft?: boolean;
+  // A standard item from the shared pool (its code), so a later scrutiny run never asks twice.
+  pool_code?: string;
 }
 
 export interface EvidenceLink {

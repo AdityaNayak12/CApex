@@ -26,6 +26,7 @@ from app.rules.account_groups import account_in_group
 BANK_GROUPS = ("Bank Accounts", "Bank OD A/c")
 SECURED_GROUPS = ("Secured Loans",)
 UNSECURED_GROUPS = ("Unsecured Loans", "Loans (Liability)")
+UNBILLED_DOCUMENTS = ("Working of unbilled revenue as at the year end", "Contracts or work orders the working is based on", "Invoices raised after the year end against it")
 PARTY_LIMIT = 20  # balance confirmations per side (debtors, creditors), largest first
 
 
@@ -87,6 +88,10 @@ def _is_tds(account: Any) -> bool:
     return str(details.get("tax_type") or "").upper() == "TDS" or ("tds" in account.name.lower() and account_in_group(account, "Duties & Taxes", "Current Liabilities"))
 
 
+def _is_unbilled(account: Any) -> bool:
+    return "unbilled" in account.name.lower()
+
+
 def checklist_items(entity: Any, snapshots: list[Any], materiality: Decimal | None) -> list[Item]:
     """Every checklist item for this entity and period, standard first, then by ledger. Pure: no database access."""
     rows = [(s.ledger_account, Decimal(str(s.closing_balance or 0)), Decimal(str(s.total_debits or 0)), Decimal(str(s.total_credits or 0))) for s in snapshots if s.ledger_account is not None]
@@ -104,7 +109,11 @@ def checklist_items(entity: Any, snapshots: list[Any], materiality: Decimal | No
     for account, closing, debits, credits in sorted(active, key=lambda r: r[0].name.lower()):
         name = account.name
         lead = f"Ledger \"{name}\", closing balance {_amount(closing)}."
-        if account_in_group(account, *BANK_GROUPS):
+        if _is_unbilled(account):
+            # Nobody can confirm an amount not yet billed: ask for the working behind it instead.
+            if closing:
+                items.append(Item(f"ledger:unbilled:{name}", f"Working of unbilled revenue: {name}", _docs(lead, UNBILLED_DOCUMENTS)))
+        elif account_in_group(account, *BANK_GROUPS):
             items.append(Item(f"ledger:bank:{name}", f"Bank statement and reconciliation: {name}", _docs(lead, ("Bank statement for the full year", "Bank reconciliation statement as at the year end", "Balance confirmation from the bank as at the year end"))))
         elif account_in_group(account, *SECURED_GROUPS):
             items.append(Item(f"ledger:loan:{name}", f"Loan statement: {name}", _docs(lead, ("Loan account statement for the year", "Sanction letter and repayment schedule", "Interest certificate for the year"))))
@@ -119,11 +128,17 @@ def checklist_items(entity: Any, snapshots: list[Any], materiality: Decimal | No
 
     threshold = abs(materiality) if materiality else Decimal("0")
     for group, label in (("Sundry Debtors", "debtor"), ("Sundry Creditors", "creditor")):
-        parties = [r for r in active if account_in_group(r[0], group) and abs(r[1]) >= threshold and r[1]]
+        parties = [r for r in active if account_in_group(r[0], group) and not _is_unbilled(r[0]) and abs(r[1]) >= threshold and r[1]]
         for account, closing, *_ in sorted(parties, key=lambda r: abs(r[1]), reverse=True)[:PARTY_LIMIT]:
             items.append(Item(f"ledger:{label}:{account.name}", f"Balance confirmation: {account.name}", _docs(
                 f"{label.capitalize()} \"{account.name}\", closing balance {_amount(closing)}.", ("Balance confirmation from the party as at the year end",))))
     return items
+
+
+def pool_item(code: str) -> Item | None:
+    """A standard item by its code, whether or not it applies to the entity: the pool "Add document" picks from."""
+    item = next((s for s in STANDARD if s.code == code), None)
+    return Item(f"std:{item.code}", item.title, _docs("Standard document for the tax audit.", item.documents)) if item else None
 
 
 def build_checklist(db: Session, engagement: Any, actor: Any, items: list[Item]) -> dict[str, int]:
@@ -189,4 +204,4 @@ def to_xlsx(rows: list[Any], *, entity_name: str, period: str) -> bytes:
     return out.getvalue()
 
 
-__all__ = ["BUCKETS", "STANDARD", "Item", "build_checklist", "checklist_items", "to_xlsx"]
+__all__ = ["BUCKETS", "STANDARD", "Item", "build_checklist", "checklist_items", "pool_item", "to_xlsx"]
