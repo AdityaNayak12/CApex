@@ -4,6 +4,22 @@ export interface PeriodLike {
   period_start: string;
   period_end: string;
   source?: string | null;
+  original_filename?: string | null;
+  tally_company?: string | null;
+  imported_at?: string | null;
+}
+
+// Server timestamps are naive UTC; shown in the browser's zone, e.g. "14 Dec 2026, 3:05 pm".
+export function formatImportedAt(value: string | null | undefined, timeZone?: string): string {
+  if (!value) return "—";
+  const d = new Date(/(Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : `${value}Z`);
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone });
+}
+
+// Connector syncs name the Tally company they came from; file uploads name the file.
+export function importedFileLabel(p: PeriodLike): string {
+  if (p.tally_company) return `Tally company: ${p.tally_company}`;
+  return p.original_filename || "—";
 }
 
 export interface IngestionLike {
@@ -173,7 +189,7 @@ export function buildImportRows(periods: ReadonlyArray<PeriodLike>, ing: Ingesti
       id: "—",
       source: sourceLabel(p.source),
       family: sourceFamily(p.source),
-      file: "—",
+      file: importedFileLabel(p),
       coverage: formatCoverage(p.period_start, p.period_end),
       entries: null,
       lines: null,
@@ -182,7 +198,7 @@ export function buildImportRows(periods: ReadonlyArray<PeriodLike>, ing: Ingesti
       parser: "—",
       status: "VALIDATED",
       uploadedBy: "—",
-      at: "—",
+      at: formatImportedAt(p.imported_at),
       warnings: 0,
       errors: 0,
       messages: [{ tone: "ok", text: "Active dataset for this period. The full validation report is shown for the latest upload in this session." }],

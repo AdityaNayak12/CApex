@@ -252,6 +252,11 @@ def test_upload_happy_path_creates_active_batch():
     entity = _entity_row(ctx["entity_id"])
     assert (entity.tally_company_guid, entity.tally_company_name) == (GUID, COMPANY)
 
+    [period] = client.get(f"/entities/{ctx['entity_id']}/periods", headers=ctx["jwt"]).json()
+    assert period["tally_company"] == COMPANY
+    assert period["original_filename"] == "tally-connector-2026-03-31.xml"
+    assert period["imported_at"]
+
 
 def test_second_upload_maps_by_guid_without_entity_id():
     ctx = _setup()
