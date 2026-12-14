@@ -14,6 +14,10 @@ export interface Entity {
   // Set on a branch (head office included): its group entity.
   parent_entity_id?: number | null;
   tan?: string | null;
+  // Who document requests go to, by email or WhatsApp.
+  contact_name?: string | null;
+  contact_email?: string | null;
+  contact_phone?: string | null;
 }
 
 export interface Exception {
