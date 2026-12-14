@@ -44,6 +44,8 @@ const BOOK_FILE_LABELS: Record<ReconciliationKind, string> = {
 };
 
 export const sourceFileLabel = (kind: ReconciliationKind): string => SOURCE_FILE_LABELS[kind];
+// Kinds whose books side the server can build from the imported Tally vouchers (books_from_tally).
+export const TALLY_BOOK_KINDS: ReadonlySet<ReconciliationKind> = new Set(["gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee"]);
 export const bookFileLabel = (kind: ReconciliationKind): string => BOOK_FILE_LABELS[kind];
 
 // What a CA needs for each kind: where the files come from and how lines are paired (mirrors the backend matcher).
@@ -64,23 +66,23 @@ export const RECON_GUIDES: Record<ReconciliationKind, ReconGuide> = {
   },
   gstr1_sales: {
     source: "GSTR-1 Excel / CSV export from the GST portal. A filed GSTR-1 PDF is read and its table totals shown, but not matched line by line.",
-    books: "Sales register exported from Tally, with customer GSTIN, invoice number, date and invoice value.",
+    books: "Taken from the sales vouchers imported from Tally: B2B and large B2C invoices for an export; for a filed GSTR-1 PDF, the table totals (4A, 5 + 7, 8, 9B) worked out from the books and shown beside the return. Upload a sales register only if the books are not imported.",
     matchedOn: "Customer GSTIN + invoice number, then invoice value within the amount tolerance.",
   },
   gstr3b_books: {
     source: "Filed GSTR-3B PDF from the GST portal (its table figures are read and shown), or a CSV / XLSX summary to match.",
-    books: "GST ledger extract from Tally (output and input tax ledgers) for the same months.",
+    books: "Worked out from the vouchers imported from Tally: 3.1(a) outward taxable supplies, 3.1(c) sales with no GST, and 4C net ITC (after reversals, credit notes and reverse-charge credit), shown beside the return. Reverse-charge liability (3.1(d)) is not split out.",
     matchedOn: "Row reference, then total amount within the amount tolerance.",
   },
   tds_26as: {
     source: "Form 26AS from TRACES as CSV / XLSX: TDS others deducted from this entity.",
-    books: "TDS receivable ledger extract from Tally.",
+    books: "TDS receivable entries from the vouchers imported from Tally, one row per voucher with the customer as deductor.",
     matchedOn: "Certificate or deduction ID, else deductor TAN, then TDS amount within the amount tolerance.",
     note: TDS_PAGE_NOTE,
   },
   tds_deductor_deductee: {
     source: "Form 26Q deductee file (CSV / XLSX).",
-    books: "Deductee-wise TDS ledger extract from Tally.",
+    books: "TDS deducted on parties, from the vouchers imported from Tally: one row per voucher with the deductee and PAN.",
     matchedOn: "Deduction ID, else deductee name, then TDS amount within the amount tolerance.",
     note: TDS_PAGE_NOTE,
   },
@@ -135,13 +137,31 @@ export interface ReturnSummaryView {
   gstin: string | null;
   error: string | null;
   columns: Array<{ key: string; label: string }>;
-  rows: Array<{ code: string; label: string; values: Record<string, string | null> }>;
+  // books: the same table from the imported Tally vouchers, when the reconciliation took its books from Tally.
+  hasBooks: boolean;
+  rows: Array<{ code: string; label: string; values: Record<string, string | null>; books: Record<string, string | null> | null; differs: string[] }>;
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 
+const amount = (v: string | null | undefined): number | null => (v === null || v === undefined || v === "" ? null : Number(v));
+
+// GSTR-1 splits B2C into tables 5 and 7; the books cannot tell large from small inter-state B2C, so they are compared together.
+function withB2c(rows: ReturnSummaryView["rows"], columns: ReturnSummaryView["columns"]): ReturnSummaryView["rows"] {
+  const parts = rows.filter((row) => row.code === "5" || row.code === "7");
+  if (!parts.length) return rows;
+  const values = Object.fromEntries(columns.map((c) => {
+    const found = parts.map((row) => amount(row.values[c.key])).filter((v): v is number => v !== null);
+    return [c.key, found.length ? found.reduce((a, b) => a + b, 0).toFixed(2) : null];
+  }));
+  return [...rows, { code: "5 + 7", label: "B2C supplies", values, books: null, differs: [] }];
+}
+
 // What the server read from each PDF return: the table figures, the reason it could not, or that it is not a GST return.
 export function returnSummaries(r: Reconciliation): ReturnSummaryView[] {
+  const books = new Map<string, Record<string, unknown>>();
+  for (const row of sourcesOf(r, "book").flatMap((s) => s.rows)) if (typeof row.reference === "string") books.set(row.reference === "B2C" ? "5 + 7" : row.reference, row);
+  const tolerance = Math.max(Number(r.tolerance_config?.amount_tolerance ?? 0.01) || 0.01, 0.01);
   return sourcesOf(r, "statutory")
     .filter((s) => s.validation_status === "evidence_only")
     .map((s) => {
@@ -150,9 +170,19 @@ export function returnSummaries(r: Reconciliation): ReturnSummaryView[] {
       const tables = (summary?.tables ?? {}) as Record<string, Record<string, unknown>>;
       const present = new Set(Object.values(tables).flatMap((t) => Object.keys(t)));
       const columns = COLUMN_ORDER.filter((c) => present.has(c)).map((key) => ({ key, label: COLUMN_LABELS[key] }));
-      const rows = Object.entries(tables).map(([code, values]) => ({ code, label: TABLE_LABELS[code] ?? code, values: Object.fromEntries(columns.map((c) => [c.key, str(values[c.key])])) }));
+      const read = Object.entries(tables).map(([code, values]) => ({ code, label: TABLE_LABELS[code] ?? code, values: Object.fromEntries(columns.map((c) => [c.key, str(values[c.key])])), books: null, differs: [] as string[] }));
+      const rows = withB2c(read, columns).map((row) => {
+        const book = books.get(row.code);
+        if (!book) return row;
+        const bookValues = Object.fromEntries(columns.map((c) => [c.key, str(book[c.key])]));
+        const differs = columns.filter((c) => {
+          const [ret, bk] = [amount(row.values[c.key]), amount(bookValues[c.key])];
+          return bk !== null && Math.abs((ret ?? 0) - bk) > tolerance;
+        }).map((c) => c.key);
+        return { ...row, books: bookValues, differs };
+      });
       const error = ref.extraction === "failed" ? `Figures could not be read: ${str(ref.extraction_error) ?? "unknown layout"}` : summary ? null : "Not a GSTR-3B or GSTR-1 PDF: kept as evidence only.";
-      return { file: s.original_filename, form: summary ? String(summary.form ?? "").toUpperCase().replace("GSTR", "GSTR-") : null, period: str(summary?.period), gstin: str(summary?.gstin), error, columns, rows };
+      return { file: s.original_filename, form: summary ? String(summary.form ?? "").toUpperCase().replace("GSTR", "GSTR-") : null, period: str(summary?.period), gstin: str(summary?.gstin), error, columns, rows, hasBooks: rows.some((row) => row.books !== null) };
     });
 }
 

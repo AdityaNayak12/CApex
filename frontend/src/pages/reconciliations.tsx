@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, useParams } from "wouter";
 import { Shell } from "../components/shell";
@@ -34,6 +34,7 @@ import {
   groupReconRows,
   isEvidenceOnly,
   needsBooksFile,
+  TALLY_BOOK_KINDS,
   nextReconStatuses,
   parseRowsJson,
   reconCode,
@@ -125,9 +126,9 @@ export default function ReconciliationsPage() {
     };
   }, [authFetch, engagementId, kind, panel]);
   const ledgerBooks = kind === "bank" && bookLedgerId !== null;
-  // A GSTR-2B purchase reconciliation reads the purchase register from the imported Tally vouchers unless a file is chosen instead.
+  // GST and TDS kinds read their books from the imported Tally vouchers unless a file is chosen instead.
   const [tallyBooks, setTallyBooks] = useState(true);
-  const fromTally = kind === "gst_2b_purchases" && tallyBooks;
+  const fromTally = TALLY_BOOK_KINDS.has(kind) && tallyBooks;
   const noBookFile = ledgerBooks || fromTally;
 
   const stats = useMemo(() => reconStats(recons), [recons]);
@@ -319,7 +320,7 @@ export default function ReconciliationsPage() {
                     </select>
                   </label>
                 )}
-                {kind === "gst_2b_purchases" && (
+                {TALLY_BOOK_KINDS.has(kind) && (
                   <label className="flex items-center gap-2 text-sm">
                     <input
                       type="checkbox"
@@ -329,7 +330,7 @@ export default function ReconciliationsPage() {
                         setIdempotencyKey(newIdempotencyKey());
                       }}
                     />
-                    Purchase register from the imported Tally books
+                    {bookFileLabel(kind)} from the imported Tally books
                   </label>
                 )}
                 <label className={cn(labelCls, noBookFile && "opacity-50")}>
@@ -712,7 +713,8 @@ export function ReconDetailPage() {
       {summaries.map((sum) => (
         <Card key={sum.file} className="mt-4" title={sum.form ? `${sum.form} figures read from the PDF` : "PDF kept as evidence"} action={<Chip>{sum.file}</Chip>} pad={false}>
           <div className="px-4 py-3 text-[12px] text-muted-foreground">
-            {sum.error ?? `${sum.gstin ?? "GSTIN not read"} · ${sum.period ?? "period not read"}. A PDF is not matched line by line: compare these totals with the books, then record the outcome above. To match invoice by invoice, upload the portal Excel export as its own reconciliation.`}
+            {sum.error ??
+              `${sum.gstin ?? "GSTIN not read"} · ${sum.period ?? "period not read"}. A PDF is not matched line by line: ${sum.hasBooks ? "the books figures under each table are worked out from the imported Tally vouchers; figures in red differ. Review them" : "compare these totals with the books"}, then record the outcome above. To match invoice by invoice, upload the portal Excel export as its own reconciliation.`}
           </div>
           {sum.rows.length > 0 && (
             <table className="w-full">
@@ -728,17 +730,31 @@ export function ReconDetailPage() {
               </thead>
               <tbody>
                 {sum.rows.map((r) => (
-                  <tr key={r.code} className="border-b last:border-0">
-                    <Td>
-                      <span className="mono mr-2 text-muted-foreground">{r.code}</span>
-                      {r.label}
-                    </Td>
-                    {sum.columns.map((c) => (
-                      <Td key={c.key} right mono>
-                        {r.values[c.key] === null || r.values[c.key] === undefined ? "—" : inr(Number(r.values[c.key]))}
+                  <Fragment key={r.code}>
+                    <tr className={cn(!r.books && "border-b last:border-0")}>
+                      <Td>
+                        <span className="mono mr-2 text-muted-foreground">{r.code}</span>
+                        {r.label}
                       </Td>
-                    ))}
-                  </tr>
+                      {sum.columns.map((c) => (
+                        <Td key={c.key} right mono>
+                          {r.values[c.key] === null || r.values[c.key] === undefined ? "—" : inr(Number(r.values[c.key]))}
+                        </Td>
+                      ))}
+                    </tr>
+                    {r.books && (
+                      <tr className="border-b text-[12px] text-muted-foreground last:border-0">
+                        <Td>
+                          <span className="ml-8">Books (Tally)</span>
+                        </Td>
+                        {sum.columns.map((c) => (
+                          <Td key={c.key} right mono>
+                            <span className={cn(r.differs.includes(c.key) && "font-semibold text-high")}>{r.books?.[c.key] == null ? "—" : inr(Number(r.books[c.key]))}</span>
+                          </Td>
+                        ))}
+                      </tr>
+                    )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
