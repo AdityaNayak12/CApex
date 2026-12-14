@@ -126,9 +126,8 @@ export default function ReconciliationsPage() {
     };
   }, [authFetch, engagementId, kind, panel]);
   const ledgerBooks = kind === "bank" && bookLedgerId !== null;
-  // GST and TDS kinds read their books from the imported Tally vouchers unless a file is chosen instead.
-  const [tallyBooks, setTallyBooks] = useState(true);
-  const fromTally = TALLY_BOOK_KINDS.has(kind) && tallyBooks;
+  // GST and TDS kinds always read their books from the imported Tally vouchers.
+  const fromTally = TALLY_BOOK_KINDS.has(kind);
   const noBookFile = ledgerBooks || fromTally;
 
   const stats = useMemo(() => reconStats(recons), [recons]);
@@ -320,35 +319,29 @@ export default function ReconciliationsPage() {
                     </select>
                   </label>
                 )}
-                {TALLY_BOOK_KINDS.has(kind) && (
-                  <label className="flex items-center gap-2 text-sm">
+                {fromTally ? (
+                  <div className={labelCls}>
+                    <span>{bookFileLabel(kind)}</span>
+                    <span className="text-sm text-foreground">From the imported Tally books</span>
+                  </div>
+                ) : (
+                  <label className={cn(labelCls, ledgerBooks && "opacity-50")}>
+                    <span>
+                      {bookFileLabel(kind)} {ledgerBooks ? <span>(not needed: using the bank ledger)</span> : sourceFiles.some((f) => booksFileRequired(f.name)) ? <span className="text-high">*</span> : <span>(optional for a PDF source)</span>}
+                    </span>
                     <input
-                      type="checkbox"
-                      checked={tallyBooks}
+                      key={`b${fileInputs}`}
+                      type="file"
+                      accept=".csv,.xlsx,.pdf"
+                      disabled={ledgerBooks}
+                      className={inputCls}
                       onChange={(e) => {
-                        setTallyBooks(e.target.checked);
+                        setBookFile(e.target.files?.[0] ?? null);
                         setIdempotencyKey(newIdempotencyKey());
                       }}
                     />
-                    {bookFileLabel(kind)} from the imported Tally books
                   </label>
                 )}
-                <label className={cn(labelCls, noBookFile && "opacity-50")}>
-                  <span>
-                    {bookFileLabel(kind)} {ledgerBooks ? <span>(not needed: using the bank ledger)</span> : fromTally ? <span>(not needed: using the Tally books)</span> : sourceFiles.some((f) => booksFileRequired(f.name)) ? <span className="text-high">*</span> : <span>(optional for a PDF source)</span>}
-                  </span>
-                  <input
-                    key={`b${fileInputs}`}
-                    type="file"
-                    accept=".csv,.xlsx,.pdf"
-                    disabled={noBookFile}
-                    className={inputCls}
-                    onChange={(e) => {
-                      setBookFile(e.target.files?.[0] ?? null);
-                      setIdempotencyKey(newIdempotencyKey());
-                    }}
-                  />
-                </label>
               </>
             ) : (
               <>
