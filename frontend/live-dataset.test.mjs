@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildImportRows,
+  formatImportedAt,
   defaultPeriodRange,
   datasetPillState,
   formatCoverage,
@@ -211,4 +212,19 @@ test("datasetPillState reports loading / unavailable instead of not_started", ()
   assert.equal(datasetPillState(null, null, { error: "boom" }), "unavailable");
   assert.equal(datasetPillState(null, null, { loading: false, error: null }), "not_started");
   assert.equal(datasetPillState(fy26, null, { loading: true }), "not_started");
+});
+
+test("buildImportRows shows the imported file, Tally company and import time", () => {
+  const [xml] = buildImportRows([{ ...fy25, original_filename: "daybook.xml", imported_at: "2026-12-14T09:35:00" }], null);
+  assert.equal(xml.file, "daybook.xml");
+  assert.equal(xml.at, formatImportedAt("2026-12-14T09:35:00"));
+  const [sync] = buildImportRows([{ ...fy25, source: "tally_connector", original_filename: "tally-connector-2025-03-31.xml", tally_company: "Acme Pvt Ltd" }], null);
+  assert.equal(sync.file, "Tally company: Acme Pvt Ltd");
+  assert.equal(sync.at, "—");
+});
+
+test("formatImportedAt reads naive server time as UTC", () => {
+  assert.equal(formatImportedAt("2026-12-14T09:35:00", "Asia/Kolkata"), formatImportedAt("2026-12-14T09:35:00Z", "Asia/Kolkata"));
+  assert.match(formatImportedAt("2026-12-14T09:35:00", "Asia/Kolkata"), /14 Dec 2026.*3:05/i);
+  assert.equal(formatImportedAt(null), "—");
 });

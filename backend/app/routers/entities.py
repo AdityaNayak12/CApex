@@ -3,7 +3,7 @@
 import logging
 from typing import List, Literal, Optional
 from decimal import Decimal
-from datetime import date
+from datetime import date, datetime
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, select
@@ -78,6 +78,10 @@ class PeriodResponse(BaseModel):
     period_start: date
     period_end: date
     source: Optional[str] = None
+    # Latest active batch of that source: which file (or Tally company, for connector syncs) and when.
+    original_filename: Optional[str] = None
+    tally_company: Optional[str] = None
+    imported_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -341,15 +345,15 @@ def list_periods(
             detail=f"Entity with ID {entity_id} not found."
         )
 
-    periods = db.execute(
-        select(FinancialPeriod)
+    rows = db.execute(
+        select(FinancialPeriod, ImportBatch)
         .join(ImportBatch, ImportBatch.financial_period_id == FinancialPeriod.id)
         .where(
             FinancialPeriod.entity_id == entity_id,
             ImportBatch.status == "ACTIVE",
         )
-        .distinct()
-    ).scalars().all()
+        .order_by(ImportBatch.created_at, ImportBatch.id)
+    ).all()
     
     # If a period is missing from FinancialPeriod (legacy), fallback to distinct TrialBalanceSnapshots
     legacy_results = db.execute(
@@ -362,11 +366,24 @@ def list_periods(
     for r in legacy_results:
         period_dict[(r.period_start, r.period_end)] = None
         
-    for p in periods:
-        period_dict[(p.period_start, p.period_end)] = p.source
+    latest: dict = {}
+    for p, b in rows:
+        key = (p.period_start, p.period_end)
+        period_dict[key] = p.source
+        # Ordered oldest first, so the newest batch of the period's own source wins (a later baseline does not).
+        if b.source == p.source or key not in latest:
+            latest[key] = b
 
     sorted_results = sorted(period_dict.items(), key=lambda x: x[0][0], reverse=True)
-    return [
-        PeriodResponse(period_start=k[0], period_end=k[1], source=v)
-        for k, v in sorted_results
-    ]
+    out = []
+    for k, v in sorted_results:
+        b = latest.get(k)
+        out.append(PeriodResponse(
+            period_start=k[0],
+            period_end=k[1],
+            source=v,
+            original_filename=b.original_filename if b else None,
+            tally_company=(b.source_metadata or {}).get("company_name") if b else None,
+            imported_at=b.created_at if b else None,
+        ))
+    return out

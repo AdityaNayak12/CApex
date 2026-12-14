@@ -2248,3 +2248,21 @@ def test_dataset_readiness_endpoint_matches_scrutiny_gate():
     assert got.json()["message"] is None
 
     assert client.get("/entities/999999/dataset-readiness", params=params, headers=headers).status_code == 404
+
+
+def test_periods_report_imported_file_and_time():
+    headers = get_auth_headers()
+    entity = client.post(
+        "/entities", json={"name": "Period File Entity", "materiality_threshold": "0.00"}, headers=headers
+    ).json()
+    upload = client.post(
+        f"/entities/{entity['id']}/upload",
+        params={"clear_only_period": "true", "target_period_start": "2025-04-01", "target_period_end": "2026-03-31"},
+        files={"file": ("daybook-fy26.xml", _strict_fixture_bytes("sample_tally_export.xml"), "text/xml")},
+        headers=headers,
+    )
+    assert upload.status_code == 200, upload.text
+    [period] = client.get(f"/entities/{entity['id']}/periods", headers=headers).json()
+    assert period["original_filename"] == "daybook-fy26.xml"
+    assert period["imported_at"]
+    assert period["tally_company"] is None

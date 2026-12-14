@@ -98,6 +98,9 @@ export interface Period {
   period_start: string;
   period_end: string;
   source?: string;
+  original_filename?: string | null;
+  tally_company?: string | null;
+  imported_at?: string | null;
 }
 
 export type UploadSource = "tally_xml" | "xlsx" | null;
