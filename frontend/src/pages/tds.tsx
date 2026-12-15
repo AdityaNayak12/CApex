@@ -57,7 +57,10 @@ export default function TdsPage() {
   const [filedOn, setFiledOn] = useState("");
   const [asOf, setAsOf] = useState("");
   const [pdfPassword, setPdfPassword] = useState("");
-  const [view, setView] = useState<TdsView>(() => (new URLSearchParams(window.location.search).get("view") === "26as" ? "26as" : "26q"));
+  const [view, setView] = useState<TdsView | "ledgers">(() => {
+    const asked = new URLSearchParams(window.location.search).get("view");
+    return asked === "26as" || asked === "ledgers" ? asked : "26q";
+  });
   const sequence = useRef(0);
 
   const load = useCallback(async () => {
@@ -200,6 +203,7 @@ export default function TdsPage() {
           tabs={[
             { key: "26q", label: "26Q · TDS deducted by this entity", count: run ? byView["26q"].open : undefined },
             { key: "26as", label: "26AS · TDS deducted from this entity", count: run ? byView["26as"].open : undefined },
+            { key: "ledgers", label: "Ledgers from Tally", count: gaps.partiesWithoutPan + gaps.unmappedExpenses || undefined },
           ]}
           cur={view}
           set={setView}
@@ -213,78 +217,103 @@ export default function TdsPage() {
             <Stat label="Deposit match" value={run ? matchRateLabel(run.summary.deposit_match_rate) : "—"} tone="success" sub="Deducted TDS covered by challans" />
             <Stat label="Open exceptions" value={run ? viewTotals.open : "—"} tone="high" sub={run ? `interest ${inr(viewTotals.interest)}` : undefined} />
           </div>
+        </>
+      )}
+      {view === "26as" && (
+        <>
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <Stat label="TDS receivable (books)" value={receivable ? inr(money(receivable.books)) : "—"} sub={run ? undefined : "Run to compute"} />
+            <Stat label="26AS credit" value={receivable?.form26as ? inr(money(receivable.form26as)) : "—"} sub={receivable?.as_of ? `downloaded ${receivable.as_of}` : "No 26AS read"} />
+            <Stat label="Not final in 26AS" value={receivable ? inr(money(receivable.not_final)) : "—"} sub="Credits not yet booked final" />
+            <Stat label="Open exceptions" value={run ? viewTotals.open : "—"} tone="high" />
+          </div>
+        </>
+      )}
 
-          <Card
-            className="mt-4"
-            title="Ledger data from Tally"
-            action={<Chip>{gaps.partiesWithoutPan} parties without PAN · {gaps.unmappedExpenses} unmapped expense ledgers</Chip>}
-            pad={false}
-          >
-            {ledgers.length === 0 ? (
-              <div className="p-4 text-[12px] text-muted-foreground">No ledger carries PAN or TDS details yet. Sync the company from the Tally connector; TDS fields come from the ledger masters.</div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full">
-                  <thead>
-                    <tr className="border-b">
-                      <Th>Ledger</Th>
-                      <Th>Role</Th>
-                      <Th>PAN</Th>
-                      <Th>Deductee type</Th>
-                      <Th>Tally nature of payment</Th>
-                      <Th>Nature used</Th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {ledgers.map((l) => (
-                      <tr key={l.ledger_account_id} className="border-b align-top last:border-0">
-                        <Td>
-                          <div className="font-medium">{l.name}</div>
-                          <div className="text-[11px] text-muted-foreground">{l.group_name}</div>
-                        </Td>
-                        <Td>{l.role === "tds_duty" ? "TDS ledger" : l.role}</Td>
-                        <Td mono className={l.pan_missing ? "text-high" : ""}>{l.pan ?? (l.role === "party" ? "missing" : "—")}</Td>
-                        <Td>{l.deductee_type ?? "—"}</Td>
-                        <Td>{l.tally_nature_of_payment ?? "—"}</Td>
-                        <Td>
-                          {l.role !== "expense" ? (
-                            "—"
-                          ) : mapping?.id === l.ledger_account_id ? (
-                            <div className="flex min-w-56 flex-col gap-1">
-                              <label className="sr-only" htmlFor={`nature-${l.ledger_account_id}`}>Nature of payment</label>
-                              <select id={`nature-${l.ledger_account_id}`} value={mapping.value} onChange={(ev) => setMapping({ ...mapping, value: ev.target.value })} className={inputCls}>
-                                <option value="">Not applicable</option>
-                                {natures.map(([code, n]) => (
-                                  <option key={code} value={code}>{n.section} · {code}</option>
-                                ))}
-                              </select>
-                              <label className="sr-only" htmlFor={`why-${l.ledger_account_id}`}>Rationale</label>
-                              <input id={`why-${l.ledger_account_id}`} value={mapping.rationale} onChange={(ev) => setMapping({ ...mapping, rationale: ev.target.value })} placeholder="Why (required)" className={inputCls} />
-                              <div className="flex gap-2">
-                                <button onClick={saveMapping} disabled={busy || mapping.rationale.trim().length < 3} className="text-[12px] font-semibold text-teal disabled:opacity-50">Save</button>
-                                <button onClick={() => setMapping(null)} className="text-[12px] text-muted-foreground">Cancel</button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="flex flex-col items-start gap-1">
-                              <span className={l.nature_code ? "" : "text-high"}>{l.nature_code ? `${l.section} · ${l.nature_code}` : l.mapping_source === "user" ? "Not applicable" : "Unmapped"}</span>
-                              {l.mapping_source === "user" && <span className="text-[11px] text-muted-foreground">by user: {l.mapping_rationale}</span>}
-                              {canWrite && (
-                                <button onClick={() => setMapping({ id: l.ledger_account_id, value: l.nature_code ?? "", rationale: "" })} className="text-[12px] text-teal hover:underline">
-                                  Change
-                                </button>
-                              )}
-                            </div>
+      {view !== "ledgers" && (
+      <Card className="mt-4" title="Exceptions" action={run && <Chip>run #{run.id} · as of {run.config.as_of}</Chip>} pad={false}>
+        {view === "26q" && gaps.unmappedExpenses > 0 && (
+          <div className="border-b px-4 py-2 text-[12px] text-muted-foreground">
+            {plural(gaps.unmappedExpenses, "expense ledger")} without a nature of payment, so their TDS is not checked.{" "}
+            <button onClick={() => setView("ledgers")} className="text-teal hover:underline">
+              Set natures in Ledgers from Tally
+            </button>
+          </div>
+        )}
+        {!run ? (
+          <div className="p-4 text-[12px] text-muted-foreground">No run yet.</div>
+        ) : shown.length === 0 ? (
+          <div className="p-4 text-[12px] text-muted-foreground">{view === "26as" ? "No exceptions: 26AS credits agree with the TDS receivable in books." : "No exceptions: books liability, deduction and deposit agree."}</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead>
+                <tr className="border-b">
+                  <Th>Code</Th>
+                  <Th>Deductee / section</Th>
+                  <Th>Period</Th>
+                  <Th right>Amount</Th>
+                  <Th right>Interest</Th>
+                  <Th>Explanation</Th>
+                  <Th>State</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((e: TdsException) => (
+                  <tr key={e.id} className="border-b align-top last:border-0">
+                    <Td>
+                      <div className="font-medium">{tdsCodeLabel(e.code)}</div>
+                      <div className="mono text-[11px] text-muted-foreground">owner: {e.owner}</div>
+                    </Td>
+                    <Td>
+                      {e.party ?? "—"}
+                      <div className="mono text-[11px] text-muted-foreground">{e.section ?? ""}</div>
+                    </Td>
+                    <Td mono>{e.period ?? "FY"}</Td>
+                    <Td right mono>{inr(money(e.amount))}</Td>
+                    <Td right mono>{money(e.interest) ? inr(money(e.interest)) : "—"}</Td>
+                    <Td className="max-w-md text-[12px] text-muted-foreground">
+                      {e.explanation}
+                      {e.rationale && <div className="mt-1 text-foreground">Disposition: {e.rationale}</div>}
+                    </Td>
+                    <Td>
+                      {disposition?.id === e.id ? (
+                        <div className="flex min-w-56 flex-col gap-1">
+                          <label className="sr-only" htmlFor={`state-${e.id}`}>State</label>
+                          <select id={`state-${e.id}`} value={disposition.value} onChange={(ev) => setDisposition({ ...disposition, value: ev.target.value })} className={inputCls}>
+                            {STATES.map((s) => (
+                              <option key={s} value={s}>{s}</option>
+                            ))}
+                          </select>
+                          <label className="sr-only" htmlFor={`rationale-${e.id}`}>Rationale</label>
+                          <input id={`rationale-${e.id}`} value={disposition.rationale} onChange={(ev) => setDisposition({ ...disposition, rationale: ev.target.value })} placeholder="Rationale (required)" className={inputCls} />
+                          <div className="flex gap-2">
+                            <button onClick={saveDisposition} disabled={busy || disposition.rationale.trim().length < 3} className="text-[12px] font-semibold text-teal disabled:opacity-50">Save</button>
+                            <button onClick={() => setDisposition(null)} className="text-[12px] text-muted-foreground">Cancel</button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-start gap-1">
+                          <Pill state={e.state} />
+                          {canWrite && (
+                            <button onClick={() => setDisposition({ id: e.id, value: e.state, rationale: "" })} className="text-[12px] text-teal hover:underline">
+                              Disposition
+                            </button>
                           )}
-                        </Td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
+                        </div>
+                      )}
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+      )}
 
+      {view === "26q" && (
+        <>
           <Card
             className="mt-4"
             title="Challans"
@@ -387,13 +416,6 @@ export default function TdsPage() {
       )}
       {view === "26as" && (
         <>
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-            <Stat label="TDS receivable (books)" value={receivable ? inr(money(receivable.books)) : "—"} sub={run ? undefined : "Run to compute"} />
-            <Stat label="26AS credit" value={receivable?.form26as ? inr(money(receivable.form26as)) : "—"} sub={receivable?.as_of ? `downloaded ${receivable.as_of}` : "No 26AS read"} />
-            <Stat label="Not final in 26AS" value={receivable ? inr(money(receivable.not_final)) : "—"} sub="Credits not yet booked final" />
-            <Stat label="Open exceptions" value={run ? viewTotals.open : "—"} tone="high" />
-          </div>
-
           <Card className="mt-4" title="Form 26AS (TDS deducted from this entity)">
             <div className="space-y-3">
               {canWrite && (
@@ -447,77 +469,79 @@ export default function TdsPage() {
         </>
       )}
 
-      <Card className="mt-4" title="Exceptions" action={run && <Chip>run #{run.id} · as of {run.config.as_of}</Chip>} pad={false}>
-        {!run ? (
-          <div className="p-4 text-[12px] text-muted-foreground">No run yet.</div>
-        ) : shown.length === 0 ? (
-          <div className="p-4 text-[12px] text-muted-foreground">{view === "26as" ? "No exceptions: 26AS credits agree with the TDS receivable in books." : "No exceptions: books liability, deduction and deposit agree."}</div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr className="border-b">
-                  <Th>Code</Th>
-                  <Th>Deductee / section</Th>
-                  <Th>Period</Th>
-                  <Th right>Amount</Th>
-                  <Th right>Interest</Th>
-                  <Th>Explanation</Th>
-                  <Th>State</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((e: TdsException) => (
-                  <tr key={e.id} className="border-b align-top last:border-0">
-                    <Td>
-                      <div className="font-medium">{tdsCodeLabel(e.code)}</div>
-                      <div className="mono text-[11px] text-muted-foreground">owner: {e.owner}</div>
-                    </Td>
-                    <Td>
-                      {e.party ?? "—"}
-                      <div className="mono text-[11px] text-muted-foreground">{e.section ?? ""}</div>
-                    </Td>
-                    <Td mono>{e.period ?? "FY"}</Td>
-                    <Td right mono>{inr(money(e.amount))}</Td>
-                    <Td right mono>{money(e.interest) ? inr(money(e.interest)) : "—"}</Td>
-                    <Td className="max-w-md text-[12px] text-muted-foreground">
-                      {e.explanation}
-                      {e.rationale && <div className="mt-1 text-foreground">Disposition: {e.rationale}</div>}
-                    </Td>
-                    <Td>
-                      {disposition?.id === e.id ? (
-                        <div className="flex min-w-56 flex-col gap-1">
-                          <label className="sr-only" htmlFor={`state-${e.id}`}>State</label>
-                          <select id={`state-${e.id}`} value={disposition.value} onChange={(ev) => setDisposition({ ...disposition, value: ev.target.value })} className={inputCls}>
-                            {STATES.map((s) => (
-                              <option key={s} value={s}>{s}</option>
-                            ))}
-                          </select>
-                          <label className="sr-only" htmlFor={`rationale-${e.id}`}>Rationale</label>
-                          <input id={`rationale-${e.id}`} value={disposition.rationale} onChange={(ev) => setDisposition({ ...disposition, rationale: ev.target.value })} placeholder="Rationale (required)" className={inputCls} />
-                          <div className="flex gap-2">
-                            <button onClick={saveDisposition} disabled={busy || disposition.rationale.trim().length < 3} className="text-[12px] font-semibold text-teal disabled:opacity-50">Save</button>
-                            <button onClick={() => setDisposition(null)} className="text-[12px] text-muted-foreground">Cancel</button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex flex-col items-start gap-1">
-                          <Pill state={e.state} />
-                          {canWrite && (
-                            <button onClick={() => setDisposition({ id: e.id, value: e.state, rationale: "" })} className="text-[12px] text-teal hover:underline">
-                              Disposition
-                            </button>
+      {view === "ledgers" && (
+        <>
+          <Card
+            title="Ledger data from Tally"
+            action={<Chip>{gaps.partiesWithoutPan} parties without PAN · {gaps.unmappedExpenses} unmapped expense ledgers</Chip>}
+            pad={false}
+          >
+            {ledgers.length === 0 ? (
+              <div className="p-4 text-[12px] text-muted-foreground">No ledger carries PAN or TDS details yet. Sync the company from the Tally connector; TDS fields come from the ledger masters.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b">
+                      <Th>Ledger</Th>
+                      <Th>Role</Th>
+                      <Th>PAN</Th>
+                      <Th>Deductee type</Th>
+                      <Th>Tally nature of payment</Th>
+                      <Th>Nature used</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ledgers.map((l) => (
+                      <tr key={l.ledger_account_id} className="border-b align-top last:border-0">
+                        <Td>
+                          <div className="font-medium">{l.name}</div>
+                          <div className="text-[11px] text-muted-foreground">{l.group_name}</div>
+                        </Td>
+                        <Td>{l.role === "tds_duty" ? "TDS ledger" : l.role}</Td>
+                        <Td mono className={l.pan_missing ? "text-high" : ""}>{l.pan ?? (l.role === "party" ? "missing" : "—")}</Td>
+                        <Td>{l.deductee_type ?? "—"}</Td>
+                        <Td>{l.tally_nature_of_payment ?? "—"}</Td>
+                        <Td>
+                          {l.role !== "expense" ? (
+                            "—"
+                          ) : mapping?.id === l.ledger_account_id ? (
+                            <div className="flex min-w-56 flex-col gap-1">
+                              <label className="sr-only" htmlFor={`nature-${l.ledger_account_id}`}>Nature of payment</label>
+                              <select id={`nature-${l.ledger_account_id}`} value={mapping.value} onChange={(ev) => setMapping({ ...mapping, value: ev.target.value })} className={inputCls}>
+                                <option value="">Not applicable</option>
+                                {natures.map(([code, n]) => (
+                                  <option key={code} value={code}>{n.section} · {code}</option>
+                                ))}
+                              </select>
+                              <label className="sr-only" htmlFor={`why-${l.ledger_account_id}`}>Rationale</label>
+                              <input id={`why-${l.ledger_account_id}`} value={mapping.rationale} onChange={(ev) => setMapping({ ...mapping, rationale: ev.target.value })} placeholder="Why (required)" className={inputCls} />
+                              <div className="flex gap-2">
+                                <button onClick={saveMapping} disabled={busy || mapping.rationale.trim().length < 3} className="text-[12px] font-semibold text-teal disabled:opacity-50">Save</button>
+                                <button onClick={() => setMapping(null)} className="text-[12px] text-muted-foreground">Cancel</button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex flex-col items-start gap-1">
+                              <span className={l.nature_code ? "" : "text-high"}>{l.nature_code ? `${l.section} · ${l.nature_code}` : l.mapping_source === "user" ? "Not applicable" : "Unmapped"}</span>
+                              {l.mapping_source === "user" && <span className="text-[11px] text-muted-foreground">by user: {l.mapping_rationale}</span>}
+                              {canWrite && (
+                                <button onClick={() => setMapping({ id: l.ledger_account_id, value: l.nature_code ?? "", rationale: "" })} className="text-[12px] text-teal hover:underline">
+                                  Change
+                                </button>
+                              )}
+                            </div>
                           )}
-                        </div>
-                      )}
-                    </Td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+                        </Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </>
+      )}
 
       {view === "26q" && (
         <>
