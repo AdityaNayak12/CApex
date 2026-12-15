@@ -34,6 +34,8 @@ import type { SourceRow } from "../components/FileUploads";
 
 const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const STATES: TdsExceptionState[] = ["open", "reviewed", "resolved", "accepted"];
+const EXCEPTION_PAGE_SIZE = 25;
+const btnCls = "flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated disabled:opacity-50";
 
 type Draft = { id: number; value: string; rationale: string };
 
@@ -57,6 +59,7 @@ export default function TdsPage() {
   const [filedOn, setFiledOn] = useState("");
   const [asOf, setAsOf] = useState("");
   const [pdfPassword, setPdfPassword] = useState("");
+  const [excPage, setExcPage] = useState(1);
   const [view, setView] = useState<TdsView | "ledgers">(() => {
     const asked = new URLSearchParams(window.location.search).get("view");
     return asked === "26as" || asked === "ledgers" ? asked : "26q";
@@ -151,6 +154,9 @@ export default function TdsPage() {
   const exceptions = run?.exceptions ?? [];
   const shown = exceptions.filter((e) => tdsView(e.code) === view);
   const viewTotals = exceptionTotals(shown);
+  const excPages = Math.max(1, Math.ceil(shown.length / EXCEPTION_PAGE_SIZE));
+  const excPageSafe = Math.min(excPage, excPages);
+  const excSlice = shown.slice((excPageSafe - 1) * EXCEPTION_PAGE_SIZE, excPageSafe * EXCEPTION_PAGE_SIZE);
   const byView = { "26q": exceptionTotals(exceptions.filter((e) => tdsView(e.code) === "26q")), "26as": exceptionTotals(exceptions.filter((e) => tdsView(e.code) === "26as")) };
   const receivable = run?.summary.receivable ?? null;
   const natures = pack ? Object.entries(pack.natures) : [];
@@ -206,7 +212,10 @@ export default function TdsPage() {
             { key: "ledgers", label: "Ledgers from Tally", count: gaps.partiesWithoutPan + gaps.unmappedExpenses || undefined },
           ]}
           cur={view}
-          set={setView}
+          set={(v) => {
+            setView(v);
+            setExcPage(1);
+          }}
         />
       </div>
       {view === "26q" && (
@@ -245,69 +254,89 @@ export default function TdsPage() {
         ) : shown.length === 0 ? (
           <div className="p-4 text-[12px] text-muted-foreground">{view === "26as" ? "No exceptions: 26AS credits agree with the TDS receivable in books." : "No exceptions: books liability, deduction and deposit agree."}</div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr className="border-b">
-                  <Th>Code</Th>
-                  <Th>Deductee / section</Th>
-                  <Th>Period</Th>
-                  <Th right>Amount</Th>
-                  <Th right>Interest</Th>
-                  <Th>Explanation</Th>
-                  <Th>State</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((e: TdsException) => (
-                  <tr key={e.id} className="border-b align-top last:border-0">
-                    <Td>
-                      <div className="font-medium">{tdsCodeLabel(e.code)}</div>
-                      <div className="mono text-[11px] text-muted-foreground">owner: {e.owner}</div>
-                    </Td>
-                    <Td>
-                      {e.party ?? "—"}
-                      <div className="mono text-[11px] text-muted-foreground">{e.section ?? ""}</div>
-                    </Td>
-                    <Td mono>{e.period ?? "FY"}</Td>
-                    <Td right mono>{inr(money(e.amount))}</Td>
-                    <Td right mono>{money(e.interest) ? inr(money(e.interest)) : "—"}</Td>
-                    <Td className="max-w-md text-[12px] text-muted-foreground">
-                      {e.explanation}
-                      {e.rationale && <div className="mt-1 text-foreground">Disposition: {e.rationale}</div>}
-                    </Td>
-                    <Td>
-                      {disposition?.id === e.id ? (
-                        <div className="flex min-w-56 flex-col gap-1">
-                          <label className="sr-only" htmlFor={`state-${e.id}`}>State</label>
-                          <select id={`state-${e.id}`} value={disposition.value} onChange={(ev) => setDisposition({ ...disposition, value: ev.target.value })} className={inputCls}>
-                            {STATES.map((s) => (
-                              <option key={s} value={s}>{s}</option>
-                            ))}
-                          </select>
-                          <label className="sr-only" htmlFor={`rationale-${e.id}`}>Rationale</label>
-                          <input id={`rationale-${e.id}`} value={disposition.rationale} onChange={(ev) => setDisposition({ ...disposition, rationale: ev.target.value })} placeholder="Rationale (required)" className={inputCls} />
-                          <div className="flex gap-2">
-                            <button onClick={saveDisposition} disabled={busy || disposition.rationale.trim().length < 3} className="text-[12px] font-semibold text-teal disabled:opacity-50">Save</button>
-                            <button onClick={() => setDisposition(null)} className="text-[12px] text-muted-foreground">Cancel</button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex flex-col items-start gap-1">
-                          <Pill state={e.state} />
-                          {canWrite && (
-                            <button onClick={() => setDisposition({ id: e.id, value: e.state, rationale: "" })} className="text-[12px] text-teal hover:underline">
-                              Disposition
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </Td>
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full">
+                <thead>
+                  <tr className="border-b">
+                    <Th>Code</Th>
+                    <Th>Deductee / section</Th>
+                    <Th>Period</Th>
+                    <Th right>Amount</Th>
+                    <Th right>Interest</Th>
+                    <Th>Explanation</Th>
+                    <Th>State</Th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {excSlice.map((e: TdsException) => (
+                    <tr key={e.id} className="border-b align-top last:border-0">
+                      <Td>
+                        <div className="font-medium">{tdsCodeLabel(e.code)}</div>
+                        <div className="mono text-[11px] text-muted-foreground">owner: {e.owner}</div>
+                      </Td>
+                      <Td>
+                        {e.party ?? "—"}
+                        <div className="mono text-[11px] text-muted-foreground">{e.section ?? ""}</div>
+                      </Td>
+                      <Td mono>{e.period ?? "FY"}</Td>
+                      <Td right mono>{inr(money(e.amount))}</Td>
+                      <Td right mono>{money(e.interest) ? inr(money(e.interest)) : "—"}</Td>
+                      <Td className="max-w-md text-[12px] text-muted-foreground">
+                        {e.explanation}
+                        {e.rationale && <div className="mt-1 text-foreground">Disposition: {e.rationale}</div>}
+                      </Td>
+                      <Td>
+                        {disposition?.id === e.id ? (
+                          <div className="flex min-w-56 flex-col gap-1">
+                            <label className="sr-only" htmlFor={`state-${e.id}`}>State</label>
+                            <select id={`state-${e.id}`} value={disposition.value} onChange={(ev) => setDisposition({ ...disposition, value: ev.target.value })} className={inputCls}>
+                              {STATES.map((s) => (
+                                <option key={s} value={s}>{s}</option>
+                              ))}
+                            </select>
+                            <label className="sr-only" htmlFor={`rationale-${e.id}`}>Rationale</label>
+                            <input id={`rationale-${e.id}`} value={disposition.rationale} onChange={(ev) => setDisposition({ ...disposition, rationale: ev.target.value })} placeholder="Rationale (required)" className={inputCls} />
+                            <div className="flex gap-2">
+                              <button onClick={saveDisposition} disabled={busy || disposition.rationale.trim().length < 3} className="text-[12px] font-semibold text-teal disabled:opacity-50">Save</button>
+                              <button onClick={() => setDisposition(null)} className="text-[12px] text-muted-foreground">Cancel</button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex flex-col items-start gap-1">
+                            <Pill state={e.state} />
+                            {canWrite && (
+                              <button onClick={() => setDisposition({ id: e.id, value: e.state, rationale: "" })} className="text-[12px] text-teal hover:underline">
+                                Disposition
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {excPages > 1 && (
+              <div className="flex items-center justify-between gap-2 border-t px-3 py-2 text-[12px] text-muted-foreground">
+                <span>
+                  {(excPageSafe - 1) * EXCEPTION_PAGE_SIZE + 1}–{Math.min(excPageSafe * EXCEPTION_PAGE_SIZE, shown.length)} of {shown.length}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button type="button" className={btnCls} disabled={excPageSafe <= 1} onClick={() => setExcPage(excPageSafe - 1)}>
+                    Previous
+                  </button>
+                  <span>
+                    Page {excPageSafe} of {excPages}
+                  </span>
+                  <button type="button" className={btnCls} disabled={excPageSafe >= excPages} onClick={() => setExcPage(excPageSafe + 1)}>
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </Card>
       )}
