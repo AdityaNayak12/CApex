@@ -22,6 +22,7 @@ import {
   RECON_GUIDES,
   defaultDayWindow,
   isEvidenceOnly,
+  tdsPageReconciles,
   returnSummaries,
   TALLY_BOOK_KINDS,
 } from "./src/lib/live/reconciliations.ts";
@@ -75,6 +76,23 @@ test("reconRow derives line counts and input name from sources", () => {
   assert.equal(r.pct, Math.round((2 / 3) * 100));
   assert.equal(reconRow(recon({ sources: [], matches: [], exceptions: [] })).input, "—");
   assert.equal(matchedLines(recon()), 2);
+});
+
+test("reconRow flags recons the matcher never compared, and stats skip them", () => {
+  assert.equal(reconRow(recon()).notMatched, false);
+  const pdf26as = recon({
+    kind: "tds_26as", status: "imported", matches: [], exceptions: [],
+    sources: [source("statutory", [], { original_filename: "26as.pdf", validation_status: "evidence_only" }), source("book", [{ row_id: "b1" }, { row_id: "b2" }])],
+  });
+  const row = reconRow(pdf26as);
+  assert.equal(row.notMatched, true);
+  assert.equal(row.tdsPage, true);
+  assert.equal(tdsPageReconciles(pdf26as), true);
+  assert.equal(tdsPageReconciles(recon()), false);
+  assert.equal(reconRow(recon({ status: "imported" })).notMatched, true);
+  // An unmatched recon must not pull the match rate down with its 0 matched lines.
+  assert.equal(reconStats([recon(), pdf26as]).matchRate, reconStats([recon()]).matchRate);
+  assert.equal(reconStats([pdf26as]).openExceptions, null);
 });
 
 test("reconRow and needsBooksFile read every statutory file", () => {
