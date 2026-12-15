@@ -57,7 +57,7 @@ export default function TdsPage() {
   const [filedOn, setFiledOn] = useState("");
   const [asOf, setAsOf] = useState("");
   const [pdfPassword, setPdfPassword] = useState("");
-  const [view, setView] = useState<TdsView>("26q");
+  const [view, setView] = useState<TdsView>(() => (new URLSearchParams(window.location.search).get("view") === "26as" ? "26as" : "26q"));
   const sequence = useRef(0);
 
   const load = useCallback(async () => {

@@ -239,7 +239,7 @@ export default function ReconciliationsPage() {
       />
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <Stat label="Reconciliations" value={loading && !recons.length ? "—" : stats.count} sub={`${stats.approved} approved by partner`} />
-        <Stat label="Open exceptions" value={loading && !recons.length ? "—" : stats.openExceptions} tone="high" sub="Across all recons" />
+        <Stat label="Open exceptions" value={loading && !recons.length ? "—" : (stats.openExceptions ?? "—")} tone="high" sub="Across all recons" />
         <Stat label="Match rate" value={stats.matchRate ?? "—"} tone="success" sub="Weighted by line count" />
         <Stat label="Tolerance" value={stats.tolerance ?? "—"} sub="Tax value · configurable per recon" />
       </div>
@@ -428,7 +428,15 @@ export default function ReconciliationsPage() {
                           {r.matched || "—"}
                         </Td>
                         <Td right mono className={r.exceptions ? "text-high font-semibold" : ""}>
-                          {r.exceptions}
+                          {!r.notMatched ? (
+                            r.exceptions
+                          ) : r.tdsPage ? (
+                            <Link to="/app/tds?view=26as" className="text-[12px] text-teal hover:underline" title="The 26AS PDF is read and reconciled on the TDS page.">
+                              TDS page
+                            </Link>
+                          ) : (
+                            <span title="Not matched: the source has no rows to compare.">—</span>
+                          )}
                         </Td>
                         <Td>
                           <Progress value={r.pct} tone={r.pct === 100 ? "success" : "teal"} />
@@ -700,7 +708,7 @@ export function ReconDetailPage() {
         <Stat label="Books lines" value={row.books} sub="From books source" />
         <Stat label="Source lines" value={row.source} sub={`From ${row.input}`} />
         <Stat label="Matched" value={row.matched} tone="success" sub={`${row.pct}% of lines`} />
-        <Stat label="Exceptions" value={open} tone="high" sub={`${explained} explained`} />
+        <Stat label="Exceptions" value={row.notMatched ? "—" : open} tone={row.notMatched ? undefined : "high"} sub={row.notMatched ? "Not matched" : `${explained} explained`} />
       </div>
 
       {summaries.map((sum) => (
@@ -776,7 +784,22 @@ export function ReconDetailPage() {
       <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_320px]">
         <Card title="Exceptions" action={<span className="text-[12px] text-muted-foreground">Showing {exceptions.length} of {row.exceptions}</span>} pad={false}>
           {exceptions.length === 0 ? (
-            <div className="p-4 text-[12px] text-muted-foreground">No exceptions on this reconciliation.</div>
+            <div className="p-4 text-[12px] text-muted-foreground">
+              {!row.notMatched ? (
+                "No exceptions on this reconciliation."
+              ) : row.tdsPage ? (
+                <>
+                  Nothing was matched here: the 26AS PDF is kept as evidence. The TDS page reads it and checks it against the TDS receivable in books.{" "}
+                  <Link to="/app/tds?view=26as" className="text-teal hover:underline">
+                    Open the TDS page
+                  </Link>
+                </>
+              ) : evidenceOnly ? (
+                "Nothing was matched: the source file is kept as evidence, so no rows were compared."
+              ) : (
+                "Nothing was matched yet, so there are no exceptions to show."
+              )}
+            </div>
           ) : (
             <table className="w-full">
               <thead>
