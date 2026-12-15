@@ -126,9 +126,8 @@ export default function ReconciliationsPage() {
     };
   }, [authFetch, engagementId, kind, panel]);
   const ledgerBooks = kind === "bank" && bookLedgerId !== null;
-  // GST and TDS kinds always read their books from the imported Tally vouchers.
+  // GST and TDS kinds read their books from the imported Tally vouchers unless a books file is chosen.
   const fromTally = TALLY_BOOK_KINDS.has(kind);
-  const noBookFile = ledgerBooks || fromTally;
 
   const stats = useMemo(() => reconStats(recons), [recons]);
   const groups = useMemo(() => groupReconRows(recons), [recons]);
@@ -160,7 +159,7 @@ export default function ReconciliationsPage() {
       toast("Source file required", "Choose a CSV, XLSX, or PDF evidence file first.", "info");
       return;
     }
-    if (mode === "files" && !bookFile && !noBookFile && sourceFiles.some((f) => booksFileRequired(f.name))) {
+    if (mode === "files" && !bookFile && !ledgerBooks && !fromTally && sourceFiles.some((f) => booksFileRequired(f.name))) {
       toast(`${bookFileLabel(kind)} required`, "Without it every source row is reported as missing. It is optional only for a PDF source.", "info");
       return;
     }
@@ -184,7 +183,7 @@ export default function ReconciliationsPage() {
     }
     setImporting(true);
     try {
-      if (mode === "files" && sourceFiles.length) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFiles, noBookFile ? null : bookFile, idempotencyKey, ledgerBooks ? bookLedgerId : null, { amount, days }, fromTally);
+      if (mode === "files" && sourceFiles.length) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFiles, ledgerBooks ? null : bookFile, idempotencyKey, ledgerBooks ? bookLedgerId : null, { amount, days }, fromTally);
       else await createReconciliation(BASE_URL, authFetch, engagementId, { kind, source_rows: sourceRows, book_rows: bookRows, idempotency_key: idempotencyKey });
       toast(mode === "files" ? "Reconciliation imported" : "Reconciliation created");
       setSourceFiles([]);
@@ -319,29 +318,31 @@ export default function ReconciliationsPage() {
                     </select>
                   </label>
                 )}
-                {fromTally ? (
-                  <div className={labelCls}>
-                    <span>{bookFileLabel(kind)}</span>
-                    <span className="text-sm text-foreground">From the imported Tally books</span>
-                  </div>
-                ) : (
-                  <label className={cn(labelCls, ledgerBooks && "opacity-50")}>
-                    <span>
-                      {bookFileLabel(kind)} {ledgerBooks ? <span>(not needed: using the bank ledger)</span> : sourceFiles.some((f) => booksFileRequired(f.name)) ? <span className="text-high">*</span> : <span>(optional for a PDF source)</span>}
-                    </span>
-                    <input
-                      key={`b${fileInputs}`}
-                      type="file"
-                      accept=".csv,.xlsx,.pdf"
-                      disabled={ledgerBooks}
-                      className={inputCls}
-                      onChange={(e) => {
-                        setBookFile(e.target.files?.[0] ?? null);
-                        setIdempotencyKey(newIdempotencyKey());
-                      }}
-                    />
-                  </label>
-                )}
+                <label className={cn(labelCls, ledgerBooks && "opacity-50")}>
+                  <span>
+                    {bookFileLabel(kind)}{" "}
+                    {ledgerBooks ? (
+                      <span>(not needed: using the bank ledger)</span>
+                    ) : fromTally ? (
+                      <span>(optional: taken from the imported Tally books unless a file is chosen)</span>
+                    ) : sourceFiles.some((f) => booksFileRequired(f.name)) ? (
+                      <span className="text-high">*</span>
+                    ) : (
+                      <span>(optional for a PDF source)</span>
+                    )}
+                  </span>
+                  <input
+                    key={`b${fileInputs}`}
+                    type="file"
+                    accept=".csv,.xlsx,.pdf"
+                    disabled={ledgerBooks}
+                    className={inputCls}
+                    onChange={(e) => {
+                      setBookFile(e.target.files?.[0] ?? null);
+                      setIdempotencyKey(newIdempotencyKey());
+                    }}
+                  />
+                </label>
               </>
             ) : (
               <>
