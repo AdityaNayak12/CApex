@@ -102,6 +102,9 @@ export const defaultDayWindow = (kind: ReconciliationKind): number => (kind === 
 // A PDF source is kept as evidence: nothing is matched, so the matched / exceptions state is the reviewer's call.
 export const isEvidenceOnly = (r: Reconciliation): boolean => sourcesOf(r, "statutory").some((s) => s.validation_status === "evidence_only");
 
+// A 26AS PDF is read and reconciled on the TDS page, not here.
+export const tdsPageReconciles = (r: Reconciliation): boolean => r.kind === "tds_26as" && isEvidenceOnly(r);
+
 const TABLE_LABELS: Record<string, string> = {
   "3.1(a)": "Outward taxable supplies",
   "3.1(b)": "Outward zero-rated supplies",
@@ -227,6 +230,9 @@ export interface ReconRow {
   matched: number;
   exceptions: number;
   openExceptions: number;
+  // The matcher never compared rows (no source rows, or not run yet), so 0 exceptions would read as "agrees".
+  notMatched: boolean;
+  tdsPage: boolean;
   pct: number;
   status: ReconciliationStatus;
   input: string;
@@ -247,6 +253,8 @@ export function reconRow(r: Reconciliation): ReconRow {
     matched,
     exceptions: r.exceptions.length,
     openExceptions: r.exceptions.filter((e) => e.status === "open").length,
+    notMatched: source === 0 || r.status === "not_started" || r.status === "imported",
+    tdsPage: tdsPageReconciles(r),
     pct: denom ? Math.min(100, Math.round((matched / denom) * 100)) : 0,
     status: r.status,
     input: statutory.length === 0 ? "—" : statutory.length === 1 ? statutory[0].original_filename : `${statutory[0].original_filename} +${statutory.length - 1} more`,
@@ -259,14 +267,14 @@ export function groupReconRows(recons: readonly Reconciliation[]): Array<{ label
 
 export function reconStats(all: readonly Reconciliation[]) {
   const recons = all.filter((r) => r.status !== "discarded");
-  const rows = recons.map(reconRow);
+  const rows = recons.map(reconRow).filter((r) => !r.notMatched);
   const denom = rows.reduce((a, r) => a + Math.max(r.books, r.source), 0);
   const matched = rows.reduce((a, r) => a + r.matched, 0);
   const tol = recons[0]?.tolerance_config?.amount_tolerance;
   return {
     count: recons.length,
     approved: recons.filter((r) => r.status === "approved").length,
-    openExceptions: rows.reduce((a, r) => a + r.openExceptions, 0),
+    openExceptions: rows.length ? rows.reduce((a, r) => a + r.openExceptions, 0) : null,
     matchRate: denom ? `${((matched / denom) * 100).toFixed(1)}%` : null,
     tolerance: tol === undefined || tol === null || tol === "" ? null : `±₹${String(tol)}`,
   };
