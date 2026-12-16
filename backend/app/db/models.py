@@ -242,6 +242,8 @@ class ImportBatch(Base):
             "content_sha256",
             name="uq_import_batch_entity_content_sha256",
         ),
+        # Hot path: active batches of an entity, ordered by id.
+        Index("ix_import_batches_entity_status_id", "entity_id", "status", "id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -254,7 +256,8 @@ class ImportBatch(Base):
     parser_version: Mapped[str] = mapped_column(String(50), nullable=False, default="1")
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="ACTIVE")
     kind: Mapped[str] = mapped_column(String(30), nullable=False, default="journal", server_default="journal")
-    raw_source_bytes: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
+    # Deferred: the whole uploaded file; batch lookups must not load it.
+    raw_source_bytes: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True, deferred=True)
     coverage_start: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     coverage_end: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     source_family: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
