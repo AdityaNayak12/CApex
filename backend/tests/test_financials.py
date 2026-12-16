@@ -846,3 +846,20 @@ def test_pack_rejects_clubbing_without_materiality_and_a_tie_to_an_unknown_sub_h
     next(n for n in data["notes"] if n["code"] == "N.OEX")["tie_head"] = "nope"
     with pytest.raises(formatpack.FormatPackError, match="unknown sub-head"):
         formatpack._build(json.dumps(data).encode())
+
+
+def test_pdf_ageing_amounts_fit_their_columns():
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    from reportlab.platypus import Table
+
+    from app.financials.pdf import _note, _Units
+
+    buckets = ["Unbilled", "Less than 6 months", "6 months – 1 year", "1–2 years", "2–3 years", "More than 3 years"]
+    for amounts, total in ((["0", "2950898.41", "628194.04", "0", "0", "0"], "3579092.45"), (["0", "-12345678901.12", "0", "0", "0", "1"], "-12345678900.12")):
+        note = {"number": 5, "title": "Trade receivables", "lines": [], "ageing": {"as_of": "2026-03-31", "buckets": buckets, "rows": [{"category": "Undisputed – considered good", "amounts": amounts, "total": total}]}}
+        parts = _note(note, {}, _Units(None), False, {}, {}, ("2026", "2025"))
+        table = next(p for p in [*parts[0]._content, *parts[1:]] if isinstance(p, Table) and len(p._argW) == 8)
+        assert abs(sum(table._argW) - 170 * 72 / 25.4) < 0.01
+        for col, text in enumerate(table._cellvalues[1][1:], start=1):
+            style = table._cellStyles[1][col]
+            assert stringWidth(text, style.fontname, style.fontsize) + style.leftPadding + style.rightPadding <= table._argW[col] + 0.01, text
