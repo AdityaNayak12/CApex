@@ -3,7 +3,7 @@ import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Stat, Th, Td } from "../components/ui/bits";
+import { Card, Chip, Empty, FlowRail, PageHeader, Pill, SegTabs, Stat, Th, Td } from "../components/ui/bits";
 import {
   createAisRun,
   getAisMappings,
@@ -54,6 +54,7 @@ export default function AisPage() {
   const [partyDraft, setPartyDraft] = useState<Record<string, string>>({});
   const [mappingRationale, setMappingRationale] = useState("");
   const [linkRationale, setLinkRationale] = useState("");
+  const [view, setView] = useState<"findings" | "parties">("findings");
   const sequence = useRef(0);
 
   const load = useCallback(async () => {
@@ -295,7 +296,22 @@ export default function AisPage() {
         </Card>
       )}
 
-      {links && (
+      <div className="mt-4">
+        <SegTabs
+          tabs={[
+            { key: "findings", label: "Findings", count: run ? run.open_exceptions : undefined },
+            { key: "parties", label: "Reporting parties", count: pending.length || undefined },
+          ]}
+          cur={view}
+          set={setView}
+        />
+      </div>
+
+      {view === "findings" && !run && <div className="mt-4"><Empty text="No run yet. Confirm the categories and reporting parties, then run the AIS reconciliation." /></div>}
+
+      {view === "parties" && !links && <div className="mt-4"><Empty text="Upload the AIS to list its reporting parties." /></div>}
+
+      {view === "parties" && links && (
         <Card className="mt-4" title="Reporting parties" pad={false}>
           {links.counterparties.length === 0 ? (
             <div className="p-4 text-[12px] text-muted-foreground">No party-level rows in this AIS.</div>
@@ -369,7 +385,7 @@ export default function AisPage() {
           )}
         </Card>
       )}
-      {run && (
+      {view === "findings" && run && (
         <>
           <Card className="mt-4" title="Results by category" action={<Chip>run #{run.id} · {run.created_at.slice(0, 10)}</Chip>} pad={false}>
             <div className="overflow-x-auto">
