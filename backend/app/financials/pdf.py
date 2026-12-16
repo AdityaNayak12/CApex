@@ -19,6 +19,7 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from app.financials.notes import display_rows, face_parts, full_face, tail_notes
@@ -357,10 +358,19 @@ def _note(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units:
     ageing = note.get("ageing")
     if ageing:
         parts.append(_p(f"Ageing as at {ageing['as_of']}, from the date of the transaction (no due dates specified).", SMALL))
-        width = 120 * mm / (len(ageing["buckets"]) + 1)
+        n = len(ageing["buckets"]) + 1
+        shown = [r for r in ageing["rows"] if _d(r["total"])]
+        amounts = [[units.show(a) for a in r["amounts"]] + [units.show(r["total"])] for r in shown]
         rows = [[_p("Particulars", SMALL), *(_p(b, SMALL) for b in ageing["buckets"]), _p("Total", SMALL)]]
-        rows += [[_p(r["category"], SMALL), *(units.show(a) for a in r["amounts"]), units.show(r["total"])] for r in ageing["rows"] if _d(r["total"])]
-        parts.append(_table(rows, [50 * mm] + [width] * (len(ageing["buckets"]) + 1)))
+        rows += [[_p(r["category"], SMALL), *a] for r, a in zip(shown, amounts)]
+        # Seven amount columns share the page: widen them to the widest figure (Particulars keeps at least 30 mm),
+        # and shrink the figures only when even that is too narrow, so no amount spills into the next cell.
+        need = max((stringWidth(s, "Helvetica", 8.5) for a in amounts for s in a), default=0)
+        width = min(max(need + 6, 120 * mm / n), 140 * mm / n)
+        table = _table(rows, [170 * mm - n * width] + [width] * n)
+        table.setStyle(TableStyle([("LEFTPADDING", (1, 1), (-1, -1), 3), ("RIGHTPADDING", (1, 1), (-1, -1), 3),
+                                   ("FONTSIZE", (1, 1), (-1, -1), min(8.5, 8.5 * (width - 6) / need) if need else 8.5)]))
+        parts.append(table)
         if ageing.get("brought_forward_note"):
             parts.append(_p(ageing["brought_forward_note"], SMALL))
     if note.get("inputs"):
