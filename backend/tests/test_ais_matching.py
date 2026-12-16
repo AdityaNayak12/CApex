@@ -1,4 +1,4 @@
-"""AIS matching passes M001-M004/M009, variance codes and the run fingerprint (AIS M3)."""
+"""AIS matching (ais-v2): only AIS-reported groups, exact match or a difference, variance codes and the run fingerprint."""
 
 from datetime import date
 from decimal import Decimal
@@ -23,15 +23,15 @@ def _by_key(result):
 
 def test_config_defaults_are_versioned_data_and_overridable():
     config = load_config()
-    assert config == {"version": "ais-config-v1", "rounding_tolerance": Decimal("10.00"), "cutoff_days": 15}
+    assert config == {"version": "ais-config-v2", "cutoff_days": 15}  # no rounding tolerance: the CA decides every difference
     assert load_config({"cutoff_days": 30})["cutoff_days"] == 30
-    assert config_hash(config) != config_hash(load_config({"rounding_tolerance": "5"}))
+    assert config_hash(config) != config_hash(load_config({"cutoff_days": 30}))
 
 
-def test_each_pass_and_its_code():
+def test_exact_match_or_a_difference_for_the_ca():
     ais = [
         _ais("a1", "exact", "100000"),
-        _ais("a2", "round", "50004"),
+        _ais("a2", "paise", "50000"),
         _ais("a3", "gst", "118000"),
         _ais("a4", "late", "30000"),
         _ais("a5", "missing", "75000"),
@@ -39,7 +39,7 @@ def test_each_pass_and_its_code():
     ]
     books = [
         _book(1, "exact", "100000"),
-        _book(2, "round", "50000"),
+        _book(2, "paise", "49999.60"),
         _book(3, "gst", "100000", gst="18000"),
         _book(4, "late", "30000", on=date(2026, 4, 8)),  # booked next year, inside the 15-day window
         _book(5, "partial", "60000"),
@@ -48,35 +48,24 @@ def test_each_pass_and_its_code():
     result = reconcile(ais, books, config=load_config(), **FY)
     m = _by_key(result)
     assert (m[("RECEIPT_TDS", "exact")]["rule_id"], m[("RECEIPT_TDS", "exact")]["code"]) == ("AIS-M001", None)
-    assert (m[("RECEIPT_TDS", "round")]["rule_id"], m[("RECEIPT_TDS", "round")]["code"]) == ("AIS-M002", "ROUNDING")
-    assert (m[("RECEIPT_TDS", "gst")]["rule_id"], m[("RECEIPT_TDS", "gst")]["code"]) == ("AIS-M003", "GST_COMPONENT")
+    # No tolerance, no GST or timing pass: each is a difference with its amount
+    assert {k[1]: (g["rule_id"], g["code"]) for k, g in m.items() if k[1] != "exact"} == {
+        "paise": ("AIS-M009", "AMOUNT_DIFF"), "gst": ("AIS-M009", "AMOUNT_DIFF"), "late": ("AIS-M009", "NOT_IN_BOOKS"),
+        "missing": ("AIS-M009", "NOT_IN_BOOKS"), "partial": ("AIS-M009", "AMOUNT_DIFF"),
+    }
     late = m[("RECEIPT_TDS", "late")]
-    assert (late["rule_id"], late["status"], late["code"], late["timing_adjustment"]) == ("AIS-M004", "review", "TIMING", Decimal("30000.00"))
-    assert late["books_total"] == 0 and late["journal_line_ids"] == []  # next-year line explains, never counts
-    assert m[("RECEIPT_TDS", "missing")]["code"] == "NOT_IN_BOOKS"
-    assert m[("RECEIPT_TDS", "partial")]["code"] == "AMOUNT_DIFF"
-    assert m[("RECEIPT_TDS", "books_only")]["code"] == "NOT_IN_AIS"
+    assert late["books_total"] == 0 and late["journal_line_ids"] == []  # next-year line never counts...
+    assert late["cutoff"]["after_fy_end"] == Decimal("30000.00")  # ...but is shown to the CA
+    assert ("RECEIPT_TDS", "books_only") not in m  # only what the AIS reports is reconciled
 
     exceptions = {(e["key"], e["code"]): e for e in result["exceptions"]}
     assert exceptions[("missing", "NOT_IN_BOOKS")]["amount"] == Decimal("75000.00")
     assert exceptions[("missing", "NOT_IN_BOOKS")]["owner"] == "client"
     assert exceptions[("partial", "AMOUNT_DIFF")]["amount"] == Decimal("30000.00")
-    assert exceptions[("books_only", "NOT_IN_AIS")]["amount"] == Decimal("40000.00")
-    assert exceptions[("round", "ROUNDING")]["owner"] == "manager"
-    assert exceptions[("gst", "GST_COMPONENT")]["state"] == "resolved"
-    assert ("exact", None) not in exceptions
-    # Every difference gets exactly one code from the enum.
+    assert exceptions[("paise", "AMOUNT_DIFF")]["amount"] == Decimal("0.40")
+    assert all(e["state"] == "open" for e in result["exceptions"])
     assert all(e["code"] in classify.VARIANCE_CODES for e in result["exceptions"])
     assert len(result["exceptions"]) == len([g for g in result["matches"] if g["delta"] != 0])
-
-
-def test_timing_before_year_end_and_tolerance_boundary():
-    # Books 31 Mar, AIS reports it next year: books exceed AIS by the window's entries.
-    result = reconcile([_ais("a1", "p", "20000")], [_book(1, "p", "20000"), _book(2, "p", "5000", on=date(2026, 3, 25))], config=load_config(), **FY)
-    assert _by_key(result)[("RECEIPT_TDS", "p")]["code"] == "TIMING"
-    # Just outside the rounding tolerance is not ROUNDING.
-    result = reconcile([_ais("a1", "p", "1010.01")], [_book(1, "p", "1000")], config=load_config(), **FY)
-    assert _by_key(result)[("RECEIPT_TDS", "p")]["code"] == "AMOUNT_DIFF"
 
 
 def test_modified_value_wins_and_reported_value_is_kept():
@@ -110,7 +99,7 @@ def test_rerun_gives_identical_fingerprint_in_any_input_order():
     first = reconcile(ais, books, config=load_config(), **FY)
     again = reconcile(list(reversed(ais)), list(reversed(books)), config=load_config(), **FY)
     assert first["fingerprint"] == again["fingerprint"]
-    assert first["fingerprint"] != reconcile(ais, books, config=load_config({"rounding_tolerance": "20"}), **FY)["fingerprint"]
+    assert first["fingerprint"] != reconcile(ais, books, config=load_config({"cutoff_days": 20}), **FY)["fingerprint"]
 
 
 def test_inactive_ais_rows_never_count():

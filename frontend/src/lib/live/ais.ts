@@ -81,7 +81,7 @@ export type AisRun = {
   id: number;
   source_id: number;
   rule_version: string;
-  config: { version: string; rounding_tolerance: string; cutoff_days: number };
+  config: { version: string; rounding_tolerance?: string; cutoff_days: number };
   config_hash: string;
   input_fingerprint: string;
   result_fingerprint: string;
