@@ -42,7 +42,7 @@ export default function ClientTrialBalanceCheck({ engagementId, canWrite }: { en
 
   return (
     <Card
-      className="xl:col-span-2"
+      className="@5xl:col-span-2"
       title="Client trial balance vs books"
       pad={false}
       action={

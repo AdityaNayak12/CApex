@@ -189,7 +189,7 @@ export default function AisPage() {
         </Card>
       )}
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
         <Stat label="AIS rows" value={latest ? latest.row_count : "—"} sub={latest ? `FY ${latest.fy} · as of ${latest.as_of.slice(0, 10)}` : "Upload to start"} />
         <Stat label="Categories to confirm" value={mappings ? reconcilable.filter((c) => c.status !== "confirmed").length : "—"} tone="high" />
         <Stat label="Parties to confirm" value={links ? pending.length : "—"} tone="high" sub={links ? `${links.counterparties.length} reporting parties` : undefined} />

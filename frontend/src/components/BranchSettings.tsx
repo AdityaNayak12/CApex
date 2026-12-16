@@ -103,7 +103,7 @@ export function BranchSettings() {
         </table>
       )}
       {canWrite && (
-        <form onSubmit={addBranch} className="mt-3 grid gap-2 md:grid-cols-[1fr_180px_130px_auto] md:items-end">
+        <form onSubmit={addBranch} className="mt-3 grid gap-2 @lg:grid-cols-[1fr_180px_130px_auto] @lg:items-end">
           <div>
             <label htmlFor={ids.name} className="caps">Branch name</label>
             <input id={ids.name} value={name} onChange={(e) => setName(e.target.value)} placeholder="Head office" className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm" />

@@ -60,7 +60,7 @@ export default function SettingsPage() {
   return (
     <Shell>
       <PageHeader eyebrow={user?.organization_name ?? "Settings"} title="Settings" />
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid gap-4 @5xl:grid-cols-2">
         <Card title="Appearance">
           <div className="grid grid-cols-2 gap-2">
             {(["dark", "light"] as const).map((t) => (

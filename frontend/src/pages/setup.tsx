@@ -113,7 +113,7 @@ export default function SetupPage() {
     <Shell>
       <PageHeader title="Client entity & financial period" desc="Add the client entity, set the financial period and review. Records are scoped to your organisation and invisible to any other firm." />
 
-      <div className="grid gap-5 lg:grid-cols-[220px_1fr]">
+      <div className="grid gap-5 @3xl:grid-cols-[220px_1fr]">
         <ol className="card rise self-start p-2">
           {steps.map((s, i) => (
             <li key={s}>
@@ -133,8 +133,8 @@ export default function SetupPage() {
         <div className="space-y-4">
           {step === 0 && (
             <Card title="Client entity">
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="md:col-span-2">
+              <div className="grid gap-4 @lg:grid-cols-2">
+                <div className="@lg:col-span-2">
                   <Field label="Legal name" value={entityName} placeholder="Legal name" onChange={editEntity(setEntityName)} />
                 </div>
                 <div>
@@ -165,7 +165,7 @@ export default function SetupPage() {
 
           {step === 1 && (
             <Card title="Financial period & engagement">
-              <div className="grid gap-4 md:grid-cols-3">
+              <div className="grid gap-4 @lg:grid-cols-3">
                 <Field label="Financial year" value={fy} onChange={setFy} />
                 <Field label="Period start" value={periodStart} mono onChange={setPeriodStart} />
                 <Field label="Period end" value={periodEnd} mono onChange={setPeriodEnd} />
@@ -178,7 +178,7 @@ export default function SetupPage() {
 
           {step === 2 && (
             <Card title="Review & create">
-              <dl className="grid gap-x-8 gap-y-3 text-[13px] md:grid-cols-2">
+              <dl className="grid gap-x-8 gap-y-3 text-[13px] @lg:grid-cols-2">
                 {[
                   ["Organisation", authUser?.organization_name ?? "—"],
                   ["Entity", entityName.trim() || "—"],

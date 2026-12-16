@@ -188,7 +188,7 @@ export default function ImportPage() {
         }
       />
 
-      <div className="grid gap-4 xl:grid-cols-[320px_1fr]">
+      <div className="grid gap-4 @5xl:grid-cols-[320px_1fr]">
         <div className="space-y-4">
           <Card title="Source" pad={false}>
             <ul className="p-2">
@@ -264,7 +264,7 @@ export default function ImportPage() {
             {phase === "idle" && src !== "recon" && src !== "tally-connector" && (
               <div className="space-y-3">
                 {src === "erp" && <SegTabs cur={erpAdapter} set={setErpAdapter} tabs={[{ key: "zoho", label: "Zoho" }, { key: "sap", label: "SAP" }]} />}
-                <div className="grid gap-3 md:grid-cols-2">
+                <div className="grid gap-3 @lg:grid-cols-2">
                   <div>
                     <div className="caps">Period start</div>
                     <input type="date" value={periodStart} onChange={(e) => setPeriodStart(e.target.value)} className={fieldCls} />
@@ -350,7 +350,7 @@ export default function ImportPage() {
                   ))}
                 </ol>
                 {phase === "done" && (
-                  <div className="mt-3 grid gap-2 text-[12px] md:grid-cols-3">
+                  <div className="mt-3 grid gap-2 text-[12px] @lg:grid-cols-3">
                     <div className="rounded-md bg-elevated p-2">
                       <div className="caps">Documents</div>
                       <div className="mono mt-0.5 font-semibold">{summary?.documents?.toLocaleString("en-IN") ?? "—"}</div>
@@ -409,7 +409,7 @@ export default function ImportPage() {
 
           {batch && (
             <Card title={`Validation report · ${batch.id}`}>
-              <div className="grid gap-4 md:grid-cols-[1fr_1fr]">
+              <div className="grid gap-4 @lg:grid-cols-[1fr_1fr]">
                 <dl className="space-y-2 text-[12px]">
                   {[
                     ["File", batch.file],

@@ -246,7 +246,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
             <FileCheck2 className="size-3.5" /> Audit pack
           </Link>
         </header>
-        <main className="flex-1 overflow-y-auto p-6">{children}</main>
+        {/* Capped, centred column: hiding the sidebar adds margin instead of stretching the page.
+            @container lets page grids break on this column's width, not the window's. */}
+        <main className="@container flex-1 overflow-y-auto p-6">
+          <div className="mx-auto w-full max-w-[1440px]">{children}</div>
+        </main>
       </div>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
       {helpOpen && <ShortcutsDialog onClose={() => setHelpOpen(false)} />}
