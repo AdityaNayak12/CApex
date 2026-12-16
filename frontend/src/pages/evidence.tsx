@@ -369,7 +369,7 @@ export default function EvidencePage() {
         }
       />
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
         <Stat label="Yet to be received" value={loading && !room ? "—" : stats.requested + stats.rejected} tone="high" sub={canManage && stats.drafts ? `+${stats.drafts} drafts not sent · ${stats.rejected} rejected` : `Sent to client · ${stats.rejected} rejected`} />
         <Stat label="Awaiting staff review" value={loading && !room ? "—" : stats.review} tone="teal" sub="Uploaded, not yet accepted" />
         <Stat label="Accepted" value={loading && !room ? "—" : stats.accepted} tone="success" sub="Accepted by reviewer" />
@@ -383,13 +383,13 @@ export default function EvidencePage() {
           <Empty text="Evidence room could not be loaded." />
         </div>
       ) : (
-        <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_400px]">
+        <div className="mt-4 grid gap-4 @5xl:grid-cols-[1fr_400px]">
           <div className="space-y-4">
             {panel === "request" && canManage && (
               <Card title="Request evidence" action={<span className="text-[12px] text-muted-foreground">{selFolder ? `Folder · ${selFolder.name}` : "Root"}</span>}>
-                <form onSubmit={submitRequest} className="grid gap-2 sm:grid-cols-2">
-                  <input required value={reqTitle} onChange={(e) => setReqTitle(e.target.value)} placeholder="Request title, e.g. Signed bank confirmation" aria-label="Request title" className={cn(inputCls, "sm:col-span-2")} />
-                  <textarea value={reqDescription} onChange={(e) => setReqDescription(e.target.value)} placeholder="Description" aria-label="Request description" className={cn(inputCls, "min-h-16 sm:col-span-2")} />
+                <form onSubmit={submitRequest} className="grid gap-2 @sm:grid-cols-2">
+                  <input required value={reqTitle} onChange={(e) => setReqTitle(e.target.value)} placeholder="Request title, e.g. Signed bank confirmation" aria-label="Request title" className={cn(inputCls, "@sm:col-span-2")} />
+                  <textarea value={reqDescription} onChange={(e) => setReqDescription(e.target.value)} placeholder="Description" aria-label="Request description" className={cn(inputCls, "min-h-16 @sm:col-span-2")} />
                   <input inputMode="numeric" value={reqAssignee} onChange={(e) => setReqAssignee(e.target.value)} placeholder="Assignee user ID (optional)" aria-label="Assignee user ID" className={inputCls} />
                   <input type="date" value={reqDue} onChange={(e) => setReqDue(e.target.value)} aria-label="Due date" className={inputCls} />
                   <button type="submit" disabled={saving || !reqTitle.trim()} className="col-span-full flex items-center justify-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">

@@ -67,7 +67,7 @@ export function DisclosureEditor({ disclosure, ledgers, balances, canWrite, busy
       {disclosure.fields.map((field) => {
         if (field.type !== "table") {
           return (
-            <div key={field.name} className="grid gap-1 md:grid-cols-[16rem_1fr] md:items-center">
+            <div key={field.name} className="grid gap-1 @lg:grid-cols-[16rem_1fr] @lg:items-center">
               <label htmlFor={`${prefix}-${field.name}`} className="text-muted-foreground">{field.label}{field.required && " *"}</label>
               <FieldInput id={`${prefix}-${field.name}`} field={field} value={value[field.name]} onChange={(v) => set(field.name, v)} ledgers={ledgers} disabled={disabled} />
             </div>

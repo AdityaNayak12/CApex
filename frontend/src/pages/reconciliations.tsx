@@ -236,7 +236,7 @@ export default function ReconciliationsPage() {
           </button>
         }
       />
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
         <Stat label="Reconciliations" value={loading && !recons.length ? "—" : stats.count} sub={`${stats.approved} approved by partner`} />
         <Stat label="Open exceptions" value={loading && !recons.length ? "—" : (stats.openExceptions ?? "—")} tone="high" sub="Across all recons" />
         <Stat label="Match rate" value={stats.matchRate ?? "—"} tone="success" sub="Weighted by line count" />
@@ -258,7 +258,7 @@ export default function ReconciliationsPage() {
             />
           }
         >
-          <form onSubmit={submit} className="grid gap-3 md:grid-cols-2">
+          <form onSubmit={submit} className="grid gap-3 @lg:grid-cols-2">
             <label className={labelCls}>
               Reconciliation kind
               <select value={kind} onChange={(e) => changeKind(e.target.value)} className={inputCls}>
@@ -269,10 +269,10 @@ export default function ReconciliationsPage() {
                 ))}
               </select>
             </label>
-            <ReconGuideBox guide={RECON_GUIDES[kind]} className="md:col-span-2" />
+            <ReconGuideBox guide={RECON_GUIDES[kind]} className="@lg:col-span-2" />
             {mode === "files" ? (
               <>
-                <div className={cn(labelCls, "md:col-span-2")}>
+                <div className={cn(labelCls, "@lg:col-span-2")}>
                   <span>{sourceFileLabel(kind)}</span>
                   <FileDrop
                     accept=".csv,.xlsx,.pdf"
@@ -357,7 +357,7 @@ export default function ReconciliationsPage() {
               </>
             )}
             {mode === "files" && (
-              <div className="grid grid-cols-2 gap-3 md:col-span-2">
+              <div className="grid grid-cols-2 gap-3 @lg:col-span-2">
                 <label className={labelCls}>
                   Amount tolerance (₹)
                   <input inputMode="decimal" value={amountTolerance} onChange={(e) => setAmountTolerance(e.target.value)} className={cn(inputCls, "mono")} />
@@ -370,7 +370,7 @@ export default function ReconciliationsPage() {
                 </label>
               </div>
             )}
-            <div className="flex items-end md:col-span-2">
+            <div className="flex items-end @lg:col-span-2">
               <button type="submit" disabled={importing} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">
                 <Upload className="size-4" /> {importing ? "Working…" : mode === "files" ? "Import and reconcile" : "Create and reconcile"}
               </button>
@@ -705,7 +705,7 @@ export function ReconDetailPage() {
         </Card>
       )}
 
-      <div className="grid gap-4 md:grid-cols-4">
+      <div className="grid gap-4 @lg:grid-cols-4">
         <Stat label="Books lines" value={row.books} sub="From books source" />
         <Stat label="Source lines" value={row.source} sub={`From ${row.input}`} />
         <Stat label="Matched" value={row.matched} tone="success" sub={`${row.pct}% of lines`} />
@@ -782,7 +782,7 @@ export function ReconDetailPage() {
         </Card>
       )}
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_320px]">
+      <div className="mt-4 grid gap-4 @5xl:grid-cols-[1fr_320px]">
         <Card title="Exceptions" action={<span className="text-[12px] text-muted-foreground">Showing {exceptions.length} of {row.exceptions}</span>} pad={false}>
           {exceptions.length === 0 ? (
             <div className="p-4 text-[12px] text-muted-foreground">
@@ -922,7 +922,7 @@ function ReconGuideBox({ guide, className }: { guide: ReconGuide; className?: st
   return (
     <div className={cn("rounded-md border bg-elevated/50 p-3 text-[12px]", className)}>
       <div className="caps mb-1.5 text-[10px]">What you need</div>
-      <dl className="grid gap-1.5 md:grid-cols-[110px_1fr]">
+      <dl className="grid gap-1.5 @lg:grid-cols-[110px_1fr]">
         <dt className="text-muted-foreground">Source file</dt>
         <dd>{guide.source}</dd>
         <dt className="text-muted-foreground">Books side</dt>

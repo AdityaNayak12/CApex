@@ -241,7 +241,7 @@ export default function AnalyticsPage() {
         }
       />
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
         <Stat label="Total assets" value={pending ? "—" : money(stats?.totalAssets ?? null)} sub={asAt ? `As at ${asAt}` : "Approved Schedule III mappings"} />
         <Stat label={`Revenue${fyShort(report?.financial_year ?? null)}`} value={pending ? "—" : money(stats?.revenue ?? null)} tone="teal" sub={stats?.revenueLines ? `${stats.revenueLines} revenue line${stats.revenueLines === 1 ? "" : "s"} in P&L schedule` : "No mapped revenue line"} />
         <Stat
@@ -292,9 +292,9 @@ export default function AnalyticsPage() {
       )}
 
       {view && sched && tab === "Schedule III" && (
-        <div className="mt-4 grid gap-4 xl:grid-cols-2">
+        <div className="mt-4 grid gap-4 @5xl:grid-cols-2">
           {sched.assets.length === 0 && sched.liabilities.length === 0 ? (
-            <div className="xl:col-span-2">
+            <div className="@5xl:col-span-2">
               <Empty text="No approved Schedule III mappings yet. Approve account mappings below to build the lead schedules." />
             </div>
           ) : (
@@ -303,9 +303,9 @@ export default function AnalyticsPage() {
               <ScheduleTable title="Equity & liabilities" rows={sched.liabilities} total={sched.totalLiabilities} totalPy={sched.totalLiabilitiesPy} asAt={asAt} asAtPy={asAtPy} />
             </>
           )}
-          <div className="text-[12px] text-muted-foreground xl:col-span-2">Classified by balance sign; contra balances may appear under the opposite heading.</div>
+          <div className="text-[12px] text-muted-foreground @5xl:col-span-2">Classified by balance sign; contra balances may appear under the opposite heading.</div>
 
-          <Card className="xl:col-span-2" title="Profit and loss" pad={false}>
+          <Card className="@5xl:col-span-2" title="Profit and loss" pad={false}>
             {view.pl.length === 0 ? (
               <div className="p-4 text-[12px] text-muted-foreground">No mapped profit and loss balances are available.</div>
             ) : (
@@ -338,11 +338,11 @@ export default function AnalyticsPage() {
             )}
           </Card>
 
-          <Card className="xl:col-span-2" title="Mapping exceptions" action={<div className="flex items-center gap-2">{canWrite && bulkReady > 0 && <button onClick={acceptAll} disabled={saving !== null} className={btnCls}>{saving === -1 ? "Accepting…" : `Accept ${bulkReady} carry-forward / Tally-group suggestion${bulkReady === 1 ? "" : "s"}`}</button>}<Pill state={view.exceptions.length ? "warn" : "pass"}>{view.exceptions.length} account{view.exceptions.length === 1 ? "" : "s"}</Pill></div>}>
+          <Card className="@5xl:col-span-2" title="Mapping exceptions" action={<div className="flex items-center gap-2">{canWrite && bulkReady > 0 && <button onClick={acceptAll} disabled={saving !== null} className={btnCls}>{saving === -1 ? "Accepting…" : `Accept ${bulkReady} carry-forward / Tally-group suggestion${bulkReady === 1 ? "" : "s"}`}</button>}<Pill state={view.exceptions.length ? "warn" : "pass"}>{view.exceptions.length} account{view.exceptions.length === 1 ? "" : "s"}</Pill></div>}>
             {view.exceptions.length === 0 ? (
               <div className="text-[12px] text-muted-foreground">Every account has a reviewed Schedule III mapping.</div>
             ) : (
-              <ul className="grid gap-2 text-[12px] md:grid-cols-2">
+              <ul className="grid gap-2 text-[12px] @lg:grid-cols-2">
                 {view.exceptions.map((x, i) => {
                   const suggestion = x.accountId !== null ? suggestionFor.get(x.accountId) : undefined;
                   return (
@@ -376,7 +376,7 @@ export default function AnalyticsPage() {
             )}
           </Card>
 
-          <Card className="xl:col-span-2" title="Account mappings" action={<span className="text-[12px] text-muted-foreground">Only approved mappings classify balances. Change a head in <Link to="/app/financials" className="text-teal hover:underline">Financial statements</Link></span>} pad={false}>
+          <Card className="@5xl:col-span-2" title="Account mappings" action={<span className="text-[12px] text-muted-foreground">Only approved mappings classify balances. Change a head in <Link to="/app/financials" className="text-teal hover:underline">Financial statements</Link></span>} pad={false}>
             {mappings.length === 0 ? (
               <div className="p-4 text-[12px] text-muted-foreground">No account mapping rows are available.</div>
             ) : (
@@ -444,7 +444,7 @@ export default function AnalyticsPage() {
             )}
           </Card>
 
-          <Card className="xl:col-span-2" title="Account roll-forward" action={<span className="text-[12px] text-muted-foreground">Opening + movement = closing</span>} pad={false}>
+          <Card className="@5xl:col-span-2" title="Account roll-forward" action={<span className="text-[12px] text-muted-foreground">Opening + movement = closing</span>} pad={false}>
             {view.roll.length === 0 ? (
               <div className="p-4 text-[12px] text-muted-foreground">No trial balance snapshots are available for this engagement.</div>
             ) : (
@@ -511,7 +511,7 @@ export default function AnalyticsPage() {
       )}
 
       {view && tab === "Ageing" && (
-        <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_380px]">
+        <div className="mt-4 grid gap-4 @5xl:grid-cols-[1fr_380px]">
           <Card title={`Trade receivables ageing${asAt ? ` · ${asAt}` : ""}`} action={view.receivables.ready ? <span className="mono text-[12px] text-muted-foreground">Total {money(view.receivables.total)}</span> : undefined}>
             {!view.receivables.ready ? (
               <Empty text={`Receivables ageing is not available${view.receivables.missing.length ? `: needs ${inputLabels(view.receivables.missing)}` : ""}.`} />
@@ -567,12 +567,12 @@ export default function AnalyticsPage() {
       )}
 
       {view && tab === "Trends" && (
-        <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_340px]">
+        <div className="mt-4 grid gap-4 @5xl:grid-cols-[1fr_340px]">
           <Card title="Monthly net movement">
             {view.monthly.length === 0 ? (
               <div className="mt-2 rounded-md border p-2 text-[12px] text-muted-foreground">Monthly movement is not available from the API (needs journal entries with posting dates).</div>
             ) : (
-              <div className="mt-3 grid gap-2 text-[12px] md:grid-cols-3">
+              <div className="mt-3 grid gap-2 text-[12px] @lg:grid-cols-3">
                 {view.monthly.map((m) => (
                   <div key={m.period} className="rounded-md border p-2">
                     <div className="font-medium">{m.period}</div>
@@ -628,7 +628,7 @@ export default function AnalyticsPage() {
               </Link>
             </>
           ) : (
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
               {ratioView.map((c) => (
                 <div key={c.key} className="rounded-lg border bg-card p-4">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{c.label}</div>

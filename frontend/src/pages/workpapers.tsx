@@ -313,7 +313,7 @@ export default function WorkpapersPage() {
         </Card>
       )}
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
+      <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-5">
         <Stat label="Registry" value={`${counts.total} / ${WORKPAPER_TYPES.length}`} sub={`${covered.size} categories covered`} />
         <Stat label="Draft / prepared" value={counts.draftPrepared} sub="With preparers" />
         <Stat label="In review" value={counts.inReview} tone="high" sub="Manager or partner queue" />
@@ -321,7 +321,7 @@ export default function WorkpapersPage() {
         <Stat label="Locked" value={counts.locked} sub="Immutable · successor only" />
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_380px]">
+      <div className="mt-4 grid gap-4 @5xl:grid-cols-[1fr_380px]">
         <Card pad={false}>
           <div className="flex items-center gap-1 border-b px-3 py-2">
             {(

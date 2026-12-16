@@ -210,7 +210,7 @@ export default function FindingDetailPage() {
         </div>
       </Card>
 
-      <div className="grid gap-4 xl:grid-cols-[1fr_320px]">
+      <div className="grid gap-4 @5xl:grid-cols-[1fr_320px]">
         <div className="space-y-4">
           <SegTabs
             tabs={[
@@ -248,7 +248,7 @@ export default function FindingDetailPage() {
                 </div>
               )}
             </div>
-            <div className="mt-3 grid gap-2 text-[12px] text-muted-foreground sm:grid-cols-3">
+            <div className="mt-3 grid gap-2 text-[12px] text-muted-foreground @sm:grid-cols-3">
               <div>
                 <div className="caps">Rule logic</div>
                 <div className="mt-0.5 text-foreground">—</div>

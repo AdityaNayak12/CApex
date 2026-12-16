@@ -226,9 +226,9 @@ export default function ControlsPage() {
               e.preventDefault();
               void addTest(control.id);
             }}
-            className="mt-3 grid gap-2 rounded-md border p-3 md:grid-cols-2"
+            className="mt-3 grid gap-2 rounded-md border p-3 @lg:grid-cols-2"
           >
-            <div className="md:col-span-2">
+            <div className="@lg:col-span-2">
               <TextInput label="Procedure" required value={testDraft.procedure} onChange={(v) => setTestDraft((d) => ({ ...d, procedure: v }))} />
             </div>
             <label className="text-[12px]">
@@ -238,10 +238,10 @@ export default function ControlsPage() {
               </select>
             </label>
             <TextInput label="Sample size" mono value={testDraft.sampleSize} onChange={(v) => setTestDraft((d) => ({ ...d, sampleSize: v }))} />
-            <div className="md:col-span-2">
+            <div className="@lg:col-span-2">
               <TextInput label="Notes" value={testDraft.notes} onChange={(v) => setTestDraft((d) => ({ ...d, notes: v }))} />
             </div>
-            <div className="md:col-span-2">
+            <div className="@lg:col-span-2">
               <button type="submit" disabled={busy} className={submitCls}>Record test</button>
             </div>
           </form>
@@ -253,9 +253,9 @@ export default function ControlsPage() {
               e.preventDefault();
               void addDeficiency(control.id);
             }}
-            className="mt-3 grid gap-2 rounded-md border p-3 md:grid-cols-2"
+            className="mt-3 grid gap-2 rounded-md border p-3 @lg:grid-cols-2"
           >
-            <div className="md:col-span-2">
+            <div className="@lg:col-span-2">
               <TextInput label="Title" required value={deficiencyDraft.title} onChange={(v) => setDeficiencyDraft((d) => ({ ...d, title: v }))} />
             </div>
             <label className="text-[12px]">
@@ -265,14 +265,14 @@ export default function ControlsPage() {
               </select>
             </label>
             <TextInput label="Due date" type="date" value={deficiencyDraft.dueDate} onChange={(v) => setDeficiencyDraft((d) => ({ ...d, dueDate: v }))} />
-            <div className="md:col-span-2">
+            <div className="@lg:col-span-2">
               <TextInput label="Description" value={deficiencyDraft.description} onChange={(v) => setDeficiencyDraft((d) => ({ ...d, description: v }))} />
             </div>
-            <div className="md:col-span-2">
+            <div className="@lg:col-span-2">
               <TextInput label="Remediation plan" value={deficiencyDraft.remediationPlan} onChange={(v) => setDeficiencyDraft((d) => ({ ...d, remediationPlan: v }))} />
             </div>
-            <p className="text-[11px] text-muted-foreground md:col-span-2">High and critical deficiencies also raise a blocking review point.</p>
-            <div className="md:col-span-2">
+            <p className="text-[11px] text-muted-foreground @lg:col-span-2">High and critical deficiencies also raise a blocking review point.</p>
+            <div className="@lg:col-span-2">
               <button type="submit" disabled={busy} className={submitCls}>Raise deficiency</button>
             </div>
           </form>
@@ -286,7 +286,7 @@ export default function ControlsPage() {
       <FlowRail active="workpapers" />
       <PageHeader eyebrow="Manager & partner workspace" title="Internal controls" desc="Control questionnaires, tests of controls and the deficiencies they find." />
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
         <Stat label="Controls" value={counts.controls} sub={`${list.length} questionnaire${list.length === 1 ? "" : "s"}`} />
         <Stat label="Tested" value={counts.tested} sub="At least one test recorded" />
         <Stat label="Deficient" value={counts.deficient} tone={counts.deficient ? "high" : "success"} sub="Controls with a deficiency" />
@@ -343,19 +343,19 @@ export default function ControlsPage() {
                       e.preventDefault();
                       void addControl(q.id);
                     }}
-                    className="grid gap-2 border-b p-4 md:grid-cols-3"
+                    className="grid gap-2 border-b p-4 @lg:grid-cols-3"
                   >
                     <TextInput label="Code" required mono value={controlDraft.code} onChange={(v) => setControlDraft((d) => ({ ...d, code: v }))} />
-                    <div className="md:col-span-2">
+                    <div className="@lg:col-span-2">
                       <TextInput label="Title" required value={controlDraft.title} onChange={(v) => setControlDraft((d) => ({ ...d, title: v }))} />
                     </div>
                     <TextInput label="Risk" value={controlDraft.risk} onChange={(v) => setControlDraft((d) => ({ ...d, risk: v }))} />
                     <TextInput label="Assertion" value={controlDraft.assertion} onChange={(v) => setControlDraft((d) => ({ ...d, assertion: v }))} />
                     <TextInput label="Frequency" value={controlDraft.frequency} onChange={(v) => setControlDraft((d) => ({ ...d, frequency: v }))} />
-                    <div className="md:col-span-3">
+                    <div className="@lg:col-span-3">
                       <TextInput label="Description" value={controlDraft.description} onChange={(v) => setControlDraft((d) => ({ ...d, description: v }))} />
                     </div>
-                    <div className="md:col-span-3">
+                    <div className="@lg:col-span-3">
                       <button type="submit" disabled={busy} className={submitCls}>Add control</button>
                     </div>
                   </form>

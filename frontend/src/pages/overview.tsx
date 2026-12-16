@@ -102,7 +102,7 @@ export default function OverviewPage() {
       <Notice text={data?.findingsNotice ?? null} />
 
       {data === null && <div className="mb-3 text-xs text-muted-foreground">Loading engagement figures…</div>}
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+      <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-3">
         <Stat
           label="Engagement progress"
           value={progress?.pct != null ? `${progress.pct}%` : "—"}
@@ -143,9 +143,9 @@ export default function OverviewPage() {
         </Card>
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[1.5fr_1fr]">
+      <div className="mt-4 grid gap-4 @5xl:grid-cols-[1.5fr_1fr]">
         <Card title="Workspace">
-          <div className="grid grid-cols-2 gap-3 text-[13px] md:grid-cols-3">
+          <div className="grid grid-cols-2 gap-3 text-[13px] @lg:grid-cols-3">
             {[
               ["Planning", activeEngagement.status.replace(/_/g, " "), "/app/planning"],
               ["Dataset", "—", "/app/dataset"],

@@ -45,7 +45,7 @@ export default function DatasetPage() {
         }
       />
 
-      <div className="grid gap-4 xl:grid-cols-[1fr_360px]">
+      <div className="grid gap-4 @5xl:grid-cols-[1fr_360px]">
         <div className="space-y-4">
           <div className="card rise flex flex-wrap items-center gap-5 p-5">
             <div>
