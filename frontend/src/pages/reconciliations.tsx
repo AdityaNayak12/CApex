@@ -716,7 +716,8 @@ export function ReconDetailPage() {
         <Card key={sum.file} className="mt-4" title={sum.form ? `${sum.form} figures read from the PDF` : "PDF kept as evidence"} action={<Chip>{sum.file}</Chip>} pad={false}>
           <div className="px-4 py-3 text-[12px] text-muted-foreground">
             {sum.error ??
-              `${sum.gstin ?? "GSTIN not read"} · ${sum.period ?? "period not read"}. A PDF is not matched line by line: ${sum.hasBooks ? "the books figures under each table are worked out from the imported Tally vouchers; figures in red differ. Review them" : "compare these totals with the books"}, then record the outcome above. To match invoice by invoice, upload the portal Excel export as its own reconciliation.`}
+              `${sum.gstin ?? "GSTIN not read"} · ${sum.period ?? "period not read"}. A PDF is not matched line by line: ${sum.hasBooks ? `the books figures under each table are ${sum.booksFrom}; figures in red differ. Review them` : "compare these totals with the books"}, then record the outcome above. To match invoice by invoice, upload the portal Excel export as its own reconciliation.`}
+            {sum.booksNote && <div className="mt-1 text-high">{sum.booksNote}</div>}
           </div>
           {sum.rows.length > 0 && (
             <table className="w-full">

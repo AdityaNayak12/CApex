@@ -142,6 +142,9 @@ export interface ReturnSummaryView {
   columns: Array<{ key: string; label: string }>;
   // books: the same table from the imported Tally vouchers, when the reconciliation took its books from Tally.
   hasBooks: boolean;
+  // Where the books figures come from, and why there are none when an uploaded register does not cover the return's month.
+  booksFrom: string;
+  booksNote: string | null;
   rows: Array<{ code: string; label: string; values: Record<string, string | null>; books: Record<string, string | null> | null; differs: string[] }>;
 }
 
@@ -160,10 +163,82 @@ function withB2c(rows: ReturnSummaryView["rows"], columns: ReturnSummaryView["co
   return [...rows, { code: "5 + 7", label: "B2C supplies", values, books: null, differs: [] }];
 }
 
+const MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+const monthLabel = (ym: string) => `${MONTH_NAMES[Number(ym.slice(5)) - 1].replace(/^./, (c) => c.toUpperCase())} ${ym.slice(0, 4)}`;
+
+// The return's month as YYYY-MM: period "April" in financial year "2026-27" is 2026-04; January to March fall in the later year.
+function returnMonth(period: string | null, financialYear: string | null): string | null {
+  const month = MONTH_NAMES.indexOf((period ?? "").trim().toLowerCase()) + 1;
+  const start = Number(/^(\d{4})/.exec(financialYear ?? "")?.[1]);
+  if (!month || !start) return null;
+  return `${month >= 4 ? start : start + 1}-${String(month).padStart(2, "0")}`;
+}
+
+// YYYY-MM of an ISO date or a dd-mm-yyyy / dd/mm/yyyy date.
+function dateMonth(v: unknown): string | null {
+  const text = String(v ?? "");
+  const iso = /^(\d{4})-(\d{2})/.exec(text);
+  if (iso) return `${iso[1]}-${iso[2]}`;
+  const dmy = /^\d{1,2}[-/.](\d{1,2})[-/.](\d{4})/.exec(text);
+  return dmy ? `${dmy[2]}-${dmy[1].padStart(2, "0")}` : null;
+}
+
+// Column lookup ignoring case, spaces and punctuation: "IGST Amount" and "igst_amount" are the same column.
+const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+function field(row: Record<string, unknown>, ...names: string[]): unknown {
+  for (const [key, value] of Object.entries(row)) if (names.includes(squash(key)) && value !== null && value !== "") return value;
+  return null;
+}
+const num = (v: unknown): number => (v === null || v === undefined || v === "" ? 0 : Number(String(v).replace(/,/g, "")) || 0);
+
+// shortcut: column names are those of the SAP GSTR-1 register export (ZGST-01); add another export's names here when one is uploaded.
+function registerTable(row: Record<string, unknown>): string | null {
+  const type = String(field(row, "type", "gstr1type", "section") ?? "").toUpperCase();
+  if (type === "B2B") {
+    const invoiceType = String(field(row, "invoicetype") ?? "").toUpperCase();
+    if (invoiceType === "SEWP" || invoiceType === "SEWOP") return "6B";
+    if (invoiceType === "DE") return "6C";
+    return String(field(row, "reversecharge") ?? "").toUpperCase().startsWith("Y") ? "4B" : "4A";
+  }
+  return ({ B2CL: "5 + 7", B2CS: "5 + 7", EXP: "6A", NIL: "8", CDNR: "9B-CDNR", CDNUR: "9B-CDNUR" } as Record<string, string>)[type] ?? null;
+}
+
+// An uploaded GSTR-1 register (a row per invoice or note with a GSTR-1 type column) totalled into the return's tables, by month.
+// A credit note counts negative, as the return shows it; a note falls in the month of its own date, not the invoice's.
+function registerTotals(rows: Array<Record<string, unknown>>): Map<string, Map<string, Record<string, string>>> | null {
+  const typed = rows.filter((row) => registerTable(row) !== null);
+  if (!typed.length) return null;
+  const months = new Map<string, Map<string, Record<string, number>>>();
+  for (const row of typed) {
+    const table = registerTable(row)!;
+    const note = table.startsWith("9B");
+    const month = dateMonth(note ? field(row, "creditdebitnotedate", "notedate") ?? field(row, "supplierinvoicedate", "invoicedate") : field(row, "supplierinvoicedate", "invoicedate", "documentdate"));
+    if (!month) continue;
+    const sign = note && String(field(row, "creditdebitnotetype", "notetype") ?? "C").toUpperCase().startsWith("C") ? -1 : 1;
+    const [nil, exempted, nonGst] = [num(field(row, "totalnilratedoutwardsupplies", "nilrated")), num(field(row, "totalexemptedoutwardsupplies", "exempted")), num(field(row, "totalnongstoutwardsupplies", "nongst"))];
+    const add = {
+      value: table === "8" ? nil + exempted + nonGst : num(field(row, "taxablevalueofgoodsorservice", "taxablevalue")),
+      igst: num(field(row, "igstamount", "igst")),
+      cgst: num(field(row, "cgstamount", "cgst")),
+      sgst: num(field(row, "sgstamount", "sgst")) + num(field(row, "utgstamount", "utgst")),
+      cess: num(field(row, "cessamount", "cess")),
+      ...(table === "8" ? { nil, exempted, non_gst: nonGst } : {}),
+    };
+    const tables = months.get(month) ?? months.set(month, new Map()).get(month)!;
+    const sum = tables.get(table) ?? tables.set(table, {}).get(table)!;
+    for (const [key, value] of Object.entries(add)) sum[key] = (sum[key] ?? 0) + sign * value;
+  }
+  return new Map([...months].map(([month, tables]) => [month, new Map([...tables].map(([code, sums]) => [code, Object.fromEntries(Object.entries(sums).map(([k, v]) => [k, v.toFixed(2)]))]))]));
+}
+
+const REGISTER_CODES = new Set(["4A", "4B", "5 + 7", "6A", "6B", "6C", "8", "9B-CDNR", "9B-CDNUR"]);
+
 // What the server read from each PDF return: the table figures, the reason it could not, or that it is not a GST return.
 export function returnSummaries(r: Reconciliation): ReturnSummaryView[] {
+  const bookSource = sourcesOf(r, "book")[0];
   const books = new Map<string, Record<string, unknown>>();
   for (const row of sourcesOf(r, "book").flatMap((s) => s.rows)) if (typeof row.reference === "string") books.set(row.reference === "B2C" ? "5 + 7" : row.reference, row);
+  const register = r.kind === "gstr1_sales" && !books.size ? registerTotals(sourcesOf(r, "book").flatMap((s) => s.rows)) : null;
   const tolerance = Math.max(Number(r.tolerance_config?.amount_tolerance ?? 0.01) || 0.01, 0.01);
   return sourcesOf(r, "statutory")
     .filter((s) => s.validation_status === "evidence_only")
@@ -174,10 +249,14 @@ export function returnSummaries(r: Reconciliation): ReturnSummaryView[] {
       const present = new Set(Object.values(tables).flatMap((t) => Object.keys(t)));
       const columns = COLUMN_ORDER.filter((c) => present.has(c)).map((key) => ({ key, label: COLUMN_LABELS[key] }));
       const read = Object.entries(tables).map(([code, values]) => ({ code, label: TABLE_LABELS[code] ?? code, values: Object.fromEntries(columns.map((c) => [c.key, str(values[c.key])])), books: null, differs: [] as string[] }));
+      const month = returnMonth(str(summary?.period), str(summary?.financial_year));
+      const monthTotals = register && month ? register.get(month) : undefined;
       const rows = withB2c(read, columns).map((row) => {
-        const book = books.get(row.code);
+        // The register covers its months in full, so a table with no rows in the month is 0 in the books.
+        const sums = monthTotals && REGISTER_CODES.has(row.code) ? monthTotals.get(row.code) ?? {} : null;
+        const book = sums ?? books.get(row.code);
         if (!book) return row;
-        const bookValues = Object.fromEntries(columns.map((c) => [c.key, str(book[c.key])]));
+        const bookValues = Object.fromEntries(columns.map((c) => [c.key, sums ? (row.values[c.key] === null ? null : str(sums[c.key]) ?? "0.00") : str(book[c.key])]));
         const differs = columns.filter((c) => {
           const [ret, bk] = [amount(row.values[c.key]), amount(bookValues[c.key])];
           return bk !== null && Math.abs((ret ?? 0) - bk) > tolerance;
@@ -185,7 +264,11 @@ export function returnSummaries(r: Reconciliation): ReturnSummaryView[] {
         return { ...row, books: bookValues, differs };
       });
       const error = ref.extraction === "failed" ? `Figures could not be read: ${str(ref.extraction_error) ?? "unknown layout"}` : summary ? null : "Not a GSTR-3B or GSTR-1 PDF: kept as evidence only.";
-      return { file: s.original_filename, form: summary ? String(summary.form ?? "").toUpperCase().replace("GSTR", "GSTR-") : null, period: str(summary?.period), gstin: str(summary?.gstin), error, columns, rows, hasBooks: rows.some((row) => row.books !== null) };
+      const registerName = bookSource?.original_filename ?? "the books register";
+      const booksFrom = register ? `totals of ${registerName} for ${month ? monthLabel(month) : "this month"}` : "worked out from the imported Tally vouchers";
+      const covered = register ? [...register.keys()].sort().map(monthLabel).join(", ") : "";
+      const booksNote = register && summary && !monthTotals ? `${registerName} has no rows for ${month ? monthLabel(month) : str(summary.period) ?? "this period"}; its rows are dated ${covered}. Upload the register for this month to compare.` : null;
+      return { file: s.original_filename, form: summary ? String(summary.form ?? "").toUpperCase().replace("GSTR", "GSTR-") : null, period: str(summary?.period), gstin: str(summary?.gstin), error, columns, rows, hasBooks: rows.some((row) => row.books !== null), booksFrom, booksNote };
     });
 }
 
