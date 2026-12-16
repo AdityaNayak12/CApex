@@ -31,6 +31,30 @@ const buttonCls = "rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text
 const NONE = "none";
 const STATES: AisExceptionState[] = ["open", "reviewed", "resolved", "accepted"];
 
+const PAGE_SIZE = 25;
+const pagerBtn = "flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated disabled:opacity-50";
+
+function Pager({ page, total, set }: { page: number; total: number; set: (p: number) => void }) {
+  const pages = Math.ceil(total / PAGE_SIZE);
+  if (pages <= 1) return null;
+  return (
+    <div className="flex items-center justify-between gap-2 border-t px-3 py-2 text-[12px] text-muted-foreground">
+      <span>
+        {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, total)} of {total}
+      </span>
+      <div className="flex items-center gap-2">
+        <button type="button" className={pagerBtn} disabled={page <= 1} onClick={() => set(page - 1)}>Previous</button>
+        <span>Page {page} of {pages}</span>
+        <button type="button" className={pagerBtn} disabled={page >= pages} onClick={() => set(page + 1)}>Next</button>
+      </div>
+    </div>
+  );
+}
+
+// Clamp so a reload that shrinks the list never leaves an empty page.
+const pageOf = (page: number, total: number) => Math.min(page, Math.max(1, Math.ceil(total / PAGE_SIZE)));
+const slice = <T,>(rows: T[], page: number) => rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
 const statusPill = (status: string) => (status === "confirmed" ? "pass" : status === "suggested" ? "warn" : "draft");
 
 export default function AisPage() {
@@ -55,6 +79,8 @@ export default function AisPage() {
   const [mappingRationale, setMappingRationale] = useState("");
   const [linkRationale, setLinkRationale] = useState("");
   const [view, setView] = useState<"findings" | "parties">("findings");
+  const [excPage, setExcPage] = useState(1);
+  const [partyPage, setPartyPage] = useState(1);
   const sequence = useRef(0);
 
   const load = useCallback(async () => {
@@ -119,6 +145,10 @@ export default function AisPage() {
   const reconcilable = (mappings?.categories ?? []).filter((c) => c.reconcile);
   const pending = (links?.counterparties ?? []).filter((c) => !c.confirmed);
   const chosen = pending.filter((c) => partyDraft[c.counterparty_id]);
+  const exceptions = run?.exceptions ?? [];
+  const excPageSafe = pageOf(excPage, exceptions.length);
+  const parties = links?.counterparties ?? [];
+  const partyPageSafe = pageOf(partyPage, parties.length);
 
   const savePan = () =>
     activeEntity && void act("PAN saved", async () => {
@@ -327,7 +357,7 @@ export default function AisPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {links.counterparties.map((c) => (
+                  {slice(parties, partyPageSafe).map((c) => (
                     <tr key={c.counterparty_id} className="border-b align-top last:border-0">
                       <Td>
                         <div className="font-medium">{c.name || "—"}</div>
@@ -375,6 +405,7 @@ export default function AisPage() {
               </table>
             </div>
           )}
+          <Pager page={partyPageSafe} total={parties.length} set={setPartyPage} />
           {canWrite && pending.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 border-t p-3 text-[12px]">
               <label className="sr-only" htmlFor="link-rationale">Rationale</label>
@@ -418,7 +449,7 @@ export default function AisPage() {
           </Card>
 
           <Card className="mt-4" title="Exceptions" pad={false}>
-            {(run.exceptions ?? []).length === 0 ? (
+            {exceptions.length === 0 ? (
               <div className="p-4 text-[12px] text-muted-foreground">No exceptions: every mapped category and party agrees with the books.</div>
             ) : (
               <div className="overflow-x-auto">
@@ -435,7 +466,7 @@ export default function AisPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {(run.exceptions ?? []).map((e) => (
+                    {slice(exceptions, excPageSafe).map((e) => (
                       <tr key={e.id} className="border-b align-top last:border-0">
                         <Td>
                           <div className="font-medium">{CODE_LABEL[e.code] ?? e.code}</div>
@@ -486,6 +517,7 @@ export default function AisPage() {
                 </table>
               </div>
             )}
+            <Pager page={excPageSafe} total={exceptions.length} set={setExcPage} />
           </Card>
         </>
       )}
