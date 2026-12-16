@@ -147,7 +147,8 @@ class ReconciliationSource(Base):
     row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     rows: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     evidence_reference: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
-    raw_evidence: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
+    # Deferred: the retained evidence file; source lookups must not load it.
+    raw_evidence: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True, deferred=True)
     imported_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
