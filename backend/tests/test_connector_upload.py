@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
+from sqlalchemy.orm import undefer
 
 from app.db.models import ConnectorUploadPart, Entity, ImportBatch, User
 from app.ingestion import connector_upload
@@ -97,7 +98,7 @@ def _upload(token: str, *, xml: bytes | None = None, gz: bytes | None = None, ra
 
 def _batches(entity_id: int) -> list[ImportBatch]:
     with TestingSessionLocal() as db:
-        return list(db.scalars(select(ImportBatch).where(ImportBatch.entity_id == entity_id).order_by(ImportBatch.id)))
+        return list(db.scalars(select(ImportBatch).options(undefer(ImportBatch.raw_source_bytes)).where(ImportBatch.entity_id == entity_id).order_by(ImportBatch.id)))
 
 
 def _staged_parts(entity_id: int) -> int:
