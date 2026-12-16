@@ -1,0 +1,132 @@
+# Tally Probe 0.6: design
+
+Status: built in `tally_probe/tally_probe.py` 0.6.0 (2026-12-16). Replaces the 0.5 request list.
+
+## Why 0.5 is the wrong shape
+
+The 0.5 run on a real company (Ayaan Finserve, UP branch, CFY 26-27, 2026-12-15) shows the failure mode:
+
+- The company list came back in 0.03 s. Every company request after it timed out at 600 s, including the group list, which is a few KB.
+- One request took 20 min 38 s against a 600 s timeout. Tally handles one request at a time and keeps working on a request after the client gives up, so each abandoned request delays the next one.
+- The run asked for 2025-04-01 to 2026-03-31 on a company named "CFY 26-27". That company probably holds no 2025-26 data.
+- 0.5 has 35 requests with up to 600 s each and five full-period pulls. On a stuck Tally that is about 6 hours, and it produces nothing.
+
+0.5 was built to collect raw XML for offline study. What we need now is answers to a fixed set of connector design questions, decided on the CA's machine, in minutes.
+
+## Design rules
+
+1. **Answer questions, not dump data.** Every request exists to decide one row in the table below. The probe evaluates the result itself and writes a verdict.
+2. **No request grows with company size.** No full-period voucher pull. Voucher requests are a day, a week or a month, and a month is only sent after a smaller window shows it will fit the time limit.
+3. **Fail fast.** A tiny company-scoped canary with a 30 s limit runs first. If it fails, the run stops within a minute with a message about the Tally screen.
+4. **Never stack requests on a busy Tally.** After any timeout, poll the canary every 20 s for up to 5 min before sending anything else. If Tally doesn't recover, stop.
+5. **Short limits.** Canary 30 s, masters 90 s, voucher windows 90 s, sizing month 180 s. No 600 s limit anywhere.
+6. **Total budget.** The target is 10 minutes on any company, with a hard stop at 20 minutes. Requests the budget can't cover are marked "not run", never left half-done.
+7. **Always produce a zip.** The zip is written in a `finally` block after a stop, an error or a closed window. The manifest is saved after every request.
+8. **Pick valid dates automatically.** Read the company's `BooksFrom` and `StartingFrom` first. Test windows are chosen inside the books, never from a default year.
+9. **Data the user opts into.** Verdicts and numbers are always in the zip. Raw replies are included only when the "Include Tally replies" box is ticked; it is ticked by default and only windows of up to one week are kept.
+
+## The questions, and the test for each
+
+The order is the order they run in. Tier 1 decides the connector redesign. Tier 2 sizes it. Tier 3 runs only if time is left.
+
+| # | Connector question | Test | Pass rule (checked by the probe) | Connector change it unlocks |
+|---|---|---|---|---|
+| Q0 | Is Tally answering for this company right now? | Canary: `Group` collection, `FETCH Name`, `SVCURRENTCOMPANY` set, 30 s limit | Reply within 30 s with at least one group | Connector does the same check before every sync, and between chunks |
+| Q1 | Can the server verify which company the data came from? | `Company` collection filtered `$Name = ##SVCurrentCompany`, `FETCH Name, GUID, BooksFrom, StartingFrom, AltVchID, AltMstID` | Exactly 1 company, GUID equal to the picked company | Put this collection in every pull, so the server rejects a wrong-company export (REPORT.md open item 7) |
+| Q2 | Does a TDL date filter return exactly the requested window, for any window? | **Census** requests: `Voucher` collection with `FETCH Date, VoucherTypeName, AlterID` only, three formula variants (`isbetween`, `longdates`, `literals`). Reference: one full 31-day month (worked in 0.2). Then a 30-day month, February if the books have one, and windows ending on the 15th, 28th and 30th. | For each variant and window: every date inside the window, and the count equals the reference census vouchers in that window. A 30-day month must equal its two halves added together. | Pull vouchers month by month (or week by week) with the winning variant, instead of one full-period request |
+| Q3 | Can a filter reach vouchers outside Tally's current (loaded) period? | Census of one month before `StartingFrom`, when `BooksFrom` is earlier | Non-empty, with dates inside the window | Pull any financial year without the CA changing the period in Tally. If it fails, the connector checks the period and tells the CA to change it. |
+| Q4 | Do ledger opening and closing balances follow the requested dates? | `Ledger` collection, `FETCH Name, OpeningBalance, ClosingBalance`, sent twice with different `SVFROMDATE`/`SVTODATE` (books start to month 1 end, books start to month 3 end) | The probe counts ledgers whose closing balance differs between the two. Above 0 means balances follow the dates. | Follows: trust Tally's balances for a period pull. Doesn't: the server derives period balances from opening balance plus vouchers. |
+| Q5 | Is the slim fetch complete? | The smallest window that has vouchers (one day from the census), pulled with the connector's slim fetch and with `AllLedgerEntries.*` | Same vouchers, same line count per voucher, same amount total per voucher | Keep the slim fetch (already in production), or add the fields it misses |
+| Q6 | Can Tally filter GST vouchers by type? | `VoucherType` collection (`Name, Parent`) plus one census-sized window with `$$IsSales/IsPurchase/IsDebitNote/IsCreditNote` added | Count equals that window's census vouchers whose type comes from those four (custom types resolved through `Parent`) | Separate `gst` pull filtered in Tally, or filter in the connector |
+| Q7 | How fast is this Tally? | Slim connector fetch on growing windows: 1 day, then 7 days, then a full month. Each is sent only if the time estimated from the previous one fits its limit. | Records the fixed seconds per request, seconds per voucher and bytes per voucher | Chunk size and timeout for the connector, and an ETA shown to the CA |
+| Q8 | Can the connector sync only what changed? | `Voucher` collection filtered `$AlterID > (AltVchID - 50)` | Returns 1 to 50 vouchers, all with `AlterID` above the cutoff | Incremental sync: re-pull only altered vouchers, instead of the whole year (phase 2) |
+| Q9 | Does the rupee sign survive? | The Q5 window sent as a UTF-16 request | `₹` present where the UTF-8 reply has `?` | Send connector requests as UTF-16 |
+| Q10 | Bill-wise data (receivables/payables ageing) | `Bills` collection as at a month end, 90 s limit | Reply within the limit | Whether a `bills` profile is possible |
+
+Tier 1: Q0–Q4. Tier 2: Q5–Q7. Tier 3: Q8–Q10.
+
+### Why the census
+
+The census fetches three scalar fields and no ledger lines. It shows which days have vouchers, and how many, at a fraction of the cost of a slim pull. That lets the probe:
+
+- test the date filter cheaply (Q2, Q3),
+- pick a day with vouchers for the parity check (Q5),
+- size the growing windows (Q7),
+- compute the expected GST count (Q6).
+
+The first census also measures the fixed cost of a filtered request. If Tally scans every voucher in the period for each filtered request, that cost appears on a one-day window too, and it sets the smallest sensible chunk for the connector.
+
+### Pruning
+
+- A formula variant that fails any window is dropped from the remaining windows.
+- If the first census takes over 30 s, Q2 runs only the variant still most likely to pass (`literals`, then `isbetween`), and Q8–Q10 are skipped.
+- If Q0 fails, nothing else runs. If Q1 shows a different company, nothing else runs.
+
+## Run flow
+
+```
+Connect      company list (no company scope), 30 s
+Pick         CA picks the company. The probe reads BooksFrom, StartingFrom, AltVchID (Q1)
+             and chooses test months inside [BooksFrom, today]
+Canary       Q0. Fail: stop, "Tally is not answering for <company>. Look at the Tally
+             window for an open message or prompt, close it, then press Start again."
+Tier 1       Q1 to Q4, about 2 min
+Tier 2       Q5 to Q7, about 3 to 5 min
+Tier 3       Q8 to Q10, if time is left
+Verdicts     RESULTS.txt + verdict.json, zip
+```
+
+Between any two requests: if the last request timed out, run the recovery loop (canary every 20 s, up to 5 min). Record how long Tally took to recover; that is itself a result (it shows whether Tally keeps working on abandoned requests).
+
+## Output
+
+The zip holds:
+
+- `RESULTS.txt`: one line per question, readable without us:
+  `Q2 date filter: PASS (literals), any window. Connector can pull by month.`
+- `verdict.json`: the same, plus numbers (counts, seconds, bytes, recovery times) for us.
+- `manifest.json`: every request with timing, size, status and reason (as now).
+- `requests/`: every request body.
+- `responses/`: raw replies, only when the box is ticked, and only windows of up to one week plus masters.
+- `probe.log`.
+
+The window shows the current question, elapsed time and a time-left estimate. **Stop** finishes the current request (at most 3 min), then writes the zip.
+
+## What 0.5 requests are dropped, and why
+
+| 0.5 request | Fate |
+|---|---|
+| `masters_all` (List of Accounts report) | Dropped. A report, not a collection, likely what blocked Tally on 2026-12-15, and the connector doesn't use it |
+| `masters_ledgers_all_fields`, `masters_groups_collection`, `masters_stockitems_collection` (`FETCH *`) | Dropped. Schema exploration, already done in 0.1–0.3 |
+| `trial_balance`, `balance_sheet`, `profit_and_loss` | Dropped. Reports, slow on large books. Q4 answers the balance question with collections |
+| The five full-period pulls | Dropped. Q7 measures speed on bounded windows and projects a full year |
+| `core_*` (masters and vouchers in one request) | Replaced. The connector design separates the masters request from the voucher chunks, so they are tested separately |
+| `utf16_month2` | Replaced by Q9 on a small window |
+
+## Connector design this feeds
+
+Expected outcome, to be confirmed by the results:
+
+1. A sync is one masters request (groups, ledgers, voucher types, plus the Q1 company collection) followed by voucher chunks sized from Q7, each with a limit of about 90 s.
+2. Each chunk is spooled and uploaded on its own, so a failure costs one chunk, not the year. A rerun resumes from the first chunk not yet sent. This replaces `split_export`.
+3. The connector checks Tally with the canary before the sync and after any timeout, and never sends a second request to a busy Tally.
+4. The server checks the company from the Q1 collection, takes period balances from Tally or derives them (Q4), and imports in a background job.
+5. Phase 2: incremental sync by `AlterID` (Q8), and the `gst` and `bills` profiles (Q6, Q10).
+
+## Building and testing the probe
+
+- Still one file, standard library only, same window and exe build.
+- The fake Tally in the tests gains behaviours, each with a test:
+  - a stuck company (only the company list answers),
+  - a filter that returns nothing for windows ending on the 30th,
+  - a slow reply that triggers the recovery loop,
+  - balances that do and don't follow the dates,
+  - a wrong company in the Q1 reply.
+- Test: the probe finishes, or stops with a zip, within its budget against a fake Tally that answers nothing.
+- Version 0.6.0.
+
+## Risks
+
+- `AltVchID`/`AltMstID` on `Company` and the `##SVCurrentCompany` filter are not proven on this Tally. If they fail, Q1 and Q8 report it in a few seconds, and nothing else depends on them.
+- If Tally scans the whole period for every filtered request, Q7's fixed cost may be large on big books. The probe reports it, and the connector picks chunk size from it.
+- A company without February in its books (like CFY 26-27 until Feb 2027) tests windows ending on the 28th inside other months. That covers the same date logic, but not a 28-day month itself; the verdict says so.
