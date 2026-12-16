@@ -276,6 +276,53 @@ test("PDF returns show the Tally books figures beside each table, flagging diffe
   assert.equal(TALLY_BOOK_KINDS.has("gstr3b_books"), true);
 });
 
+test("an uploaded GSTR-1 register is totalled into the return's tables for the PDF's month", () => {
+  const pdf = (name, period, tables) => source("statutory", [], { original_filename: name, validation_status: "evidence_only", evidence_reference: { extraction: "gstr1", return_summary: { form: "gstr1", financial_year: "2026-27", period, tables } } });
+  const line = (type, date, extra = {}) => ({ type, "supplier invoice date": date, "taxable value of goods or service": 0, "igst amount": 0, "cgst amount": 0, "sgst amount": 0, "cess amount": 0, ...extra });
+  const register = [
+    line("B2B", "2026-10-01T00:00:00", { "taxable value of goods or service": "1,000", "igst amount": 180 }),
+    line("B2B", "2026-10-05T00:00:00", { "taxable value of goods or service": 500, "cgst amount": 45, "sgst amount": 45 }),
+    line("B2CS", "2026-10-02T00:00:00", { "taxable value of goods or service": 100, "cgst amount": 9, "sgst amount": 9 }),
+    line("NIL", "2026-10-03T00:00:00", { "total nil rated outward supplies": 70, "total non gst outward supplies": 30 }),
+    // a credit note falls in its own month and counts negative; a debit note counts positive
+    line("CDNR", "2026-09-28T00:00:00", { "credit/debit note type": "C", "credit/debit note date": "2026-10-08T00:00:00", "taxable value of goods or service": 200, "igst amount": 36 }),
+    line("CDNR", "2026-10-01T00:00:00", { "credit/debit note type": "D", "credit/debit note date": "2026-10-09T00:00:00", "taxable value of goods or service": 50, "igst amount": 9 }),
+    line("B2B", "2027-01-15", { "taxable value of goods or service": 7 }),
+  ];
+  const r = recon({
+    kind: "gstr1_sales",
+    status: "imported",
+    sources: [
+      pdf("oct.pdf", "October", {
+        "4A": { value: "1500.00", igst: "180.00", cgst: "45.00", sgst: "45.00", cess: "0.00" },
+        "6A": { value: "0.00", igst: "0.00", cess: "0.00" },
+        "7": { value: "100.00", igst: "0.00", cgst: "9.00", sgst: "9.00", cess: "0.00" },
+        "8": { value: "100.00", nil: "70.00", exempted: "0.00", non_gst: "30.00" },
+        "9B-CDNR": { value: "-150.00", igst: "-20.00", cgst: "0.00", sgst: "0.00", cess: "0.00" },
+      }),
+      pdf("apr.pdf", "April", { "4A": { value: "9.00", igst: "0.00", cgst: "0.00", sgst: "0.00", cess: "0.00" } }),
+      pdf("jan.pdf", "January", { "4A": { value: "7.00", igst: "0.00", cgst: "0.00", sgst: "0.00", cess: "0.00" } }),
+      source("book", register, { original_filename: "ZGST-01.xlsx" }),
+    ],
+  });
+  const [oct, apr, jan] = returnSummaries(r);
+  const byCode = Object.fromEntries(oct.rows.map((row) => [row.code, row]));
+  assert.equal(oct.hasBooks, true);
+  assert.match(oct.booksFrom, /ZGST-01\.xlsx for October 2026/);
+  assert.equal(oct.booksNote, null);
+  assert.equal(byCode["4A"].books.value, "1500.00");
+  assert.deepEqual(byCode["4A"].differs, []);
+  assert.equal(byCode["6A"].books.value, "0.00");
+  assert.equal(byCode["6A"].books.cgst, null);
+  assert.equal(byCode["5 + 7"].books.cgst, "9.00");
+  assert.deepEqual([byCode["8"].books.value, byCode["8"].books.nil, byCode["8"].books.non_gst], ["100.00", "70.00", "30.00"]);
+  assert.deepEqual([byCode["9B-CDNR"].books.value, byCode["9B-CDNR"].books.igst], ["-150.00", "-27.00"]);
+  assert.deepEqual(byCode["9B-CDNR"].differs, ["igst"]);
+  assert.equal(apr.hasBooks, false);
+  assert.match(apr.booksNote, /no rows for April 2026; its rows are dated October 2026, January 2027/);
+  assert.equal(jan.rows[0].books.value, "7.00");
+});
+
 test("every exception on a row shows that row's amount, not the 0 kept for totals", () => {
   const r = recon({
     exceptions: [
