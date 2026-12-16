@@ -1,9 +1,10 @@
 """AIS run inputs (M4): AIS rows and books lines prepared from the confirmed mappings and party links.
 
-Books lines come from the ledgers confirmed for each category. Their amount is in the category's
-natural direction (credit categories count credits as positive) and net of GST. For party-level
-categories each line is keyed by the party ledger on the same voucher; for category-level ones every
-line shares one key. GST on the same voucher is shared across its category lines, for pass AIS-M003.
+Category-level books lines come from the ledgers confirmed for each category, in the category's
+natural direction (credit categories count credits as positive) and share one key. Party-level
+categories ("books": "party_net") start from the party ledger instead: each party line on a bill gives
+its taxable value, the party amount less its share of the voucher's GST, TDS and round-off, so the
+amount compares with what the AIS reports whatever ledger the bill was booked to.
 
 AIS rows are keyed the same way: by the confirmed party ledger, by "none:<id>" when someone confirmed
 the party has no ledger, or left unresolved (key None) so matching reports NEEDS_REVIEW. A category
@@ -28,6 +29,7 @@ from app.rules.account_groups import account_in_group
 CATEGORY_KEY = "*"
 UNCONFIRMED_CATEGORY = "mapping"
 _GST_NAME = re.compile(r"\b(c|s|i|ut)?gst\b|\bcess\b")
+_ROUND_OFF_NAME = re.compile(r"\bround|\bshort (and )?excess\b|\bkasar\b")
 _CENT = Decimal("0.01")
 
 
@@ -46,22 +48,70 @@ def party_ledger_ids(ledgers: Iterable[Any]) -> set[int]:
     return {parties._get(l, "id") for l in ledgers if account_in_group(l, *parties.PARTY_GROUPS)}
 
 
-def book_lines(entries: Iterable[Mapping[str, Any]], *, mappings: Mapping[str, Iterable[int]], party_ids: set[int], gst_ids: set[int]) -> list[dict[str, Any]]:
-    """One books line per journal line on a mapped ledger, per category it is mapped to."""
+def tax_ledger_ids(ledgers: Iterable[Any]) -> set[int]:
+    """Every Duties & Taxes ledger: GST, TDS, TCS."""
+    return {parties._get(l, "id") for l in ledgers if account_in_group(l, "Duties & Taxes")}
+
+
+def cost_ledger_ids(ledgers: Iterable[Any]) -> set[int]:
+    """Purchase, expense and Fixed Assets ledgers: a bill booked to any of them is a purchase."""
+    return {parties._get(l, "id") for l in ledgers if account_in_group(l, "Purchase Accounts", "Direct Expenses", "Indirect Expenses", "Fixed Assets")}
+
+
+def money_ledger_ids(ledgers: Iterable[Any]) -> set[int]:
+    """Bank and cash: a voucher with one is a payment or receipt, never a bill."""
+    return {parties._get(l, "id") for l in ledgers if account_in_group(l, "Bank Accounts", "Cash-in-Hand", "Bank OD A/c")}
+
+
+def income_ledger_ids(ledgers: Iterable[Any]) -> set[int]:
+    """Sales and direct income: a voucher with one is a sale, never a purchase."""
+    return {parties._get(l, "id") for l in ledgers if account_in_group(l, "Sales Accounts", "Direct Incomes")}
+
+
+def round_off_ledger_ids(ledgers: Iterable[Any]) -> set[int]:
+    """Round off, short & excess, kasar: by name, as Tally has no reserved group for them."""
+    return {parties._get(l, "id") for l in ledgers if _ROUND_OFF_NAME.search(parties._normalise_name(str(parties._get(l, "name") or "")))}
+
+
+def book_lines(entries: Iterable[Mapping[str, Any]], *, mappings: Mapping[str, Iterable[int]], party_ids: set[int], gst_ids: set[int], tax_ids: set[int] = frozenset(),
+               cost_ids: set[int] = frozenset(), money_ids: set[int] = frozenset(), income_ids: set[int] = frozenset(), round_off_ids: set[int] = frozenset()) -> list[dict[str, Any]]:
+    """Books lines per category: one per mapped journal line, or for a party_net category one per party line on a bill.
+
+    A purchase bill touches a cost ledger (or one mapped to the category) and no bank, cash or sales
+    ledger; a sales bill touches a ledger mapped to the category and no bank or cash ledger. A bill
+    with several parties gives each its share of the taxes, in proportion to its amount.
+    """
     mapped = {category: set(ids) for category, ids in mappings.items()}
+    taxes_or_round = tax_ids | gst_ids | round_off_ids
     out = []
     for entry in entries:
         lines = entry["lines"]
-        party_lines = [l for l in lines if l["ledger_account_id"] in party_ids]
-        # shortcut: a voucher with several party ledgers is put on the largest one; split by bill allocation if pilots need it.
+        ids = {l["ledger_account_id"] for l in lines}
+        # Duties & Taxes sits under Current Liabilities in Tally, so a GST or TDS ledger is never the party.
+        party_lines = [l for l in lines if l["ledger_account_id"] in party_ids and l["ledger_account_id"] not in tax_ids | gst_ids]
+        party_total = sum((Decimal(l["amount"]) for l in party_lines), Decimal("0"))
         party = max(party_lines, key=lambda l: (abs(Decimal(l["amount"])), -l["ledger_account_id"]))["ledger_account_id"] if party_lines else None
         gst = sum((Decimal(l["amount"]) for l in lines if l["ledger_account_id"] in gst_ids), Decimal("0"))
+        adjust = sum((Decimal(l["amount"]) for l in lines if l["ledger_account_id"] in taxes_or_round), Decimal("0"))
         for category, ledger_ids in mapped.items():
+            spec = parties.category_spec(category)
+            sign = Decimal(1) if spec["side"] == "debit" else Decimal(-1)
+            if spec.get("books") == "party_net":
+                purchase = spec["side"] == "debit"
+                is_bill = ids & (ledger_ids | cost_ids if purchase else ledger_ids) and not ids & (money_ids | income_ids if purchase else money_ids)
+                if is_bill and party_total:
+                    for line in party_lines:
+                        share = Decimal(line["amount"]) / party_total
+                        out.append({
+                            "journal_line_id": line["id"], "category": category, "key": line["ledger_account_id"], "posting_date": entry["posting_date"],
+                            # The other side of the party: Dr asset 100 + Dr GST 18 / Cr party 108 + Cr TDS 10 gives 100.
+                            "amount": (-sign * (Decimal(line["amount"]) + adjust * share)).quantize(_CENT),
+                            "gst_amount": (sign * gst * share).quantize(_CENT),
+                        })
+                continue
             hits = [l for l in lines if l["ledger_account_id"] in ledger_ids]
             if not hits:
                 continue
-            spec = parties.category_spec(category)
-            sign = Decimal(1) if spec["side"] == "debit" else Decimal(-1)
             amounts = [sign * Decimal(l["amount"]) for l in hits]
             base = sum(amounts, Decimal("0"))
             for line, amount in zip(hits, amounts):

@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-RULE_VERSION = "ais-v1"
+# ais-v2: only AIS-reported groups, exact match only; ROUNDING, GST_COMPONENT, TIMING and NOT_IN_AIS stay for v1 runs.
+RULE_VERSION = "ais-v2"
 
 # code: (owner, what it means)
 VARIANCE_CODES: dict[str, tuple[str, str]] = {

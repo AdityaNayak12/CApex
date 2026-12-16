@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from ais_fixtures import PAGES, PAN, make_pdf
 from app.ais import service
+from app.ais.matching import load_config, reconcile
 from app.audit.planning import Engagement
 from app.db.models import FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount
 from app.main import app
@@ -41,11 +42,67 @@ def test_book_lines_take_the_category_side_party_and_voucher_gst():
     ]
     lines = service.book_lines(entries, mappings={"PURCHASE_GST": [1], "RECEIPT_TDS": [2], "INTEREST": [2]}, party_ids={5, 6}, gst_ids={9})
     by = {(l["journal_line_id"], l["category"]): l for l in lines}
-    assert (by[(11, "PURCHASE_GST")]["amount"], by[(11, "PURCHASE_GST")]["gst_amount"], by[(11, "PURCHASE_GST")]["key"]) == (Decimal("300"), Decimal("54.00"), 5)
-    assert (by[(21, "RECEIPT_TDS")]["amount"], by[(21, "RECEIPT_TDS")]["key"]) == (Decimal("-1000"), 6)
-    assert (by[(31, "RECEIPT_TDS")]["amount"], by[(31, "RECEIPT_TDS")]["key"]) == (Decimal("500"), None)
+    # Party categories are party_net: one line per party line on a bill, at taxable value
+    assert (by[(13, "PURCHASE_GST")]["amount"], by[(13, "PURCHASE_GST")]["gst_amount"], by[(13, "PURCHASE_GST")]["key"]) == (Decimal("300"), Decimal("54.00"), 5)
+    assert (by[(22, "RECEIPT_TDS")]["amount"], by[(22, "RECEIPT_TDS")]["key"]) == (Decimal("-1000"), 6)
     assert by[(31, "INTEREST")]["key"] == service.CATEGORY_KEY  # a category-level line ignores the party
-    assert len(lines) == 5
+    assert sorted(by) == [(13, "PURCHASE_GST"), (21, "INTEREST"), (22, "RECEIPT_TDS"), (31, "INTEREST")]  # no party, no party_net line
+
+
+# Voucher patterns seen on a pilot client. Ledgers: 1 expense and 2 Short & Excess (both mapped to purchases),
+# 3 software (Fixed Assets, unmapped), 4 interstate and 14 local services income (mapped to receipts with TDS),
+# 5 supplier, 6 and 16 customers, 8 bank, 9 input and 19 output GST, 10 TDS payable, 11 TDS receivable, 12 Round Off.
+# Tally files Duties & Taxes under Current Liabilities, so 9, 19 and 10 also sit in the party groups.
+_D = date(2025, 7, 4)
+_MAPPINGS = {"PURCHASE_GST": [1, 2], "RECEIPT_TDS": [4, 14]}
+_IDS = {"party_ids": {5, 6, 16, 9, 19, 10}, "gst_ids": {9, 19}, "tax_ids": {9, 19, 10}, "cost_ids": {1, 2, 3, 12}, "money_ids": {8}, "income_ids": {4, 14}, "round_off_ids": {2, 12}}
+
+
+def _books(*lines):
+    entry = {"id": 1, "posting_date": _D, "lines": [{"id": i, "ledger_account_id": ledger, "amount": Decimal(amount)} for i, (ledger, amount) in enumerate(lines, start=1)]}
+    return [(l["category"], l["key"], l["amount"]) for l in service.book_lines([entry], mappings=_MAPPINGS, **_IDS)]
+
+
+def test_pattern_asset_bill_counts_as_a_purchase_net_of_gst():
+    assert _books((3, "100000"), (9, "18000"), (5, "-118000")) == [("PURCHASE_GST", 5, Decimal("100000"))]
+
+
+def test_pattern_tds_on_the_bill_is_added_back():
+    assert _books((1, "9000"), (9, "1620"), (10, "-180"), (5, "-10440")) == [("PURCHASE_GST", 5, Decimal("9000"))]
+
+
+def test_pattern_debit_note_reduces_purchases():
+    assert _books((1, "-1000"), (9, "-180"), (5, "1180")) == [("PURCHASE_GST", 5, Decimal("-1000"))]
+
+
+def test_pattern_payment_or_receipt_with_short_and_excess_is_not_a_purchase():
+    assert _books((5, "1321.60"), (8, "-1277"), (2, "-44.60")) == []
+    assert _books((6, "-47867.98"), (8, "48052"), (2, "-184.02")) == []
+
+
+def test_pattern_multi_party_journal_is_split_per_party():
+    # Year-end income reversal for two customers in one journal: each customer gets its own share.
+    lines = _books((4, "1000"), (14, "2000"), (19, "540"), (6, "-1180"), (16, "-2360"))
+    assert sorted(lines, key=lambda l: l[1]) == [("RECEIPT_TDS", 6, Decimal("-1000.00")), ("RECEIPT_TDS", 16, Decimal("-2000.00"))]
+
+
+def test_pattern_sales_credit_note_reduces_receipts_and_is_not_a_purchase():
+    # Sale and its credit note, the credit note with a paisa on Short & Excess
+    assert _books((6, "11800"), (4, "-10000"), (19, "-1800")) == [("RECEIPT_TDS", 6, Decimal("10000.00"))]
+    assert _books((14, "19857.50"), (19, "3574.36"), (16, "-23432"), (2, "0.14")) == [("RECEIPT_TDS", 16, Decimal("-19857.50"))]  # the 0.14 is round-off, not income
+
+
+def test_pattern_round_off_is_not_taxable_value():
+    # Printbazaar: 1780 + GST 320.40 = 2100.40, rounded to 2100 on the bill; the AIS reports 1780
+    assert _books((1, "1780"), (9, "160.20"), (9, "160.20"), (5, "-2100"), (12, "-0.40")) == [("PURCHASE_GST", 5, Decimal("1780.00"))]
+
+
+def test_pattern_tds_journal_and_unregistered_supplier_books_never_reach_the_ais_check():
+    # A TDS journal is not a bill; a books-only supplier gives a line, but matching only checks what the AIS reports
+    assert _books((5, "10000"), (10, "-10000")) == []
+    result = reconcile([], [{"journal_line_id": 1, "category": "PURCHASE_GST", "key": 5, "posting_date": _D, "amount": Decimal("50000"), "gst_amount": Decimal("0")}],
+                       fy_start=date(2025, 4, 1), fy_end=date(2026, 3, 31), config=load_config())
+    assert result["matches"] == [] and result["exceptions"] == []
 
 
 def test_ais_rows_key_by_confirmed_mapping_and_party():
@@ -99,8 +156,8 @@ def _setup():
         vouchers = [
             (date(2026, 3, 31), [("beta", "100000"), ("commission", "-100000")]),
             (date(2026, 4, 5), [("beta", "1234567"), ("commission", "-1234567")]),  # booked after year end, inside the cut-off window
-            (date(2025, 11, 1), [("gamma", "25000"), ("commission", "-25000")]),  # not in AIS
-            (date(2025, 12, 10), [("purchases", "300"), ("cgst", "69"), ("delta", "-369")]),  # AIS reports gross
+            (date(2025, 11, 1), [("gamma", "25000"), ("commission", "-25000")]),  # not in AIS, so not reconciled
+            (date(2025, 12, 10), [("purchases", "300"), ("cgst", "69"), ("delta", "-369")]),  # AIS reports 369 against taxable 300
             (date(2025, 12, 31), [("bank", "1200"), ("interest", "-1200")]),
             (date(2025, 8, 14), [("bank", "40"), ("dividend", "-40")]),
             (date(2025, 6, 15), [("advtax", "50000"), ("bank", "-50000")]),  # AIS shows 60,000 paid
@@ -139,8 +196,8 @@ def test_run_end_to_end():
     assert exceptions[("DIVIDEND_SFT", "All ledgers mapped to the category")]["code"] == "NOT_IN_BOOKS"
     assert exceptions[("REFUND", "Category mapping not confirmed")]["code"] == "NEEDS_REVIEW"
     gst = exceptions[("PURCHASE_GST", "Delta India")]
-    assert (gst["code"], gst["state"], gst["amount"]) == ("GST_COMPONENT", "resolved", "69.00")  # party resolved through the GSTIN
-    assert exceptions[("RECEIPT_TDS", "Gamma Traders")]["code"] == "NOT_IN_AIS"
+    assert (gst["code"], gst["state"], gst["amount"]) == ("AMOUNT_DIFF", "open", "69.00")  # party resolved through the GSTIN; no GST pass, the CA decides
+    assert ("RECEIPT_TDS", "Gamma Traders") not in exceptions  # books only: the AIS does not report it
     unresolved = exceptions[("RECEIPT_TDS", "BETA (OPC) FINCARE PRIVATE LIMITED (party link not confirmed)")]
     assert (unresolved["code"], unresolved["amount"]) == ("NEEDS_REVIEW", "1334567.00")
     tax = exceptions[("TAX_PAID", "All ledgers mapped to the category")]
@@ -164,7 +221,8 @@ def test_run_end_to_end():
     run2 = second.json()
     exceptions = _by(run2)
     timing = exceptions[("RECEIPT_TDS", "BETA (OPC) FINCARE PRIVATE LIMITED")]
-    assert (timing["code"], timing["rule_id"], timing["amount"]) == ("TIMING", "AIS-M004", "1234567.00")
+    assert (timing["code"], timing["rule_id"], timing["amount"]) == ("AMOUNT_DIFF", "AIS-M009", "1234567.00")  # never auto-explained...
+    assert "₹1,234,567.00 after the year ends" in timing["explanation"]  # ...the cut-off entry is shown to the CA
     assert not any("not confirmed" in e["party"] and e["category"] == "RECEIPT_TDS" for e in run2["exceptions"])
     carried = exceptions[("TAX_PAID", "All ledgers mapped to the category")]
     assert carried["state"] == "accepted" and carried["rationale"].startswith(f"Carried from run {run['id']}: ")
@@ -173,11 +231,11 @@ def test_run_end_to_end():
     assert [r["id"] for r in runs] == [run2["id"], run["id"]] and "exceptions" not in runs[0]
     assert client.get(f"/engagements/{engagement_id}/ais/runs/{run['id']}", headers=headers).json()["id"] == run["id"]
 
-    # The two differences a reviewer must see become findings, once.
+    # Every difference becomes a finding, once: tax paid, Delta India and Beta differ; the SFT dividend is not in the books.
     findings = sorted(f["rule_id"] for f in client.get(f"/engagements/{engagement_id}/findings", headers=headers).json())
-    assert findings == ["AIS-AMOUNT_DIFF", "AIS-NOT_IN_BOOKS"]
+    assert findings == ["AIS-AMOUNT_DIFF", "AIS-AMOUNT_DIFF", "AIS-AMOUNT_DIFF", "AIS-NOT_IN_BOOKS"]
     requested = sorted(r["title"].split(":")[0] for r in client.get(f"/engagements/{engagement_id}/evidence/requests", headers=headers).json())
-    assert requested == ["AIS amount differs from the books", "Reported in AIS, not in the books"]
+    assert requested == ["AIS amount differs from the books"] * 3 + ["Reported in AIS, not in the books"]
 
     workpaper = client.post(f"/engagements/{engagement_id}/workpapers", headers=headers, json={"workpaper_type": "ais_reconciliation"})
     assert workpaper.status_code == 201, workpaper.text

@@ -293,6 +293,15 @@ def _money_text(value: Decimal) -> str:
     return f"₹{value:,.2f}"
 
 
+_CUTOFF_WORDS = {"before_fy_start": "before the year starts", "after_fy_start": "in the first {d} days", "before_fy_end": "in the last {d} days", "after_fy_end": "after the year ends"}
+
+
+def _cutoff_text(cutoff: dict[str, Decimal], days: int) -> str:
+    """The books entries near year start and end, for the CA to judge timing; never changes the status."""
+    parts = [f"{_money_text(amount)} {_CUTOFF_WORDS[window].format(d=days)}" for window, amount in cutoff.items() if amount]
+    return f" Books entries within {days} days of the year's start or end: {'; '.join(parts)}." if parts else ""
+
+
 @router.post("/engagements/{engagement_id}/ais/runs", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
 def create_run(engagement_id: int, response: Response, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Match the latest AIS against the books through the confirmed mappings and links."""
@@ -313,7 +322,9 @@ def create_run(engagement_id: int, response: Response, db: Session = Depends(get
     links = {key: {"ledger_id": row.ledger_account_id, "method": row.method} for key, row in _links(db, engagement).items()}
     rows = service.ais_rows(source.rows, confirmed=set(mappings), keys=service.party_keys(source.rows, ledgers, links))
     entries = service.load_entries(db, engagement.entity_id, start, end, config["cutoff_days"])
-    lines = service.book_lines(entries, mappings=mappings, party_ids=service.party_ledger_ids(ledgers), gst_ids=service.gst_ledger_ids(ledgers))
+    lines = service.book_lines(entries, mappings=mappings, party_ids=service.party_ledger_ids(ledgers), gst_ids=service.gst_ledger_ids(ledgers),
+                               tax_ids=service.tax_ledger_ids(ledgers), cost_ids=service.cost_ledger_ids(ledgers), money_ids=service.money_ledger_ids(ledgers),
+                               income_ids=service.income_ledger_ids(ledgers), round_off_ids=service.round_off_ledger_ids(ledgers))
     fingerprint = hashlib.sha256(_canonical({"source": source.content_sha256, "config": config, "rows": rows, "lines": lines}).encode()).hexdigest()
     existing = db.scalar(select(AisRun).where(AisRun.engagement_id == engagement.id, AisRun.input_fingerprint == fingerprint))
     if existing is not None:
@@ -349,7 +360,7 @@ def create_run(engagement_id: int, response: Response, db: Session = Depends(get
         code = group["code"]
         amount = abs(group["delta"]) if code in {"AMOUNT_DIFF", "ROUNDING", "TIMING"} else group["ais_total"] if code in {"NOT_IN_BOOKS", "NEEDS_REVIEW"} else group["books_gst"] if code == "GST_COMPONENT" else group["books_total"]
         explanation = (f"{group['category_label']}, {group['party']}: AIS {_money_text(group['ais_total'])} against books {_money_text(group['books_total'])}"
-                       f" (difference {_money_text(group['delta'])}). {classify.VARIANCE_CODES[code][1]}")
+                       f" (difference {_money_text(group['delta'])}). {classify.VARIANCE_CODES[code][1]}{_cutoff_text(group.get('cutoff') or {}, config['cutoff_days'])}")
         before = carried.get((code, group["category"], group["key"], amount.quantize(Decimal("0.01"))))
         db.add(AisException(
             run_id=run.id, organization_id=run.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id,
