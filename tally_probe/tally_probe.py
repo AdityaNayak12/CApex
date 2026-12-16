@@ -1,42 +1,60 @@
-"""Tally Probe: dump raw Tally XML exactly as Tally returns it.
+"""Tally Probe 0.6: answer the Tally Connector's design questions on the CA's machine.
 
-Runs on the machine where Tally is open. Sends read-only Export requests to
-Tally's HTTP server, saves every response byte-for-byte (no decoding, no
-parsing, no rewrapping), and zips the results with a manifest so the data
-model can be studied offline.
+Runs on the machine where Tally is open. Sends small, read-only Export requests to
+Tally's HTTP server, checks each reply itself and writes a verdict per question
+(RESULTS.txt, verdict.json). No request grows with the size of the company: voucher
+requests cover a day, a week or a month, and a month only after a smaller window shows
+it fits. A tiny canary runs first, so a Tally that is not answering stops the run in
+under a minute. See docs/tally-connector-audit/PROBE_0_6_DESIGN.md.
 
 Standard library only. Python 3.8+.
 
-    python tally_probe.py                      # the window
-    python tally_probe.py --console            # questions in the terminal
-    python tally_probe.py --company "ABC Ltd" --from 20250401 --to 20260331 --yes
+    python tally_probe.py                         # the window
+    python tally_probe.py --console               # questions in the terminal
+    python tally_probe.py --company "ABC Ltd" --yes
 """
 
 import argparse
-import collections
+import calendar
+import codecs
 import datetime as dt
 import http.client
 import json
 import os
 import platform
 import re
+import shutil
 import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
-from xml.sax.saxutils import escape, unescape
+from xml.sax.saxutils import escape
 
-PROBE_VERSION = "0.5.0"
+PROBE_VERSION = "0.6.0"
 DEFAULT_HOST = "localhost"
 DEFAULT_PORT = 9000
-REQUEST_TIMEOUT_SECONDS = 600
 READ_CHUNK_BYTES = 1024 * 1024
+
+# Seconds. Tests shrink these.
+LIMITS = {"canary": 30.0, "masters": 90.0, "window": 90.0, "month": 180.0}
+BUDGET = {"target": 600.0, "hard": 1200.0}  # tier 3 only before target; nothing starts past hard
+RECOVERY = {"poll": 20.0, "max": 300.0}
+SLOW_CENSUS_S = 30.0  # a census slower than this: test one filter variant only, skip tier 3
+CHUNK_TARGET_S = 60.0  # the connector's per-chunk time budget, for the chunk-size advice
+
+PASS, FAIL, PARTIAL, UNKNOWN, NOT_RUN, INFO = "PASS", "FAIL", "PARTIAL", "UNKNOWN", "NOT RUN", "INFO"
 
 
 class ProbeError(Exception):
     pass
+
+
+class Stopped(Exception):
+    """The user pressed Stop, or Tally stopped answering: finish with what we have."""
 
 
 # --- Request builders -------------------------------------------------------
@@ -76,167 +94,84 @@ def _filter_tdl(name, formulas):
     return "<FILTER>{}</FILTER>".format(", ".join(names)), systems
 
 
-def _collection_tdl(name, object_type, fetch="*", filter_formula=None):
-    # Probe 0.1 showed Tally ignores SVFROMDATE/SVTODATE for voucher
-    # collections, so date filtering is done with an explicit TDL filter.
-    formulas = [filter_formula] if isinstance(filter_formula, str) else filter_formula
-    filter_tag, system = _filter_tdl(name, formulas)
-    return (
-        "<TDL><TDLMESSAGE>"
-        '<COLLECTION NAME="{name}" ISINITIALIZE="Yes">'
-        "<TYPE>{type}</TYPE><FETCH>{fetch}</FETCH>{filter}"
-        "</COLLECTION>{system}"
-        "</TDLMESSAGE></TDL>"
-    ).format(name=name, type=object_type, fetch=fetch, filter=filter_tag, system=system)
+def _collection(name, object_type, fetch, formulas=None):
+    filter_tag, system = _filter_tdl(name, formulas or [])
+    return ('<COLLECTION NAME="{name}" ISINITIALIZE="Yes"><TYPE>{type}</TYPE><FETCH>{fetch}</FETCH>{filter}'
+            "</COLLECTION>{system}").format(name=name, type=object_type, fetch=fetch, filter=filter_tag,
+                                            system=system)
 
 
-# FETCH * skips sub-collections (no ledger lines in probe 0.1), so fields are named.
-VOUCHER_FETCH = (
-    "GUID, MasterID, AlterID, VoucherKey, VoucherNumber, Date, EffectiveDate, "
-    "VoucherTypeName, PartyLedgerName, PartyName, Narration, Reference, ReferenceDate, "
-    "IsCancelled, IsOptional, IsDeleted, IsInvoice, PersistedView, "
-    "AllLedgerEntries.*, AllInventoryEntries.*"
+def collection_request(name, object_type, company=None, date_from=None, date_to=None, fetch="Name",
+                       formulas=None):
+    variables = _company_var(company) if company else ""
+    if date_from and date_to:
+        variables += _period_vars(date_from, date_to)
+    return _envelope("Collection", name, variables,
+                     "<TDL><TDLMESSAGE>{}</TDLMESSAGE></TDL>".format(_collection(name, object_type, fetch, formulas)))
+
+
+COMPANY_FETCH = "Name, GUID, BooksFrom, StartingFrom"
+IDENTITY_FETCH = "Name, GUID, BooksFrom, StartingFrom, AltVchID, AltMstID"
+IDENTITY_FORMULA = "$Name = ##SVCurrentCompany"
+GROUP_FETCH = "Name, GUID, MasterID, Parent, ReservedName, IsRevenue, IsDeemedPositive, AffectsGrossProfit"
+# The connector's ledger and voucher FETCH (tally_connector/tally.py build_ledger_request).
+LEDGER_FETCH = ("Name, GUID, MasterID, Parent, OpeningBalance, ClosingBalance, IncomeTaxNumber, IsTDSApplicable, "
+                "TDSApplicable, TDSRateName, TDSDeducteeType, TaxType, TDSDeducteeIsSpecialRate, "
+                "TDSDeducteeSpecialRate, PartyGSTIN")
+CONNECTOR_VOUCHER_FETCH = (
+    "GUID, VCHKEY, MasterID, VoucherNumber, Date, VoucherTypeName, Narration, Reference, ReferenceDate, "
+    "AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.IsDeemedPositive"
 )
-LEDGER_FETCH = "Name, Parent, GUID, MasterID, AlterID, OpeningBalance, ClosingBalance"
-IN_PERIOD_FORMULA = "$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate"
-ISBETWEEN_FORMULA = "$$IsBetween:$Date:##SVFromDate:##SVToDate"
-# Same fields as the backend's voucher FETCH, but ledger lines name only what
-# the parser reads instead of AllLedgerEntries.* (probe 0.3 slim-fetch experiment).
-BACKEND_VOUCHER_FETCH = (
-    "GUID, VCHKEY, MasterID, VoucherNumber, Date, VoucherTypeName, Narration, AllLedgerEntries.*"
-)
-SLIM_VOUCHER_FETCH = (
-    "GUID, VCHKEY, MasterID, AlterID, VoucherKey, VoucherNumber, Date, EffectiveDate, "
-    "VoucherTypeName, PartyLedgerName, Narration, IsCancelled, IsOptional, "
-    "AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.IsDeemedPositive, "
-    "AllLedgerEntries.BillAllocations.*"
-)
-# The planned `core` pull profile: slim lines without bill allocations (those go to the `bills` profile).
-CORE_VOUCHER_FETCH = SLIM_VOUCHER_FETCH.replace(", AllLedgerEntries.BillAllocations.*", "")
-# The planned `gst` pull profile: GST invoice fields, sales/purchase/note vouchers only.
-GST_VOUCHER_FETCH = (
-    "GUID, MasterID, AlterID, VoucherNumber, Date, VoucherTypeName, PartyLedgerName, PartyGSTIN, "
-    "PlaceOfSupply, Reference, ReferenceDate, IsCancelled, "
-    "AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.GSTClass, "
-    "AllLedgerEntries.RateDetails.*"
-)
+FULL_VOUCHER_FETCH = "GUID, Date, VoucherTypeName, AllLedgerEntries.*"
+CENSUS_FETCH = "Date, VoucherTypeName, AlterID"
+BALANCE_FETCH = "Name, OpeningBalance, ClosingBalance"
 GST_TYPE_FORMULA = (
     "$$IsSales:$VoucherTypeName OR $$IsPurchase:$VoucherTypeName OR "
     "$$IsDebitNote:$VoucherTypeName OR $$IsCreditNote:$VoucherTypeName"
 )
+GST_BASE_TYPES = {"sales", "purchase", "debit note", "credit note"}
+FILTER_VARIANTS = ("literals", "isbetween", "longdates")
 
 
-def company_collection_request():
-    return _envelope(
-        "Collection", "ProbeCompanies",
-        tdl=_collection_tdl("ProbeCompanies", "Company",
-                            "Name, GUID, StartingFrom, BooksFrom, BasicCompanyFormalName"),
-    )
+def tally_long_date(day):
+    return "{}-{}-{}".format(day.day, day.strftime("%b"), day.year)
 
 
-def report_request(report_id, company, date_from=None, date_to=None, extra_vars=""):
-    variables = _company_var(company)
-    if date_from and date_to:
-        variables += _period_vars(date_from, date_to)
-    return _envelope("Data", report_id, variables + extra_vars)
+def ymd(day):
+    return day.strftime("%Y%m%d")
 
 
-def collection_request(name, object_type, company, date_from=None, date_to=None,
-                       fetch="*", filter_formula=None):
-    variables = _company_var(company)
-    if date_from and date_to:
-        variables += _period_vars(date_from, date_to)
-    return _envelope("Collection", name, variables,
-                     _collection_tdl(name, object_type, fetch, filter_formula))
+def parse_ymd(value):
+    return dt.datetime.strptime(value, "%Y%m%d").date()
 
 
-def backend_ledger_request(company, date_from, date_to):
-    """Same body as backend/app/ingestion/tally_http.py build_ledger_request."""
-    return """<ENVELOPE>
-  <HEADER><VERSION>1</VERSION><TALLYREQUEST>EXPORT</TALLYREQUEST><TYPE>COLLECTION</TYPE><ID>LedgerScrutinyCollection</ID></HEADER>
-  <BODY><DESC>
-    <STATICVARIABLES>
-      <SVCURRENTCOMPANY>{company}</SVCURRENTCOMPANY>
-      <SVFROMDATE TYPE="Date">{date_from}</SVFROMDATE>
-      <SVTODATE TYPE="Date">{date_to}</SVTODATE>
-      <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
-    </STATICVARIABLES>
-    <TDL><TDLMESSAGE>
-      <COLLECTION NAME="LedgerScrutinyCollection" ISINITIALIZE="Yes">
-        <COLLECTION>LedgerScrutinyLedgers, LedgerScrutinyGroups, LedgerScrutinyVouchers</COLLECTION>
-      </COLLECTION>
-      <COLLECTION NAME="LedgerScrutinyGroups" ISINITIALIZE="Yes">
-        <TYPE>Group</TYPE>
-        <FETCH>Name, GUID, MasterID, Parent, ReservedName, IsRevenue, IsDeemedPositive, AffectsGrossProfit</FETCH>
-      </COLLECTION>
-      <COLLECTION NAME="LedgerScrutinyLedgers" ISINITIALIZE="Yes">
-        <TYPE>Ledger</TYPE>
-        <FETCH>Name, GUID, MasterID, Parent, OpeningBalance, ClosingBalance, IncomeTaxNumber, IsTDSApplicable, TDSApplicable, TDSRateName, TDSDeducteeType, TaxType, TDSDeducteeIsSpecialRate, TDSDeducteeSpecialRate, PartyGSTIN</FETCH>
-      </COLLECTION>
-      <COLLECTION NAME="LedgerScrutinyVouchers" ISINITIALIZE="Yes">
-        <TYPE>Voucher</TYPE>
-        <FETCH>GUID, VCHKEY, MasterID, VoucherNumber, Date, VoucherTypeName, Narration, AllLedgerEntries.*</FETCH>
-      </COLLECTION>
-    </TDLMESSAGE></TDL>
-  </DESC></BODY>
-</ENVELOPE>""".format(company=escape(company), date_from=tally_long_date(date_from),
-                      date_to=tally_long_date(date_to))
+def date_filter(variant, start, end):
+    """(static from, static to, formula) for one date-filter variant over [start, end]."""
+    if variant == "isbetween":
+        return ymd(start), ymd(end), "$$IsBetween:$Date:##SVFromDate:##SVToDate"
+    if variant == "longdates":
+        return tally_long_date(start), tally_long_date(end), "$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate"
+    if variant == "literals":
+        return ymd(start), ymd(end), '$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(
+            tally_long_date(start), tally_long_date(end))
+    raise ValueError(variant)
 
 
-def slim_ledger_request(company, date_from, date_to):
-    """Backend request structure with a slim voucher FETCH (groups already carry
-    ReservedName, IsRevenue, IsDeemedPositive, AffectsGrossProfit)."""
-    body = backend_ledger_request(company, date_from, date_to)
-    if BACKEND_VOUCHER_FETCH not in body:
-        raise ProbeError("Backend request layout changed; update the slim request.")
-    return body.replace(BACKEND_VOUCHER_FETCH, SLIM_VOUCHER_FETCH)
+def voucher_request(company, variant, start, end, fetch, extra_formulas=()):
+    static_from, static_to, formula = date_filter(variant, start, end)
+    return collection_request("ProbeVouchers", "Voucher", company, static_from, static_to, fetch,
+                              [formula] + list(extra_formulas))
 
 
-def core_request(company, date_from, date_to, filter_formula):
-    """The planned `core` profile: backend structure, slim voucher lines, a date filter on vouchers."""
-    body = backend_ledger_request(company, date_from, date_to)
-    filter_tag, system = _filter_tdl("LedgerScrutinyVouchers", [filter_formula])
-    old = "<FETCH>{}</FETCH>\n      </COLLECTION>\n    </TDLMESSAGE>".format(BACKEND_VOUCHER_FETCH)
-    if old not in body:
-        raise ProbeError("Backend request layout changed; update the core request.")
-    return body.replace(old, "<FETCH>{}</FETCH>{}\n      </COLLECTION>{}\n    </TDLMESSAGE>".format(
-        CORE_VOUCHER_FETCH, filter_tag, system))
-
-
-def bills_request(company, date_from, date_to):
-    """Bills collection (outstanding bills per party). date_to is the as-at date."""
-    return collection_request(
-        "LedgerScrutinyBills", "Bills", company, tally_long_date(date_from), tally_long_date(date_to),
-        fetch="Name, Parent, BillDate, ClosingBalance, BillCreditPeriod, IsAdvance")
-
-
-def ledger_bills_request(company, date_from, date_to):
-    """Fallback evidence: ledger-master and voucher bill allocations in one pull."""
-    return """<ENVELOPE>
-  <HEADER><VERSION>1</VERSION><TALLYREQUEST>EXPORT</TALLYREQUEST><TYPE>COLLECTION</TYPE><ID>LedgerScrutinyLedgerBills</ID></HEADER>
-  <BODY><DESC>
-    <STATICVARIABLES>
-      <SVCURRENTCOMPANY>{company}</SVCURRENTCOMPANY>
-      <SVFROMDATE TYPE="Date">{date_from}</SVFROMDATE>
-      <SVTODATE TYPE="Date">{date_to}</SVTODATE>
-      <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
-    </STATICVARIABLES>
-    <TDL><TDLMESSAGE>
-      <COLLECTION NAME="LedgerScrutinyLedgerBills" ISINITIALIZE="Yes">
-        <COLLECTION>LedgerScrutinyBillLedgers, LedgerScrutinyBillVouchers</COLLECTION>
-      </COLLECTION>
-      <COLLECTION NAME="LedgerScrutinyBillLedgers" ISINITIALIZE="Yes">
-        <TYPE>Ledger</TYPE>
-        <FETCH>Name, Parent, OpeningBalance, ClosingBalance, IsBillWiseOn, BillAllocations.*</FETCH>
-      </COLLECTION>
-      <COLLECTION NAME="LedgerScrutinyBillVouchers" ISINITIALIZE="Yes">
-        <TYPE>Voucher</TYPE>
-        <FETCH>Date, VoucherNumber, VoucherTypeName, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.IsDeemedPositive, AllLedgerEntries.BillAllocations.*</FETCH>
-      </COLLECTION>
-    </TDLMESSAGE></TDL>
-  </DESC></BODY>
-</ENVELOPE>""".format(company=escape(company), date_from=tally_long_date(date_from),
-                      date_to=tally_long_date(date_to))
+def masters_request(company, start, end):
+    """The masters request the connector would send: groups, ledgers and the company identity, no vouchers."""
+    tdl = ('<COLLECTION NAME="ProbeMasters" ISINITIALIZE="Yes">'
+           "<COLLECTION>ProbeIdentity, ProbeGroups, ProbeLedgers</COLLECTION></COLLECTION>"
+           + _collection("ProbeIdentity", "Company", IDENTITY_FETCH, [IDENTITY_FORMULA])
+           + _collection("ProbeGroups", "Group", GROUP_FETCH)
+           + _collection("ProbeLedgers", "Ledger", LEDGER_FETCH))
+    return _envelope("Collection", "ProbeMasters", _company_var(company) + _period_vars(
+        tally_long_date(start), tally_long_date(end)), "<TDL><TDLMESSAGE>{}</TDLMESSAGE></TDL>".format(tdl))
 
 
 def assert_read_only(body):
@@ -250,6 +185,9 @@ def assert_read_only(body):
 
 # --- Transport --------------------------------------------------------------
 
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never proxy localhost Tally traffic
+
+
 def tcp_open(host, port, timeout=3):
     try:
         with socket.create_connection((host, int(port)), timeout=timeout):
@@ -261,25 +199,23 @@ def tcp_open(host, port, timeout=3):
 def server_banner(host, port):
     """GET / returns e.g. 'TallyPrime Server is Running'."""
     try:
-        with urllib.request.urlopen("http://{}:{}/".format(host, port), timeout=10) as resp:
+        with _OPENER.open("http://{}:{}/".format(host, port), timeout=10) as resp:
             return resp.read(4096).decode("utf-8", "replace").strip()
     except Exception as exc:  # banner is informational only
         return "unavailable: {}".format(type(exc).__name__)
 
 
-def post_to_file(host, port, body, out_path, encoding="utf-8"):
-    """POST body to Tally and stream the raw response bytes to out_path."""
+def post_to_file(host, port, body, out_path, timeout, encoding="utf-8"):
+    """POST body to Tally and stream the raw reply to out_path, all within timeout seconds."""
     assert_read_only(body)
     request = urllib.request.Request(
         "http://{}:{}/".format(host, port),
         data=body.encode(encoding),
         headers={"Content-Type": "text/xml;charset={}".format(encoding)},
     )
-    started = time.time()
+    started = time.monotonic()
     size = 0
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as resp:
-        status = resp.status
-        content_type = resp.headers.get("Content-Type", "")
+    with _OPENER.open(request, timeout=timeout) as resp:
         with open(out_path, "wb") as out:
             while True:
                 chunk = resp.read(READ_CHUNK_BYTES)
@@ -287,224 +223,126 @@ def post_to_file(host, port, body, out_path, encoding="utf-8"):
                     break
                 out.write(chunk)
                 size += len(chunk)
-    return {
-        "http_status": status,
-        "content_type": content_type,
-        "bytes": size,
-        "seconds": round(time.time() - started, 2),
-    }
+                if time.monotonic() - started > timeout:  # a trickling reply must not outlive the limit
+                    raise TimeoutError("reply still arriving after {:.0f}s".format(timeout))
+    return {"bytes": size, "seconds": round(time.monotonic() - started, 2)}
 
 
-# --- Inspection (for the manifest only; saved files are never touched) -------
+# --- Reading replies ------------------------------------------------------------
 
-def detect_encoding(head):
-    if head.startswith(b"\xff\xfe"):
-        return "utf-16-le (BOM)"
-    if head.startswith(b"\xfe\xff"):
-        return "utf-16-be (BOM)"
+# Tally writes control characters as numeric references (e.g. &#4;), illegal in XML 1.0.
+_CONTROL_REF = re.compile(
+    r"&#(?:[xX]0*(?:[0-8bBcCeEfF]|1[0-9a-fA-F])|0*(?:[0-8]|1[124-9]|2[0-9]|3[01]));")
+_CONTROL_CHAR = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_XML_DECL = re.compile(r"^\s*<\?xml[^>]*\?>")
+# DESC/CMPINFO holds object counts such as <VOUCHER>0</VOUCHER>, not objects.
+_CMPINFO = re.compile(r"<CMPINFO\b.*?</CMPINFO>", re.IGNORECASE | re.DOTALL)
+
+
+def sniff_codec(head):
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16"
     if head.startswith(b"\xef\xbb\xbf"):
-        return "utf-8 (BOM)"
+        return "utf-8-sig"
     if len(head) > 1 and head[1:2] == b"\x00":
-        return "utf-16-le (no BOM)"
-    try:
-        head.decode("utf-8")
-        return "utf-8"
-    except UnicodeDecodeError as exc:
-        # A multi-byte char may be cut at the sample boundary.
-        if exc.start >= len(head) - 3:
-            return "utf-8"
-        return "unknown"
+        return "utf-16-le"
+    if len(head) > 1 and head[0:1] == b"\x00":
+        return "utf-16-be"
+    return "utf-8"
 
 
-def _decode_for_counting(raw, encoding):
-    codec = "utf-16" if encoding.startswith("utf-16") else "utf-8"
-    return raw.decode(codec, "replace")
-
-
-def summarize(path):
+def read_text(path):
     with open(path, "rb") as handle:
         raw = handle.read()
-    encoding = detect_encoding(raw[:4096])
-    original = _decode_for_counting(raw, encoding)
-    text = original.upper()
-    counts = {}
-    for tag in ("TALLYMESSAGE", "VOUCHER", "ALLLEDGERENTRIES.LIST", "ALLINVENTORYENTRIES.LIST",
-                "LEDGER", "GROUP", "STOCKITEM", "COMPANY"):
-        n = text.count("<{} ".format(tag)) + text.count("<{}>".format(tag))
-        if n:
-            counts[tag] = n
-    summary = {"encoding": encoding, "tag_counts": counts}
-    # Every voucher carries VOUCHERTYPENAME; the CMPINFO <VOUCHER>0</VOUCHER> placeholder does not.
-    voucher_count = text.count("<VOUCHERTYPENAME")
-    summary["voucher_count"] = voucher_count
-    if voucher_count > 0:
-        summary["bytes_per_voucher"] = len(raw) // voucher_count
-        # Real replies carry attributes (<VOUCHERTYPENAME TYPE="String">) and escaped text.
-        types = re.findall(r"<VOUCHERTYPENAME\b[^>]*>([^<]*)</VOUCHERTYPENAME>", original, re.IGNORECASE)
-        summary["voucher_types"] = dict(collections.Counter(unescape(t.strip()) for t in types))
-    dates = sorted(re.findall(r"<DATE[^>]*>(\d{8})</DATE>", text))
-    if dates:
-        summary["voucher_date_range"] = [dates[0], dates[-1]]
-    summary["control_char_refs"] = len(re.findall(r"&#(?:X0*[0-8BCEF]|X0*1[0-9A-F]|0*(?:[0-8]|1[124-9]|2[0-9]|3[01]));", text))
-    if "₹" in original:
-        summary["has_rupee_sign"] = True
-    if "<LINEERROR>" in text:
-        start = text.index("<LINEERROR>") + len("<LINEERROR>")
-        summary["lineerror"] = original[start:text.find("</LINEERROR>", start)][:300]
-    return summary
+    return raw.decode(sniff_codec(raw[:4096]), "replace").lstrip("﻿")
 
 
-def extract_company_names(path):
-    """Best-effort list for the company prompt. Raw file stays authoritative."""
-    with open(path, "rb") as handle:
-        raw = handle.read()
-    text = _decode_for_counting(raw, detect_encoding(raw[:4096]))
-    names = re.findall(r'<COMPANY[^>]*\bNAME="([^"]+)"', text)
-    names += re.findall(r"<(?:SVCURRENTCOMPANY|COMPANYNAME|NAME)>([^<]+)</", text)
-    seen = []
-    for name in names:
-        # Raw XML text: "ABC &amp; Sons" must go back to Tally as "ABC & Sons".
-        name = unescape(name.strip(), {"&quot;": '"', "&apos;": "'"})
-        if name and name not in seen:
-            seen.append(name)
-    return seen
-
-
-# --- Plan ---------------------------------------------------------------------
-
-def month_ranges(date_from, date_to):
-    start = dt.datetime.strptime(date_from, "%Y%m%d").date()
-    end = dt.datetime.strptime(date_to, "%Y%m%d").date()
-    if start > end:
-        raise ProbeError("From date is after To date.")
-    ranges = []
-    cursor = start
-    while cursor <= end:
-        next_month = (cursor.replace(day=1) + dt.timedelta(days=32)).replace(day=1)
-        month_end = min(next_month - dt.timedelta(days=1), end)
-        ranges.append((cursor.strftime("%Y%m%d"), month_end.strftime("%Y%m%d")))
-        cursor = next_month
-    return ranges
-
-
-def tally_long_date(yyyymmdd):
-    d = dt.datetime.strptime(yyyymmdd, "%Y%m%d").date()
-    return "{}-{}-{}".format(d.day, d.strftime("%b"), d.year)
-
-
-def year_earlier(yyyymmdd):
-    d = dt.datetime.strptime(yyyymmdd, "%Y%m%d").date()
+def read_root(path):
+    text = _CMPINFO.sub("", _CONTROL_CHAR.sub("", _CONTROL_REF.sub("", _XML_DECL.sub("", read_text(path)))))
     try:
-        return d.replace(year=d.year - 1).strftime("%Y%m%d")
-    except ValueError:  # 29 February
-        return d.replace(year=d.year - 1, day=28).strftime("%Y%m%d")
+        return ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise ProbeError("Could not read Tally's reply ({}).".format(exc)) from None
 
 
-def filter_variants(d_from, d_to):
-    """(variant, static from, static to, formula) for each date-filter experiment."""
-    long_from, long_to = tally_long_date(d_from), tally_long_date(d_to)
-    literals = '$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(long_from, long_to)
-    return [
-        ("isbetween", d_from, d_to, ISBETWEEN_FORMULA),
-        ("longdates", long_from, long_to, IN_PERIOD_FORMULA),
-        ("literals", d_from, d_to, literals),
-    ]
+def count_token(path, token):
+    """Streaming, decode-aware count of a lowercase token (for replies too large to parse)."""
+    count, tail, decoder = 0, "", None
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(READ_CHUNK_BYTES)
+            if not chunk:
+                break
+            if decoder is None:
+                decoder = codecs.getincrementaldecoder(sniff_codec(chunk[:4096]))("replace")
+            joined = tail + decoder.decode(chunk).lower()
+            count += joined.count(token)
+            tail = joined[-(len(token) - 1):]
+    return count
 
 
-def build_plan(company, date_from, date_to):
-    """Ordered list of (name, description, body, request encoding).
-
-    Small requests that decide the design run first; the full-period pulls
-    that may time out on a large company run last.
-    """
-    plan = [
-        ("masters_all", "List of Accounts, All Masters",
-         report_request("List of Accounts", company,
-                        extra_vars="<ACCOUNTTYPE>All Masters</ACCOUNTTYPE>"), "utf-8"),
-        ("masters_ledgers", "Ledgers with opening and closing balances",
-         collection_request("ProbeLedgers", "Ledger", company, date_from, date_to,
-                            fetch=LEDGER_FETCH), "utf-8"),
-        # Confirms the TDS/PAN tag names the backend fetch relies on (FETCH * = every scalar field).
-        ("masters_ledgers_all_fields", "Ledger collection, all fields (PAN, TDS deductee, nature of payment)",
-         collection_request("ProbeLedgersAll", "Ledger", company), "utf-8"),
-        ("masters_groups_collection", "Group collection, all fields",
-         collection_request("ProbeGroups", "Group", company), "utf-8"),
-        ("masters_stockitems_collection", "Stock item collection, all fields",
-         collection_request("ProbeStockItems", "StockItem", company), "utf-8"),
-        ("masters_vouchertypes_collection", "Voucher type collection, all fields",
-         collection_request("ProbeVoucherTypes", "VoucherType", company), "utf-8"),
-        ("trial_balance", "Trial Balance for the period (cross-check)",
-         report_request("Trial Balance", company, date_from, date_to,
-                        "<EXPLODEFLAG>Yes</EXPLODEFLAG>"), "utf-8"),
-        ("balance_sheet", "Balance Sheet for the period (cross-check)",
-         report_request("Balance Sheet", company, date_from, date_to), "utf-8"),
-        ("profit_and_loss", "Profit and Loss for the period (cross-check)",
-         report_request("Profit and Loss", company, date_from, date_to), "utf-8"),
-    ]
-    months = month_ranges(date_from, date_to)
-    # 1st, 3rd, 2nd month, then February: 0.2 returned nothing for 30/28-day months.
-    indexes = [i for i in (0, 2, 1) if i < len(months)]
-    indexes += [i for i, (m_from, _) in enumerate(months) if m_from[4:6] == "02" and i not in indexes][:1]
-    for index in indexes:
-        m_from, m_to = months[index]
-        for variant, static_from, static_to, formula in filter_variants(m_from, m_to):
-            plan.append((
-                "filter_{}_{}".format(variant, m_from[:6]),
-                "Vouchers {} to {}: {} filter".format(m_from, m_to, variant),
-                collection_request("ProbeVouchers", "Voucher", company, static_from, static_to,
-                                   fetch=VOUCHER_FETCH, filter_formula=formula), "utf-8",
-            ))
-    # A part-year period ending on the 30th (end of the third month), with the connector's
-    # long-form static dates; only the formula changes between variants.
-    part_to = months[min(2, len(months) - 1)][1]
-    for variant, _, _, formula in filter_variants(date_from, part_to):
-        plan.append((
-            "core_" + variant,
-            "Planned core pull {} to {}: groups, ledgers, slim vouchers, {} filter".format(
-                date_from, part_to, variant),
-            core_request(company, date_from, part_to, formula), "utf-8",
-        ))
-    gst_from, gst_to = next((m for m in months if m[1].endswith("31")), months[0])
-    plan.append((
-        "gst_vouchers_" + gst_from[:6],
-        "Planned GST pull {} to {}: sales, purchase and note vouchers only".format(gst_from, gst_to),
-        collection_request("ProbeGstVouchers", "Voucher", company, gst_from, gst_to, fetch=GST_VOUCHER_FETCH,
-                           filter_formula=[IN_PERIOD_FORMULA, GST_TYPE_FORMULA]), "utf-8",
-    ))
-    prior_from, prior_to = year_earlier(date_from), year_earlier(date_to)
-    for name, b_from, b_to in (("fullperiod", date_from, date_to), ("partyear", date_from, part_to),
-                               ("prior_year", prior_from, prior_to)):
-        plan.append((
-            "ledger_balances_" + name,
-            "Ledger opening and closing balances {} to {} (do balances follow the dates?)".format(b_from, b_to),
-            collection_request("ProbeLedgerBalances", "Ledger", company, tally_long_date(b_from),
-                               tally_long_date(b_to), fetch=LEDGER_FETCH), "utf-8",
-        ))
-    if len(months) > 1:
-        m_from, m_to = months[1]
-        plan.append((
-            "utf16_month2", "Vouchers {} to {}, long-form dates, UTF-16 request (special character check)".format(
-                m_from, m_to),
-            collection_request("ProbeVouchers", "Voucher", company, tally_long_date(m_from), tally_long_date(m_to),
-                               fetch=VOUCHER_FETCH, filter_formula=IN_PERIOD_FORMULA), "utf-16",
-        ))
-    plan += [
-        ("backend_ledger_request", "Backend's own server-side pull request, full period",
-         backend_ledger_request(company, date_from, date_to), "utf-8"),
-        ("slim_ledger_request", "Backend request with slim voucher FETCH, full period",
-         slim_ledger_request(company, date_from, date_to), "utf-8"),
-        ("bills_collection", "Bills collection (outstanding bills), as at period end",
-         bills_request(company, date_from, date_to), "utf-8"),
-        ("ledger_bills_request", "Ledger master and voucher bill allocations (bill-wise fallback)",
-         ledger_bills_request(company, date_from, date_to), "utf-8"),
-        ("vouchers_fullperiod_unfiltered", "Vouchers with ledger lines, full period, no filter (fallback)",
-         collection_request("ProbeVouchers", "Voucher", company, date_from, date_to,
-                            fetch=VOUCHER_FETCH), "utf-8"),
-    ]
-    return plan
+def child(element, tag):
+    found = element.find(tag)
+    return (found.text or "").strip() if found is not None else ""
 
 
-# --- Run ----------------------------------------------------------------------
+def name_of(element):
+    return (element.get("NAME") or child(element, "NAME") or child(element, ".//NAME")).strip()
+
+
+def objects(root, tag):
+    return [e for e in root.iter(tag) if len(e) or e.get("NAME")]  # childless ones are count placeholders
+
+
+def parse_companies(root):
+    return [{"name": name_of(e), "guid": child(e, "GUID"), "books_from": child(e, "BOOKSFROM"),
+             "starting_from": child(e, "STARTINGFROM"), "alt_vch_id": child(e, "ALTVCHID"),
+             "alt_mst_id": child(e, "ALTMSTID")} for e in objects(root, "COMPANY") if name_of(e)]
+
+
+def parse_census(root):
+    rows = []
+    for voucher in objects(root, "VOUCHER"):
+        alter = child(voucher, "ALTERID")
+        rows.append({"date": child(voucher, "DATE"), "type": child(voucher, "VOUCHERTYPENAME"),
+                     "alter_id": int(alter) if alter.lstrip("-").isdigit() else None,
+                     "narration": child(voucher, "NARRATION")})
+    return rows
+
+
+def voucher_lines(root):
+    """GUID -> sorted (ledger, amount) lines, compared as Tally's own text."""
+    result = {}
+    for voucher in objects(root, "VOUCHER"):
+        lines = sorted((child(line, "LEDGERNAME"), child(line, "AMOUNT"))
+                       for line in voucher.iter("ALLLEDGERENTRIES.LIST"))
+        result[child(voucher, "GUID") or "#{}".format(len(result))] = lines
+    return result
+
+
+# --- Dates ----------------------------------------------------------------------
+
+def month_of(day):
+    return day.replace(day=1), day.replace(day=calendar.monthrange(day.year, day.month)[1])
+
+
+def complete_months(books_from, today):
+    """Whole months inside [books_from, today), latest first."""
+    months = []
+    first, _ = month_of(today)
+    while True:
+        first = (first - dt.timedelta(days=1)).replace(day=1)
+        start, end = month_of(first)
+        if start < books_from:
+            return months
+        months.append((start, end))
+
+
+def default_books_from(today):
+    return month_of(today)[0].replace(year=today.year - 1)
+
+
+# --- Run --------------------------------------------------------------------------
 
 class Logger:
     def __init__(self, path, sink=None):
@@ -523,59 +361,529 @@ class Logger:
         self.handle.close()
 
 
-def fetch_one(host, port, name, description, body, out_dir, log, encoding="utf-8"):
-    requests_dir = os.path.join(out_dir, "requests")
-    responses_dir = os.path.join(out_dir, "responses")
-    with open(os.path.join(requests_dir, name + ".xml"), "w", encoding="utf-8") as handle:
-        handle.write(body)
-    response_path = os.path.join(responses_dir, name + ".xml")
-    entry = {"name": name, "description": description,
-             "request_file": "requests/{}.xml".format(name), "request_encoding": encoding}
-    log("Pulling {} ...".format(description))
+QUESTIONS = [
+    ("Q0", "Tally answers for this company"),
+    ("Q1", "Reply proves which company it came from"),
+    ("Q2", "Date filter returns exactly the requested window"),
+    ("Q3", "Filter reaches an earlier financial year"),
+    ("Q4", "Ledger balances follow the requested dates"),
+    ("Q5", "Slim voucher fetch is complete"),
+    ("Q6", "Tally can filter GST vouchers by type"),
+    ("Q7", "Speed of this Tally (chunk size)"),
+    ("Q8", "Only changed vouchers can be pulled (AlterID)"),
+    ("Q9", "Rupee sign survives a UTF-16 request"),
+    ("Q10", "Bill-wise data (Bills collection)"),
+]
+
+
+class Probe:
+    """One export: runs the questions in order, within the limits and the time budget."""
+
+    def __init__(self, session, company, today=None, stop=None, progress=None, clock=time.monotonic):
+        self.host, self.port = session["host"], session["port"]
+        self.work_dir, self.log, self.manifest = session["work_dir"], session["log"], session["manifest"]
+        self.company = company
+        self.known = next((c for c in session["companies"] if c["name"] == company), {})
+        self.today = today or dt.date.today()
+        self.stop = stop or threading.Event()
+        self.progress = progress
+        self.clock = clock
+        self.started = clock()
+        self.abort_reason = None
+        self.verdicts = {qid: {"id": qid, "question": title, "status": NOT_RUN, "summary": "Not reached.",
+                               "data": {}} for qid, title in QUESTIONS}
+        self.census_seconds = []
+        self.identity = {}
+
+    # --- plumbing ---
+
+    def elapsed(self):
+        return self.clock() - self.started
+
+    def verdict(self, qid, status, summary, **data):
+        entry = self.verdicts[qid]
+        entry.update(status=status, summary=summary)
+        entry["data"].update(data)
+        self.log("{} {}: {}".format(qid, status, summary))
+
+    def call(self, name, purpose, body, limit, keep=False, encoding="utf-8", recover=True):
+        """Send one request. Returns the reply path, or None (failure recorded in the manifest)."""
+        if self.stop.is_set():
+            raise Stopped("Stopped by the user.")
+        if self.abort_reason:
+            raise Stopped(self.abort_reason)
+        entry = {"name": name, "purpose": purpose, "limit_s": limit, "request_encoding": encoding}
+        self.manifest["requests"].append(entry)
+        if self.elapsed() + limit > BUDGET["hard"]:
+            entry["status"] = "not run (time budget)"
+            return None
+        if self.progress:
+            self.progress(name, self.elapsed())
+        with open(os.path.join(self.work_dir, "requests", name + ".xml"), "w", encoding="utf-8") as handle:
+            handle.write(body)
+        path = os.path.join(self.work_dir, "responses", name + ".xml")
+        self.log("{} ...".format(purpose))
+        try:
+            entry.update(post_to_file(self.host, self.port, body, path, limit, encoding))
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:  # timeouts are OSError
+            timed_out = isinstance(exc, (socket.timeout, TimeoutError)) or isinstance(
+                getattr(exc, "reason", None), (socket.timeout, TimeoutError))
+            entry["status"] = "timeout" if timed_out else "error"
+            entry["error"] = "{}: {}".format(type(exc).__name__, exc)
+            self.log("  FAILED after {:.0f}s: {}".format(self.elapsed(), entry["error"]))
+            _remove(path)
+            self.save_manifest()
+            if timed_out and recover:
+                self.recover(name)
+            return None
+        entry["status"] = "ok"
+        entry["keep"] = bool(keep)
+        self.save_manifest()
+        self.log("  {:,} bytes in {}s".format(entry["bytes"], entry["seconds"]))
+        head = read_text(path)[:200000] if entry["bytes"] < 50 * 1024 * 1024 else ""
+        match = re.search(r"<LINEERROR>(.*?)</LINEERROR>", head, re.IGNORECASE | re.DOTALL)
+        if match:
+            entry["status"] = "lineerror"
+            entry["lineerror"] = match.group(1).strip()[:300]
+            self.log("  Tally replied with an error: {}".format(entry["lineerror"]))
+            return None
+        return path
+
+    def recover(self, after):
+        """After a timeout, wait for Tally to answer the canary before sending anything else."""
+        waited_from = self.clock()
+        self.log("Waiting for Tally to finish '{}' before the next request ...".format(after))
+        while self.clock() - waited_from < RECOVERY["max"]:
+            if self.stop.is_set():
+                raise Stopped("Stopped by the user.")
+            if self.call("canary_after_{}".format(after), "Is Tally answering again?",
+                         self.canary_body(), LIMITS["canary"], recover=False):
+                seconds = round(self.clock() - waited_from, 1)
+                self.manifest.setdefault("recoveries", []).append({"after": after, "seconds": seconds})
+                self.log("  Tally answered again after {}s.".format(seconds))
+                return
+            time.sleep(RECOVERY["poll"])
+        self.manifest.setdefault("recoveries", []).append({"after": after, "seconds": None})
+        self.abort_reason = ("Tally stopped answering after '{}' and did not recover within {:.0f} minutes. "
+                             "Look at the Tally window for an open message or prompt.".format(
+                                 after, RECOVERY["max"] / 60))
+        raise Stopped(self.abort_reason)
+
+    def save_manifest(self):
+        self.manifest["verdicts"] = list(self.verdicts.values())
+        with open(os.path.join(self.work_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(self.manifest, handle, indent=2, default=str)
+
+    def drop(self, path):
+        """Delete a reply we were not asked to keep, once its numbers are taken."""
+        if path and not any(e.get("keep") for e in self.manifest["requests"]
+                            if os.path.join(self.work_dir, "responses", e["name"] + ".xml") == path):
+            _remove(path)
+
+    def canary_body(self):
+        return collection_request("ProbeCanary", "Group", self.company, fetch="Name")
+
+    def census(self, name, variant, start, end, keep=True):
+        """Census of [start, end]: rows, or None when the request failed."""
+        path = self.call(name, "Census {} to {} ({} filter)".format(start, end, variant),
+                         voucher_request(self.company, variant, start, end, CENSUS_FETCH), LIMITS["window"], keep)
+        if path is None:
+            return None
+        rows = parse_census(read_root(path))
+        self.census_seconds.append(self.manifest["requests"][-1]["seconds"])
+        self.drop(path)
+        return rows
+
+    # --- questions ---
+
+    def run(self):
+        try:
+            self.q0_canary()
+            self.q1_identity()
+            self.choose_dates()
+            self.q2_date_filter()
+            self.q3_earlier_year()
+            self.q4_balances()
+            self.q5_parity()
+            self.q6_gst()
+            self.q7_speed()
+            if self.elapsed() < BUDGET["target"] and not self.slow:
+                self.q8_alter_id()
+                self.q9_rupee()
+                self.q10_bills()
+            else:
+                for qid in ("Q8", "Q9", "Q10"):
+                    self.verdict(qid, NOT_RUN, "Skipped to stay inside the time budget.")
+        except Stopped as exc:
+            self.manifest["stopped"] = str(exc)
+            self.log("Stopped: {}".format(exc))
+        self.save_manifest()
+
+    def q0_canary(self):
+        path = self.call("q0_canary", "Q0: is Tally answering for this company?", self.canary_body(),
+                         LIMITS["canary"], keep=True, recover=False)
+        groups = objects(read_root(path), "GROUP") if path else []
+        if not groups:
+            self.verdict("Q0", FAIL, "Tally did not answer a tiny request for '{}' within {:.0f}s. Look at the Tally "
+                         "window for an open message, prompt or 'please wait', close it, check the company is open, "
+                         "then press Start again.".format(self.company, LIMITS["canary"]))
+            raise Stopped("Tally is not answering for this company.")
+        self.verdict("Q0", PASS, "Tally answered in {}s ({} groups).".format(
+            self.manifest["requests"][-1]["seconds"], len(groups)))
+
+    def q1_identity(self):
+        path = self.call("q1_identity", "Q1: which company does Tally say it is serving?",
+                         collection_request("ProbeIdentity", "Company", self.company, fetch=IDENTITY_FETCH,
+                                            formulas=[IDENTITY_FORMULA]), LIMITS["canary"], keep=True)
+        found = parse_companies(read_root(path)) if path else []
+        self.identity = found[0] if len(found) == 1 else {}
+        guid = self.known.get("guid", "")
+        if len(found) == 1 and (found[0]["guid"] == guid or not guid) and found[0]["name"] == self.company:
+            self.verdict("Q1", PASS, "Exactly one company, the one picked. The connector can send this as proof.",
+                         alt_vch_id=found[0]["alt_vch_id"], alt_mst_id=found[0]["alt_mst_id"])
+        elif len(found) == 1:
+            self.verdict("Q1", FAIL, "Tally answered for '{}', not '{}'. Close the other companies in Tally and run "
+                         "again.".format(found[0]["name"], self.company))
+            raise Stopped("Tally is serving a different company.")
+        else:
+            self.verdict("Q1", UNKNOWN, "The company filter returned {} companies, so the server cannot check the "
+                         "company this way.".format(len(found)))
+
+    def choose_dates(self):
+        info = dict(self.known, **{k: v for k, v in self.identity.items() if v})
+        try:
+            self.books_from = parse_ymd(info["books_from"])
+            note = "Books begin {}.".format(self.books_from)
+        except (KeyError, ValueError):
+            self.books_from = default_books_from(self.today)
+            note = "Tally did not report when the books begin; assumed {}.".format(self.books_from)
+        self.months = complete_months(self.books_from, self.today)
+        self.manifest["books"] = {"books_from": str(self.books_from), "starting_from": info.get("starting_from", ""),
+                                  "complete_months": len(self.months), "note": note}
+        self.log(note)
+        self.ref = None  # (start, end, rows) of the reference month
+        self.variant = None
+        self.slow = False
+
+    def q2_date_filter(self):
+        thirty_one = [m for m in self.months if m[1].day == 31] or self.months
+        candidates = thirty_one[:3] or ([(self.books_from, self.today)] if self.books_from < self.today else [])
+        if not candidates:
+            self.verdict("Q2", UNKNOWN, "The books begin today; no dates to test.")
+            return
+        # Reference: the first month where some variant returns in-window vouchers.
+        for start, end in candidates:
+            results = {}
+            for variant in FILTER_VARIANTS:
+                rows = self.census("q2_ref_{}_{}".format(variant, ymd(start)[:6]), variant, start, end)
+                results[variant] = rows
+                if rows and min(self.census_seconds) > SLOW_CENSUS_S:
+                    self.slow = True
+                    break
+            good = {v: r for v, r in results.items() if r and _inside(r, start, end)}
+            if good:
+                truth = max(good.values(), key=len)
+                self.ref = (start, end, truth)
+                break
+        if self.ref is None:
+            self.verdict("Q2", UNKNOWN, "No vouchers found in {} with any filter: no data in those months, or no "
+                         "filter works.".format(", ".join(ymd(s)[:6] for s, _ in candidates)),
+                         replies={v: (len(r) if r is not None else None) for v, r in results.items()})
+            return
+        start, end, truth = self.ref
+        passing = [v for v in FILTER_VARIANTS if results.get(v) is not None and len(results[v]) == len(truth)
+                   and _inside(results[v], start, end)]
+        if self.slow:
+            passing = passing[:1]
+        detail = {}
+        windows = [(start, min(end, start + dt.timedelta(days=d - 1))) for d in (15, 28, 30)]
+        others = [m for m in self.months if m[1].day in (30, 28, 29) and m[1].month != 2][:1]
+        others += [m for m in self.months if m[1].month == 2][:1]
+        for variant in list(passing):
+            problems = []
+            for w_start, w_end in windows:
+                rows = self.census("q2_{}_{}_{}".format(variant, ymd(w_start), ymd(w_end)), variant, w_start, w_end)
+                want = [r for r in truth if ymd(w_start) <= r["date"] <= ymd(w_end)]
+                if rows is None or len(rows) != len(want) or not _inside(rows, w_start, w_end):
+                    problems.append("{} to {}: got {}, expected {}".format(
+                        w_start, w_end, "no reply" if rows is None else len(rows), len(want)))
+            for m_start, m_end in others:
+                half_end = m_start + dt.timedelta(days=14)
+                half = self.census("q2_{}_{}_half".format(variant, ymd(m_start)[:6]), variant, m_start, half_end)
+                full = self.census("q2_{}_{}_full".format(variant, ymd(m_start)[:6]), variant, m_start, m_end)
+                in_half = [r for r in (full or []) if r["date"] <= ymd(half_end)]
+                if half is None or full is None or not _inside(full, m_start, m_end) or len(in_half) != len(half) \
+                        or (half and not full):
+                    problems.append("{} ({} days): half {} vouchers, whole month {}".format(
+                        ymd(m_start)[:6], m_end.day, "?" if half is None else len(half),
+                        "?" if full is None else len(full)))
+            detail[variant] = problems or "all windows correct"
+            if problems:
+                passing.remove(variant)
+        tested = "windows ending on the 15th, 28th and 30th of {}".format(ymd(start)[:6])
+        if others:
+            tested += ", and the whole of " + ", ".join("{} ({} days)".format(ymd(s)[:6], e.day) for s, e in others)
+        no_feb = not any(e.month == 2 for _, e in others)
+        if passing:
+            self.variant = passing[0]
+            summary = "'{}' filter is exact on {}. The connector can pull vouchers month by month.".format(
+                self.variant, tested)
+            if no_feb:
+                summary += " No February in the books, so a 28-day month itself is untested."
+            self.verdict("Q2", PASS, summary, variants=detail, reference_month=ymd(start)[:6],
+                         reference_vouchers=len(truth))
+        else:
+            self.variant = next((v for v in FILTER_VARIANTS if results.get(v) and _inside(results[v], start, end)),
+                                None)
+            self.verdict("Q2", FAIL, "No filter variant was exact on every window ({}). The connector must pull "
+                         "whole months that work, or filter after the pull.".format(tested), variants=detail,
+                         reference_month=ymd(start)[:6], reference_vouchers=len(truth))
+
+    def q3_earlier_year(self):
+        if not self.ref:
+            self.verdict("Q3", NOT_RUN, "Needs the Q2 reference month.")
+            return
+        start = self.ref[0]
+        try:
+            earlier = start.replace(year=start.year - 1)
+        except ValueError:
+            earlier = start.replace(year=start.year - 1, day=28)
+        if earlier < self.books_from:
+            self.verdict("Q3", NOT_RUN, "The books hold no earlier year (they begin {}).".format(self.books_from))
+            return
+        e_start, e_end = month_of(earlier)
+        rows = self.census("q3_{}".format(ymd(e_start)[:6]), self.variant, e_start, e_end)
+        if rows is None:
+            self.verdict("Q3", FAIL, "The request for {} failed.".format(ymd(e_start)[:6]))
+        elif rows and _inside(rows, e_start, e_end):
+            self.verdict("Q3", PASS, "{} vouchers from {}, a year before the reference month. The connector can pull "
+                         "any year without changing the period in Tally.".format(len(rows), ymd(e_start)[:6]),
+                         vouchers=len(rows))
+        elif rows:
+            self.verdict("Q3", FAIL, "Dates outside the requested month came back.")
+        else:
+            self.verdict("Q3", UNKNOWN, "No vouchers for {}: that month has none, or Tally only serves the period "
+                         "loaded in Tally. Compare with the Current Period on Tally's Gateway.".format(
+                             ymd(e_start)[:6]))
+
+    def q4_balances(self):
+        if not self.ref:
+            self.verdict("Q4", NOT_RUN, "Needs a month with vouchers (Q2).")
+            return
+        r_start, r_end, _ = self.ref
+        early_end = r_start - dt.timedelta(days=1) if r_start > self.books_from else r_start + dt.timedelta(days=14)
+        path_a = self.call("q4_masters", "Q4: masters request (groups, ledgers, company) to {}".format(r_end),
+                           masters_request(self.company, self.books_from, r_end), LIMITS["masters"], keep=True)
+        self.masters_seconds = self.manifest["requests"][-1].get("seconds") if path_a else None
+        path_b = self.call("q4_balances_early", "Q4: ledger balances to {}".format(early_end),
+                           collection_request("ProbeBalances", "Ledger", self.company,
+                                              tally_long_date(self.books_from), tally_long_date(early_end),
+                                              BALANCE_FETCH), LIMITS["masters"], keep=True)
+        if path_a is None or path_b is None:
+            self.verdict("Q4", FAIL, "A ledger request failed or timed out (see manifest).")
+            return
+        root_a = read_root(path_a)
+        late = {name_of(e): child(e, "CLOSINGBALANCE") for e in objects(root_a, "LEDGER")}
+        early = {name_of(e): child(e, "CLOSINGBALANCE") for e in objects(read_root(path_b), "LEDGER")}
+        identity = parse_companies(root_a)
+        differ = sum(1 for name, value in late.items() if name in early and early[name] != value)
+        data = {"ledgers": len(late), "groups": len(objects(root_a, "GROUP")), "differ": differ,
+                "masters_seconds": self.masters_seconds, "identity_in_masters": len(identity) == 1,
+                "periods": [str(early_end), str(r_end)]}
+        if differ:
+            self.verdict("Q4", PASS, "{} of {} ledgers have a different closing balance at {} than at {}: balances "
+                         "follow the dates.".format(differ, len(late), early_end, r_end), **data)
+        else:
+            self.verdict("Q4", FAIL, "No closing balance changed between {} and {}, though the month had vouchers: "
+                         "balances are the loaded period's. The server must derive period balances.".format(
+                             early_end, r_end), **data)
+
+    def q5_parity(self):
+        if not self.ref or not self.variant:
+            self.verdict("Q5", NOT_RUN, "Needs a working date filter (Q2).")
+            return
+        per_day = {}
+        for row in self.ref[2]:
+            per_day[row["date"]] = per_day.get(row["date"], 0) + 1
+        day = parse_ymd(max(per_day, key=lambda d: (per_day[d] <= 200, per_day[d])))
+        self.day = (day, per_day[ymd(day)])
+        slim = self.call("q5_slim_{}".format(ymd(day)), "Q5: one day, connector fetch",
+                         voucher_request(self.company, self.variant, day, day, CONNECTOR_VOUCHER_FETCH),
+                         LIMITS["window"], keep=True)
+        self.slim_day = self.manifest["requests"][-1] if slim else None
+        full = self.call("q5_full_{}".format(ymd(day)), "Q5: one day, AllLedgerEntries.*",
+                         voucher_request(self.company, self.variant, day, day, FULL_VOUCHER_FETCH),
+                         LIMITS["window"], keep=True)
+        if slim is None or full is None:
+            self.verdict("Q5", FAIL, "A one-day pull failed (see manifest).")
+            return
+        a, b = voucher_lines(read_root(slim)), voucher_lines(read_root(full))
+        mismatched = sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+        lines = sum(len(v) for v in a.values())
+        if not a:
+            self.verdict("Q5", UNKNOWN, "No vouchers came back for {}.".format(day))
+        elif mismatched:
+            self.verdict("Q5", FAIL, "{} of {} vouchers on {} differ between the slim and full fetch.".format(
+                len(mismatched), len(b), day), mismatched=mismatched[:20])
+        else:
+            self.verdict("Q5", PASS, "{} vouchers, {} lines on {}: identical ledger lines in both fetches.".format(
+                len(a), lines, day), vouchers=len(a), lines=lines)
+
+    def q6_gst(self):
+        if not self.ref or not self.variant:
+            self.verdict("Q6", NOT_RUN, "Needs a working date filter (Q2).")
+            return
+        types_path = self.call("q6_voucher_types", "Q6: voucher types",
+                               collection_request("ProbeVoucherTypes", "VoucherType", self.company,
+                                                  fetch="Name, Parent"), LIMITS["masters"], keep=True)
+        parents = {name_of(e): child(e, "PARENT") for e in objects(read_root(types_path), "VOUCHERTYPE")} \
+            if types_path else {}
+        start = self.ref[0]
+        end = min(self.ref[1], start + dt.timedelta(days=14))
+        expected = [r for r in self.ref[2] if r["date"] <= ymd(end) and _is_gst_type(r["type"], parents)]
+        path = self.call("q6_gst_{}".format(ymd(start)), "Q6: GST vouchers {} to {}".format(start, end),
+                         voucher_request(self.company, self.variant, start, end, CENSUS_FETCH, [GST_TYPE_FORMULA]),
+                         LIMITS["window"], keep=True)
+        if path is None:
+            self.verdict("Q6", FAIL, "The GST-filtered request failed (see manifest).")
+            return
+        rows = parse_census(read_root(path))
+        data = {"got": len(rows), "expected": len(expected), "types_known": bool(parents)}
+        if len(rows) == len(expected) and all(_is_gst_type(r["type"], parents) for r in rows):
+            self.verdict("Q6", PASS, "{} sales, purchase and note vouchers, as expected. The gst pull can filter in "
+                         "Tally.".format(len(rows)), **data)
+        else:
+            self.verdict("Q6", FAIL, "Got {} vouchers, expected {}. Filter GST vouchers in the connector "
+                         "instead.".format(len(rows), len(expected)), **data)
+
+    def q7_speed(self):
+        if not self.ref or not self.variant or not getattr(self, "slim_day", None):
+            self.verdict("Q7", NOT_RUN, "Needs Q2 and Q5.")
+            return
+        overhead = min(self.census_seconds) if self.census_seconds else 0.0
+        points = [(self.day[1], self.slim_day["seconds"], self.slim_day["bytes"])]
+        start, end, truth = self.ref
+        week_end = min(end, start + dt.timedelta(days=6))
+        steps = [("week", start, week_end, LIMITS["window"], True), ("month", start, end, LIMITS["month"], False)]
+        for label, w_start, w_end, limit, keep in steps:
+            vouchers = sum(1 for r in truth if ymd(w_start) <= r["date"] <= ymd(w_end))
+            per_voucher = max(sum(p[1] for p in points) - overhead * len(points), 0) / max(sum(p[0] for p in points), 1)
+            projected = overhead + per_voucher * vouchers
+            if projected > 0.8 * limit:
+                self.log("Q7: skipping the {} pull; it would take about {:.0f}s.".format(label, projected))
+                break
+            path = self.call("q7_{}_{}".format(label, ymd(w_start)), "Q7: {} with the connector fetch".format(label),
+                             voucher_request(self.company, self.variant, w_start, w_end, CONNECTOR_VOUCHER_FETCH),
+                             limit, keep)
+            if path is None:
+                break
+            entry = self.manifest["requests"][-1]
+            points.append((count_token(path, "<vouchertypename"), entry["seconds"], entry["bytes"]))
+            self.drop(path)
+        n = sum(p[0] for p in points)
+        per_voucher = max(sum(p[1] for p in points) - overhead * len(points), 0) / max(n, 1)
+        bytes_per_voucher = sum(p[2] for p in points) // max(n, 1)
+        month_vouchers = len(truth)
+        month_s = overhead + per_voucher * month_vouchers
+        per_day = month_vouchers / max((end - start).days + 1, 1)
+        if month_s <= CHUNK_TARGET_S:
+            advice = "one month per request (about {:.0f}s each)".format(month_s)
+        else:
+            days = max(1, int((CHUNK_TARGET_S - overhead) / max(per_voucher * per_day, 1e-9)))
+            advice = "{} days per request".format(days)
+        self.verdict("Q7", INFO, "Fixed cost {:.1f}s a request, {:.4f}s and {:,} bytes a voucher. A month here ({} "
+                     "vouchers) takes about {:.0f}s: use {}.".format(overhead, per_voucher, bytes_per_voucher,
+                                                                     month_vouchers, month_s, advice),
+                     overhead_s=overhead, seconds_per_voucher=per_voucher, bytes_per_voucher=bytes_per_voucher,
+                     month_vouchers=month_vouchers, projected_month_s=round(month_s, 1), advice=advice,
+                     masters_s=getattr(self, "masters_seconds", None), points=points)
+
+    def q8_alter_id(self):
+        top = (self.identity or {}).get("alt_vch_id", "")
+        if not top.isdigit():
+            self.verdict("Q8", UNKNOWN, "Tally did not report the company's last voucher AlterID (AltVchID).")
+            return
+        cutoff = int(top) - 50
+        path = self.call("q8_alter_id", "Q8: vouchers altered after {}".format(cutoff),
+                         collection_request("ProbeAltered", "Voucher", self.company, fetch=CENSUS_FETCH,
+                                            formulas=["$AlterID &gt; {}".format(cutoff)]), LIMITS["window"], keep=True)
+        if path is None:
+            self.verdict("Q8", FAIL, "The AlterID request failed (see manifest).")
+            return
+        rows = parse_census(read_root(path))
+        if 0 < len(rows) <= 50 and all(r["alter_id"] is not None and r["alter_id"] > cutoff for r in rows):
+            self.verdict("Q8", PASS, "{} vouchers altered after {}. Incremental sync by AlterID works.".format(
+                len(rows), cutoff), vouchers=len(rows))
+        else:
+            self.verdict("Q8", FAIL, "Got {} vouchers for AlterID above {}.".format(len(rows), cutoff),
+                         vouchers=len(rows))
+
+    def q9_rupee(self):
+        if not self.ref or not self.variant:
+            self.verdict("Q9", NOT_RUN, "Needs a working date filter (Q2).")
+            return
+        start = self.ref[0]
+        end = min(self.ref[1], start + dt.timedelta(days=14))
+        found = {}
+        for encoding in ("utf-8", "utf-16"):
+            path = self.call("q9_{}".format(encoding.replace("-", "")), "Q9: narrations, {} request".format(encoding),
+                             voucher_request(self.company, self.variant, start, end, "Date, Narration"),
+                             LIMITS["window"], keep=True, encoding=encoding)
+            text = "".join(r["narration"] for r in parse_census(read_root(path))) if path else None
+            found[encoding] = text
+        if found["utf-8"] is None or found["utf-16"] is None:
+            self.verdict("Q9", FAIL, "A narration request failed (see manifest).")
+        elif "₹" in found["utf-16"] and "₹" not in found["utf-8"]:
+            self.verdict("Q9", PASS, "The rupee sign arrives only with UTF-16 requests: send connector requests in "
+                         "UTF-16.")
+        elif "₹" in found["utf-8"]:
+            self.verdict("Q9", PASS, "The rupee sign arrives with UTF-8 requests already.")
+        else:
+            self.verdict("Q9", UNKNOWN, "No rupee sign in these narrations, so nothing to compare.")
+
+    def q10_bills(self):
+        if not self.ref:
+            self.verdict("Q10", NOT_RUN, "Needs the Q2 reference month.")
+            return
+        path = self.call("q10_bills", "Q10: outstanding bills at {}".format(self.ref[1]),
+                         collection_request("ProbeBills", "Bills", self.company, tally_long_date(self.books_from),
+                                            tally_long_date(self.ref[1]), "Name, Parent, BillDate, ClosingBalance"),
+                         LIMITS["masters"], keep=True)
+        if path is None:
+            self.verdict("Q10", FAIL, "The Bills collection failed or timed out (see manifest).")
+            return
+        self.verdict("Q10", PASS, "{} bills in {}s.".format(len(objects(read_root(path), "BILL")),
+                                                           self.manifest["requests"][-1]["seconds"]))
+
+
+def _inside(rows, start, end):
+    return all(ymd(start) <= r["date"] <= ymd(end) for r in rows)
+
+
+def _is_gst_type(name, parents):
+    for _ in range(10):  # custom types chain to a base type through Parent
+        if name.strip().lower() in GST_BASE_TYPES:
+            return True
+        if name not in parents:
+            return False
+        name = parents[name]
+    return False
+
+
+def _remove(path):
     try:
-        entry.update(post_to_file(host, port, body, response_path, encoding))
-        entry["response_file"] = "responses/{}.xml".format(name)
-        entry.update(summarize(response_path))
-        note = ", ".join("{} {}".format(v, k) for k, v in entry["tag_counts"].items())
-        log("  saved {:,} bytes in {}s{}".format(
-            entry["bytes"], entry["seconds"], " ({})".format(note) if note else ""))
-        if "lineerror" in entry:
-            log("  Tally replied with an error: {}".format(entry["lineerror"]))
-    except (urllib.error.URLError, http.client.HTTPException, socket.timeout, TimeoutError, OSError) as exc:
-        entry["error"] = "{}: {}".format(type(exc).__name__, exc)
-        log("  FAILED: {}".format(entry["error"]))
-        if os.path.exists(response_path) and os.path.getsize(response_path) == 0:
-            os.remove(response_path)
-    return entry
+        os.remove(path)
+    except OSError:
+        pass
 
 
-def default_period(today=None):
-    """Last completed Indian financial year (April to March)."""
-    today = today or dt.date.today()
-    end_year = today.year if today.month >= 4 else today.year - 1
-    return "{}0401".format(end_year - 1), "{}0331".format(end_year)
+# --- Session, export, zip -------------------------------------------------------
 
-
-def ask(prompt, default=None):
-    suffix = " [{}]".format(default) if default else ""
-    value = input("{}{}: ".format(prompt, suffix)).strip()
-    return value or (default or "")
-
-
-def valid_yyyymmdd(value):
-    try:
-        dt.datetime.strptime(value, "%Y%m%d")
-        return True
-    except ValueError:
-        return False
-
-
-def zip_dir(src_dir, zip_path):
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
-        for root, _, files in os.walk(src_dir):
-            for file_name in sorted(files):
-                full = os.path.join(root, file_name)
-                archive.write(full, os.path.relpath(full, os.path.dirname(src_dir)))
+def default_out_dir():
+    # Next to the .exe when frozen, else the current folder.
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.getcwd()
 
 
 def safe_name(value):
@@ -605,112 +913,134 @@ def open_session(host, port, out, sink=None):
         "tally_endpoint": "{}:{}".format(host, port),
         "tally_banner": server_banner(host, port),
         "machine": {"os": platform.platform(), "python": platform.python_version()},
+        "limits": dict(LIMITS),
         "requests": [],
     }
     log("Tally says: {}".format(manifest["tally_banner"]))
-    entry = fetch_one(host, port, "companies_collection", "Company list", company_collection_request(), work_dir, log)
+    body = collection_request("ProbeCompanies", "Company", fetch=COMPANY_FETCH)
+    path = os.path.join(work_dir, "responses", "companies.xml")
+    with open(os.path.join(work_dir, "requests", "companies.xml"), "w", encoding="utf-8") as handle:
+        handle.write(body)
+    entry = {"name": "companies", "purpose": "Company list", "limit_s": LIMITS["canary"]}
     manifest["requests"].append(entry)
-    companies = extract_company_names(os.path.join(work_dir, entry["response_file"])) if entry.get(
-        "response_file") else []
+    try:
+        entry.update(post_to_file(host, port, body, path, LIMITS["canary"]))
+        entry["status"], entry["keep"] = "ok", True
+        companies = parse_companies(read_root(path))
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ProbeError) as exc:
+        entry["status"], entry["error"] = "error", "{}: {}".format(type(exc).__name__, exc)
+        companies = []
     if companies:
-        log("Companies seen in Tally: {}".format("; ".join(companies)))
+        log("Companies open in Tally: {}".format("; ".join(c["name"] for c in companies)))
     else:
-        log("Could not read company names from Tally's reply (raw reply saved anyway).")
+        log("Could not read the company list from Tally ({}).".format(entry.get("error", "empty reply")))
     return {"host": host, "port": port, "out": out, "stamp": stamp, "work_dir": work_dir, "log": log,
             "manifest": manifest, "companies": companies}
 
 
-def export(session, company, date_from, date_to, tally_version="", progress=None):
-    """Run the plan for one company and period, then zip the dump. Returns the zip path."""
+def results_text(manifest, verdicts):
+    lines = ["Tally Probe {}: {}".format(PROBE_VERSION, manifest.get("company", "")),
+             "Started {}, took {}s.".format(manifest.get("started_at"), manifest.get("seconds")), ""]
+    if manifest.get("stopped"):
+        lines += ["STOPPED: {}".format(manifest["stopped"]), ""]
+    for v in verdicts:
+        lines.append("{:<4} {:<8} {}: {}".format(v["id"], v["status"], v["question"], v["summary"]))
+    return "\n".join(lines) + "\n"
+
+
+def export(session, company, tally_version="", include_raw=True, today=None, stop=None, progress=None):
+    """Run the questions for one company, then zip. Always returns the zip path, even after a stop."""
     if not company:
         raise ProbeError("No company chosen.")
-    for value in (date_from, date_to):
-        if not valid_yyyymmdd(value):
-            raise ProbeError("Date must be YYYYMMDD, got {!r}.".format(value))
-    plan = build_plan(company, date_from, date_to)  # raises if From is after To
-    host, port, work_dir, log, manifest = (session[k] for k in ("host", "port", "work_dir", "log", "manifest"))
-    companies = session["companies"]
-    manifest.update({
-        "company": company,
-        "period": {"from": date_from, "to": date_to},
-        "tally_version_reported_by_user": tally_version or "",
-        "companies_seen": companies,
-    })
-    if companies and company not in companies:
+    log, manifest, work_dir = session["log"], session["manifest"], session["work_dir"]
+    manifest.update({"company": company, "tally_version_reported_by_user": tally_version or "",
+                     "companies_seen": [c["name"] for c in session["companies"]], "include_raw": include_raw})
+    if session["companies"] and company not in manifest["companies_seen"]:
         log("WARNING: '{}' is not in Tally's company list. Continuing anyway.".format(company))
-
-    log("Exporting '{}' for {} to {}".format(company, date_from, date_to))
-    for number, (name, description, body, encoding) in enumerate(plan, 1):
-        if progress:
-            progress(number, len(plan))
-        manifest["requests"].append(fetch_one(host, port, name, description, body, work_dir, log, encoding))
-        with open(os.path.join(work_dir, "manifest.json"), "w", encoding="utf-8") as handle:
-            json.dump(manifest, handle, indent=2)
-
-    manifest["finished_at"] = dt.datetime.now().isoformat(timespec="seconds")
-    failed = [e["name"] for e in manifest["requests"] if "error" in e]
-    manifest["failed_requests"] = failed
-    with open(os.path.join(work_dir, "manifest.json"), "w", encoding="utf-8") as handle:
-        json.dump(manifest, handle, indent=2)
-    log("Done. {} of {} requests succeeded.".format(
-        len(manifest["requests"]) - len(failed), len(manifest["requests"])))
-    log.close()
-
-    zip_path = os.path.join(session["out"], "tally_probe_{}_{}.zip".format(safe_name(company), session["stamp"]))
-    zip_dir(work_dir, zip_path)
+    log("Probing '{}'. This takes about 10 minutes at most.".format(company))
+    probe = Probe(session, company, today=today, stop=stop, progress=progress)
+    try:
+        probe.run()
+    except Exception as exc:  # an unexpected bug must still leave a zip behind
+        manifest["stopped"] = "Unexpected error: {}: {}".format(type(exc).__name__, exc)
+        log(manifest["stopped"])
+    finally:
+        manifest["finished_at"] = dt.datetime.now().isoformat(timespec="seconds")
+        manifest["seconds"] = round(probe.elapsed(), 1)
+        probe.save_manifest()
+        verdicts = list(probe.verdicts.values())
+        with open(os.path.join(work_dir, "verdict.json"), "w", encoding="utf-8") as handle:
+            json.dump({"probe_version": PROBE_VERSION, "company": company, "stopped": manifest.get("stopped"),
+                       "books": manifest.get("books"), "recoveries": manifest.get("recoveries", []),
+                       "verdicts": verdicts}, handle, indent=2, default=str)
+        text = results_text(manifest, verdicts)
+        with open(os.path.join(work_dir, "RESULTS.txt"), "w", encoding="utf-8") as handle:
+            handle.write(text)
+        for line in text.splitlines():
+            log(line)
+        log.close()
+        if not include_raw:
+            shutil.rmtree(os.path.join(work_dir, "responses"), ignore_errors=True)
+        zip_path = os.path.join(session["out"], "tally_probe_{}_{}.zip".format(safe_name(company), session["stamp"]))
+        zip_dir(work_dir, zip_path)
     return os.path.abspath(zip_path)
+
+
+def zip_dir(src_dir, zip_path):
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for root, _, files in os.walk(src_dir):
+            for file_name in sorted(files):
+                full = os.path.join(root, file_name)
+                archive.write(full, os.path.relpath(full, os.path.dirname(src_dir)))
+
+
+# --- Terminal -------------------------------------------------------------------
+
+def ask(prompt, default=None):
+    suffix = " [{}]".format(default) if default else ""
+    value = input("{}{}: ".format(prompt, suffix)).strip()
+    return value or (default or "")
 
 
 def run(args):
     """The terminal flow: questions with input(), or none with --yes."""
     interactive = not args.yes
-    print("Tally Probe {} - read-only export of raw Tally data".format(PROBE_VERSION))
+    print("Tally Probe {} - read-only checks on Tally".format(PROBE_VERSION))
     print("Nothing is written to Tally. Nothing is uploaded anywhere.\n")
     session = open_session(args.host, args.port, args.out)
-    companies = session["companies"]
-
+    names = [c["name"] for c in session["companies"]]
     company = args.company
     if not company and interactive:
-        if companies:
-            for i, name in enumerate(companies, 1):
+        if names:
+            for i, name in enumerate(names, 1):
                 print("  {}. {}".format(i, name))
             choice = ask("Company number or exact name", "1")
-            company = companies[int(choice) - 1] if choice.isdigit() and 0 < int(choice) <= len(companies) else choice
+            company = names[int(choice) - 1] if choice.isdigit() and 0 < int(choice) <= len(names) else choice
         else:
             company = ask("Exact company name as shown in Tally")
-
-    d_from_default, d_to_default = default_period()
-    date_from = args.date_from or (ask("From date YYYYMMDD", d_from_default) if interactive else d_from_default)
-    date_to = args.date_to or (ask("To date YYYYMMDD", d_to_default) if interactive else d_to_default)
-
+    if not company and names:
+        company = names[0]
     tally_version = args.tally_version
     if tally_version is None and interactive:
         tally_version = ask("Tally edition and version (shown in Tally's top bar, optional)", "")
-
-    zip_path = export(session, company, date_from, date_to, tally_version)
+    today = parse_ymd(args.today) if args.today else None
+    zip_path = export(session, company, tally_version or "", include_raw=not args.no_raw, today=today)
     print("\nSend this file back:\n  {}".format(zip_path))
     return zip_path
 
 
 def parse_args(argv):
-    parser = argparse.ArgumentParser(description="Dump raw Tally XML for offline inspection.")
+    parser = argparse.ArgumentParser(description="Read-only checks on Tally for the Tally Connector.")
     parser.add_argument("--host", default=os.getenv("TALLY_HOST", DEFAULT_HOST))
     parser.add_argument("--port", type=int, default=int(os.getenv("TALLY_PORT", DEFAULT_PORT)))
     parser.add_argument("--company", help="Exact company name as shown in Tally")
-    parser.add_argument("--from", dest="date_from", help="Period start, YYYYMMDD")
-    parser.add_argument("--to", dest="date_to", help="Period end, YYYYMMDD")
     parser.add_argument("--tally-version", help="Tally edition and version, for the manifest")
     parser.add_argument("--out", default=default_out_dir(), help="Folder for the dump and zip")
+    parser.add_argument("--no-raw", action="store_true", help="Leave Tally's replies out of the zip")
+    parser.add_argument("--today", help=argparse.SUPPRESS)  # tests: fix the date, YYYYMMDD
     parser.add_argument("--yes", action="store_true", help="No prompts; use defaults")
     parser.add_argument("--console", action="store_true", help="Ask the questions in the terminal, no window")
     return parser.parse_args(argv)
-
-
-def default_out_dir():
-    # Next to the .exe when frozen, else the current folder.
-    if getattr(sys, "frozen", False):
-        return os.path.dirname(sys.executable)
-    return os.getcwd()
 
 
 def main(argv=None):
@@ -760,21 +1090,21 @@ class ProbeWindow:
         self.session = None
         self.busy = False
         self.zip_path = None
+        self.stop_event = threading.Event()
 
         root.title("Tally Probe {}".format(PROBE_VERSION))
         frame = ttk.Frame(root, padding=12)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(1, weight=1)
-        frame.rowconfigure(8, weight=1)
-        ttk.Label(frame, text="Copies data out of Tally into a zip file. It changes nothing in Tally "
-                              "and uploads nothing.", wraplength=560).grid(row=0, column=0, columnspan=3, sticky="w")
+        frame.rowconfigure(7, weight=1)
+        ttk.Label(frame, text="Checks how Tally answers the Tally Connector and saves the results in a zip file. "
+                              "It changes nothing in Tally and uploads nothing. About 10 minutes.",
+                  wraplength=560).grid(row=0, column=0, columnspan=3, sticky="w")
 
-        d_from, d_to = default_period()
         self.port_var = tk.StringVar(value=str(port))
         self.company_var = tk.StringVar()
-        self.from_var = tk.StringVar(value=d_from)
-        self.to_var = tk.StringVar(value=d_to)
         self.version_var = tk.StringVar()
+        self.raw_var = tk.BooleanVar(value=True)
         self.status_var = tk.StringVar(value="Open Tally and the company, then press Connect.")
 
         ttk.Label(frame, text="Tally port").grid(row=1, column=0, sticky="w", pady=(10, 2))
@@ -784,28 +1114,28 @@ class ProbeWindow:
         ttk.Label(frame, text="Company").grid(row=2, column=0, sticky="w", pady=2)
         self.company_combo = ttk.Combobox(frame, textvariable=self.company_var, state="disabled")
         self.company_combo.grid(row=2, column=1, columnspan=2, sticky="ew", pady=2)
-        ttk.Label(frame, text="From (YYYYMMDD)").grid(row=3, column=0, sticky="w", pady=2)
-        ttk.Entry(frame, textvariable=self.from_var, width=12).grid(row=3, column=1, sticky="w", pady=2)
-        ttk.Label(frame, text="To (YYYYMMDD)").grid(row=4, column=0, sticky="w", pady=2)
-        ttk.Entry(frame, textvariable=self.to_var, width=12).grid(row=4, column=1, sticky="w", pady=2)
-        ttk.Label(frame, text="Tally edition and version").grid(row=5, column=0, sticky="w", pady=2)
-        ttk.Entry(frame, textvariable=self.version_var).grid(row=5, column=1, columnspan=2, sticky="ew", pady=2)
+        ttk.Label(frame, text="Tally edition and version").grid(row=3, column=0, sticky="w", pady=2)
+        ttk.Entry(frame, textvariable=self.version_var).grid(row=3, column=1, columnspan=2, sticky="ew", pady=2)
         ttk.Label(frame, text="Shown at the top of the Tally window, e.g. TallyPrime 4.1 Silver (optional)",
-                  foreground="gray").grid(row=6, column=1, columnspan=2, sticky="w")
-        self.start_button = ttk.Button(frame, text="Start export", command=self.on_start, state="disabled")
-        self.start_button.grid(row=7, column=0, sticky="w", pady=8)
-        ttk.Label(frame, textvariable=self.status_var).grid(row=7, column=1, columnspan=2, sticky="w", pady=8)
+                  foreground="gray").grid(row=4, column=1, columnspan=2, sticky="w")
+        ttk.Checkbutton(frame, text="Include Tally's replies in the zip (helps us; holds accounting data)",
+                        variable=self.raw_var).grid(row=5, column=1, columnspan=2, sticky="w", pady=2)
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=6, column=0, sticky="w", pady=8)
+        self.start_button = ttk.Button(buttons, text="Start", command=self.on_start, state="disabled")
+        self.start_button.pack(side="left")
+        self.stop_button = ttk.Button(buttons, text="Stop", command=self.on_stop, state="disabled")
+        self.stop_button.pack(side="left", padx=(6, 0))
+        ttk.Label(frame, textvariable=self.status_var).grid(row=6, column=1, columnspan=2, sticky="w", pady=8)
         self.log_box = ScrolledText(frame, height=16, width=80, state="disabled")
-        self.log_box.grid(row=8, column=0, columnspan=3, sticky="nsew")
+        self.log_box.grid(row=7, column=0, columnspan=3, sticky="nsew")
         self.folder_button = ttk.Button(frame, text="Open folder", command=self.on_open_folder, state="disabled")
-        self.folder_button.grid(row=9, column=2, sticky="e", pady=(8, 0))
+        self.folder_button.grid(row=8, column=2, sticky="e", pady=(8, 0))
 
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(100, self.poll)
 
     def background(self, work):
-        import threading
-
         def target():
             try:
                 work()
@@ -835,18 +1165,25 @@ class ProbeWindow:
     def on_start(self):
         company = self.company_var.get().strip()
         if not company:
-            self.messagebox.showerror("Tally Probe", "Choose the company to export.", parent=self.root)
+            self.messagebox.showerror("Tally Probe", "Choose the company to check.", parent=self.root)
             return
-        args = (self.session, company, self.from_var.get().strip(), self.to_var.get().strip(),
-                self.version_var.get().strip())
+        self.stop_event.clear()
         self.start_button.configure(state="disabled")
+        self.stop_button.configure(state="normal")
         self.company_combo.configure(state="disabled")
-        self.status_var.set("Exporting. Keep Tally open; a large company can take an hour.")
+        self.status_var.set("Running. Keep Tally open.")
+        args = (self.session, company, self.version_var.get().strip(), bool(self.raw_var.get()))
 
         def work():
-            zip_path = export(*args, progress=lambda n, total: self.events.put(("progress", n, total)))
+            zip_path = export(*args, stop=self.stop_event,
+                              progress=lambda name, elapsed: self.events.put(("progress", name, elapsed)))
             self.events.put(("done", zip_path))
         self.background(work)
+
+    def on_stop(self):
+        self.stop_event.set()
+        self.stop_button.configure(state="disabled")
+        self.status_var.set("Stopping after the current request, then writing the zip ...")
 
     def handle(self, event):
         kind = event[0]
@@ -857,17 +1194,19 @@ class ProbeWindow:
             self.log_box.configure(state="disabled")
             return
         if kind == "progress":
-            self.status_var.set("Request {} of {}. Keep Tally open.".format(event[1], event[2]))
+            self.status_var.set("{} ({:.0f} min {:02.0f} s). Keep Tally open.".format(
+                event[1], event[2] // 60, event[2] % 60))
             return
         self.busy = False
+        self.stop_button.configure(state="disabled")
         if kind == "connected":
             self.session = event[1]
-            names = self.session["companies"]
+            names = [c["name"] for c in self.session["companies"]]
             self.company_combo.configure(state="normal", values=names)
             if names:
                 self.company_combo.current(0)
             self.start_button.configure(state="normal")
-            self.status_var.set("Connected. Check the company and dates, then press Start export.")
+            self.status_var.set("Connected. Check the company, then press Start.")
         elif kind == "done":
             self.zip_path = event[1]
             self.folder_button.configure(state="normal")
@@ -899,7 +1238,7 @@ class ProbeWindow:
 
     def on_close(self):
         if self.busy and not self.messagebox.askyesno(
-                "Tally Probe", "The probe is still running. Closing now loses this export. Close anyway?",
+                "Tally Probe", "The probe is still running. Closing now loses this run. Close anyway?",
                 parent=self.root):
             return
         self.root.destroy()
