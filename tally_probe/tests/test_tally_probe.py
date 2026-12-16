@@ -1,3 +1,4 @@
+import datetime as dt
 import http.server
 import json
 import os
@@ -5,35 +6,57 @@ import re
 import socket
 import sys
 import threading
+import time
 import xml.etree.ElementTree as ET
 import zipfile
+from xml.sax.saxutils import escape
 
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import tally_probe  # noqa: E402
 
-COMPANIES_XML = (
-    b'<ENVELOPE><BODY><DATA><COLLECTION>'
-    b'<COMPANY><BOOKSFROM>20240401</BOOKSFROM><NAME>ABC &amp; Sons Pvt Ltd</NAME></COMPANY>'
-    b'</COLLECTION></DATA></BODY></ENVELOPE>'
-)
-VOUCHERS_UTF16 = (
-    '<ENVELOPE><BODY><DATA><COLLECTION><VOUCHER VCHTYPE="Sales">'
-    '<VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>'
-    '<DATE TYPE="Date">20250402</DATE><NARRATION>Rs. 1,000 ₹</NARRATION>'
-    '<GSTCLASS>&#4; Not Applicable</GSTCLASS>'
-    '<ALLLEDGERENTRIES.LIST><LEDGERNAME>Cash</LEDGERNAME><AMOUNT>-1000.00</AMOUNT></ALLLEDGERENTRIES.LIST>'
-    '<ALLLEDGERENTRIES.LIST><LEDGERNAME>Sales</LEDGERNAME><AMOUNT>1000.00</AMOUNT></ALLLEDGERENTRIES.LIST>'
-    '</VOUCHER></COLLECTION></DATA></BODY></ENVELOPE>'
-).encode("utf-16")
-LINEERROR_XML = b"<ENVELOPE><LINEERROR>Could not find Report 'Profit and Loss'!</LINEERROR></ENVELOPE>"
-GENERIC_XML = b"<ENVELOPE><BODY><DATA><TALLYMESSAGE><LEDGER NAME=\"Cash\"/></TALLYMESSAGE></DATA></BODY></ENVELOPE>"
+COMPANY = "ABC & Sons Pvt Ltd"
+GUID = "guid-abc"
+TODAY = dt.date.today()
+BOOKS_FROM = dt.date(TODAY.year - 2, 4, 1)
+TYPE_CYCLE = ["Sales", "Purchase", "Journal", "Payment", "GST Sales", "Credit Note"]
+PARENTS = {"Sales": "Primary", "Purchase": "Primary", "Journal": "Primary", "Payment": "Primary",
+           "Credit Note": "Primary", "GST Sales": "Sales"}
+GST_BASE = {"Sales", "Purchase", "Debit Note", "Credit Note"}
+
+
+def _vouchers():
+    rows, day = [], BOOKS_FROM
+    while day < TODAY:
+        if day.weekday() < 5:
+            n = len(rows)
+            rows.append({"guid": "v{}".format(n), "date": day, "type": TYPE_CYCLE[n % len(TYPE_CYCLE)],
+                         "alter_id": n + 1, "narration": "Paid ₹ 100" if n % 3 == 0 else "Paid"})
+        day += dt.timedelta(days=1)
+    return rows
+
+
+VOUCHERS = _vouchers()
+
+
+def _date(value):
+    value = value.strip()
+    return dt.datetime.strptime(value, "%Y%m%d" if value.isdigit() else "%d-%b-%Y").date()
 
 
 class FakeTally(http.server.BaseHTTPRequestHandler):
+    """Answers the probe's TDL collections from a synthetic company, with switchable faults."""
+    broken = set()          # date-filter variants that return nothing unless the window ends on the 31st
+    stuck = False           # only the company list answers
+    stall_after = None      # request id: stall every company request from the first one with this id on
+    stall_once = None       # request id: stall that request once, then answer normally
+    balances_follow = True
+    identity_name = None    # Company filter answers with this name instead
+    slim_drops_lines = False
+    stall_seconds = 3.0
     bodies = []
-    raw_bodies = []
+    stalled = []
 
     def log_message(self, *args):
         pass
@@ -46,18 +69,99 @@ class FakeTally(http.server.BaseHTTPRequestHandler):
         charset = self.headers["Content-Type"].split("charset=")[-1]
         body = raw.decode(charset)
         FakeTally.bodies.append(body)
-        FakeTally.raw_bodies.append(raw)
-        report_id = re.search(r"<ID>(.*?)</ID>", body).group(1)
-        if report_id == "ProbeCompanies":
-            self._reply(COMPANIES_XML)
-        elif report_id == "ProbeVouchers":
-            self._reply(VOUCHERS_UTF16)
-        elif report_id == "Profit and Loss":
-            self._reply(LINEERROR_XML)
-        elif report_id == "Balance Sheet":
-            self.connection.close()  # simulate a dropped connection
+        root = ET.fromstring(body)
+        request_id = root.findtext("HEADER/ID")
+        sv = {e.tag: (e.text or "") for e in root.find("BODY/DESC/STATICVARIABLES")}
+        if "SVCURRENTCOMPANY" in sv:
+            stall = FakeTally.stuck or (FakeTally.stall_after and (
+                request_id == FakeTally.stall_after or FakeTally.stall_after in FakeTally.stalled))
+            if FakeTally.stall_once == request_id and request_id not in FakeTally.stalled:
+                stall = True
+            if stall:
+                FakeTally.stalled.append(request_id)
+                time.sleep(FakeTally.stall_seconds)
+                return
+        systems = {e.get("NAME"): e.text or "" for e in root.iter("SYSTEM")}
+        parts = []
+        for coll in root.iter("COLLECTION"):
+            kind = coll.findtext("TYPE")
+            if not kind:
+                continue
+            names = [n.strip() for n in (coll.findtext("FILTER") or "").split(",") if n.strip()]
+            parts.append(self.objects(kind, coll.findtext("FETCH") or "", [systems[n] for n in names], sv))
+        text = ('<ENVELOPE><BODY><DESC><CMPINFO><VOUCHER>0</VOUCHER><COMPANY>0</COMPANY></CMPINFO></DESC>'
+                "<DATA><COLLECTION>{}</COLLECTION></DATA></BODY></ENVELOPE>").format("".join(parts))
+        if charset.lower().startswith("utf-16"):
+            self._reply(text.encode("utf-16"))
         else:
-            self._reply(GENERIC_XML)
+            self._reply(text.replace("₹", "?").encode("utf-8"))
+
+    def objects(self, kind, fetch, formulas, sv):
+        if kind == "Company":
+            filtered = any("##SVCurrentCompany" in f for f in formulas)
+            name = FakeTally.identity_name if filtered and FakeTally.identity_name else COMPANY
+            return ('<COMPANY NAME="{}"><GUID>{}</GUID><BOOKSFROM>{}</BOOKSFROM><STARTINGFROM>{}</STARTINGFROM>'
+                    "<ALTVCHID>{}</ALTVCHID><ALTMSTID>40</ALTMSTID></COMPANY>").format(
+                escape(name or COMPANY), GUID if not FakeTally.identity_name else "guid-other",
+                BOOKS_FROM.strftime("%Y%m%d"), BOOKS_FROM.strftime("%Y%m%d"), len(VOUCHERS))
+        if kind == "Group":
+            return "".join('<GROUP NAME="{}"><PARENT/></GROUP>'.format(g) for g in ("Capital Account", "Sales Accounts"))
+        if kind == "Ledger":
+            upto = _date(sv["SVTODATE"]) if "SVTODATE" in sv else TODAY
+            moved = sum(1 for v in VOUCHERS if v["date"] <= upto) if FakeTally.balances_follow else 7
+            return "".join('<LEDGER NAME="{}"><OPENINGBALANCE>0</OPENINGBALANCE><CLOSINGBALANCE>{}</CLOSINGBALANCE>'
+                           "</LEDGER>".format(n, sign * moved) for n, sign in (("Cash", -100), ("Sales", 100)))
+        if kind == "VoucherType":
+            return "".join('<VOUCHERTYPE NAME="{}"><PARENT>{}</PARENT></VOUCHERTYPE>'.format(n, p)
+                           for n, p in PARENTS.items())
+        if kind == "Bills":
+            return '<BILL NAME="INV-1"><PARENT>Debtor</PARENT><CLOSINGBALANCE>10</CLOSINGBALANCE></BILL>'
+        if kind == "Voucher":
+            return "".join(self.voucher(v, fetch) for v in VOUCHERS if self.keep(v, formulas, sv))
+        raise AssertionError(kind)
+
+    def keep(self, voucher, formulas, sv):
+        for formula in formulas:
+            if "$$IsBetween" in formula or "##SVFromDate" in formula:
+                variant = "isbetween" if "$$IsBetween" in formula else "longdates"
+                start, end = _date(sv["SVFROMDATE"]), _date(sv["SVTODATE"])
+            elif "$$Date:" in formula:
+                variant = "literals"
+                start, end = [_date(d) for d in re.findall(r'\$\$Date:"([^"]+)"', formula)]
+            elif "$$IsSales" in formula:
+                base, name = voucher["type"], voucher["type"]
+                while base not in GST_BASE and PARENTS.get(base, "Primary") != "Primary":
+                    base = PARENTS[base]
+                if base not in GST_BASE:
+                    return False
+                continue
+            elif "$AlterID" in formula:
+                if voucher["alter_id"] <= int(formula.split(">")[-1]):
+                    return False
+                continue
+            else:
+                raise AssertionError(formula)
+            if variant in FakeTally.broken and end.day != 31:
+                return False
+            if not start <= voucher["date"] <= end:
+                return False
+        return True
+
+    def voucher(self, v, fetch):
+        out = ['<VOUCHER VCHTYPE="{}"><GUID>{}</GUID><DATE>{}</DATE><VOUCHERTYPENAME>{}</VOUCHERTYPENAME>'
+               "<ALTERID>{}</ALTERID><NARRATION>{}</NARRATION>".format(
+                   v["type"], v["guid"], v["date"].strftime("%Y%m%d"), v["type"], v["alter_id"], v["narration"])]
+        if "AllLedgerEntries" in fetch:
+            lines = [("Cash", "-100.00"), ("Sales", "100.00")]
+            full = "AllLedgerEntries.*" in fetch
+            if FakeTally.slim_drops_lines and not full:
+                lines = lines[:1]
+            for ledger, amount in lines:
+                out.append("<ALLLEDGERENTRIES.LIST><LEDGERNAME>{}</LEDGERNAME><AMOUNT>{}</AMOUNT>{}"
+                           "</ALLLEDGERENTRIES.LIST>".format(ledger, amount, "<GSTCLASS>&#4; Not Applicable</GSTCLASS>"
+                                                             if full else ""))
+        out.append("</VOUCHER>")
+        return "".join(out)
 
     def _reply(self, payload):
         self.send_response(200)
@@ -66,10 +170,19 @@ class FakeTally(http.server.BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
+@pytest.fixture(autouse=True)
+def fast_limits(monkeypatch):
+    monkeypatch.setattr(tally_probe, "LIMITS", {"canary": 1.5, "masters": 1.5, "window": 1.5, "month": 1.5})
+    monkeypatch.setattr(tally_probe, "RECOVERY", {"poll": 0.05, "max": 1.0})
+    monkeypatch.setattr(tally_probe, "BUDGET", {"target": 600.0, "hard": 1200.0})
+
+
 @pytest.fixture
 def fake_tally():
-    FakeTally.bodies = []
-    FakeTally.raw_bodies = []
+    for attr, value in (("broken", set()), ("stuck", False), ("stall_after", None), ("stall_once", None),
+                        ("balances_follow", True), ("identity_name", None), ("slim_drops_lines", False),
+                        ("bodies", []), ("stalled", []), ("stall_seconds", 3.0)):
+        setattr(FakeTally, attr, value)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeTally)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -84,340 +197,197 @@ def free_port():
 
 
 def run_probe(port, out, *extra):
-    args = tally_probe.parse_args([
-        "--host", "127.0.0.1", "--port", str(port), "--out", str(out), "--yes",
-        "--company", "ABC & Sons Pvt Ltd", "--from", "20250401", "--to", "20250630",
-        *extra,
-    ])
+    args = tally_probe.parse_args(["--host", "127.0.0.1", "--port", str(port), "--out", str(out), "--yes",
+                                   "--company", COMPANY, *extra])
     return tally_probe.run(args)
 
 
-def read_zip_path(out):
-    return str(sorted(out.glob("tally_probe_*.zip"))[-1])
-
-
-def read_manifest(zip_path):
+def read_zip(zip_path, suffix):
     with zipfile.ZipFile(zip_path) as archive:
-        return json.loads(archive.read([n for n in archive.namelist() if n.endswith("manifest.json")][0]))
+        names = [n for n in archive.namelist() if n.endswith(suffix)]
+        return archive.read(names[0]) if names else None
 
 
-def test_dump_saves_raw_bytes_untouched(fake_tally, tmp_path):
+def verdicts(zip_path):
+    return {v["id"]: v for v in json.loads(read_zip(zip_path, "verdict.json"))["verdicts"]}
+
+
+def statuses(zip_path):
+    return {k: v["status"] for k, v in verdicts(zip_path).items()}
+
+
+# --- end to end -----------------------------------------------------------------
+
+def test_healthy_tally_answers_every_question(fake_tally, tmp_path):
+    zip_path = run_probe(fake_tally, tmp_path)
+    assert statuses(zip_path) == {"Q0": "PASS", "Q1": "PASS", "Q2": "PASS", "Q3": "PASS", "Q4": "PASS",
+                                  "Q5": "PASS", "Q6": "PASS", "Q7": "INFO", "Q8": "PASS", "Q9": "PASS",
+                                  "Q10": "PASS"}
+    v = verdicts(zip_path)
+    assert "'literals' filter is exact" in v["Q2"]["summary"]
+    assert "only with UTF-16" in v["Q9"]["summary"]
+    assert v["Q4"]["data"]["identity_in_masters"] is True
+    assert v["Q7"]["data"]["month_vouchers"] > 0
+    results = read_zip(zip_path, "RESULTS.txt").decode("utf-8")
+    assert "Q2   PASS" in results and "STOPPED" not in results
+
+
+def test_every_request_is_read_only_and_no_voucher_request_is_unfiltered(fake_tally, tmp_path):
+    run_probe(fake_tally, tmp_path)
+    for body in FakeTally.bodies:
+        tally_probe.assert_read_only(body)
+        ET.fromstring(body)
+        if "<TYPE>Voucher</TYPE>" in body:
+            assert "<FILTER>" in body, "a voucher request without a filter would pull the whole company"
+    assert not any("List of Accounts" in b or "<TYPE>Data</TYPE>" in b for b in FakeTally.bodies)
+
+
+def test_month_end_bug_picks_the_variant_that_works(fake_tally, tmp_path):
+    FakeTally.broken = {"isbetween", "longdates"}
+    v = verdicts(run_probe(fake_tally, tmp_path))
+    assert v["Q2"]["status"] == "PASS" and "'literals'" in v["Q2"]["summary"]
+    assert v["Q2"]["data"]["variants"]["literals"] == "all windows correct"
+    # The broken variants pass the 31-day reference month, then miss the windows ending on the 15th/28th/30th.
+    assert any("got 0" in p for p in v["Q2"]["data"]["variants"]["isbetween"])
+
+
+def test_no_variant_exact_fails_q2(fake_tally, tmp_path):
+    FakeTally.broken = set(tally_probe.FILTER_VARIANTS)
+    v = verdicts(run_probe(fake_tally, tmp_path))
+    assert v["Q2"]["status"] == "FAIL"
+
+
+def test_stuck_tally_stops_within_the_canary_limit_and_still_zips(fake_tally, tmp_path):
+    FakeTally.stuck = True
+    started = time.monotonic()
+    zip_path = run_probe(fake_tally, tmp_path)
+    assert time.monotonic() - started < 10
+    s = statuses(zip_path)
+    assert s["Q0"] == "FAIL" and all(s[q] == "NOT RUN" for q in s if q != "Q0")
+    results = read_zip(zip_path, "RESULTS.txt").decode("utf-8")
+    assert "STOPPED" in results and "Look at the Tally window" in results
+
+
+def test_a_slow_request_waits_for_tally_then_carries_on(fake_tally, tmp_path):
+    FakeTally.stall_once = "ProbeBalances"
+    FakeTally.stall_seconds = 2.0
+    zip_path = run_probe(fake_tally, tmp_path)
+    manifest = json.loads(read_zip(zip_path, "manifest.json"))
+    assert manifest["recoveries"] and manifest["recoveries"][0]["after"] == "q4_balances_early"
+    assert manifest["recoveries"][0]["seconds"] is not None
+    s = statuses(zip_path)
+    assert s["Q4"] == "FAIL" and s["Q5"] == "PASS"
+
+
+def test_tally_that_never_recovers_stops_the_run(fake_tally, tmp_path):
+    FakeTally.stall_after = "ProbeBalances"
+    zip_path = run_probe(fake_tally, tmp_path)
+    manifest = json.loads(read_zip(zip_path, "manifest.json"))
+    assert "did not recover" in manifest["stopped"]
+    s = statuses(zip_path)
+    assert s["Q2"] == "PASS" and s["Q5"] == "NOT RUN"
+
+
+def test_balances_that_ignore_dates_fail_q4(fake_tally, tmp_path):
+    FakeTally.balances_follow = False
+    v = verdicts(run_probe(fake_tally, tmp_path))
+    assert v["Q4"]["status"] == "FAIL" and "derive" in v["Q4"]["summary"]
+
+
+def test_wrong_company_stops_after_q1(fake_tally, tmp_path):
+    FakeTally.identity_name = "Other Co"
+    s = statuses(run_probe(fake_tally, tmp_path))
+    assert s["Q1"] == "FAIL" and s["Q2"] == "NOT RUN"
+
+
+def test_slim_fetch_missing_lines_fails_q5(fake_tally, tmp_path):
+    FakeTally.slim_drops_lines = True
+    assert statuses(run_probe(fake_tally, tmp_path))["Q5"] == "FAIL"
+
+
+def test_no_raw_leaves_tally_replies_out(fake_tally, tmp_path):
+    zip_path = run_probe(fake_tally, tmp_path, "--no-raw")
+    with zipfile.ZipFile(zip_path) as archive:
+        assert not [n for n in archive.namelist() if "/responses/" in n]
+        assert [n for n in archive.namelist() if n.endswith("RESULTS.txt")]
+
+
+def test_raw_replies_kept_but_not_the_sizing_month(fake_tally, tmp_path):
     zip_path = run_probe(fake_tally, tmp_path)
     with zipfile.ZipFile(zip_path) as archive:
         names = archive.namelist()
-        vouchers = [n for n in names if n.endswith("responses/filter_longdates_202504.xml")][0]
-        assert archive.read(vouchers) == VOUCHERS_UTF16
-        companies = [n for n in names if n.endswith("responses/companies_collection.xml")][0]
-        assert archive.read(companies) == COMPANIES_XML
-        assert any(n.endswith("probe.log") for n in names)
-    manifest = read_manifest(zip_path)
-    assert manifest["probe_version"] == "0.5.0"
-    assert manifest["company"] == "ABC & Sons Pvt Ltd"
-    assert manifest["companies_seen"] == ["ABC & Sons Pvt Ltd"]
-    assert manifest["tally_banner"] == "<RESPONSE>TallyPrime Server is Running</RESPONSE>"
-    v = {e["name"]: e for e in manifest["requests"]}["filter_longdates_202504"]
-    assert v["encoding"].startswith("utf-16")
-    assert v["tag_counts"] == {"VOUCHER": 1, "ALLLEDGERENTRIES.LIST": 2}
-    assert v["voucher_date_range"] == ["20250402", "20250402"]
-    assert v["control_char_refs"] == 1
-    assert v["has_rupee_sign"] is True
-    assert v["voucher_count"] == 1
-    assert v["bytes_per_voucher"] == v["bytes"]
+    assert any(n.endswith("responses/q4_masters.xml") for n in names)
+    assert not any("responses/q7_month" in n for n in names)
 
 
-def test_only_export_requests_reach_tally(fake_tally, tmp_path):
-    run_probe(fake_tally, tmp_path)
-    assert FakeTally.bodies
-    for body in FakeTally.bodies:
-        assert "<TALLYREQUEST>EXPORT</TALLYREQUEST>" in body.upper()
-        for word in ("Import", "Alter", "Create", "Delete"):
-            assert "<TALLYREQUEST>{}".format(word) not in body
-
-
-FILTER_TAG = "<FILTER>ProbeVouchersFilter</FILTER>"
-ISBETWEEN = "$$IsBetween:$Date:##SVFromDate:##SVToDate"
-IN_PERIOD = "$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate"
-
-
-def test_all_bodies_are_export_only_and_well_formed(fake_tally, tmp_path):
-    run_probe(fake_tally, tmp_path)
-    assert FakeTally.bodies
-    for body in FakeTally.bodies:
-        ET.fromstring(body)  # raises on malformed XML
-        assert "<TALLYREQUEST>EXPORT</TALLYREQUEST>" in body.upper()
-
-
-def test_slim_request_names_voucher_subfields_only(fake_tally, tmp_path):
-    run_probe(fake_tally, tmp_path)
-    slim = [b for b in FakeTally.bodies if "<ID>LedgerScrutinyCollection</ID>" in b and "BillAllocations" in b]
-    assert len(slim) == 1
-    body = slim[0]
-    assert "<ID>LedgerScrutinyCollection</ID>" in body
-    for field in ("GUID", "VCHKEY", "MasterID", "AlterID", "VoucherKey", "VoucherNumber", "Date",
-                  "EffectiveDate", "VoucherTypeName", "PartyLedgerName", "Narration", "IsCancelled",
-                  "IsOptional", "AllLedgerEntries.LedgerName", "AllLedgerEntries.Amount",
-                  "AllLedgerEntries.IsDeemedPositive", "AllLedgerEntries.BillAllocations.*"):
-        assert field in body
-    assert "AllLedgerEntries.*" not in body
-    for field in ("ReservedName", "IsRevenue", "IsDeemedPositive", "AffectsGrossProfit"):
-        assert field in body
-    assert "<TYPE>Group</TYPE>" in body and "<TYPE>Ledger</TYPE>" in body and "<TYPE>Voucher</TYPE>" in body
-    assert 'TYPE="Date">1-Apr-2025<' in body and 'TYPE="Date">30-Jun-2025<' in body
-
-
-def test_slim_request_is_in_the_plan_once_with_backend_request(fake_tally, tmp_path):
-    names = [p[0] for p in tally_probe.build_plan("X", "20250401", "20260331")]
-    assert names.count("slim_ledger_request") == 1
-    assert names.count("backend_ledger_request") == 1
-
-
-def test_nine_filter_experiments_with_right_formulas_and_dates(fake_tally, tmp_path):
-    manifest = read_manifest(run_probe(fake_tally, tmp_path))
-    names = [e["name"] for e in manifest["requests"]]
-    expected = ["filter_{}_{}".format(v, m) for m in ("202504", "202506", "202505")
-                for v in ("isbetween", "longdates", "literals")]
-    assert [n for n in names if n.startswith("filter_")] == expected
-    with zipfile.ZipFile(read_zip_path(tmp_path)) as archive:
-        def request_body(name):
-            return archive.read([n for n in archive.namelist() if n.endswith("requests/{}.xml".format(name))][0]).decode("utf-8")
-        months = {"202504": ("20250401", "20250430", "1-Apr-2025", "30-Apr-2025"),
-                  "202505": ("20250501", "20250531", "1-May-2025", "31-May-2025"),
-                  "202506": ("20250601", "20250630", "1-Jun-2025", "30-Jun-2025")}
-        for yyyymm, (f, t, lf, lt) in months.items():
-            iso = request_body("filter_isbetween_" + yyyymm)
-            assert ISBETWEEN in iso and re.findall(r'TYPE="Date">([^<]+)<', iso) == [f, t]
-            long_ = request_body("filter_longdates_" + yyyymm)
-            assert IN_PERIOD in long_ and re.findall(r'TYPE="Date">([^<]+)<', long_) == [lf, lt]
-            lit = request_body("filter_literals_" + yyyymm)
-            formula = '$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(lf, lt)
-            assert formula in lit and re.findall(r'TYPE="Date">([^<]+)<', lit) == [f, t]
-            for body in (iso, long_, lit):
-                assert FILTER_TAG in body and "AllLedgerEntries.*" in body
-                ET.fromstring(body)
-
-
-def test_filter_experiments_skip_months_that_do_not_exist():
-    names = [p[0] for p in tally_probe.build_plan("X", "20250401", "20250515")]
-    filters = [n for n in names if n.startswith("filter_")]
-    assert len(filters) == 6
-    assert not any(n.endswith("_202506") for n in filters)
-    assert "utf16_month2" in names
-    names = [p[0] for p in tally_probe.build_plan("X", "20250401", "20250430")]
-    assert len([n for n in names if n.startswith("filter_")]) == 3
-    assert "utf16_month2" not in names
-
-
-def test_no_per_month_0_2_requests_remain(fake_tally, tmp_path):
-    manifest = read_manifest(run_probe(fake_tally, tmp_path))
-    names = [e["name"] for e in manifest["requests"]]
-    assert not [n for n in names if re.match(r"vouchers_\d{6}", n)]
-    assert "vouchers_fullperiod_unfiltered" in names
-    for keep in ("companies_collection", "masters_all", "masters_ledgers", "masters_groups_collection",
-                 "masters_stockitems_collection", "masters_vouchertypes_collection", "trial_balance",
-                 "balance_sheet", "profit_and_loss", "backend_ledger_request"):
-        assert keep in names
-
-
-def test_utf16_month2_is_month_two_longdates_in_utf16(fake_tally, tmp_path):
-    manifest = read_manifest(run_probe(fake_tally, tmp_path))
-    by_name = {e["name"]: e for e in manifest["requests"]}
-    assert by_name["utf16_month2"]["request_encoding"] == "utf-16"
-    assert [e["name"] for e in manifest["requests"] if e["request_encoding"] == "utf-16"] == ["utf16_month2"]
-    utf16 = [raw for raw in FakeTally.raw_bodies if raw.startswith((b"\xff\xfe", b"\xfe\xff"))]
-    assert len(utf16) == 1
-    body = utf16[0].decode("utf-16")
-    assert IN_PERIOD in body
-    assert re.findall(r'TYPE="Date">([^<]+)<', body) == ["1-May-2025", "31-May-2025"]
-
-
-def test_voucher_responses_get_count_and_bytes_per_voucher(fake_tally, tmp_path):
-    manifest = read_manifest(run_probe(fake_tally, tmp_path))
-    by_name = {e["name"]: e for e in manifest["requests"]}
-    for name in ("filter_isbetween_202504", "filter_longdates_202505", "filter_literals_202506",
-                 "utf16_month2", "vouchers_fullperiod_unfiltered"):
-        entry = by_name[name]
-        assert entry["voucher_count"] == 1
-        assert entry["bytes_per_voucher"] == entry["bytes"]
-    assert by_name["masters_all"]["voucher_count"] == 0
-    assert "bytes_per_voucher" not in by_name["masters_all"]
-
-
-def test_summarize_counts_vouchers_by_type_name(tmp_path):
-    path = tmp_path / "r.xml"
-    path.write_bytes(b"<E><VOUCHER>0</VOUCHER><VOUCHERTYPENAME>A</VOUCHERTYPENAME>"
-                     b"<vouchertypename>B</vouchertypename><X>" + b"z" * 100 + b"</X></E>")
-    summary = tally_probe.summarize(str(path))
-    assert summary["voucher_count"] == 2
-    assert summary["bytes_per_voucher"] == path.stat().st_size // 2
-
-
-def test_dropped_requests_are_not_sent(fake_tally, tmp_path):
-    run_probe(fake_tally, tmp_path)
-    ids = [re.search(r"<ID>(.*?)</ID>", b).group(1) for b in FakeTally.bodies]
-    assert "Day Book" not in ids and "List of Companies" not in ids
-    vouchers = [b for b in FakeTally.bodies if "<TYPE>Voucher</TYPE>" in b]
-    assert vouchers and all("<FETCH>*</FETCH>" not in b for b in vouchers)
-
-
-def test_ledgers_fetch_balances_explicitly(fake_tally, tmp_path):
-    run_probe(fake_tally, tmp_path)
-    ledgers = [b for b in FakeTally.bodies if "<ID>ProbeLedgers</ID>" in b]
-    assert len(ledgers) == 1
-    assert "OpeningBalance, ClosingBalance" in ledgers[0]
-
-
-def test_utf16_request_is_sent_as_utf16(fake_tally, tmp_path):
-    run_probe(fake_tally, tmp_path)
-    utf16 = [raw for raw in FakeTally.raw_bodies if raw.startswith((b"\xff\xfe", b"\xfe\xff"))]
-    assert len(utf16) == 1
-
-
-def test_backend_request_matches_backend_builder():
-    backend = os.path.join(os.path.dirname(__file__), "..", "..", "backend")
-    sys.path.insert(0, backend)
-    try:
-        from app.ingestion.tally_http import build_ledger_request
-    except Exception as exc:
-        pytest.skip("backend not importable here: {}".format(exc))
-    import datetime as dt
-    expected = build_ledger_request("ABC & Sons", dt.date(2025, 4, 1), dt.date(2026, 3, 31)).decode("utf-8")
-    assert tally_probe.backend_ledger_request("ABC & Sons", "20250401", "20260331") == expected
-
-
-def test_failures_are_recorded_and_do_not_stop_the_run(fake_tally, tmp_path):
-    manifest = read_manifest(run_probe(fake_tally, tmp_path))
-    by_name = {e["name"]: e for e in manifest["requests"]}
-    assert "error" in by_name["balance_sheet"]
-    assert "Could not find Report" in by_name["profit_and_loss"]["lineerror"]
-    assert manifest["failed_requests"] == ["balance_sheet"]
-    assert "error" not in by_name["vouchers_fullperiod_unfiltered"]
+def test_time_budget_marks_requests_not_run(fake_tally, tmp_path, monkeypatch):
+    monkeypatch.setattr(tally_probe, "BUDGET", {"target": 0.0, "hard": 0.0})
+    zip_path = run_probe(fake_tally, tmp_path)
+    manifest = json.loads(read_zip(zip_path, "manifest.json"))
+    assert any(e.get("status") == "not run (time budget)" for e in manifest["requests"])
 
 
 def test_unreachable_tally_gives_exact_fix(tmp_path):
-    with pytest.raises(tally_probe.ProbeError, match="F1 \\(Help\\) > Settings > Connectivity"):
-        run_probe(free_port(), tmp_path)
+    with pytest.raises(tally_probe.ProbeError, match="Settings > Connectivity"):
+        tally_probe.open_session("127.0.0.1", free_port(), str(tmp_path))
 
+
+# --- units ----------------------------------------------------------------------
 
 def test_write_requests_are_refused():
-    with pytest.raises(tally_probe.ProbeError):
-        tally_probe.assert_read_only("<ENVELOPE><HEADER><TALLYREQUEST>Import</TALLYREQUEST></HEADER></ENVELOPE>")
+    for bad in ("<ENVELOPE><HEADER><TALLYREQUEST>Import</TALLYREQUEST></HEADER></ENVELOPE>",
+                '<ENVELOPE><HEADER><TALLYREQUEST>Export</TALLYREQUEST></HEADER><VOUCHER ACTION="Delete"/></ENVELOPE>'):
+        with pytest.raises(tally_probe.ProbeError):
+            tally_probe.assert_read_only(bad)
 
 
-def test_month_ranges_and_default_period():
-    assert tally_probe.month_ranges("20250115", "20250310") == [
-        ("20250115", "20250131"), ("20250201", "20250228"), ("20250301", "20250310")]
-    import datetime as dt
-    assert tally_probe.default_period(dt.date(2026, 10, 26)) == ("20250401", "20260331")
-    assert tally_probe.default_period(dt.date(2026, 2, 1)) == ("20240401", "20250331")
+def test_complete_months_stay_inside_the_books():
+    months = tally_probe.complete_months(dt.date(2025, 4, 10), dt.date(2025, 8, 3))
+    assert months == [(dt.date(2025, 7, 1), dt.date(2025, 7, 31)), (dt.date(2025, 6, 1), dt.date(2025, 6, 30)),
+                      (dt.date(2025, 5, 1), dt.date(2025, 5, 31))]
 
 
-TRICKY_COMPANY = "A & B <Ltd>"
+def test_date_filter_variants():
+    start, end = dt.date(2025, 6, 1), dt.date(2025, 6, 30)
+    assert tally_probe.date_filter("isbetween", start, end)[:2] == ("20250601", "20250630")
+    assert tally_probe.date_filter("longdates", start, end)[:2] == ("1-Jun-2025", "30-Jun-2025")
+    assert '$$Date:"30-Jun-2025"' in tally_probe.date_filter("literals", start, end)[2]
 
 
-def test_bills_request_shape_and_escaping():
-    body = tally_probe.bills_request(TRICKY_COMPANY, "20250401", "20260331")
-    tally_probe.assert_read_only(body)
-    root = ET.fromstring(body)
-    assert root.find(".//SVCURRENTCOMPANY").text == TRICKY_COMPANY
-    assert root.find(".//SVTODATE").text == "31-Mar-2026"
-    assert root.find(".//COLLECTION/TYPE").text == "Bills"
-    assert root.find(".//COLLECTION/FETCH").text == (
-        "Name, Parent, BillDate, ClosingBalance, BillCreditPeriod, IsAdvance")
+def test_connector_fetch_matches_the_connector_request():
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+    from tally_connector.tally import build_ledger_request
+    body = build_ledger_request("X", dt.date(2025, 4, 1), dt.date(2026, 3, 31)).decode("utf-8")
+    for fetch in (tally_probe.CONNECTOR_VOUCHER_FETCH, tally_probe.LEDGER_FETCH, tally_probe.GROUP_FETCH):
+        assert "<FETCH>{}</FETCH>".format(fetch) in body
 
 
-def test_ledger_bills_request_shape_and_escaping():
-    body = tally_probe.ledger_bills_request(TRICKY_COMPANY, "20250401", "20260331")
-    tally_probe.assert_read_only(body)
-    root = ET.fromstring(body)
-    assert root.find(".//SVCURRENTCOMPANY").text == TRICKY_COMPANY
-    fetches = {c.find("TYPE").text: c.find("FETCH").text
-               for c in root.iter("COLLECTION") if c.find("TYPE") is not None}
-    assert fetches["Ledger"] == "Name, Parent, OpeningBalance, ClosingBalance, IsBillWiseOn, BillAllocations.*"
-    assert fetches["Voucher"] == (
-        "Date, VoucherNumber, VoucherTypeName, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, "
-        "AllLedgerEntries.IsDeemedPositive, AllLedgerEntries.BillAllocations.*")
+def test_gst_types_resolve_through_parents():
+    parents = {"GST Sales": "Sales", "Sales": "Primary", "Journal": "Primary"}
+    assert tally_probe._is_gst_type("GST Sales", parents)
+    assert not tally_probe._is_gst_type("Journal", parents)
 
 
-def test_run_registers_bill_requests_and_survives_their_failure(fake_tally, tmp_path):
-    names = [p[0] for p in tally_probe.build_plan("X", "20250401", "20260331")]
-    assert names.count("bills_collection") == 1 and names.count("ledger_bills_request") == 1
-    manifest = read_manifest(run_probe(fake_tally, tmp_path))
-    by_name = {e["name"]: e for e in manifest["requests"]}
-    assert "response_file" in by_name["bills_collection"]
-    assert "response_file" in by_name["ledger_bills_request"]
+def test_trickling_reply_is_cut_at_the_limit(tmp_path):
+    class Trickle(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
 
-
-FULL_YEAR = tally_probe.build_plan("X", "20250401", "20260331")
-PLAN = {name: body for name, _, body, _ in FULL_YEAR}
-
-
-def static_dates(body):
-    return re.findall(r'TYPE="Date">([^<]+)<', body)
-
-
-def test_february_gets_the_three_filter_experiments():
-    for variant in ("isbetween", "longdates", "literals"):
-        assert "filter_{}_202602".format(variant) in PLAN
-    assert static_dates(PLAN["filter_longdates_202602"]) == ["1-Feb-2026", "28-Feb-2026"]
-    assert static_dates(PLAN["filter_isbetween_202602"]) == ["20260201", "20260228"]
-    names = [n for n, *_ in FULL_YEAR if n.startswith("filter_")]
-    assert len(names) == 12 and names[-3:] == ["filter_isbetween_202602", "filter_longdates_202602",
-                                               "filter_literals_202602"]
-
-
-def test_core_requests_are_the_planned_profile_with_each_filter():
-    formulas = {"isbetween": ISBETWEEN, "longdates": IN_PERIOD,
-                "literals": '$Date &gt;= $$Date:"1-Apr-2025" AND $Date &lt;= $$Date:"30-Jun-2025"'}
-    for variant, formula in formulas.items():
-        body = PLAN["core_" + variant]
-        tally_probe.assert_read_only(body)
-        root = ET.fromstring(body)
-        assert static_dates(body) == ["1-Apr-2025", "30-Jun-2025"]
-        collections = {c.get("NAME"): c for c in root.iter("COLLECTION") if c.get("NAME")}
-        vouchers = collections["LedgerScrutinyVouchers"]
-        assert vouchers.find("FETCH").text == tally_probe.CORE_VOUCHER_FETCH
-        assert vouchers.find("FILTER").text == "LedgerScrutinyVouchersFilter"
-        assert collections["LedgerScrutinyLedgers"].find("FILTER") is None
-        assert root.find(".//SYSTEM[@NAME='LedgerScrutinyVouchersFilter']").text == formula.replace(
-            "&gt;", ">").replace("&lt;", "<")
-    assert "BillAllocations" not in tally_probe.CORE_VOUCHER_FETCH
-    assert "AllLedgerEntries.*" not in tally_probe.CORE_VOUCHER_FETCH
-    assert "AllLedgerEntries.LedgerName" in tally_probe.CORE_VOUCHER_FETCH
-
-
-def test_gst_request_filters_by_date_and_voucher_type():
-    body = PLAN["gst_vouchers_202505"]  # first 31-day month: the 0.2 date filter worked there
-    tally_probe.assert_read_only(body)
-    root = ET.fromstring(body)
-    assert static_dates(body) == ["20250501", "20250531"]
-    assert root.find(".//COLLECTION/FILTER").text == "ProbeGstVouchersFilter, ProbeGstVouchersFilter1"
-    systems = {s.get("NAME"): s.text for s in root.iter("SYSTEM")}
-    assert systems["ProbeGstVouchersFilter"] == IN_PERIOD.replace("&gt;", ">").replace("&lt;", "<")
-    assert systems["ProbeGstVouchersFilter1"] == tally_probe.GST_TYPE_FORMULA
-    assert "PartyGSTIN" in root.find(".//COLLECTION/FETCH").text
-
-
-def test_ledger_balance_requests_cover_three_periods():
-    assert static_dates(PLAN["ledger_balances_fullperiod"]) == ["1-Apr-2025", "31-Mar-2026"]
-    assert static_dates(PLAN["ledger_balances_partyear"]) == ["1-Apr-2025", "30-Jun-2025"]
-    assert static_dates(PLAN["ledger_balances_prior_year"]) == ["1-Apr-2024", "31-Mar-2025"]
-    assert tally_probe.year_earlier("20240229") == "20230228"
-
-
-def test_design_requests_run_before_the_heavy_full_period_pulls():
-    names = [n for n, *_ in FULL_YEAR]
-    heavy = names.index("backend_ledger_request")
-    assert names[heavy:] == ["backend_ledger_request", "slim_ledger_request", "bills_collection",
-                             "ledger_bills_request", "vouchers_fullperiod_unfiltered"]
-    for name in ("core_literals", "gst_vouchers_202505", "ledger_balances_prior_year", "filter_literals_202602"):
-        assert names.index(name) < heavy
-
-
-def test_summary_counts_voucher_types(tmp_path):
-    path = tmp_path / "r.xml"
-    path.write_bytes(b'<E><VOUCHERTYPENAME TYPE="String">Sales</VOUCHERTYPENAME><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>'
-                     b'<VOUCHERTYPENAME TYPE="String">Sales &amp; Returns</VOUCHERTYPENAME></E>')
-    assert tally_probe.summarize(str(path))["voucher_types"] == {"Sales": 2, "Sales & Returns": 1}
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.end_headers()
+            for _ in range(40):
+                self.wfile.write(b"x" * (2 * 1024 * 1024))
+                time.sleep(0.05)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trickle)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(TimeoutError):
+            tally_probe.post_to_file("127.0.0.1", server.server_address[1],
+                                     tally_probe.collection_request("X", "Group"), str(tmp_path / "r.xml"), 0.5)
+    finally:
+        server.shutdown()
 
 
 def test_logger_works_without_a_console(tmp_path, monkeypatch):
@@ -438,6 +408,8 @@ def test_no_arguments_opens_the_window(monkeypatch):
     assert tally_probe.main(["--selftest"]) == 0
     assert calls == [False, True]
 
+
+# --- window -----------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
 def tk_root():
@@ -466,8 +438,7 @@ def window(tk_root, tmp_path):
     top.destroy()
 
 
-def pump(win, until, seconds=30):
-    import time
+def pump(win, until, seconds=60):
     deadline = time.time() + seconds
     while not until() and time.time() < deadline:
         win.root.update()
@@ -475,23 +446,30 @@ def pump(win, until, seconds=30):
     assert until(), "window did not reach the expected state"
 
 
-def test_window_connects_exports_and_shows_the_zip(window, fake_tally, tmp_path):
+def test_window_connects_runs_and_shows_the_zip(window, fake_tally):
     window.port_var.set(str(fake_tally))
     window.on_connect()
     pump(window, lambda: window.session is not None)
-    assert window.company_var.get() == "ABC & Sons Pvt Ltd"
-    assert str(window.start_button["state"]) == "normal"
-    window.from_var.set("20250401")
-    window.to_var.set("20250630")
+    assert window.company_var.get() == COMPANY
     window.version_var.set("TallyPrime 4.1 Silver")
     window.on_start()
+    assert str(window.stop_button["state"]) == "normal"
     pump(window, lambda: window.zip_path is not None)
-    manifest = read_manifest(window.zip_path)
-    assert manifest["company"] == "ABC & Sons Pvt Ltd"
+    manifest = json.loads(read_zip(window.zip_path, "manifest.json"))
     assert manifest["tally_version_reported_by_user"] == "TallyPrime 4.1 Silver"
+    assert statuses(window.zip_path)["Q0"] == "PASS"
     assert window.shown[-1][0] == "info" and window.zip_path in window.shown[-1][1]
-    assert "Send this file back" in window.log_box.get("1.0", "end")
-    assert not window.busy
+    assert not window.busy and str(window.stop_button["state"]) == "disabled"
+
+
+def test_window_stop_still_writes_the_zip(window, fake_tally):
+    window.port_var.set(str(fake_tally))
+    window.on_connect()
+    pump(window, lambda: window.session is not None)
+    window.on_start()
+    window.on_stop()
+    pump(window, lambda: window.zip_path is not None)
+    assert "Stopped by the user" in read_zip(window.zip_path, "RESULTS.txt").decode("utf-8")
 
 
 def test_window_shows_the_connectivity_fix_when_tally_is_closed(window):
@@ -500,14 +478,3 @@ def test_window_shows_the_connectivity_fix_when_tally_is_closed(window):
     pump(window, lambda: window.shown)
     assert window.shown[0][0] == "error" and "Settings > Connectivity" in window.shown[0][1]
     assert str(window.connect_button["state"]) == "normal" and window.session is None
-
-
-def test_window_rejects_bad_dates_without_losing_the_session(window, fake_tally):
-    window.port_var.set(str(fake_tally))
-    window.on_connect()
-    pump(window, lambda: window.session is not None)
-    window.from_var.set("2025-04-01")
-    window.on_start()
-    pump(window, lambda: window.shown)
-    assert "YYYYMMDD" in window.shown[0][1]
-    assert str(window.start_button["state"]) == "normal"
