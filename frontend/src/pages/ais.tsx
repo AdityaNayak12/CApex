@@ -164,7 +164,7 @@ export default function AisPage() {
       <PageHeader
         eyebrow="Direct tax"
         title="AIS reconciliation"
-        desc="Upload the client's Annual Information Statement (PDF from the Compliance Portal), map each AIS category to the books ledgers once, and link every reporting party to its ledger. Mappings and links carry to the next year. The run matches each category and party against the books, with rounding, GST and year-end cut-off explained."
+        desc="Upload the client's Annual Information Statement (PDF from the Compliance Portal), map each AIS category to the books ledgers once, and link every reporting party to its ledger. Mappings and links carry to the next year. The run checks every amount the AIS reports against the books, party by party at taxable value. Only an exact match passes; every other difference is listed for you to decide, with the books entries near year-end shown alongside."
         actions={
           <button
             onClick={() => void act("AIS run complete", () => createAisRun(BASE_URL, authFetch, engagementId))}
@@ -397,7 +397,7 @@ export default function AisPage() {
               </table>
             </div>
             <p className="border-t p-3 text-[11px] text-muted-foreground">
-              Rounding tolerance {inr(money(run.config.rounding_tolerance))}, cut-off window {run.config.cutoff_days} days ({run.config.version}). Fingerprint <span className="mono">{run.result_fingerprint.slice(0, 12)}</span>.
+              {run.config.rounding_tolerance !== undefined ? `Rounding tolerance ${inr(money(run.config.rounding_tolerance))}` : "Exact match only, no tolerance"}, cut-off window {run.config.cutoff_days} days ({run.config.version}). Fingerprint <span className="mono">{run.result_fingerprint.slice(0, 12)}</span>.
             </p>
           </Card>
 

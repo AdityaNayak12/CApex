@@ -1,13 +1,14 @@
-"""AIS-to-books matching passes (PRD §3D). Pure functions: no database, no clock.
+"""AIS-to-books matching (PRD §3D, rule version ais-v2). Pure functions: no database, no clock.
 
-The unit is (party or ledger key) x category x FY. Passes run in order and a group stops at the
-first one it passes:
+The unit is (party or ledger key) x category x FY, and only what the AIS reports is reconciled:
+books amounts with no AIS row behind them are not compared. A group either agrees to the paisa or is
+a difference for the CA to decide; nothing is explained away automatically (no rounding tolerance,
+no GST or cut-off pass):
 
-  AIS-M001  exact amount                                   matched
-  AIS-M002  within the rounding tolerance                  matched + ROUNDING
-  AIS-M003  AIS gross = books net + GST on the same vouchers matched + GST_COMPONENT
-  AIS-M004  explained by entries in the cut-off windows     review + TIMING
-  AIS-M009  anything else                                  exception
+  AIS-M001  exact amount     matched
+  AIS-M009  anything else    exception
+
+Each group carries the books entries inside the cut-off windows as information for the CA.
 
 Inputs are already resolved (category mapping and party resolution happen before this):
 
@@ -26,13 +27,12 @@ import json
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
-from itertools import combinations
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from app.ais import classify
 
-CONFIG_FILE = Path(__file__).parent / "config" / "ais_config_v1.json"
+CONFIG_FILE = Path(__file__).parent / "config" / "ais_config_v2.json"
 _CENT = Decimal("0.01")
 
 
@@ -40,7 +40,7 @@ def load_config(overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Versioned defaults with engagement overrides applied."""
     config = json.loads(CONFIG_FILE.read_text())
     config.update(overrides or {})
-    return {"version": config["version"], "rounding_tolerance": _money(config["rounding_tolerance"]), "cutoff_days": int(config["cutoff_days"])}
+    return {"version": config["version"], "cutoff_days": int(config["cutoff_days"])}
 
 
 def _money(value: Any) -> Decimal:
@@ -64,29 +64,15 @@ def _ais_value(row: Mapping[str, Any]) -> Decimal:
     return _money(row["modified_value"] if row.get("modified_value") not in (None, "") else row.get("reported_value"))
 
 
-def _timing_adjustment(delta: Decimal, lines: list[Mapping[str, Any]], fy_start: date, fy_end: date, days: int, tolerance: Decimal) -> Decimal | None:
-    """The cut-off adjustment that explains delta (AIS minus books), or None.
-
-    Four windows, each a signed adjustment to the books total:
-      after FY end    booked next year, reported by AIS this year     +
-      before FY end   booked this year, reported by AIS next year     -
-      before FY start booked last year, reported by AIS this year     +
-      after FY start  booked this year, reported by AIS last year     -
-    Any combination of windows may explain the difference.
-    """
+def _cutoff(lines: list[Mapping[str, Any]], fy_start: date, fy_end: date, days: int) -> dict[str, Decimal]:
+    """Books amounts inside each cut-off window, for the CA to judge timing; they never change the status."""
     window = timedelta(days=days)
-    sums = [
-        sum((_money(l["amount"]) for l in lines if fy_end < l["posting_date"] <= fy_end + window), Decimal("0")),
-        -sum((_money(l["amount"]) for l in lines if fy_end - window < l["posting_date"] <= fy_end), Decimal("0")),
-        sum((_money(l["amount"]) for l in lines if fy_start - window <= l["posting_date"] < fy_start), Decimal("0")),
-        -sum((_money(l["amount"]) for l in lines if fy_start <= l["posting_date"] < fy_start + window), Decimal("0")),
-    ]
-    for size in range(1, len(sums) + 1):
-        for picked in combinations(sums, size):
-            adjustment = sum(picked, Decimal("0"))
-            if adjustment != 0 and abs(delta - adjustment) <= tolerance:
-                return adjustment
-    return None
+    def total(low: date, high: date) -> Decimal:
+        return sum((_money(l["amount"]) for l in lines if low <= l["posting_date"] <= high), Decimal("0"))
+    return {
+        "before_fy_start": total(fy_start - window, fy_start - timedelta(days=1)), "after_fy_start": total(fy_start, fy_start + window - timedelta(days=1)),
+        "before_fy_end": total(fy_end - window + timedelta(days=1), fy_end), "after_fy_end": total(fy_end + timedelta(days=1), fy_end + window),
+    }
 
 
 def _group(category: str, key: Any, rows: list[Mapping[str, Any]], lines: list[Mapping[str, Any]], fy_start: date, fy_end: date, config: Mapping[str, Any]) -> dict[str, Any]:
@@ -95,16 +81,8 @@ def _group(category: str, key: Any, rows: list[Mapping[str, Any]], lines: list[M
     books_total = sum((_money(l["amount"]) for l in in_fy), Decimal("0"))
     books_gst = sum((_money(l.get("gst_amount")) for l in in_fy), Decimal("0"))
     delta = ais_total - books_total
-    tolerance = config["rounding_tolerance"]
-    timing = None
     if delta == 0:
         rule, status, code = "AIS-M001", "matched", None
-    elif abs(delta) <= tolerance:
-        rule, status, code = "AIS-M002", "matched", "ROUNDING"
-    elif books_gst and abs(ais_total - books_total - books_gst) <= tolerance:
-        rule, status, code = "AIS-M003", "matched", "GST_COMPONENT"
-    elif (timing := _timing_adjustment(delta, lines, fy_start, fy_end, config["cutoff_days"], tolerance)) is not None:
-        rule, status, code = "AIS-M004", "review", "TIMING"
     else:
         rule, status, code = "AIS-M009", "exception", classify.unexplained_code(ais_total, books_total)
     quarters: dict[str, dict[str, Decimal]] = {}
@@ -117,7 +95,7 @@ def _group(category: str, key: Any, rows: list[Mapping[str, Any]], lines: list[M
     return {
         "rule_id": rule, "status": status, "code": code, "category": category, "key": key,
         "ais_total": ais_total, "ais_reported_total": sum((_money(r.get("reported_value")) for r in rows), Decimal("0")),
-        "books_total": books_total, "books_gst": books_gst, "delta": delta, "timing_adjustment": timing,
+        "books_total": books_total, "books_gst": books_gst, "delta": delta, "cutoff": _cutoff(lines, fy_start, fy_end, config["cutoff_days"]),
         "quarters": {q: quarters[q] for q in sorted(quarters)},
         "ais_row_ids": sorted(str(r["row_id"]) for r in rows),
         "journal_line_ids": sorted(l["journal_line_id"] for l in in_fy),
@@ -153,10 +131,8 @@ def reconcile(ais_rows: Iterable[Mapping[str, Any]], book_lines: Iterable[Mappin
         lines_by_group[(line["category"], line["key"])].append(line)
 
     groups = []
-    for category, key in sorted(set(resolved) | set(lines_by_group), key=lambda k: (k[0], str(k[1]))):
-        group = _group(category, key, resolved.get((category, key), []), lines_by_group.get((category, key), []), fy_start, fy_end, config)
-        if group["ais_total"] == 0 and group["books_total"] == 0 and not group["ais_row_ids"]:
-            continue  # only out-of-year lines; nothing to reconcile
+    for category, key in sorted(resolved, key=lambda k: (k[0], str(k[1]))):  # only what the AIS reports
+        group = _group(category, key, resolved[(category, key)], lines_by_group.get((category, key), []), fy_start, fy_end, config)
         group["source_key"] = None
         groups.append(group)
     for category, source_key in sorted(unresolved):
@@ -165,7 +141,7 @@ def reconcile(ais_rows: Iterable[Mapping[str, Any]], book_lines: Iterable[Mappin
         groups.append({
             "rule_id": "AIS-M009", "status": "exception", "code": "NEEDS_REVIEW", "category": category, "key": None, "source_key": source_key or None,
             "ais_total": total, "ais_reported_total": sum((_money(r.get("reported_value")) for r in rows), Decimal("0")),
-            "books_total": Decimal("0"), "books_gst": Decimal("0"), "delta": total, "timing_adjustment": None, "quarters": {},
+            "books_total": Decimal("0"), "books_gst": Decimal("0"), "delta": total, "cutoff": {}, "quarters": {},
             "ais_row_ids": sorted(str(r["row_id"]) for r in rows), "journal_line_ids": [],
         })
 
