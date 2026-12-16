@@ -220,7 +220,7 @@ export default function TdsPage() {
       </div>
       {view === "26q" && (
         <>
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
             <Stat label="TDS required (books)" value={run ? inr(money(run.summary.tds_required)) : "—"} sub={run ? `on ${inr(money(run.summary.liable_amount))} liable` : "Run to compute"} />
             <Stat label="TDS deducted" value={run ? inr(money(run.summary.tds_deducted)) : "—"} sub={run ? `challans ${inr(money(run.summary.challan_total))}` : undefined} />
             <Stat label="Deposit match" value={run ? matchRateLabel(run.summary.deposit_match_rate) : "—"} tone="success" sub="Deducted TDS covered by challans" />
@@ -230,7 +230,7 @@ export default function TdsPage() {
       )}
       {view === "26as" && (
         <>
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
             <Stat label="TDS receivable (books)" value={receivable ? inr(money(receivable.books)) : "—"} sub={run ? undefined : "Run to compute"} />
             <Stat label="26AS credit" value={receivable?.form26as ? inr(money(receivable.form26as)) : "—"} sub={receivable?.as_of ? `downloaded ${receivable.as_of}` : "No 26AS read"} />
             <Stat label="Not final in 26AS" value={receivable ? inr(money(receivable.not_final)) : "—"} sub="Credits not yet booked final" />

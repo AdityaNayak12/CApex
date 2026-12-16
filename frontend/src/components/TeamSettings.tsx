@@ -90,7 +90,7 @@ export default function TeamSettings({ baseUrl, authFetch, currentEmail }: { bas
     <Card title="Team">
       <p className="text-[12px] text-muted-foreground">Invite teammates with a one-time link you share yourself. Links expire after 7 days (password resets after 24 hours).</p>
 
-      <form onSubmit={invite} className="mt-3 grid gap-3 md:grid-cols-[1fr_180px_auto] md:items-end">
+      <form onSubmit={invite} className="mt-3 grid gap-3 @lg:grid-cols-[1fr_180px_auto] @lg:items-end">
         <label className="text-[12px]">
           <span className="caps">Email</span>
           <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="colleague@cafirm.com" className={fieldCls} />

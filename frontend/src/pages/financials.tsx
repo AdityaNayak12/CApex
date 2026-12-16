@@ -327,7 +327,7 @@ export default function FinancialsPage() {
         </div>
       )}
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
         <Stat label="Ledgers to map" value={counts.unmapped} tone={counts.unmapped ? "high" : "success"} sub={`${counts.bulkReady} can be bulk-accepted`} />
         <Stat label="Profit for the year" value={statements ? amount(statements.profit.profit_for_the_year) : "—"} sub={statements?.prior_profit ? `last year ${amount(statements.prior_profit.profit_for_the_year)}` : undefined} />
         <Stat label="Adjustments" value={adjustments.length} sub={`${adjustments.filter((a) => a.kind === "proposed").length} proposed`} />
@@ -560,7 +560,7 @@ export default function FinancialsPage() {
             </select>
             {rounded && <span className="text-muted-foreground">Figures in ₹ {rounded.unit}. Rounding difference of {inUnits(rounded.plug.current)} taken to {lineLabel[rounded.plug.line] ?? rounded.plug.line}.</span>}
           </div>
-          <div className="mt-3 grid gap-4 xl:grid-cols-2">
+          <div className="mt-3 grid gap-4 @5xl:grid-cols-2">
             <Card title="Balance sheet" pad={false}>
               <StatementTable tree={rounded?.balance_sheet ?? statements.balance_sheet} hasPrior={hasPrior} refs={statements.note_refs} fmt={rounded ? inUnits : amount} />
             </Card>

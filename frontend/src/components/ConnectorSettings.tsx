@@ -101,7 +101,7 @@ export default function ConnectorSettings({ baseUrl, authFetch, role, embedded =
       {setupSteps.map((step) => <li key={step}>{step}</li>)}
     </ol>}
 
-    <form onSubmit={submit} className="mt-3 grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
+    <form onSubmit={submit} className="mt-3 grid gap-3 @lg:grid-cols-[1fr_auto] @lg:items-end">
       <label className="text-[12px]">
         <span className="caps">Token name</span>
         <input

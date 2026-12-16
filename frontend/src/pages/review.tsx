@@ -168,13 +168,13 @@ export default function ReviewPage() {
               e.preventDefault();
               void raise();
             }}
-            className="grid gap-3 md:grid-cols-2"
+            className="grid gap-3 @lg:grid-cols-2"
           >
-            <label className="md:col-span-2 text-[12px]">
+            <label className="@lg:col-span-2 text-[12px]">
               <span className="caps">Title</span>
               <input required value={draft.title} onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))} maxLength={255} className={cn(inputCls, "mt-1")} />
             </label>
-            <label className="md:col-span-2 text-[12px]">
+            <label className="@lg:col-span-2 text-[12px]">
               <span className="caps">Description</span>
               <textarea rows={2} value={draft.description} onChange={(e) => setDraft((d) => ({ ...d, description: e.target.value }))} className={cn(inputCls, "mt-1 resize-none")} />
             </label>
@@ -199,7 +199,7 @@ export default function ReviewPage() {
               <span className="caps">Linked id</span>
               <input inputMode="numeric" disabled={!draft.sourceType} value={draft.sourceId} onChange={(e) => setDraft((d) => ({ ...d, sourceId: e.target.value }))} className={cn(inputCls, "mt-1 mono disabled:opacity-50")} />
             </label>
-            <div className="flex items-center gap-2 md:col-span-2">
+            <div className="flex items-center gap-2 @lg:col-span-2">
               <button type="submit" disabled={raising} className="rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">
                 {raising ? "Raising…" : "Raise"}
               </button>
@@ -211,14 +211,14 @@ export default function ReviewPage() {
         </Card>
       )}
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
         <Stat label="Open review points" value={stats.open} tone={stats.open ? "high" : "success"} sub="Block pack assembly until cleared" />
         <Stat label="Blocking" value={stats.blockingOpen} tone={stats.blockingOpen ? "critical" : "success"} sub="Must be resolved before approval" />
         <Stat label="Closed" value={stats.closed} sub="Resolved or waived" />
         <Stat label="Total" value={stats.total} sub="On this engagement" />
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_1fr]">
+      <div className="mt-4 grid gap-4 @5xl:grid-cols-[1fr_1fr]">
         <Card
           title="Review points"
           pad={false}

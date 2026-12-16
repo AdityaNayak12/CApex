@@ -267,14 +267,14 @@ export default function PlanningPage() {
           </Link>
         }
       />
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
+      <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-5">
         <Stat label="Overall materiality" value={materialityAmount(mat?.overall_materiality)} sub={mat ? `${mat.percentage ?? "—"}% of ${benchmarkLabels[mat.benchmark] ?? stateLabel(mat.benchmark)} benchmark` : "Not set"} />
         <Stat label="Performance materiality" value={materialityAmount(mat?.performance_materiality)} sub={mat ? `${mat.performance_percentage ?? "—"}% of overall` : "Not set"} />
         <Stat label="Clearly trivial" value={materialityAmount(mat?.trivial_error)} sub={mat ? `${mat.trivial_error_percentage ?? "—"}% of overall` : "Not set"} />
         <Stat label="Progress" value={`${progress.pct}%`} tone="teal" sub={`${progress.done} of ${progress.total} checklist items`} />
         <Stat label="Rule pack" value={pack?.name ?? "Core rules"} sub={pack ? pack.version_tags.join(" + ") : "No pack pinned"} />
       </div>
-      <div className="mt-4 grid gap-4 xl:grid-cols-3">
+      <div className="mt-4 grid gap-4 @5xl:grid-cols-3">
         <div className="space-y-4">
         <Card title="Checklist" action={<span className="text-[12px] text-muted-foreground">{progress.done}/{progress.total} complete</span>}>
           <fieldset disabled={!canWrite} className="contents">
@@ -295,7 +295,7 @@ export default function PlanningPage() {
                 ))}
               </ul>
             )}
-            <form onSubmit={submitChecklist} className="mt-4 grid gap-3 border-t pt-4 sm:grid-cols-2">
+            <form onSubmit={submitChecklist} className="mt-4 grid gap-3 border-t pt-4 @sm:grid-cols-2">
               <div>
                 <label className="caps">Item key</label>
                 <input required value={checklist.item_key} onChange={(e) => setChecklist((c) => ({ ...c, item_key: e.target.value }))} placeholder="engagement_letter" className={cn(inputCls, "mono")} />
@@ -304,11 +304,11 @@ export default function PlanningPage() {
                 <label className="caps">Title</label>
                 <input required value={checklist.title} onChange={(e) => setChecklist((c) => ({ ...c, title: e.target.value }))} className={inputCls} />
               </div>
-              <div className="sm:col-span-2">
+              <div className="@sm:col-span-2">
                 <label className="caps">Notes</label>
                 <textarea rows={2} value={checklist.notes} onChange={(e) => setChecklist((c) => ({ ...c, notes: e.target.value }))} className={inputCls} />
               </div>
-              <button type="submit" disabled={busy || !canWrite} className={cn(ghostBtn, "sm:col-span-2")}>
+              <button type="submit" disabled={busy || !canWrite} className={cn(ghostBtn, "@sm:col-span-2")}>
                 {saving === "checklist" ? "Saving…" : "Add checklist item"}
               </button>
             </form>
@@ -335,7 +335,7 @@ export default function PlanningPage() {
             </ul>
           )}
           <fieldset disabled={!canWrite} className="contents">
-            <form onSubmit={submitMember} className="grid gap-3 border-t p-4 sm:grid-cols-2">
+            <form onSubmit={submitMember} className="grid gap-3 border-t p-4 @sm:grid-cols-2">
               <div>
                 <label className="caps">User ID</label>
                 <input required type="number" min="1" value={member.user_id} onChange={(e) => setMember((m) => ({ ...m, user_id: e.target.value }))} className={inputCls} />
@@ -350,7 +350,7 @@ export default function PlanningPage() {
                   ))}
                 </select>
               </div>
-              <button type="submit" disabled={busy || !canWrite} className={cn(ghostBtn, "sm:col-span-2")}>
+              <button type="submit" disabled={busy || !canWrite} className={cn(ghostBtn, "@sm:col-span-2")}>
                 {saving === "member" ? "Adding…" : "Add team member"}
               </button>
             </form>
@@ -421,11 +421,11 @@ export default function PlanningPage() {
         </div>
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-2">
+      <div className="mt-4 grid gap-4 @5xl:grid-cols-2">
         <Card title="Materiality">
           <fieldset disabled={!canWrite} className="contents">
-            <form onSubmit={submitMateriality} className="grid gap-3 sm:grid-cols-2">
-              <div className="sm:col-span-2">
+            <form onSubmit={submitMateriality} className="grid gap-3 @sm:grid-cols-2">
+              <div className="@sm:col-span-2">
                 <label className="caps">Benchmark</label>
                 <select value={materiality.benchmark} onChange={(e) => setMateriality((m) => ({ ...m, benchmark: e.target.value }))} className={inputCls}>
                   <option value="profit_before_tax">Profit before tax</option>
@@ -449,7 +449,7 @@ export default function PlanningPage() {
                 <label className="caps">Trivial error %</label>
                 <input type="number" min="0" step="0.01" value={materiality.trivial_error_percentage} onChange={(e) => setMateriality((m) => ({ ...m, trivial_error_percentage: e.target.value }))} className={cn(inputCls, "mono")} />
               </div>
-              <button type="submit" disabled={busy || !canWrite} className={cn(primaryBtn, "sm:col-span-2")}>
+              <button type="submit" disabled={busy || !canWrite} className={cn(primaryBtn, "@sm:col-span-2")}>
                 {saving === "materiality" ? "Saving…" : "Save materiality"}
               </button>
             </form>
@@ -458,8 +458,8 @@ export default function PlanningPage() {
 
         <Card title="Sampling plan">
           <fieldset disabled={!canWrite} className="contents">
-            <form onSubmit={submitSampling} className="grid gap-3 sm:grid-cols-2">
-              <div className="sm:col-span-2">
+            <form onSubmit={submitSampling} className="grid gap-3 @sm:grid-cols-2">
+              <div className="@sm:col-span-2">
                 <label className="caps">Population name</label>
                 <input required value={sampling.population_name} onChange={(e) => setSampling((s) => ({ ...s, population_name: e.target.value }))} className={inputCls} />
               </div>
@@ -483,7 +483,7 @@ export default function PlanningPage() {
                 <label className="caps">Tolerable error %</label>
                 <input type="number" min="0" step="0.01" value={sampling.tolerable_error} onChange={(e) => setSampling((s) => ({ ...s, tolerable_error: e.target.value }))} className={cn(inputCls, "mono")} />
               </div>
-              <button type="submit" disabled={busy || !canWrite} className={cn(primaryBtn, "sm:col-span-2")}>
+              <button type="submit" disabled={busy || !canWrite} className={cn(primaryBtn, "@sm:col-span-2")}>
                 {saving === "sampling" ? "Saving…" : "Save sampling plan"}
               </button>
             </form>
@@ -499,8 +499,8 @@ export default function PlanningPage() {
       <div className="mt-4">
         <Card title="Assigned tasks" action={<span className="text-[12px] text-muted-foreground">{planning.members.length} member{planning.members.length === 1 ? "" : "s"} available for assignment</span>}>
           <fieldset disabled={!canWrite} className="contents">
-            <form onSubmit={submitTask} className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-              <div className="xl:col-span-2">
+            <form onSubmit={submitTask} className="grid gap-3 @lg:grid-cols-2 @5xl:grid-cols-4">
+              <div className="@5xl:col-span-2">
                 <label className="caps">Task title</label>
                 <input required value={task.title} onChange={(e) => setTask((t) => ({ ...t, title: e.target.value }))} className={inputCls} />
               </div>
@@ -538,11 +538,11 @@ export default function PlanningPage() {
                   ))}
                 </select>
               </div>
-              <div className="md:col-span-2">
+              <div className="@lg:col-span-2">
                 <label className="caps">Description</label>
                 <input value={task.description} onChange={(e) => setTask((t) => ({ ...t, description: e.target.value }))} className={inputCls} />
               </div>
-              <button type="submit" disabled={busy || !canWrite} className={cn(primaryBtn, "md:col-span-2 xl:col-span-4")}>
+              <button type="submit" disabled={busy || !canWrite} className={cn(primaryBtn, "@lg:col-span-2 @5xl:col-span-4")}>
                 {saving === "task" ? "Creating…" : "Create task"}
               </button>
             </form>

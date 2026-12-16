@@ -176,13 +176,13 @@ export default function AuditPackPage() {
         <Empty text={actions.build ? "No audit pack has been built yet. Use Build new version to assemble one." : "No audit pack has been built yet."} />
       ) : (
         <>
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-3">
             <Stat label="Blocking items" value={stats.blocking} tone={stats.blocking ? "critical" : "success"} sub="Must be zero before the partner can approve" />
             <Stat label="Unresolved items" value={stats.unresolved} tone={stats.unresolved ? "high" : "success"} sub="Reported inside the pack" />
             <Stat label="Evidence index" value={stats.evidence} sub={`Version ${pack.version} · 3 formats`} />
           </div>
 
-          <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_420px]">
+          <div className="mt-4 grid gap-4 @5xl:grid-cols-[1fr_420px]">
             <div className="space-y-4">
               <SegTabs
                 tabs={[

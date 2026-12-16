@@ -176,14 +176,14 @@ export default function ScrutinyPage() {
         </div>
       )}
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
         <Stat label="Last run" value={runLabel !== null ? `#${runLabel}` : "—"} sub={lastRun ? `${lastRun.at} · ${lastRun.summary.exceptions_count} findings` : findingsLoading ? "Loading findings…" : "Not run in this session"} tone="teal" />
         <Stat label="Critical" value={bySev("Critical")} tone="critical" sub="Error / critical severity" />
         <Stat label="High" value={bySev("High")} tone="high" sub="Warning severity" />
         <Stat label="Medium / Low" value={`${bySev("Medium")} / ${bySev("Low")}`} sub="Informational severity" />
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-2">
+      <div className="mt-4 grid gap-4 @5xl:grid-cols-2">
         <Card title="Run history" pad={false}>
           {history.length === 0 && <div className="px-4 py-4 text-[12px] text-muted-foreground">No runs in this session.</div>}
           <ul>

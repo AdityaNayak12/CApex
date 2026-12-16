@@ -104,7 +104,7 @@ export default function FindingsPage() {
           </>
         }
       />
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
         <Stat label="Open findings" value={serverSummary ? open : "—"} tone="critical" sub={`${closed} closed (resolved / accepted / false positive)`} />
         <Stat label="Open exposure" value="—" sub="Sum of amounts on unresolved findings" />
         <Stat label="Awaiting client" value={serverSummary ? summary.awaitingClient : "—"} tone="high" sub="client_query state" />
