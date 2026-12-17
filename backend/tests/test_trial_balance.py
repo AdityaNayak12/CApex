@@ -47,7 +47,7 @@ def test_reads_tally_stacked_header_with_debit_credit_columns():
         ["Capital", None, 60],
         ["Revenue", None, 40],
     ]))
-    assert layout == {"header_row": 3, "has_opening": False, "has_closing": True, "has_code": False}
+    assert layout == {"header_row": 3, "has_opening": False, "has_closing": True, "has_code": False, "has_group": False}
     assert [(r.name, r.closing) for r in rows] == [
         ("Current Assets", Decimal("100.00")),
         ("Cash", Decimal("100.00")),
@@ -189,3 +189,4 @@ def test_client_trial_balance_route_raises_findings_for_differences(db_session_f
     assert post().json()["finding_count"] == 1  # same file again: no duplicate finding
     assert db.scalar(select(func.count()).select_from(AuditException).where(AuditException.engagement_id == engagement.id)) == 1
     db.close()
+

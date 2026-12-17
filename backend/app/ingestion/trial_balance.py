@@ -5,6 +5,7 @@ Balances are signed debit-positive, the same convention as BalanceCheckpoint and
 
 from __future__ import annotations
 
+import csv
 import io
 import re
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from app.ingestion.limits import validate_xlsx_zip
 BalanceColumn = Literal["opening", "closing"]
 
 _NAME_HEADERS = {"particulars", "ledger", "ledger name", "ledger account", "account", "account name", "account head", "name", "description"}
+_GROUP_HEADERS = {"group", "group name", "under", "parent", "parent group", "account group", "primary group"}
 _CODE_HEADERS = {"code", "account code", "ledger code", "gl code", "account no", "account number"}
 _TOTAL_NAMES = {"total", "totals", "grand total", "net total", "difference in opening balances"}
 _HEADER_SCAN_ROWS = 20
@@ -37,6 +39,7 @@ class TrialBalanceRow:
     code: str | None
     opening: Decimal | None
     closing: Decimal | None
+    group: str | None = None
 
     def balance(self, column: BalanceColumn) -> Decimal | None:
         return self.opening if column == "opening" else self.closing
@@ -149,6 +152,17 @@ def _read_balance(values: list[Any], columns: dict[str, int], row_number: int) -
     return abs(debit or _ZERO) - abs(credit or _ZERO)
 
 
+def read_trial_balance(file_bytes: bytes, filename: str | None = None) -> tuple[list[TrialBalanceRow], dict[str, Any]]:
+    """A trial balance from an .xlsx workbook, or a .csv when the filename says so."""
+    if not (filename or "").lower().endswith(".csv"):
+        return read_trial_balance_xlsx(file_bytes)
+    try:
+        text = bytes(file_bytes).decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = bytes(file_bytes).decode("cp1252", errors="replace")
+    return _read_rows([tuple(row) for row in csv.reader(io.StringIO(text))])
+
+
 def read_trial_balance_xlsx(file_bytes: bytes) -> tuple[list[TrialBalanceRow], dict[str, Any]]:
     """Ledger rows of the active sheet, plus a note of which columns were read."""
     file_bytes = bytes(file_bytes)
@@ -162,6 +176,10 @@ def read_trial_balance_xlsx(file_bytes: bytes) -> tuple[list[TrialBalanceRow], d
         rows = [tuple(row) for row in sheet.iter_rows(values_only=True)] if sheet is not None else []
     finally:
         workbook.close()
+    return _read_rows(rows)
+
+
+def _read_rows(rows: list[tuple[Any, ...]]) -> tuple[list[TrialBalanceRow], dict[str, Any]]:
     if not rows:
         raise TrialBalanceFormatError("The trial balance sheet is empty.")
 
@@ -170,6 +188,7 @@ def read_trial_balance_xlsx(file_bytes: bytes) -> tuple[list[TrialBalanceRow], d
     labels = _column_labels(rows, header_index, first_data)
     name_col = next(i for i, cell in enumerate(rows[header_index]) if _label(cell) in _NAME_HEADERS)
     code_col = next((i for i, cell in enumerate(rows[header_index]) if _label(cell) in _CODE_HEADERS), None)
+    group_col = next((i for i, cell in enumerate(rows[header_index]) if _label(cell) in _GROUP_HEADERS), None)
     opening = _balance_columns(labels, "opening")
     closing = _balance_columns(labels, "closing")
     if not closing:
@@ -193,6 +212,7 @@ def read_trial_balance_xlsx(file_bytes: bytes) -> tuple[list[TrialBalanceRow], d
         if not name or normalise_name(name) in _TOTAL_NAMES:
             continue
         code = values[code_col] if code_col is not None and code_col < len(values) else None
+        group = values[group_col] if group_col is not None and group_col < len(values) else None
         if isinstance(code, float) and code.is_integer():
             code = int(code)
         result.append(TrialBalanceRow(
@@ -201,6 +221,7 @@ def read_trial_balance_xlsx(file_bytes: bytes) -> tuple[list[TrialBalanceRow], d
             code=str(code).strip() if code not in (None, "") else None,
             opening=_read_balance(values, opening, row_number) if opening else None,
             closing=_read_balance(values, closing, row_number) if closing else None,
+            group=str(group).strip() or None if group is not None else None,
         ))
     if not result:
         raise TrialBalanceFormatError("The trial balance has no ledger rows under its header.")
@@ -209,6 +230,7 @@ def read_trial_balance_xlsx(file_bytes: bytes) -> tuple[list[TrialBalanceRow], d
         "has_opening": bool(opening),
         "has_closing": bool(closing),
         "has_code": code_col is not None,
+        "has_group": group_col is not None,
     }
     return result, layout
 
@@ -293,3 +315,4 @@ def compare_to_books(
         "client_total": sum((r.closing or _ZERO for r in matched.values()), _ZERO) + sum((r.closing or _ZERO for r in unmatched), _ZERO),
         "tolerance": tolerance,
     }
+
