@@ -214,7 +214,7 @@ def _csv(rows):
     return "\n".join(",".join(str(cell) for cell in row) for row in rows).encode()
 
 
-def test_trial_balance_alone_becomes_the_years_dataset(baseline_session):
+def test_trial_balance_alone_becomes_the_years_dataset(baseline_session):  # noqa: F811
     from app.ingestion.datasets import resolve_active_dataset
     from app.ingestion.trial_balance import normalize_trial_balance
 
@@ -233,7 +233,7 @@ def test_trial_balance_alone_becomes_the_years_dataset(baseline_session):
     assert dataset["gaps"] == []
 
 
-def test_group_column_creates_missing_ledgers_and_skips_group_subtotals(baseline_session):
+def test_group_column_creates_missing_ledgers_and_skips_group_subtotals(baseline_session):  # noqa: F811
     from app.db.models import LedgerAccount, TrialBalanceSnapshot
     from app.ingestion.trial_balance import normalize_trial_balance
 
@@ -259,7 +259,7 @@ def test_group_column_creates_missing_ledgers_and_skips_group_subtotals(baseline
     assert (snapshot.opening_balance, snapshot.total_debits, snapshot.closing_balance) == (Decimal("50.00"), Decimal("50.00"), Decimal("100.00"))
 
 
-def test_unbalanced_trial_balance_names_the_skipped_rows(baseline_session):
+def test_unbalanced_trial_balance_names_the_skipped_rows(baseline_session):  # noqa: F811
     from app.ingestion.trial_balance import normalize_trial_balance
 
     session, entity_id = baseline_session
@@ -274,7 +274,7 @@ def test_unbalanced_trial_balance_names_the_skipped_rows(baseline_session):
         normalize_trial_balance(session, batch, contents)
 
 
-def test_revised_trial_balance_supersedes_the_last_one(baseline_session):
+def test_revised_trial_balance_supersedes_the_last_one(baseline_session):  # noqa: F811
     from app.ingestion.trial_balance import normalize_trial_balance
 
     session, entity_id = baseline_session
@@ -341,7 +341,7 @@ def test_upload_trial_balance_route_feeds_engagement_analytics(db_session_fixtur
     assert post(rows, "tb.pdf").status_code == 400
 
 
-def test_trial_balance_conflicts_with_books_for_the_same_year(baseline_session):
+def test_trial_balance_conflicts_with_books_for_the_same_year(baseline_session):  # noqa: F811
     from app.ingestion.batches import BatchConflictError
     from app.ingestion.trial_balance import normalize_trial_balance
 
