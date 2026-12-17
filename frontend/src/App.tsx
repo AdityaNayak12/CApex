@@ -13,6 +13,7 @@ import DatasetPage from "./pages/dataset";
 import ScrutinyPage from "./pages/scrutiny";
 import FindingsPage from "./pages/findings";
 import FindingDetailPage from "./pages/finding-detail";
+import DocumentsPage from "./pages/documents";
 import EvidencePage from "./pages/evidence";
 import ReconciliationsPage, { ReconDetailPage } from "./pages/reconciliations";
 import AnalyticsPage from "./pages/analytics";
@@ -62,6 +63,7 @@ function Routes() {
       <Route path="/app/scrutiny" component={ScrutinyPage} />
       <Route path="/app/findings" component={FindingsPage} />
       <Route path="/app/findings/:id" component={FindingDetailPage} />
+      <Route path="/app/documents" component={DocumentsPage} />
       <Route path="/app/evidence" component={EvidencePage} />
       <Route path="/app/reconciliations" component={ReconciliationsPage} />
       <Route path="/app/reconciliations/:id" component={ReconDetailPage} />

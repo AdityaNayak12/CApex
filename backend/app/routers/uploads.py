@@ -1,4 +1,4 @@
-"""Upload routes: Tally export, source adapters (SAP, Zoho), GL workbook confirm, and the opening-balance baseline."""
+"""Upload routes: Tally export, source adapters (SAP, Zoho), GL workbook confirm, the opening-balance baseline, and a trial balance."""
 
 import json
 import logging
@@ -12,6 +12,8 @@ from app.db.session import get_db
 from app.audit.activity import require_auditor
 from app.db.models import Entity, ImportBatch, User
 from app.ingestion.batches import (
+    BatchConflictError,
+    BatchLifecycleError,
     activate_import_batch,
     create_import_batch,
     fail_import_batch,
@@ -25,7 +27,7 @@ from app.ingestion.limits import (
     UploadTooLargeError,
     read_upload_limited,
 )
-from app.ingestion.schema import GL_REQUIRED_HEADERS, SourceFamily
+from app.ingestion.schema import GL_REQUIRED_HEADERS, BatchKind, SourceFamily
 from app.ingestion.pipeline import (
     IngestionResponse,
     _BatchIngestionError,
@@ -43,6 +45,7 @@ from app.ingestion.pipeline import (
 from app.ingestion.sap import parse_sap
 from app.ingestion.zoho import AdapterValidationError, parse_zoho, persist_journal_result
 from app.ingestion.tally_parser import TallyConnectorError, parse_tally_xml
+from app.ingestion.trial_balance import TrialBalanceFormatError, normalize_trial_balance
 from app.ingestion.xlsx_normalizer import (
     materialize_trial_balance_snapshots,
     normalize_xlsx_confirm,
@@ -967,3 +970,75 @@ def upload_xlsx_baseline(
                 errors=[safe_error],
             ),
         )
+
+
+@router.post("/entities/{entity_id}/upload-trial-balance", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
+def upload_trial_balance(
+    entity_id: int,
+    target_period_start: date = Form(...),
+    target_period_end: date = Form(...),
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Make a client's trial balance the period's books when there are no vouchers to import.
+
+    Ledgers match the entity's chart by code or name; a ledger the chart lacks is created from the Group column.
+    A revised trial balance for the same period supersedes the last one; journal data for the year is a conflict.
+    """
+    require_auditor(current_user)
+    family = SourceFamily.TRIAL_BALANCE.value
+    filename = file.filename or "trial-balance.xlsx"
+    if not filename.lower().endswith((".xlsx", ".csv")):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Upload the trial balance as an .xlsx or .csv file.")
+    if target_period_start > target_period_end:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Target period start must be on or before end.")
+    entity = db.scalar(select(Entity).where(Entity.id == entity_id, Entity.organization_id == current_user.organization_id))
+    if entity is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Entity with ID {entity_id} not found.")
+    _ensure_entity_mutable(db, entity.id, target_period_start, target_period_end)
+    try:
+        contents = read_upload_limited(file, MAX_UPLOAD_BYTES)
+    except UploadTooLargeError as error:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(error)) from None
+
+    scope = {
+        "period_start": target_period_start,
+        "period_end": target_period_end,
+        "source": "trial_balance",
+        "original_filename": filename,
+        "uploaded_by_user_id": current_user.id,
+        "coverage_start": target_period_start,
+        "coverage_end": target_period_end,
+        "source_metadata": {"parser": "trial_balance"},
+    }
+    existing = _existing_import_batch(db, entity.id, contents)
+    same_scope = existing is not None and (existing.source_family, existing.coverage_start, existing.coverage_end) == (family, target_period_start, target_period_end)
+    if existing is not None and existing.status == "ACTIVE" and same_scope:
+        return _ingestion_response(db, entity, existing, message="Trial balance already imported")
+    if existing is not None and existing.status == "FAILED" and existing.source_family == family:
+        batch = retry_failed_import_batch(db, existing, **scope)
+    elif existing is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"This file is already import batch {existing.id} ({existing.status}) for another source or period.")
+    else:
+        batch = create_import_batch(db, entity_id=entity.id, contents=contents, kind=BatchKind.BALANCE_CHECKPOINT.value, source_family=family, activate=False, **scope)
+        if is_duplicate_import_batch(batch):  # a concurrent upload of the same bytes won the insert
+            return _ingestion_response(db, entity, batch, message="Trial balance already imported")
+
+    savepoint = db.begin_nested()
+    try:
+        normalize_trial_balance(db, batch, contents)
+    except Exception as error:
+        savepoint.rollback()
+        known = isinstance(error, (TrialBalanceFormatError, BatchLifecycleError))
+        if not known:
+            logger.warning("Trial balance import failed and was recorded on its batch: %s", error_origin(error))
+        message = str(error) if known else "The trial balance could not be imported."
+        fail_import_batch(db, batch, errors=[message])
+        db.commit()
+        code = status.HTTP_409_CONFLICT if isinstance(error, BatchConflictError) else status.HTTP_422_UNPROCESSABLE_CONTENT if known else status.HTTP_500_INTERNAL_SERVER_ERROR
+        raise HTTPException(status_code=code, detail=message) from error
+    savepoint.commit()
+    db.commit()
+    return _ingestion_response(db, entity, batch, message="Trial balance imported")
+

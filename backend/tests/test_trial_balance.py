@@ -47,7 +47,7 @@ def test_reads_tally_stacked_header_with_debit_credit_columns():
         ["Capital", None, 60],
         ["Revenue", None, 40],
     ]))
-    assert layout == {"header_row": 3, "has_opening": False, "has_closing": True, "has_code": False}
+    assert layout == {"header_row": 3, "has_opening": False, "has_closing": True, "has_code": False, "has_group": False}
     assert [(r.name, r.closing) for r in rows] == [
         ("Current Assets", Decimal("100.00")),
         ("Cash", Decimal("100.00")),
@@ -189,3 +189,169 @@ def test_client_trial_balance_route_raises_findings_for_differences(db_session_f
     assert post().json()["finding_count"] == 1  # same file again: no duplicate finding
     assert db.scalar(select(func.count()).select_from(AuditException).where(AuditException.engagement_id == engagement.id)) == 1
     db.close()
+
+
+def _stage_tb(session, entity_id, contents, filename="trial-balance.xlsx"):
+    from app.ingestion.batches import stage_import_batch
+
+    return stage_import_batch(
+        session,
+        entity_id=entity_id,
+        period_start=date(2025, 4, 1),
+        period_end=date(2026, 3, 31),
+        source="trial_balance",
+        source_family="trial_balance",
+        original_filename=filename,
+        contents=contents,
+        uploaded_by_user_id=None,
+        kind="balance_checkpoint",
+        coverage_start=date(2025, 4, 1),
+        coverage_end=date(2026, 3, 31),
+    )
+
+
+def _csv(rows):
+    return "\n".join(",".join(str(cell) for cell in row) for row in rows).encode()
+
+
+def test_trial_balance_alone_becomes_the_years_dataset(baseline_session):  # noqa: F811
+    from app.ingestion.datasets import resolve_active_dataset
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _tally_layout([["Current Assets", 100, None], ["Cash", 100, None], ["Capital", None, 60], ["Revenue", None, 40]])
+    batch = _stage_tb(session, entity_id, contents)
+    report = normalize_trial_balance(session, batch, contents)
+
+    assert batch.status == "ACTIVE"
+    assert report["imported_rows"] == 3 and report["skipped_rows"] == [{"row": 6, "name": "Current Assets"}]
+    dataset = resolve_active_dataset(session, entity_id, 2025)
+    assert dataset["source_family"] == "trial_balance"
+    assert dataset["active_batch_ids"] == [batch.id]
+    assert dataset["closing_balances"] == {"1000": "100.00", "2000": "-60.00", "3000": "-40.00"}
+    assert dataset["readiness"] == "READY_WITH_WARNINGS"  # no opening column: opening taken as zero
+    assert dataset["gaps"] == []
+
+
+def test_group_column_creates_missing_ledgers_and_skips_group_subtotals(baseline_session):  # noqa: F811
+    from app.db.models import LedgerAccount, TrialBalanceSnapshot
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _csv([
+        ["Particulars", "Under", "Opening Balance", "Closing Balance"],
+        ["Cash", "Cash-in-Hand", "50", "100"],
+        ["Bank Accounts", "Current Assets", "0", "20 Dr"],
+        ["HDFC Bank", "Bank Accounts", "0", "20 Dr"],
+        ["Capital", "Capital Account", "-50", "60 Cr"],
+        ["Revenue", "Sales Accounts", "", "(60)"],
+    ])
+    batch = _stage_tb(session, entity_id, contents, "tb.csv")
+    report = normalize_trial_balance(session, batch, contents)
+
+    assert report["created_accounts"] == ["HDFC Bank"]
+    assert report["skipped_rows"] == [{"row": 3, "name": "Bank Accounts"}]
+    hdfc = session.scalar(select(LedgerAccount).where(LedgerAccount.name == "HDFC Bank"))
+    assert hdfc.group_name == "Bank Accounts"
+    cash = session.scalar(select(LedgerAccount).where(LedgerAccount.name == "Cash"))
+    assert cash.group_name == "Cash-in-Hand"  # a blank in the chart is filled
+    snapshot = session.scalar(select(TrialBalanceSnapshot).where(TrialBalanceSnapshot.ledger_account_id == cash.id))
+    assert (snapshot.opening_balance, snapshot.total_debits, snapshot.closing_balance) == (Decimal("50.00"), Decimal("50.00"), Decimal("100.00"))
+
+
+def test_unbalanced_trial_balance_names_the_skipped_rows(baseline_session):  # noqa: F811
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _csv([
+        ["Particulars", "Closing Balance"],
+        ["Cash", "100"],
+        ["Capital", "-60"],
+        ["Loan from Director", "-40"],  # not in the chart and no Group column
+    ])
+    batch = _stage_tb(session, entity_id, contents, "tb.csv")
+    with pytest.raises(TrialBalanceFormatError, match=r"differ by 40\.00.*Loan from Director"):
+        normalize_trial_balance(session, batch, contents)
+
+
+def test_revised_trial_balance_supersedes_the_last_one(baseline_session):  # noqa: F811
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    first_bytes = _csv([["Particulars", "Closing Balance"], ["Cash", "100"], ["Capital", "-100"]])
+    first = _stage_tb(session, entity_id, first_bytes, "tb.csv")
+    normalize_trial_balance(session, first, first_bytes)
+    second_bytes = _csv([["Particulars", "Closing Balance"], ["Cash", "90"], ["Capital", "-90"]])
+    second = _stage_tb(session, entity_id, second_bytes, "tb.csv")
+    normalize_trial_balance(session, second, second_bytes)
+
+    assert (first.status, second.status) == ("SUPERSEDED", "ACTIVE")
+
+
+def test_upload_trial_balance_route_feeds_engagement_analytics(db_session_fixture):
+    from conftest import TestingSessionLocal
+    from fastapi.testclient import TestClient
+
+    from app.audit.planning import Engagement
+    from app.auth.security import create_access_token, hash_password
+    from app.db.models import Entity, Organization, User
+    from app.main import app
+
+    db = TestingSessionLocal()
+    organization = Organization(name="TB-only firm")
+    db.add(organization)
+    db.flush()
+    user = User(organization_id=organization.id, email="tb-only@example.com", hashed_password=hash_password("password-123"), email_verified=True, role="manager")
+    entity = Entity(organization_id=organization.id, name="TB-only client", materiality_threshold=Decimal("100"))
+    db.add_all([user, entity])
+    db.flush()
+    engagement = Engagement(organization_id=organization.id, entity_id=entity.id, name="FY25", period_start=date(2025, 4, 1), period_end=date(2026, 3, 31))
+    db.add(engagement)
+    db.commit()
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {create_access_token(user.id, organization.id)}"}
+
+    def post(rows, filename="tb.csv"):
+        return client.post(
+            f"/entities/{entity.id}/upload-trial-balance",
+            headers=headers,
+            data={"target_period_start": "2025-04-01", "target_period_end": "2026-03-31"},
+            files={"file": (filename, io.BytesIO(_csv(rows)), "text/csv")},
+        )
+
+    rows = [
+        ["Particulars", "Group", "Opening Balance", "Closing Balance"],
+        ["Cash", "Cash-in-Hand", "50", "120"],
+        ["Capital", "Capital Account", "-50", "-50"],
+        ["Sales", "Sales Accounts", "0", "-70"],
+    ]
+    response = post(rows)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["status"], body["source_family"], body["readiness"]) == ("ACTIVE", "trial_balance", "READY")
+    assert post(rows).json()["import_batch_id"] == body["import_batch_id"]  # the same file again is a no-op
+
+    analytics = client.get(f"/engagements/{engagement.id}/analytics", headers=headers)
+    assert analytics.status_code == 200, analytics.text
+    rollforward = {row["account_name"]: (row["opening_balance"], row["closing_balance"]) for row in analytics.json()["rollforward"]}
+    assert rollforward == {"Cash": (50.0, 120.0), "Capital": (-50.0, -50.0), "Sales": (0.0, -70.0)}
+
+    unbalanced = post([["Particulars", "Group", "Closing Balance"], ["Cash", "Cash-in-Hand", "120"]])
+    assert unbalanced.status_code == 422 and "differ by 120.00" in unbalanced.json()["detail"]
+    assert post(rows, "tb.pdf").status_code == 400
+
+
+def test_trial_balance_conflicts_with_books_for_the_same_year(baseline_session):  # noqa: F811
+    from app.ingestion.batches import BatchConflictError
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    from tests.test_baseline_ingestion import _valid_bytes
+
+    session, entity_id = baseline_session
+    books = _stage(session, entity_id, _valid_bytes())
+    normalize_balance_checkpoint_xlsx(_valid_bytes(), entity_id, session, import_batch_id=books.id)
+    assert books.status == "ACTIVE"
+    contents = _csv([["Particulars", "Closing Balance"], ["Cash", "100"], ["Capital", "-100"]])
+    batch = _stage_tb(session, entity_id, contents, "tb.csv")
+    with pytest.raises(BatchConflictError, match="source family conflict"):
+        normalize_trial_balance(session, batch, contents)
