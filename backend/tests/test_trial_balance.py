@@ -287,3 +287,55 @@ def test_revised_trial_balance_supersedes_the_last_one(baseline_session):
 
     assert (first.status, second.status) == ("SUPERSEDED", "ACTIVE")
 
+
+def test_upload_trial_balance_route_feeds_engagement_analytics(db_session_fixture):
+    from conftest import TestingSessionLocal
+    from fastapi.testclient import TestClient
+
+    from app.audit.planning import Engagement
+    from app.auth.security import create_access_token, hash_password
+    from app.db.models import Entity, Organization, User
+    from app.main import app
+
+    db = TestingSessionLocal()
+    organization = Organization(name="TB-only firm")
+    db.add(organization)
+    db.flush()
+    user = User(organization_id=organization.id, email="tb-only@example.com", hashed_password=hash_password("password-123"), email_verified=True, role="manager")
+    entity = Entity(organization_id=organization.id, name="TB-only client", materiality_threshold=Decimal("100"))
+    db.add_all([user, entity])
+    db.flush()
+    engagement = Engagement(organization_id=organization.id, entity_id=entity.id, name="FY25", period_start=date(2025, 4, 1), period_end=date(2026, 3, 31))
+    db.add(engagement)
+    db.commit()
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {create_access_token(user.id, organization.id)}"}
+
+    def post(rows, filename="tb.csv"):
+        return client.post(
+            f"/entities/{entity.id}/upload-trial-balance",
+            headers=headers,
+            data={"target_period_start": "2025-04-01", "target_period_end": "2026-03-31"},
+            files={"file": (filename, io.BytesIO(_csv(rows)), "text/csv")},
+        )
+
+    rows = [
+        ["Particulars", "Group", "Opening Balance", "Closing Balance"],
+        ["Cash", "Cash-in-Hand", "50", "120"],
+        ["Capital", "Capital Account", "-50", "-50"],
+        ["Sales", "Sales Accounts", "0", "-70"],
+    ]
+    response = post(rows)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["status"], body["source_family"], body["readiness"]) == ("ACTIVE", "trial_balance", "READY")
+    assert post(rows).json()["import_batch_id"] == body["import_batch_id"]  # the same file again is a no-op
+
+    analytics = client.get(f"/engagements/{engagement.id}/analytics", headers=headers)
+    assert analytics.status_code == 200, analytics.text
+    rollforward = {row["account_name"]: (row["opening_balance"], row["closing_balance"]) for row in analytics.json()["rollforward"]}
+    assert rollforward == {"Cash": (50.0, 120.0), "Capital": (-50.0, -50.0), "Sales": (0.0, -70.0)}
+
+    unbalanced = post([["Particulars", "Group", "Closing Balance"], ["Cash", "Cash-in-Hand", "120"]])
+    assert unbalanced.status_code == 422 and "differ by 120.00" in unbalanced.json()["detail"]
+    assert post(rows, "tb.pdf").status_code == 400
