@@ -510,6 +510,11 @@ def activate_import_batch(
                 ):
                     replaced.append(active)
                 if (
+                    candidate_family == active_family == SourceFamily.TRIAL_BALANCE.value
+                    and candidate_dates == active_dates
+                ):
+                    replaced.append(active)  # a revised trial balance for the same period
+                if (
                     _is_journal(batch)
                     and _is_journal(active)
                     and _overlaps(candidate_dates, active_dates)

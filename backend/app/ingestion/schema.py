@@ -27,6 +27,7 @@ class SourceFamily(str, Enum):
     SAP = "sap"
     BANK_STATEMENT = "bank_statement"
     CHALLAN = "challan"
+    TRIAL_BALANCE = "trial_balance"
 
 
 class JournalLineSide(str, Enum):
