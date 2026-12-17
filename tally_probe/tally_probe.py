@@ -738,9 +738,8 @@ class Probe:
                                                   fetch="Name, Parent"), LIMITS["masters"], keep=True)
         parents = {name_of(e): child(e, "PARENT") for e in objects(read_root(types_path), "VOUCHERTYPE")} \
             if types_path else {}
-        start = self.ref[0]
-        end = min(self.ref[1], start + dt.timedelta(days=14))
-        expected = [r for r in self.ref[2] if r["date"] <= ymd(end) and _is_gst_type(r["type"], parents)]
+        start, end, truth = self.ref
+        expected = [r for r in truth if _is_gst_type(r["type"], parents)]
         path = self.call("q6_gst_{}".format(ymd(start)), "Q6: GST vouchers {} to {}".format(start, end),
                          voucher_request(self.company, self.variant, start, end, CENSUS_FETCH, [GST_TYPE_FORMULA]),
                          LIMITS["window"], keep=True)
@@ -749,7 +748,10 @@ class Probe:
             return
         rows = parse_census(read_root(path))
         data = {"got": len(rows), "expected": len(expected), "types_known": bool(parents)}
-        if len(rows) == len(expected) and all(_is_gst_type(r["type"], parents) for r in rows):
+        if not rows and not expected:
+            self.verdict("Q6", UNKNOWN, "No sales, purchase or note vouchers in {}, so nothing to compare.".format(
+                ymd(start)[:6]), **data)
+        elif len(rows) == len(expected) and all(_is_gst_type(r["type"], parents) for r in rows):
             self.verdict("Q6", PASS, "{} sales, purchase and note vouchers, as expected. The gst pull can filter in "
                          "Tally.".format(len(rows)), **data)
         else:
