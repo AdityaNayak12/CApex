@@ -13,8 +13,14 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable, Literal
 
 import openpyxl
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
+from app.db.models import ImportBatch, LedgerAccount, TrialBalanceSnapshot
+from app.ingestion.batches import activate_import_batch
 from app.ingestion.limits import validate_xlsx_zip
+from app.ingestion.schema import SourceFamily
+from app.rules.account_groups import UnrecognizedAccountGroupError, resolve_normal_balance
 
 BalanceColumn = Literal["opening", "closing"]
 
@@ -316,3 +322,86 @@ def compare_to_books(
         "tolerance": tolerance,
     }
 
+
+def _normal_balance(group: str) -> str | None:
+    try:
+        return resolve_normal_balance([], group)
+    except UnrecognizedAccountGroupError:
+        return None
+
+
+def normalize_trial_balance(session: Session, batch: ImportBatch, file_bytes: bytes, *, tolerance: Decimal = Decimal("1.00")) -> dict[str, Any]:
+    """Persist a client trial balance as its period's snapshots: the dataset when there are no vouchers.
+
+    Rows match the entity's ledgers by code, then name. A row the books lack becomes a ledger under its Group;
+    a row with no Group, or whose name is another row's Group, is a group subtotal and is skipped.
+    The kept rows must balance, so a real ledger skipped by mistake fails the upload instead of vanishing.
+    """
+    rows, layout = read_trial_balance(file_bytes, batch.original_filename)
+    if not layout["has_closing"]:
+        raise TrialBalanceFormatError("The trial balance has no closing balance column.")
+    group_names = {normalise_name(row.group) for row in rows if row.group}
+    candidates = [row for row in rows if normalise_name(row.name) not in group_names]
+    accounts = {account.id: account for account in session.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == batch.entity_id))}
+    matched, unmatched = match_rows(candidates, accounts.values())
+    skipped = [row for row in rows if normalise_name(row.name) in group_names] + [row for row in unmatched if not row.group]
+    kept: list[tuple[LedgerAccount, TrialBalanceRow]] = []
+    for account_id, row in matched.items():
+        account = accounts[account_id]
+        if row.group and not account.group_name:
+            account.group_name = row.group  # fill a blank, never overwrite the books' chart
+        kept.append((account, row))
+    created: dict[str, TrialBalanceRow] = {}
+    for row in unmatched:
+        if not row.group:
+            continue
+        key = normalise_name(row.name)
+        if key in created:
+            raise TrialBalanceFormatError(f"Rows {created[key].row_number} and {row.row_number} are both ledger '{row.name}'.")
+        created[key] = row
+        account = LedgerAccount(entity_id=batch.entity_id, name=row.name, external_code=row.code, group_name=row.group, normal_balance=_normal_balance(row.group))
+        session.add(account)
+        kept.append((account, row))
+    if not kept:
+        raise TrialBalanceFormatError("No ledgers to import: add a Group column, or import the books' chart of accounts first.")
+    for column in ("opening", "closing"):
+        total = sum((row.balance(column) or _ZERO for _account, row in kept), _ZERO)
+        if layout[f"has_{column}"] and abs(total) > tolerance:
+            names = ", ".join(row.name for row in skipped[:10])
+            raise TrialBalanceFormatError(
+                f"Debits and credits in the {column} balances differ by {abs(total):,.2f}."
+                + (f" Rows skipped as groups: {names}{' and more' if len(skipped) > 10 else ''}. A ledger among them needs a Group." if skipped else "")
+            )
+    session.flush()
+    for account, row in kept:
+        opening = row.opening or _ZERO
+        closing = row.closing or _ZERO
+        movement = closing - opening
+        session.add(TrialBalanceSnapshot(
+            import_batch_id=batch.id,
+            entity_id=batch.entity_id,
+            ledger_account_id=account.id,
+            period_start=batch.coverage_start,
+            period_end=batch.coverage_end,
+            opening_balance=opening,
+            # shortcut: net movement on one side, not gross Dr/Cr; read the 'Transactions' columns when a rule needs turnover.
+            total_debits=max(movement, _ZERO),
+            total_credits=max(-movement, _ZERO),
+            closing_balance=closing,
+        ))
+    warnings = [] if layout["has_opening"] else ["The trial balance has no opening balance column: opening balances are taken as zero."]
+    report = {
+        "parser": "trial_balance",
+        "source_family": SourceFamily.TRIAL_BALANCE.value,
+        "layout": layout,
+        "input_rows": len(rows),
+        "imported_rows": len(kept),
+        "created_accounts": sorted(row.name for row in created.values()),
+        "skipped_rows": [{"row": row.row_number, "name": row.name} for row in skipped],
+        "warnings": warnings,
+        "errors": [],
+        "readiness": "READY_WITH_WARNINGS" if warnings else "READY",
+    }
+    session.flush()
+    activate_import_batch(session, batch, validation_report=report)
+    return report

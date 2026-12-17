@@ -190,3 +190,100 @@ def test_client_trial_balance_route_raises_findings_for_differences(db_session_f
     assert db.scalar(select(func.count()).select_from(AuditException).where(AuditException.engagement_id == engagement.id)) == 1
     db.close()
 
+
+def _stage_tb(session, entity_id, contents, filename="trial-balance.xlsx"):
+    from app.ingestion.batches import stage_import_batch
+
+    return stage_import_batch(
+        session,
+        entity_id=entity_id,
+        period_start=date(2025, 4, 1),
+        period_end=date(2026, 3, 31),
+        source="trial_balance",
+        source_family="trial_balance",
+        original_filename=filename,
+        contents=contents,
+        uploaded_by_user_id=None,
+        kind="balance_checkpoint",
+        coverage_start=date(2025, 4, 1),
+        coverage_end=date(2026, 3, 31),
+    )
+
+
+def _csv(rows):
+    return "\n".join(",".join(str(cell) for cell in row) for row in rows).encode()
+
+
+def test_trial_balance_alone_becomes_the_years_dataset(baseline_session):
+    from app.ingestion.datasets import resolve_active_dataset
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _tally_layout([["Current Assets", 100, None], ["Cash", 100, None], ["Capital", None, 60], ["Revenue", None, 40]])
+    batch = _stage_tb(session, entity_id, contents)
+    report = normalize_trial_balance(session, batch, contents)
+
+    assert batch.status == "ACTIVE"
+    assert report["imported_rows"] == 3 and report["skipped_rows"] == [{"row": 6, "name": "Current Assets"}]
+    dataset = resolve_active_dataset(session, entity_id, 2025)
+    assert dataset["source_family"] == "trial_balance"
+    assert dataset["active_batch_ids"] == [batch.id]
+    assert dataset["closing_balances"] == {"1000": "100.00", "2000": "-60.00", "3000": "-40.00"}
+    assert dataset["readiness"] == "READY_WITH_WARNINGS"  # no opening column: opening taken as zero
+    assert dataset["gaps"] == []
+
+
+def test_group_column_creates_missing_ledgers_and_skips_group_subtotals(baseline_session):
+    from app.db.models import LedgerAccount, TrialBalanceSnapshot
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _csv([
+        ["Particulars", "Under", "Opening Balance", "Closing Balance"],
+        ["Cash", "Cash-in-Hand", "50", "100"],
+        ["Bank Accounts", "Current Assets", "0", "20 Dr"],
+        ["HDFC Bank", "Bank Accounts", "0", "20 Dr"],
+        ["Capital", "Capital Account", "-50", "60 Cr"],
+        ["Revenue", "Sales Accounts", "", "(60)"],
+    ])
+    batch = _stage_tb(session, entity_id, contents, "tb.csv")
+    report = normalize_trial_balance(session, batch, contents)
+
+    assert report["created_accounts"] == ["HDFC Bank"]
+    assert report["skipped_rows"] == [{"row": 3, "name": "Bank Accounts"}]
+    hdfc = session.scalar(select(LedgerAccount).where(LedgerAccount.name == "HDFC Bank"))
+    assert hdfc.group_name == "Bank Accounts"
+    cash = session.scalar(select(LedgerAccount).where(LedgerAccount.name == "Cash"))
+    assert cash.group_name == "Cash-in-Hand"  # a blank in the chart is filled
+    snapshot = session.scalar(select(TrialBalanceSnapshot).where(TrialBalanceSnapshot.ledger_account_id == cash.id))
+    assert (snapshot.opening_balance, snapshot.total_debits, snapshot.closing_balance) == (Decimal("50.00"), Decimal("50.00"), Decimal("100.00"))
+
+
+def test_unbalanced_trial_balance_names_the_skipped_rows(baseline_session):
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _csv([
+        ["Particulars", "Closing Balance"],
+        ["Cash", "100"],
+        ["Capital", "-60"],
+        ["Loan from Director", "-40"],  # not in the chart and no Group column
+    ])
+    batch = _stage_tb(session, entity_id, contents, "tb.csv")
+    with pytest.raises(TrialBalanceFormatError, match=r"differ by 40\.00.*Loan from Director"):
+        normalize_trial_balance(session, batch, contents)
+
+
+def test_revised_trial_balance_supersedes_the_last_one(baseline_session):
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    first_bytes = _csv([["Particulars", "Closing Balance"], ["Cash", "100"], ["Capital", "-100"]])
+    first = _stage_tb(session, entity_id, first_bytes, "tb.csv")
+    normalize_trial_balance(session, first, first_bytes)
+    second_bytes = _csv([["Particulars", "Closing Balance"], ["Cash", "90"], ["Capital", "-90"]])
+    second = _stage_tb(session, entity_id, second_bytes, "tb.csv")
+    normalize_trial_balance(session, second, second_bytes)
+
+    assert (first.status, second.status) == ("SUPERSEDED", "ACTIVE")
+

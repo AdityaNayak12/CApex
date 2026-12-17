@@ -8,10 +8,10 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import BalanceCheckpoint, ImportBatch, JournalEntry, JournalLine, LedgerAccount
-from app.ingestion.batches import _batch_dates, _financial_year, _is_journal, _source_family
+from app.db.models import BalanceCheckpoint, ImportBatch, JournalEntry, JournalLine, LedgerAccount, TrialBalanceSnapshot
+from app.ingestion.batches import _batch_dates, _financial_year, _is_journal, _overlaps, _source_family
 from app.ingestion.reconciliation import compute_dataset_fingerprint, _signed_amount
-from app.ingestion.schema import BatchKind, BatchStatus
+from app.ingestion.schema import BatchKind, BatchStatus, SourceFamily
 
 
 def _as_date(value: Any) -> date | None:
@@ -361,6 +361,42 @@ def _resolve_baseline(
     return balances, account_ids, baseline_complete
 
 
+def _resolve_trial_balance(
+    session: Session,
+    entity_id: int,
+    batches: list[ImportBatch],
+    year_start: date,
+    year_end: date,
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    """A year with only an uploaded trial balance: its snapshots are the balances, with no journal behind them."""
+    dated = [(batch, *(_as_date(value) for value in _batch_dates(batch))) for batch in batches]
+    batch, start, end = max(dated, key=lambda item: (item[2] - item[1], item[0].id))  # the longest period, then the newest
+    snapshots = session.scalars(
+        select(TrialBalanceSnapshot).where(TrialBalanceSnapshot.import_batch_id == batch.id)
+    ).all()
+    keys = _load_account_keys(session, entity_id, {row.ledger_account_id for row in snapshots})
+    snapshots = sorted(snapshots, key=lambda row: keys[row.ledger_account_id])
+    result["source_family"] = SourceFamily.TRIAL_BALANCE.value
+    result["active_batch_ids"] = sorted(item.id for item in batches)
+    result["coverage"] = [{"batch_id": batch.id, "start": start.isoformat(), "end": end.isoformat()}]
+    result["gaps"] = _gaps([(batch, start, end)], year_start, year_end)
+    result["opening_balances"] = {keys[row.ledger_account_id]: _money(row.opening_balance) for row in snapshots}
+    result["closing_balances"] = {keys[row.ledger_account_id]: _money(row.closing_balance) for row in snapshots}
+    result["account_movements"] = {
+        keys[row.ledger_account_id]: _money(row.closing_balance - row.opening_balance) for row in snapshots
+    }
+    result["baseline_coverage"] = {
+        "present": True,
+        "complete": True,
+        "balance_date": (start - timedelta(days=1)).isoformat(),
+        "account_count": len(snapshots),
+    }
+    result["warnings"].extend((batch.validation_report or {}).get("warnings", []))
+    result["dataset_fingerprint"] = compute_dataset_fingerprint([batch])
+    return _finish(result, partial=bool(result["gaps"]))
+
+
 def resolve_active_dataset(
     session: Session,
     entity_id: int,
@@ -381,7 +417,11 @@ def resolve_active_dataset(
         ).order_by(ImportBatch.id)
     ).scalars().all()
     journal_active = [batch for batch in active if _is_journal(batch)]
-    years = {_batch_year(batch) for batch in journal_active if _batch_year(batch) is not None}
+    trial_balances = [
+        batch for batch in active
+        if _source_family(batch.source, batch.source_family) == SourceFamily.TRIAL_BALANCE.value
+    ]
+    years = {_batch_year(batch) for batch in journal_active + trial_balances if _batch_year(batch) is not None}
     if requested_year is None:
         if len(years) > 1:
             result["errors"].append("Active journal batches span multiple financial years; specify financial_year.")
@@ -433,6 +473,12 @@ def resolve_active_dataset(
         )
         partial = partial or not baseline_complete
     else:
+        year_trial_balances = [
+            batch for batch in trial_balances
+            if _overlaps(tuple(_as_date(value) for value in _batch_dates(batch)), (year_start, year_end))
+        ]
+        if year_trial_balances:
+            return _resolve_trial_balance(session, entity_id, year_trial_balances, year_start, year_end, result)
         result["gaps"] = [{"start": year_start.isoformat(), "end": year_end.isoformat()}]
         partial = True
 
