@@ -34,7 +34,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from xml.sax.saxutils import escape
 
-PROBE_VERSION = "0.6.0"
+PROBE_VERSION = "0.6.1"
 DEFAULT_HOST = "localhost"
 DEFAULT_PORT = 9000
 READ_CHUNK_BYTES = 1024 * 1024
@@ -130,7 +130,9 @@ GST_TYPE_FORMULA = (
     "$$IsDebitNote:$VoucherTypeName OR $$IsCreditNote:$VoucherTypeName"
 )
 GST_BASE_TYPES = {"sales", "purchase", "debit note", "credit note"}
-FILTER_VARIANTS = ("literals", "isbetween", "longdates")
+# 0.2, 0.3 and 0.6 on real Tally: every one-formula "A AND B" variant with SVTODATE set returns nothing unless the
+# window ends on the 31st. The split and nosv variants tell the AND formula apart from the static dates.
+FILTER_VARIANTS = ("split", "split_nosv", "literals_nosv", "literals", "isbetween", "longdates")
 
 
 def tally_long_date(day):
@@ -146,21 +148,26 @@ def parse_ymd(value):
 
 
 def date_filter(variant, start, end):
-    """(static from, static to, formula) for one date-filter variant over [start, end]."""
+    """(static from, static to, formulas) for one date-filter variant over [start, end]; no static dates for nosv."""
+    low, high = tally_long_date(start), tally_long_date(end)
+    if variant in ("split", "split_nosv"):  # one comparison per FILTER; Tally requires all filters to hold
+        dates = (ymd(start), ymd(end)) if variant == "split" else (None, None)
+        return dates + (['$Date &gt;= $$Date:"{}"'.format(low), '$Date &lt;= $$Date:"{}"'.format(high)],)
+    if variant == "literals_nosv":
+        return None, None, ['$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(low, high)]
     if variant == "isbetween":
-        return ymd(start), ymd(end), "$$IsBetween:$Date:##SVFromDate:##SVToDate"
+        return ymd(start), ymd(end), ["$$IsBetween:$Date:##SVFromDate:##SVToDate"]
     if variant == "longdates":
-        return tally_long_date(start), tally_long_date(end), "$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate"
+        return low, high, ["$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate"]
     if variant == "literals":
-        return ymd(start), ymd(end), '$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(
-            tally_long_date(start), tally_long_date(end))
+        return ymd(start), ymd(end), ['$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(low, high)]
     raise ValueError(variant)
 
 
 def voucher_request(company, variant, start, end, fetch, extra_formulas=()):
-    static_from, static_to, formula = date_filter(variant, start, end)
+    static_from, static_to, formulas = date_filter(variant, start, end)
     return collection_request("ProbeVouchers", "Voucher", company, static_from, static_to, fetch,
-                              [formula] + list(extra_formulas))
+                              formulas + list(extra_formulas))
 
 
 def masters_request(company, start, end):

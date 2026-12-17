@@ -126,8 +126,17 @@ class FakeTally(http.server.BaseHTTPRequestHandler):
                 variant = "isbetween" if "$$IsBetween" in formula else "longdates"
                 start, end = _date(sv["SVFROMDATE"]), _date(sv["SVTODATE"])
             elif "$$Date:" in formula:
-                variant = "literals"
-                start, end = [_date(d) for d in re.findall(r'\$\$Date:"([^"]+)"', formula)]
+                dates = [_date(d) for d in re.findall(r'\$\$Date:"([^"]+)"', formula)]
+                nosv = "" if "SVTODATE" in sv else "_nosv"
+                if len(dates) == 1:  # split: one bound per filter
+                    variant, bound = "split" + nosv, dates[0]
+                    if variant in FakeTally.broken and bound.day != 31 and "<=" in formula:
+                        return False
+                    if not (voucher["date"] >= bound if ">=" in formula else voucher["date"] <= bound):
+                        return False
+                    continue
+                variant = "literals" + nosv
+                start, end = dates
             elif "$$IsSales" in formula:
                 base, name = voucher["type"], voucher["type"]
                 while base not in GST_BASE and PARENTS.get(base, "Primary") != "Primary":
@@ -224,7 +233,7 @@ def test_healthy_tally_answers_every_question(fake_tally, tmp_path):
                                   "Q5": "PASS", "Q6": "PASS", "Q7": "INFO", "Q8": "PASS", "Q9": "PASS",
                                   "Q10": "PASS"}
     v = verdicts(zip_path)
-    assert "'literals' filter is exact" in v["Q2"]["summary"]
+    assert "'split' filter is exact" in v["Q2"]["summary"]
     assert "only with UTF-16" in v["Q9"]["summary"]
     assert v["Q4"]["data"]["identity_in_masters"] is True
     assert v["Q7"]["data"]["month_vouchers"] > 0
@@ -242,13 +251,25 @@ def test_every_request_is_read_only_and_no_voucher_request_is_unfiltered(fake_ta
     assert not any("List of Accounts" in b or "<TYPE>Data</TYPE>" in b for b in FakeTally.bodies)
 
 
+AND_VARIANTS = {"literals", "literals_nosv", "isbetween", "longdates"}
+
+
 def test_month_end_bug_picks_the_variant_that_works(fake_tally, tmp_path):
-    FakeTally.broken = {"isbetween", "longdates"}
+    FakeTally.broken = set(AND_VARIANTS)  # what real Tally did in 0.2, 0.3 and 0.6
     v = verdicts(run_probe(fake_tally, tmp_path))
-    assert v["Q2"]["status"] == "PASS" and "'literals'" in v["Q2"]["summary"]
-    assert v["Q2"]["data"]["variants"]["literals"] == "all windows correct"
+    assert v["Q2"]["status"] == "PASS" and "'split'" in v["Q2"]["summary"]
+    assert v["Q2"]["data"]["variants"]["split_nosv"] == "all windows correct"
     # The broken variants pass the 31-day reference month, then miss the windows ending on the 15th/28th/30th.
-    assert any("got 0" in p for p in v["Q2"]["data"]["variants"]["isbetween"])
+    assert any("got 0" in p for p in v["Q2"]["data"]["variants"]["literals"])
+    assert v["Q5"]["status"] == "PASS" and v["Q6"]["status"] == "PASS"
+
+
+def test_static_dates_bug_picks_a_nosv_variant(fake_tally, tmp_path):
+    FakeTally.broken = {"split", "literals", "isbetween", "longdates"}
+    v = verdicts(run_probe(fake_tally, tmp_path))
+    assert v["Q2"]["status"] == "PASS" and "'split_nosv'" in v["Q2"]["summary"]
+    assert v["Q2"]["data"]["variants"]["literals_nosv"] == "all windows correct"
+    assert v["Q3"]["status"] == "PASS" and v["Q5"]["status"] == "PASS"
 
 
 def test_no_variant_exact_fails_q2(fake_tally, tmp_path):
@@ -350,8 +371,11 @@ def test_complete_months_stay_inside_the_books():
 def test_date_filter_variants():
     start, end = dt.date(2025, 6, 1), dt.date(2025, 6, 30)
     assert tally_probe.date_filter("isbetween", start, end)[:2] == ("20250601", "20250630")
+    assert tally_probe.date_filter("split_nosv", start, end) == (
+        None, None, ['$Date &gt;= $$Date:"1-Jun-2025"', '$Date &lt;= $$Date:"30-Jun-2025"'])
+    assert "SVTODATE" not in tally_probe.voucher_request("C", "split_nosv", start, end, "Date")
     assert tally_probe.date_filter("longdates", start, end)[:2] == ("1-Jun-2025", "30-Jun-2025")
-    assert '$$Date:"30-Jun-2025"' in tally_probe.date_filter("literals", start, end)[2]
+    assert '$$Date:"30-Jun-2025"' in tally_probe.date_filter("literals", start, end)[2][0]
 
 
 def test_connector_fetch_matches_the_connector_request():
