@@ -34,7 +34,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from xml.sax.saxutils import escape
 
-PROBE_VERSION = "0.6.0"
+PROBE_VERSION = "0.6.1"
 DEFAULT_HOST = "localhost"
 DEFAULT_PORT = 9000
 READ_CHUNK_BYTES = 1024 * 1024
@@ -123,14 +123,16 @@ CONNECTOR_VOUCHER_FETCH = (
     "AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.IsDeemedPositive"
 )
 FULL_VOUCHER_FETCH = "GUID, Date, VoucherTypeName, AllLedgerEntries.*"
-CENSUS_FETCH = "Date, VoucherTypeName, AlterID"
+CENSUS_FETCH = "Date, VoucherTypeName, AlterID, IsCancelled, IsOptional"
 BALANCE_FETCH = "Name, OpeningBalance, ClosingBalance"
 GST_TYPE_FORMULA = (
     "$$IsSales:$VoucherTypeName OR $$IsPurchase:$VoucherTypeName OR "
     "$$IsDebitNote:$VoucherTypeName OR $$IsCreditNote:$VoucherTypeName"
 )
 GST_BASE_TYPES = {"sales", "purchase", "debit note", "credit note"}
-FILTER_VARIANTS = ("literals", "isbetween", "longdates")
+# 0.2, 0.3 and 0.6 on real Tally: every one-formula "A AND B" variant with SVTODATE set returns nothing unless the
+# window ends on the 31st. The split and nosv variants tell the AND formula apart from the static dates.
+FILTER_VARIANTS = ("split", "split_nosv", "parens", "literals_nosv", "literals", "isbetween", "longdates")
 
 
 def tally_long_date(day):
@@ -146,21 +148,28 @@ def parse_ymd(value):
 
 
 def date_filter(variant, start, end):
-    """(static from, static to, formula) for one date-filter variant over [start, end]."""
+    """(static from, static to, formulas) for one date-filter variant over [start, end]; no static dates for nosv."""
+    low, high = tally_long_date(start), tally_long_date(end)
+    if variant in ("split", "split_nosv"):  # one comparison per FILTER; Tally requires all filters to hold
+        dates = (ymd(start), ymd(end)) if variant == "split" else (None, None)
+        return dates + (['$Date &gt;= $$Date:"{}"'.format(low), '$Date &lt;= $$Date:"{}"'.format(high)],)
+    if variant == "parens":  # TDL has no operator precedence: bracket each comparison
+        return ymd(start), ymd(end), ['($Date &gt;= $$Date:"{}") AND ($Date &lt;= $$Date:"{}")'.format(low, high)]
+    if variant == "literals_nosv":
+        return None, None, ['$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(low, high)]
     if variant == "isbetween":
-        return ymd(start), ymd(end), "$$IsBetween:$Date:##SVFromDate:##SVToDate"
+        return ymd(start), ymd(end), ["$$IsBetween:$Date:##SVFromDate:##SVToDate"]
     if variant == "longdates":
-        return tally_long_date(start), tally_long_date(end), "$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate"
+        return low, high, ["$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate"]
     if variant == "literals":
-        return ymd(start), ymd(end), '$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(
-            tally_long_date(start), tally_long_date(end))
+        return ymd(start), ymd(end), ['$Date &gt;= $$Date:"{}" AND $Date &lt;= $$Date:"{}"'.format(low, high)]
     raise ValueError(variant)
 
 
 def voucher_request(company, variant, start, end, fetch, extra_formulas=()):
-    static_from, static_to, formula = date_filter(variant, start, end)
+    static_from, static_to, formulas = date_filter(variant, start, end)
     return collection_request("ProbeVouchers", "Voucher", company, static_from, static_to, fetch,
-                              [formula] + list(extra_formulas))
+                              formulas + list(extra_formulas))
 
 
 def masters_request(company, start, end):
@@ -306,7 +315,8 @@ def parse_census(root):
         alter = child(voucher, "ALTERID")
         rows.append({"date": child(voucher, "DATE"), "type": child(voucher, "VOUCHERTYPENAME"),
                      "alter_id": int(alter) if alter.lstrip("-").isdigit() else None,
-                     "narration": child(voucher, "NARRATION")})
+                     "narration": child(voucher, "NARRATION"), "cancelled": child(voucher, "ISCANCELLED"),
+                     "optional": child(voucher, "ISOPTIONAL")})
     return rows
 
 
@@ -373,6 +383,8 @@ QUESTIONS = [
     ("Q8", "Only changed vouchers can be pulled (AlterID)"),
     ("Q9", "Rupee sign survives a UTF-16 request"),
     ("Q10", "Bill-wise data (Bills collection)"),
+    ("Q11", "Vouchers can be chunked by AlterID range"),
+    ("Q12", "Cancelled and optional vouchers in the collection"),
 ]
 
 
@@ -507,6 +519,8 @@ class Probe:
             self.q5_parity()
             self.q6_gst()
             self.q7_speed()
+            self.q11_alter_ranges()
+            self.q12_voucher_flags()
             if self.elapsed() < BUDGET["target"] and not self.slow:
                 self.q8_alter_id()
                 self.q9_rupee()
@@ -597,6 +611,8 @@ class Probe:
             passing = passing[:1]
         detail = {}
         windows = [(start, min(end, start + dt.timedelta(days=d - 1))) for d in (15, 28, 30)]
+        # Chunks after the first start mid-month: test a from-date that is not the 1st.
+        windows += [(start + dt.timedelta(days=15), end), (start + dt.timedelta(days=9), start + dt.timedelta(days=19))]
         others = [m for m in self.months if m[1].day in (30, 28, 29) and m[1].month != 2][:1]
         others += [m for m in self.months if m[1].month == 2][:1]
         for variant in list(passing):
@@ -620,7 +636,7 @@ class Probe:
             detail[variant] = problems or "all windows correct"
             if problems:
                 passing.remove(variant)
-        tested = "windows ending on the 15th, 28th and 30th of {}".format(ymd(start)[:6])
+        tested = "windows ending on the 15th, 28th and 30th of {}, and two starting mid-month".format(ymd(start)[:6])
         if others:
             tested += ", and the whole of " + ", ".join("{} ({} days)".format(ymd(s)[:6], e.day) for s, e in others)
         no_feb = not any(e.month == 2 for _, e in others)
@@ -666,37 +682,69 @@ class Probe:
                          "loaded in Tally. Compare with the Current Period on Tally's Gateway.".format(
                              ymd(e_start)[:6]))
 
+    def balances(self, name, purpose, date_from, date_to):
+        """Ledger name -> (opening, closing) for one period (None: no dates sent), or None when the request failed."""
+        dates = (tally_long_date(date_from), tally_long_date(date_to)) if date_from else (None, None)
+        path = self.call(name, purpose, collection_request("ProbeBalances", "Ledger", self.company, *dates,
+                                                           fetch=BALANCE_FETCH), LIMITS["masters"], keep=True)
+        return _balances(read_root(path)) if path else None
+
     def q4_balances(self):
         if not self.ref:
             self.verdict("Q4", NOT_RUN, "Needs a month with vouchers (Q2).")
             return
         r_start, r_end, _ = self.ref
-        early_end = r_start - dt.timedelta(days=1) if r_start > self.books_from else r_start + dt.timedelta(days=14)
+        # Both to-dates on a 31st: 0.6.0 compared against a 30th, which Tally may ignore like the Q2 filter.
+        earlier = [e for _, e in self.months if e.day == 31 and e < r_start]
+        early_end = earlier[0] if earlier else (
+            r_start - dt.timedelta(days=1) if r_start > self.books_from else r_start + dt.timedelta(days=14))
         path_a = self.call("q4_masters", "Q4: masters request (groups, ledgers, company) to {}".format(r_end),
                            masters_request(self.company, self.books_from, r_end), LIMITS["masters"], keep=True)
         self.masters_seconds = self.manifest["requests"][-1].get("seconds") if path_a else None
-        path_b = self.call("q4_balances_early", "Q4: ledger balances to {}".format(early_end),
-                           collection_request("ProbeBalances", "Ledger", self.company,
-                                              tally_long_date(self.books_from), tally_long_date(early_end),
-                                              BALANCE_FETCH), LIMITS["masters"], keep=True)
-        if path_a is None or path_b is None:
+        early = self.balances("q4_balances_early", "Q4: ledger balances to {}".format(early_end), self.books_from,
+                              early_end)
+        if path_a is None or early is None:
             self.verdict("Q4", FAIL, "A ledger request failed or timed out (see manifest).")
             return
         root_a = read_root(path_a)
-        late = {name_of(e): child(e, "CLOSINGBALANCE") for e in objects(root_a, "LEDGER")}
-        early = {name_of(e): child(e, "CLOSINGBALANCE") for e in objects(read_root(path_b), "LEDGER")}
+        late = _balances(root_a)
         identity = parse_companies(root_a)
-        differ = sum(1 for name, value in late.items() if name in early and early[name] != value)
+        differ = sum(1 for name, value in late.items() if name in early and early[name][1] != value[1])
         data = {"ledgers": len(late), "groups": len(objects(root_a, "GROUP")), "differ": differ,
                 "masters_seconds": self.masters_seconds, "identity_in_masters": len(identity) == 1,
                 "periods": [str(early_end), str(r_end)]}
+        notes = []
+        day_before = r_start - dt.timedelta(days=1)
+        if day_before.day != 31 and early_end < day_before:
+            mid = self.balances("q4_balances_30th", "Q4: ledger balances to {} (not a 31st)".format(day_before),
+                                self.books_from, day_before)
+            plain = self.balances("q4_balances_undated", "Q4: ledger balances, no dates sent", None, None) \
+                if mid is not None else None
+            if plain is not None:
+                # Ignored: the 30th gives Tally's undated (loaded period) balances, which a 31st does not.
+                same = sum(1 for n, v in plain.items() if n in mid and mid[n][1] != v[1]) == 0
+                moved = sum(1 for n, v in plain.items() if n in early and early[n][1] != v[1]) > 0
+                data["to_not_31st"] = str(day_before)
+                data["not_31st_ignored"] = same and moved
+                if data["not_31st_ignored"]:
+                    notes.append("A to-date of {} was ignored, as in Q2: ask Tally for balances only at a 31st, or "
+                                 "derive them.".format(day_before))
+        fy_start = dt.date(r_start.year if r_start.month >= 4 else r_start.year - 1, 4, 1)
+        if fy_start > self.books_from:
+            year = self.balances("q4_openings_fy", "Q4: opening balances from {}".format(fy_start), fy_start, r_end)
+            if year is not None:
+                data["fy_start"] = str(fy_start)
+                data["opening_differ"] = sum(1 for n, v in late.items() if n in year and year[n][0] != v[0])
+                notes.append("Opening balances {} the from-date ({} vs {}).".format(
+                    "follow" if data["opening_differ"] else "do not follow", fy_start, self.books_from))
         if differ:
-            self.verdict("Q4", PASS, "{} of {} ledgers have a different closing balance at {} than at {}: balances "
-                         "follow the dates.".format(differ, len(late), early_end, r_end), **data)
+            self.verdict("Q4", PASS, " ".join(["{} of {} ledgers have a different closing balance at {} than at {}: "
+                                               "balances follow the dates.".format(differ, len(late), early_end,
+                                                                                  r_end)] + notes), **data)
         else:
-            self.verdict("Q4", FAIL, "No closing balance changed between {} and {}, though the month had vouchers: "
-                         "balances are the loaded period's. The server must derive period balances.".format(
-                             early_end, r_end), **data)
+            self.verdict("Q4", FAIL, " ".join(["No closing balance changed between {} and {}, though the month had "
+                                               "vouchers: balances are the loaded period's. The server must derive "
+                                               "period balances.".format(early_end, r_end)] + notes), **data)
 
     def q5_parity(self):
         if not self.ref or not self.variant:
@@ -738,9 +786,8 @@ class Probe:
                                                   fetch="Name, Parent"), LIMITS["masters"], keep=True)
         parents = {name_of(e): child(e, "PARENT") for e in objects(read_root(types_path), "VOUCHERTYPE")} \
             if types_path else {}
-        start = self.ref[0]
-        end = min(self.ref[1], start + dt.timedelta(days=14))
-        expected = [r for r in self.ref[2] if r["date"] <= ymd(end) and _is_gst_type(r["type"], parents)]
+        start, end, truth = self.ref
+        expected = [r for r in truth if _is_gst_type(r["type"], parents)]
         path = self.call("q6_gst_{}".format(ymd(start)), "Q6: GST vouchers {} to {}".format(start, end),
                          voucher_request(self.company, self.variant, start, end, CENSUS_FETCH, [GST_TYPE_FORMULA]),
                          LIMITS["window"], keep=True)
@@ -749,7 +796,10 @@ class Probe:
             return
         rows = parse_census(read_root(path))
         data = {"got": len(rows), "expected": len(expected), "types_known": bool(parents)}
-        if len(rows) == len(expected) and all(_is_gst_type(r["type"], parents) for r in rows):
+        if not rows and not expected:
+            self.verdict("Q6", UNKNOWN, "No sales, purchase or note vouchers in {}, so nothing to compare.".format(
+                ymd(start)[:6]), **data)
+        elif len(rows) == len(expected) and all(_is_gst_type(r["type"], parents) for r in rows):
             self.verdict("Q6", PASS, "{} sales, purchase and note vouchers, as expected. The gst pull can filter in "
                          "Tally.".format(len(rows)), **data)
         else:
@@ -854,6 +904,63 @@ class Probe:
             return
         self.verdict("Q10", PASS, "{} bills in {}s.".format(len(objects(read_root(path), "BILL")),
                                                            self.manifest["requests"][-1]["seconds"]))
+
+    def q11_alter_ranges(self):
+        """The fallback chunking if no date filter works: AlterID ranges, no dates at all."""
+        ids = sorted(r["alter_id"] for r in (self.ref[2] if self.ref else []) if r["alter_id"] is not None)
+        if not ids:
+            self.verdict("Q11", NOT_RUN, "Needs AlterIDs from the Q2 reference month.")
+            return
+        centre = len(ids) // 2
+        part = ids[max(0, centre - 200):centre + 200]
+        lo, mid, hi = part[0] - 1, part[len(part) // 2], part[-1]
+        got = {}
+        for label, low, high in (("whole", lo, hi), ("low", lo, mid), ("high", mid, hi)):
+            path = self.call("q11_alter_{}".format(label), "Q11: vouchers with AlterID in ({}, {}]".format(low, high),
+                             collection_request("ProbeAlterRange", "Voucher", self.company, fetch=CENSUS_FETCH,
+                                                formulas=["$AlterID &gt; {}".format(low),
+                                                          "$AlterID &lt;= {}".format(high)]),
+                             LIMITS["window"], keep=True)
+            if path is None:
+                self.verdict("Q11", FAIL, "The AlterID range request failed (see manifest).")
+                return
+            got[label] = [r["alter_id"] for r in parse_census(read_root(path))]
+        whole = got["whole"]
+        problems = []
+        if any(i is None or not lo < i <= hi for i in whole):
+            problems.append("AlterIDs outside the range came back")
+        missing = set(part) - set(whole)
+        if missing:
+            problems.append("{} of the {} reference vouchers in the range are missing".format(len(missing), len(part)))
+        if sorted(got["low"] + got["high"]) != sorted(whole):
+            problems.append("the two halves ({} + {}) do not add up to the whole range ({})".format(
+                len(got["low"]), len(got["high"]), len(whole)))
+        data = {"range": [lo, hi], "vouchers": len(whole), "reference_in_range": len(part)}
+        if problems:
+            self.verdict("Q11", FAIL, "AlterID chunks are not exact: {}.".format("; ".join(problems)), **data)
+        else:
+            self.verdict("Q11", PASS, "{} vouchers in AlterID range ({}, {}], every reference voucher among them, and "
+                         "the two halves add up exactly. The connector can chunk by AlterID without a date "
+                         "filter.".format(len(whole), lo, hi), **data)
+
+    def q12_voucher_flags(self):
+        if not self.ref:
+            self.verdict("Q12", NOT_RUN, "Needs the Q2 reference month.")
+            return
+        rows = self.ref[2]
+        cancelled = sum(1 for r in rows if r["cancelled"].lower() == "yes")
+        optional = sum(1 for r in rows if r["optional"].lower() == "yes")
+        seen = any(r["cancelled"] or r["optional"] for r in rows)
+        if not seen:
+            self.verdict("Q12", UNKNOWN, "Tally sent no IsCancelled or IsOptional fields.")
+            return
+        self.verdict("Q12", INFO, "{}: {} vouchers, {} cancelled and {} optional, all in the collection the connector "
+                     "pulls.".format(ymd(self.ref[0])[:6], len(rows), cancelled, optional),
+                     vouchers=len(rows), cancelled=cancelled, optional=optional)
+
+
+def _balances(root):
+    return {name_of(e): (child(e, "OPENINGBALANCE"), child(e, "CLOSINGBALANCE")) for e in objects(root, "LEDGER")}
 
 
 def _inside(rows, start, end):
