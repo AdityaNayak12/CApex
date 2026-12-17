@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
-import { Mail, MessageCircle, Plus, Send, Trash2, X } from "lucide-react";
+import { Mail, MessageCircle, Plus, Send, Trash2, Upload, X } from "lucide-react";
 import { useSession } from "./session";
 import { useToast } from "./toast";
 import { Card, Pill } from "./ui/bits";
@@ -11,6 +11,7 @@ import {
   getFirmSettings,
   sendEvidenceRequests,
   transitionEvidenceRequest,
+  uploadEvidenceRequest,
   type DocumentPoolItem,
   type FirmSettings,
 } from "../audit-api";
@@ -60,6 +61,23 @@ export function DocumentsRequired({ engagementId, periodEnd }: { engagementId: n
     }
   };
 
+  // A file the client sent by email or WhatsApp goes into the evidence room against this request.
+  const upload = async (row: EvidenceRequest, file: File) => {
+    setBusy(true);
+    try {
+      // A rejected request takes a new file only once it is marked resubmitted.
+      if (row.status === "rejected") await transitionEvidenceRequest(BASE_URL, authFetch, engagementId, row.id, "resubmitted");
+      await uploadEvidenceRequest(BASE_URL, authFetch, engagementId, row.id, file);
+      toast("Received", `${file.name} is in the evidence room under ${row.title}, ready for review.`);
+      await load();
+    } catch (err: unknown) {
+      toast("Could not upload the file", requestErrorMessage(err), "info");
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const toggle = (id: number) => setPicked((p) => (p.has(id) ? new Set([...p].filter((x) => x !== id)) : new Set([...p, id])));
   const pickedRows = (rows ?? []).filter((r) => picked.has(r.id));
 
@@ -98,6 +116,20 @@ export function DocumentsRequired({ engagementId, periodEnd }: { engagementId: n
                 {r.status === "rejected" && r.rejection_note && <div className="mt-0.5 text-[12px] text-high">Rejected: {r.rejection_note}</div>}
               </div>
               <div className="flex shrink-0 gap-2">
+                <label className={`${btn} cursor-pointer ${busy ? "pointer-events-none opacity-50" : ""}`} aria-label={`Upload the file received for ${r.title}`}>
+                  <Upload className="size-3.5" /> Upload
+                  <input
+                    type="file"
+                    accept=".pdf,image/*,.csv,.xls,.xlsx,.xml"
+                    className="sr-only"
+                    disabled={busy}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (file) void upload(r, file);
+                    }}
+                  />
+                </label>
                 <button onClick={() => setAsking([r])} disabled={busy} className={btn}>
                   <Send className="size-3.5" /> {r.published_at ? "Remind" : "Request"}
                 </button>
