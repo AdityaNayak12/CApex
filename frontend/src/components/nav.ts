@@ -34,8 +34,8 @@ export const navGroups = [
     label: "Audit workspaces",
     items: [
       { to: "/app/scrutiny", icon: ScanSearch, label: "Pre-audit scrutiny" },
-      { to: "/app/analytics", icon: LineChart, label: "Analytics" },
       { to: "/app/documents", icon: FileCheck, label: "Documents required" },
+      { to: "/app/analytics", icon: LineChart, label: "Analytics" },
       { to: "/app/evidence", icon: FolderOpen, label: "Evidence room" },
       { to: "/app/reconciliations", icon: GitCompareArrows, label: "Reconciliations" },
       { to: "/app/tds", icon: Landmark, label: "TDS reconciliation" },
