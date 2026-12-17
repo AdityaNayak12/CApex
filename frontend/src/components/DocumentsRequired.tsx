@@ -34,7 +34,8 @@ export function DocumentsRequired({ engagementId, periodEnd }: { engagementId: n
   const load = useCallback(async () => {
     try {
       const room = await getEvidence(BASE_URL, authFetch, engagementId);
-      setRows(room.requests.filter((r) => r.status === "requested"));
+      // Still owed: never received, or received and rejected.
+      setRows(room.requests.filter((r) => r.status === "requested" || r.status === "rejected"));
     } catch (err: unknown) {
       toast("Could not load the documents required", requestErrorMessage(err), "info");
       setRows([]);
@@ -90,18 +91,21 @@ export function DocumentsRequired({ engagementId, periodEnd }: { engagementId: n
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold">{r.title}</span>
-                  {r.published_at ? <Pill state="teal">Requested</Pill> : <Pill state="draft">Not requested yet</Pill>}
+                  {r.status === "rejected" ? <Pill state="rejected">Rejected</Pill> : r.published_at ? <Pill state="teal">Requested</Pill> : <Pill state="draft">Not requested yet</Pill>}
                   {r.source && <span className="text-[11px] text-muted-foreground">{r.source}</span>}
                 </div>
                 {docs.length > 0 && <div className="mt-0.5 text-[12px] text-muted-foreground">{docs.join(" · ")}</div>}
+                {r.status === "rejected" && r.rejection_note && <div className="mt-0.5 text-[12px] text-high">Rejected: {r.rejection_note}</div>}
               </div>
               <div className="flex shrink-0 gap-2">
                 <button onClick={() => setAsking([r])} disabled={busy} className={btn}>
                   <Send className="size-3.5" /> {r.published_at ? "Remind" : "Request"}
                 </button>
-                <button onClick={() => void remove(r)} disabled={busy} className={btn} aria-label={`Remove ${r.title}`}>
-                  <Trash2 className="size-3.5" /> Remove
-                </button>
+                {r.status === "requested" && (
+                  <button onClick={() => void remove(r)} disabled={busy} className={btn} aria-label={`Remove ${r.title}`}>
+                    <Trash2 className="size-3.5" /> Remove
+                  </button>
+                )}
               </div>
             </li>
           );
