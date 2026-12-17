@@ -1,6 +1,6 @@
 # Tally Probe 0.6: design
 
-Status: built in `tally_probe/tally_probe.py` 0.6.0 (2026-12-16), run on a real company 2026-12-17 (results below). 0.6.1 adds the date-filter variants that run needed. Replaces the 0.5 request list.
+Status: built in `tally_probe/tally_probe.py` 0.6.0 (2026-12-16), run on a real company 2026-12-17 (results below). 0.6.1 adds the checks that run left open (see the end). It is the last probe run before the connector redesign. Replaces the 0.5 request list.
 
 ## Why 0.5 is the wrong shape
 
@@ -42,8 +42,10 @@ The order is the order they run in. Tier 1 decides the connector redesign. Tier 
 | Q8 | Can the connector sync only what changed? | `Voucher` collection filtered `$AlterID > (AltVchID - 50)` | Returns 1 to 50 vouchers, all with `AlterID` above the cutoff | Incremental sync: re-pull only altered vouchers, instead of the whole year (phase 2) |
 | Q9 | Does the rupee sign survive? | The Q5 window sent as a UTF-16 request | `₹` present where the UTF-8 reply has `?` | Send connector requests as UTF-16 |
 | Q10 | Bill-wise data (receivables/payables ageing) | `Bills` collection as at a month end, 90 s limit | Reply within the limit | Whether a `bills` profile is possible |
+| Q11 | Can vouchers be chunked without any date filter? (0.6.1) | Three requests on up to 400 reference-month AlterIDs: the range `(lo, hi]` and its two halves, each as two filters `$AlterID > lo`, `$AlterID <= hi`, no dates | Every AlterID inside the range, every reference voucher in the range present, halves add up to the whole | Fallback chunking by AlterID range if no date filter works |
+| Q12 | Does the collection include cancelled and optional vouchers? (0.6.1) | `IsCancelled`, `IsOptional` added to the census fetch; no extra request | INFO: counts in the reference month | Whether the import must skip or flag them |
 
-Tier 1: Q0–Q4. Tier 2: Q5–Q7. Tier 3: Q8–Q10.
+Tier 1: Q0–Q4. Tier 2: Q5–Q7, Q11, Q12. Tier 3: Q8–Q10.
 
 ### Why the census
 
@@ -123,7 +125,7 @@ Expected outcome, to be confirmed by the results:
   - balances that do and don't follow the dates,
   - a wrong company in the Q1 reply.
 - Test: the probe finishes, or stops with a zip, within its budget against a fake Tally that answers nothing.
-- Version 0.6.0; 0.6.1 adds the `split`, `split_nosv` and `literals_nosv` variants.
+- Version 0.6.0; 0.6.1 adds the checks listed under "What 0.6.1 adds".
 
 ## Risks
 
@@ -153,12 +155,38 @@ The whole run took 39 s. Tally answered every request; no timeouts and no recove
 
 Every variant tried in 0.2, 0.3 and 0.6 has two things in common: both bounds sit in **one** formula (`A AND B`), and the request sets `SVFROMDATE`/`SVTODATE`. `literals` puts the dates in the formula as constants and still fails, so the bug is not in how `##SVToDate` is read. Either Tally evaluates the `AND` formula wrongly (TDL has no operator precedence), or a `SVTODATE` that is not a 31st empties the voucher collection.
 
-0.6.1 adds three variants, tried first in this order:
+## What 0.6.1 adds
+
+This is the last probe run before the connector redesign, so it carries every open check.
+
+**Q2, date filter.** Four new variants, tried first in this order:
 
 | Variant | Formula | Static dates | Passing means |
 |---|---|---|---|
 | `split` | Two filters, `$Date >= $$Date:"1-Oct-2026"` and `$Date <= $$Date:"15-Oct-2026"` | Set | The `AND` formula is the bug |
 | `split_nosv` | Same two filters | None | Works without static dates |
+| `parens` | `($Date >= ...) AND ($Date <= ...)` | Set | Bracketing fixes the `AND` formula (TDL operator order) |
 | `literals_nosv` | The `literals` `AND` formula | None | `SVTODATE` is the bug |
 
+Q2 also tests two windows that start mid-month (16th to month end, 10th to 20th). Until now every window started on the 1st, but every chunk after the first starts on another day.
+
 A collection with several filters keeps only the objects that pass all of them (Q6 already uses this). If `split` passes, the connector pulls month by month with it. If only a `nosv` variant passes, the connector sends no static dates on voucher requests. If none passes, the connector keeps the single full pull (multi-part upload already carries this company's year), and chunks by `AlterID` range next.
+
+**Q4, balances.** The 0.6.0 FAIL may be the same bug. Its early to-date was 2026-09-30, and October's vouchers stop on the 23rd, so a Tally that ignores a 30th returns the same balances as on 31 October. 0.6.1:
+
+- compares closing balances at two 31sts (the latest earlier 31st, against the reference month end),
+- asks for balances to the day before the reference month (a 30th) and with no dates. If the 30th gives the undated balances and the 31st does not, the to-date was ignored (`not_31st_ignored`),
+- asks for balances from the start of the reference month's financial year. If the opening balances differ from the books-start request, Tally gives a year's opening directly (`opening_differ`). If not, the server must add up earlier years' vouchers to get it.
+
+**Q6** filters the whole reference month and reports UNKNOWN when there is nothing to compare. **Q11** and **Q12** are new (table above).
+
+## What the 0.6.1 run decides
+
+| Result | Connector design |
+|---|---|
+| A date variant passes Q2, including the mid-month windows | Month chunks (or smaller, from Q7) with that variant. Resumable, one upload a chunk. |
+| No date variant passes, Q11 passes | Chunks by AlterID range from the company's `AltVchID`. The server filters by date after import. |
+| Neither passes | Keep the single full pull and multi-part upload. Add the canary and identity check. |
+| Q4 passes on 31sts | Take Tally's balances at month ends on the 31st only. Otherwise the server derives them. |
+| `opening_differ` = 0 | The server needs vouchers from the books' start to get a later year's opening, or the CA's previous-year closing TB. |
+| Q12 counts > 0 | The import skips cancelled vouchers and flags optional ones. |
