@@ -339,3 +339,19 @@ def test_upload_trial_balance_route_feeds_engagement_analytics(db_session_fixtur
     unbalanced = post([["Particulars", "Group", "Closing Balance"], ["Cash", "Cash-in-Hand", "120"]])
     assert unbalanced.status_code == 422 and "differ by 120.00" in unbalanced.json()["detail"]
     assert post(rows, "tb.pdf").status_code == 400
+
+
+def test_trial_balance_conflicts_with_books_for_the_same_year(baseline_session):
+    from app.ingestion.batches import BatchConflictError
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    from tests.test_baseline_ingestion import _valid_bytes
+
+    session, entity_id = baseline_session
+    books = _stage(session, entity_id, _valid_bytes())
+    normalize_balance_checkpoint_xlsx(_valid_bytes(), entity_id, session, import_batch_id=books.id)
+    assert books.status == "ACTIVE"
+    contents = _csv([["Particulars", "Closing Balance"], ["Cash", "100"], ["Capital", "-100"]])
+    batch = _stage_tb(session, entity_id, contents, "tb.csv")
+    with pytest.raises(BatchConflictError, match="source family conflict"):
+        normalize_trial_balance(session, batch, contents)
