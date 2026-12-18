@@ -104,6 +104,7 @@ export type TdsRun = {
     exception_counts: Record<string, number>;
     interest_total: string;
     receivable?: { books: string; form26as: string | null; not_final?: string; as_of: string | null } | null;
+    year_end_payable?: { from: string; to: string; ledgers: string[]; payable: string | null; challans: string | null; difference: string | null; missing_balance: string[] } | null;
   };
   gates?: TdsGate[];
   reconciled?: boolean;
@@ -120,6 +121,7 @@ export const TDS_CODE_LABELS: Record<string, string> = {
   NOT_DEPOSITED: "Not deposited",
   LATE_DEPOSIT: "Late deposit",
   UNCONSUMED_CHALLAN: "Unconsumed challan",
+  PAYABLE_MISMATCH: "TDS Payable ≠ April challans",
   PAN_INOPERATIVE: "No / inoperative PAN",
   ROUNDING: "Rounding",
   NEEDS_REVIEW: "Needs review",
@@ -138,7 +140,7 @@ export const tdsCodeLabel = (code: string) => TDS_CODE_LABELS[code] ?? code;
 // Form 26AS findings (TDS others deducted from this entity); every other code is the 26Q / deductor side.
 export const FORM26AS_CODES: ReadonlySet<string> = new Set(["CREDIT_NOT_IN_26AS", "CREDIT_NOT_IN_BOOKS", "TIMING"]);
 // Deposit findings: deducted TDS matched against uploaded challans.
-export const CHALLAN_CODES: ReadonlySet<string> = new Set(["NOT_DEPOSITED", "LATE_DEPOSIT", "UNCONSUMED_CHALLAN"]);
+export const CHALLAN_CODES: ReadonlySet<string> = new Set(["NOT_DEPOSITED", "LATE_DEPOSIT", "UNCONSUMED_CHALLAN", "PAYABLE_MISMATCH"]);
 export type TdsView = "26q" | "challans" | "26as";
 export const tdsView = (code: string): TdsView => (FORM26AS_CODES.has(code) ? "26as" : CHALLAN_CODES.has(code) ? "challans" : "26q");
 

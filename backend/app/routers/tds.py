@@ -354,11 +354,17 @@ def create_run(engagement_id: int, payload: RunInput, response: Response, db: Se
     as_of = payload.as_of or engagement.period_end
     if as_of is None:
         raise HTTPException(status_code=422, detail="Provide as_of or set the engagement period end")
+    dataset = _dataset_for_engagement(db, engagement)
+    # Year-end balance per ledger from the trial balance (Tally ledger closing balances), debit positive; branches add up.
+    closing: dict[int, Decimal | None] = {}
+    for snapshot in dataset["snapshots"]:
+        known = closing.get(snapshot["ledger_account_id"], Decimal("0"))
+        closing[snapshot["ledger_account_id"]] = None if known is None or snapshot["closing_balance"] is None else known + snapshot["closing_balance"]
     accounts = [
-        {"id": a.id, "name": a.name, "tax_details": a.tax_details or {}, "is_party_group": account_in_group(a, *PARTY_GROUPS), "is_cash_bank": account_in_group(a, *CASH_BANK_GROUPS), "is_tds_receivable": _is_tds_receivable(a)}
+        {"id": a.id, "name": a.name, "tax_details": a.tax_details or {}, "is_party_group": account_in_group(a, *PARTY_GROUPS), "is_cash_bank": account_in_group(a, *CASH_BANK_GROUPS), "is_tds_receivable": _is_tds_receivable(a),
+         "closing_balance": closing.get(a.id)}
         for a in _accounts(db, engagement)
     ]
-    dataset = _dataset_for_engagement(db, engagement)
     entries = [
         {"id": e["id"], "posting_date": e["posting_date"], "source_document_id": e["source_document_id"], "lines": [{"id": line["id"], "ledger_account_id": line["ledger_account_id"], "amount": line["amount"]} for line in e["lines"]]}
         for e in dataset.get("journal_entries", ())
@@ -374,13 +380,13 @@ def create_run(engagement_id: int, payload: RunInput, response: Response, db: Se
     latest_as_of = max((source.meta["as_of"] for source in form26as_sources), default=None)
     form26as = [{**r, "transaction_date": date.fromisoformat(r["transaction_date"])} for source in form26as_sources if source.meta["as_of"] == latest_as_of for r in source.rows]
     form26as_as_of = date.fromisoformat(latest_as_of) if latest_as_of else None
-    config = {"as_of": as_of.isoformat()}
+    config = {"as_of": as_of.isoformat(), "period_end": engagement.period_end.isoformat() if engagement.period_end else None}
     fingerprint = _digest({"pack": pack.sha256, "config": config, "accounts": accounts, "entries": entries, "overrides": overrides, "challans": challans, "statements": statements, "form26as": form26as, "form26as_as_of": form26as_as_of})
     existing = db.scalar(select(TdsRun).where(TdsRun.engagement_id == engagement.id, TdsRun.input_fingerprint == fingerprint))
     if existing is not None:
         response.status_code = status.HTTP_200_OK
         return _run_payload(existing)
-    result = compute(pack, accounts, entries, overrides, challans, as_of=as_of, statements=statements, form26as=form26as, form26as_as_of=form26as_as_of)
+    result = compute(pack, accounts, entries, overrides, challans, as_of=as_of, statements=statements, form26as=form26as, form26as_as_of=form26as_as_of, period_end=engagement.period_end)
     result["summary"]["disallowances"] = result.pop("disallowances")
     run = TdsRun(
         organization_id=current_user.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id,
