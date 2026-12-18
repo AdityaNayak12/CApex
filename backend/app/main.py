@@ -24,6 +24,7 @@ from app.routers.analytics import router as analytics_router
 from app.routers.reconciliations import router as reconciliations_router
 from app import settings
 from app.audit.evidence import collect_orphaned_evidence
+from app.jobs.runner import fail_orphaned_thread_jobs
 from app.errors import public_detail
 from app.observability import configure_logging, request_context
 from app.db import registry  # noqa: F401 - every table, before the routers use them
@@ -53,6 +54,10 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     on_startup()
+    try:  # without Redis a connector import runs in a thread of this process, so one left open was cut off
+        fail_orphaned_thread_jobs()
+    except Exception:
+        logging.getLogger(__name__).exception("Could not close connector imports interrupted by a restart")
     if settings.evidence_gc_on_start():
         # Off the event loop and off the startup path: it lists the evidence directory and reads every version key.
         threading.Thread(target=collect_orphaned_evidence, name="evidence-gc", daemon=True).start()

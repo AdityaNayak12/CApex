@@ -18,8 +18,9 @@ from decimal import Decimal
 from typing import Any, Deque, Dict, Literal, Optional
 
 from fastapi import HTTPException, UploadFile, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -589,8 +590,6 @@ def process_upload(
         )
 
     # 6. parse + validate (same path as the server-side pull); a multi-part set waits for its last part
-    contents = xml
-    differences: list[dict] = []
     if meta.multipart:
         done = _imported_set(db, entity.id, meta)
         if done is not None:  # a part re-sent after its set was imported
@@ -609,6 +608,17 @@ def process_upload(
                 "part_count": meta.part_count,
                 "message": f"Part {meta.part_index + 1} of {meta.part_count} received; waiting for the rest.",
             }
+        if imports_in_background(meta):
+            return _enqueue_import(db, token_id=token_id, entity=entity, uploader=uploader, meta=meta)
+    return _import(db, token_id=token_id, entity=entity, uploader=uploader, meta=meta, xml=xml,
+                   bind_needed=bind_needed, previous_binding=previous_binding)
+
+
+def _import(db: Session, *, token_id: int, entity: Entity, uploader: User, meta: UploadMetadata, xml: bytes,
+            bind_needed: bool, previous_binding: tuple) -> dict:
+    """Steps 6 to 8 of an upload: parse and check (a whole set once its last part is stored), then ingest."""
+    contents = xml
+    differences: list[dict] = []
     if not meta.multipart:  # the last part of a set is serialized by its part-row locks instead
         _wait_for_entity_upload(db, entity.id)
     try:
@@ -737,3 +747,53 @@ def process_upload(
         "vouchers_outside_period": parsed["vouchers_outside_period"],
         "message": summary.message,
     }
+
+
+# --- background import (connector 0.4) ---
+
+BACKGROUND_IMPORT_FROM = (0, 4, 0)
+
+
+def imports_in_background(meta: UploadMetadata) -> bool:
+    """Connector 0.4 and later poll for a sync set's import; 0.3 waits on its last part's request."""
+    if not meta.sync_v2:
+        return False
+    try:
+        version = tuple(int(piece) for piece in meta.connector_version.split(".")[:3])
+    except ValueError:
+        return False
+    return version >= BACKGROUND_IMPORT_FROM
+
+
+def _enqueue_import(db: Session, *, token_id: int, entity: Entity, uploader: User, meta: UploadMetadata):
+    """All parts are stored: hand the import to a background job and answer 202 with where to poll."""
+    from app.jobs import enqueue_job  # app.jobs imports the routers' modules lazily, and they import this one
+    from app.jobs.models import BackgroundJob
+
+    reply = {"import_batch_id": None, "entity_id": entity.id, "idempotent_replay": False, "ledgers": 0,
+             "vouchers": 0, "parts_received": meta.part_count, "part_count": meta.part_count,
+             "message": f"All {meta.part_count} parts received; importing."}
+    pending = db.scalar(select(BackgroundJob).where(
+        BackgroundJob.entity_id == entity.id,
+        BackgroundJob.kind == "tally_sync",
+        BackgroundJob.status.in_(("queued", "running")),
+        BackgroundJob.params_json["upload_id"].as_string() == meta.upload_id,
+    ))
+    if pending is not None:  # the last part sent again while its import runs: poll the same job
+        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={
+            **reply, "job_id": pending.id, "status": pending.status, "status_url": f"/connector/jobs/{pending.id}"})
+    logger.info("connector upload queued token_id=%s parts=%s", token_id, meta.part_count)
+    return enqueue_job(db, kind="tally_sync", user=uploader, entity=entity,
+                       params={"meta": meta.model_dump(mode="json"), "token_id": token_id,
+                               "upload_id": meta.upload_id},
+                       status_path="/connector/jobs", reply=reply)
+
+
+def run_background_import(db: Session, entity: Entity, uploader: User, params: dict) -> dict:
+    """The job: the same import the last part's request runs for older connectors."""
+    meta = UploadMetadata.model_validate(params["meta"])
+    previous_binding = (entity.tally_company_guid, entity.tally_company_name)
+    bind_needed = entity.tally_company_guid != meta.company_guid and plan_binding(
+        db, entity.organization_id, entity, meta.company_guid, rebind=False)
+    return _import(db, token_id=params["token_id"], entity=entity, uploader=uploader, meta=meta, xml=b"",
+                   bind_needed=bind_needed, previous_binding=previous_binding)

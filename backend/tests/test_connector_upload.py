@@ -1032,3 +1032,108 @@ def test_clean_sync_settles_an_earlier_refusal():
     assert _entity_row(ctx["entity_id"]).tally_rollforward_rejection is None
     [batch] = _batches(ctx["entity_id"])
     assert "rollforward_override" not in batch.source_metadata
+
+
+# --- connector 0.4: the import runs as a background job the connector polls ---
+
+@pytest.fixture
+def background(monkeypatch):
+    """Sync import jobs wait until `run()`, after the request that queued them: run inside it, on Postgres a job
+    would join the request's transaction on the shared test connection and be rolled back when the request ends."""
+    from app import jobs
+    from app.jobs import runner
+
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.setattr(runner, "SessionLocal", TestingSessionLocal)
+    queued: list[str] = []
+    monkeypatch.setattr(jobs, "start_thread", queued.append)
+
+    class Jobs:
+        @staticmethod
+        def run():
+            while queued:
+                runner.run_job(queued.pop(0))
+
+    return Jobs
+
+
+def _async_sync_upload(ctx, parts: list[bytes], voucher_count: int = 7):
+    upload_id = hashlib.sha256(b"".join(parts)).hexdigest()
+    responses = [_upload(ctx["token"], xml=part, entity_id=ctx["entity_id"], report_type="tally_sync_part",
+                         upload_id=upload_id, part_index=index, part_count=len(parts), voucher_count=voucher_count,
+                         connector_version="0.4.0")
+                 for index, part in enumerate(parts)]
+    for response in responses[:-1]:
+        assert response.status_code == 200, response.text
+    return responses[-1]
+
+
+def _poll(token: str, reply) -> dict:
+    assert reply.status_code == 202, reply.text
+    assert reply.json()["status_url"] == f"/connector/jobs/{reply.json()['job_id']}"
+    response = client.get(reply.json()["status_url"], headers=_bearer(token))
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_last_part_of_a_04_sync_queues_the_import_and_the_job_holds_the_reply(background):
+    ctx = _setup()
+    reply = _async_sync_upload(ctx, _sync_parts((4, 3)))
+    assert reply.json()["parts_received"] == 3 and reply.json()["import_batch_id"] is None
+    background.run()
+    job = _poll(ctx["token"], reply)
+    assert job["status"] == "succeeded" and job["error"] is None
+    assert job["result"]["vouchers"] > 0 and job["result"]["import_batch_id"] is not None
+    [batch] = _batches(ctx["entity_id"])
+    assert batch.status == "ACTIVE" and batch.id == job["result"]["import_batch_id"]
+    assert _staged_parts(ctx["entity_id"]) == 0
+
+
+def test_04_sync_refused_for_roll_forward_fails_the_job_with_the_same_detail(background):
+    ctx = _setup()
+    reply = _async_sync_upload(ctx, _unrolled_parts())
+    background.run()
+    job = _poll(ctx["token"], reply)
+    assert job["status"] == "failed" and job["result"] is None
+    assert job["error"]["status_code"] == 422
+    assert job["error"]["detail"]["code"] == "rollforward_mismatch"
+    assert _entity_row(ctx["entity_id"]).tally_rollforward_rejection["ledger_count"] == 1
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_last_part_sent_again_while_the_import_waits_polls_the_same_job(background):
+    ctx = _setup()
+    parts = _sync_parts((4, 3))
+    first = _async_sync_upload(ctx, parts)
+    again = _upload(ctx["token"], xml=parts[-1], entity_id=ctx["entity_id"], report_type="tally_sync_part",
+                    upload_id=hashlib.sha256(b"".join(parts)).hexdigest(), part_index=len(parts) - 1,
+                    part_count=len(parts), voucher_count=7, connector_version="0.4.0")
+    assert again.status_code == 202 and again.json()["job_id"] == first.json()["job_id"]
+    assert _poll(ctx["token"], again)["status"] == "queued"
+
+
+def test_import_job_is_hidden_from_other_tokens(background):
+    ctx = _setup()
+    other = _setup()
+    reply = _async_sync_upload(ctx, _sync_parts((4, 3)))
+    assert client.get(reply.json()["status_url"], headers=_bearer(other["token"])).status_code == 404
+    assert client.get("/connector/jobs/no-such-job", headers=_bearer(ctx["token"])).status_code == 404
+
+
+def test_03_sync_still_imports_in_the_last_parts_request(background):
+    ctx = _setup()
+    reply = _sync_upload(ctx, _sync_parts((4, 3)))
+    assert reply.status_code == 200 and reply.json()["import_batch_id"] is not None
+
+
+def test_import_cut_off_by_a_restart_is_closed_when_the_api_starts(background):
+    from app.jobs import runner
+    from app.jobs.models import BackgroundJob
+
+    ctx = _setup()
+    reply = _async_sync_upload(ctx, _sync_parts((4, 3)))
+    assert runner.fail_orphaned_thread_jobs() == 1
+    job = _poll(ctx["token"], reply)
+    assert job["status"] == "failed" and job["error"]["detail"]["code"] == "import_interrupted"
+    with TestingSessionLocal() as db:
+        assert db.get(BackgroundJob, reply.json()["job_id"]).payload is None

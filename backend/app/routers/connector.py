@@ -15,6 +15,7 @@ from app.auth.security import get_current_user
 from app.db.models import ConnectorToken, Entity, Organization, User
 from app.db.session import get_db
 from app.ingestion import connector_upload
+from app.jobs.models import BackgroundJob
 from app.clock import utcnow
 
 MIN_CONNECTOR_VERSION = "0.1.0"
@@ -221,6 +222,25 @@ def upload_export(
     db: Session = Depends(get_db),
 ):
     return connector_upload.process_upload(db, token=token, file=file, metadata_raw=metadata)
+
+
+@router.get("/jobs/{job_id}")
+def get_import_job(
+    job_id: str,
+    token: ConnectorToken = Depends(get_connector_token),
+    db: Session = Depends(get_db),
+):
+    """A sync set's import, as the connector polls it: the upload reply once it succeeds, the refusal if it fails."""
+    job = db.get(BackgroundJob, job_id)
+    if job is None or job.kind != "tally_sync" or job.organization_id != token.organization_id \
+            or job.params_json.get("token_id") != token.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Import not found.")
+    return {
+        "job_id": job.id,
+        "status": job.status,
+        "result": job.result_json,
+        "error": {"status_code": job.error_status, "detail": job.error_detail} if job.status == "failed" else None,
+    }
 
 
 @router.get("/download")
