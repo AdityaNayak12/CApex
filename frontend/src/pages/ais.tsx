@@ -55,6 +55,10 @@ function Pager({ page, total, set }: { page: number; total: number; set: (p: num
 const pageOf = (page: number, total: number) => Math.min(page, Math.max(1, Math.ceil(total / PAGE_SIZE)));
 const slice = <T,>(rows: T[], page: number) => rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
+// The two one-sided tabs: each lists only the run's exceptions with that code.
+const SIDE_CODE = { not_in_books: "NOT_IN_BOOKS", not_in_ais: "NOT_IN_AIS" } as const;
+type View = "findings" | keyof typeof SIDE_CODE | "parties";
+
 const statusPill = (status: string) => (status === "confirmed" ? "pass" : status === "suggested" ? "warn" : "draft");
 
 export default function AisPage() {
@@ -78,7 +82,7 @@ export default function AisPage() {
   const [partyDraft, setPartyDraft] = useState<Record<string, string>>({});
   const [mappingRationale, setMappingRationale] = useState("");
   const [linkRationale, setLinkRationale] = useState("");
-  const [view, setView] = useState<"findings" | "parties">("findings");
+  const [view, setView] = useState<View>("findings");
   const [excPage, setExcPage] = useState(1);
   const [partyPage, setPartyPage] = useState(1);
   const sequence = useRef(0);
@@ -145,7 +149,10 @@ export default function AisPage() {
   const reconcilable = (mappings?.categories ?? []).filter((c) => c.reconcile);
   const pending = (links?.counterparties ?? []).filter((c) => !c.confirmed);
   const chosen = pending.filter((c) => partyDraft[c.counterparty_id]);
-  const exceptions = run?.exceptions ?? [];
+  const allExceptions = run?.exceptions ?? [];
+  const sideOf = (code: string) => allExceptions.filter((e) => e.code === code);
+  const exceptions = view === "not_in_books" || view === "not_in_ais" ? sideOf(SIDE_CODE[view]) : allExceptions;
+  const openCount = (code: string) => (run ? sideOf(code).filter((e) => e.state === "open").length : undefined);
   const excPageSafe = pageOf(excPage, exceptions.length);
   const parties = links?.counterparties ?? [];
   const partyPageSafe = pageOf(partyPage, parties.length);
@@ -330,14 +337,19 @@ export default function AisPage() {
         <SegTabs
           tabs={[
             { key: "findings", label: "Findings", count: run ? run.open_exceptions : undefined },
+            { key: "not_in_books", label: "In AIS, not in books", count: openCount(SIDE_CODE.not_in_books) },
+            { key: "not_in_ais", label: "In books, not in AIS", count: openCount(SIDE_CODE.not_in_ais) },
             { key: "parties", label: "Reporting parties", count: pending.length || undefined },
           ]}
           cur={view}
-          set={setView}
+          set={(v) => {
+            setView(v);
+            setExcPage(1);
+          }}
         />
       </div>
 
-      {view === "findings" && !run && <div className="mt-4"><Empty text="No run yet. Confirm the categories and reporting parties, then run the AIS reconciliation." /></div>}
+      {view !== "parties" && !run && <div className="mt-4"><Empty text="No run yet. Confirm the categories and reporting parties, then run the AIS reconciliation." /></div>}
 
       {view === "parties" && !links && <div className="mt-4"><Empty text="Upload the AIS to list its reporting parties." /></div>}
 
@@ -416,41 +428,49 @@ export default function AisPage() {
           )}
         </Card>
       )}
-      {view === "findings" && run && (
+      {view !== "parties" && run && (
         <>
-          <Card className="mt-4" title="Results by category" action={<Chip>run #{run.id} · {run.created_at.slice(0, 10)}</Chip>} pad={false}>
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead>
-                  <tr className="border-b">
-                    <Th>Category</Th>
-                    <Th right>AIS</Th>
-                    <Th right>Books</Th>
-                    <Th right>Matched AIS value</Th>
-                    <Th right>Open</Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {Object.entries(run.summary).map(([category, s]) => (
-                    <tr key={category} className="border-b last:border-0">
-                      <Td>{s.label}</Td>
-                      <Td right mono>{inr(money(s.ais_total))}</Td>
-                      <Td right mono>{inr(money(s.books_total))}</Td>
-                      <Td right mono>{inr(money(s.matched_ais_value))}</Td>
-                      <Td right mono>{s.exceptions}</Td>
+          {view === "findings" && (
+            <Card className="mt-4" title="Results by category" action={<Chip>run #{run.id} · {run.created_at.slice(0, 10)}</Chip>} pad={false}>
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b">
+                      <Th>Category</Th>
+                      <Th right>AIS</Th>
+                      <Th right>Books</Th>
+                      <Th right>Matched AIS value</Th>
+                      <Th right>Open</Th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <p className="border-t p-3 text-[11px] text-muted-foreground">
-              {run.config.rounding_tolerance !== undefined ? `Rounding tolerance ${inr(money(run.config.rounding_tolerance))}` : "Exact match only, no tolerance"}, cut-off window {run.config.cutoff_days} days ({run.config.version}). Fingerprint <span className="mono">{run.result_fingerprint.slice(0, 12)}</span>.
-            </p>
-          </Card>
+                  </thead>
+                  <tbody>
+                    {Object.entries(run.summary).map(([category, s]) => (
+                      <tr key={category} className="border-b last:border-0">
+                        <Td>{s.label}</Td>
+                        <Td right mono>{inr(money(s.ais_total))}</Td>
+                        <Td right mono>{inr(money(s.books_total))}</Td>
+                        <Td right mono>{inr(money(s.matched_ais_value))}</Td>
+                        <Td right mono>{s.exceptions}</Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="border-t p-3 text-[11px] text-muted-foreground">
+                {run.config.rounding_tolerance !== undefined ? `Rounding tolerance ${inr(money(run.config.rounding_tolerance))}` : "Exact match only, no tolerance"}, cut-off window {run.config.cutoff_days} days ({run.config.version}). Fingerprint <span className="mono">{run.result_fingerprint.slice(0, 12)}</span>.
+              </p>
+            </Card>
+          )}
 
-          <Card className="mt-4" title="Exceptions" pad={false}>
+          <Card className="mt-4" title={view === "not_in_books" ? "In AIS, not in books" : view === "not_in_ais" ? "In books, not in AIS" : "Exceptions"} pad={false}>
             {exceptions.length === 0 ? (
-              <div className="p-4 text-[12px] text-muted-foreground">No exceptions: every mapped category and party agrees with the books.</div>
+              <div className="p-4 text-[12px] text-muted-foreground">
+                {view === "not_in_books"
+                  ? "Nothing the AIS reports is missing from the books."
+                  : view === "not_in_ais"
+                    ? "No books amount is missing from the AIS."
+                    : "No exceptions: every mapped category and party agrees with the books."}
+              </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full">
