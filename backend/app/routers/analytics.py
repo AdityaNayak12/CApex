@@ -150,7 +150,8 @@ def _active_snapshots(db: Session, engagement: Engagement) -> tuple[dict[str, An
     return resolution, active_ids, snapshots
 
 
-def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, Any]:
+def _dataset_for_engagement(db: Session, engagement: Engagement, *, with_lines: bool = True) -> dict[str, Any]:
+    """with_lines=False leaves journal_entries empty, for callers that only need the trial balance."""
     requested_year = _financial_year(engagement)
     resolution, active_ids, snapshots = _active_snapshots(db, engagement)
     year = resolution.get("financial_year") or requested_year
@@ -184,7 +185,9 @@ def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, An
         line_query = line_query.where(JournalEntry.posting_date <= engagement.period_end)
     account_by_id = {account.id: account for account in accounts}
     entries_by_id: dict[int, dict[str, Any]] = {}
-    for entry_id, document_id, posting_date, document_date, line_id, account_id, amount, side, customer, supplier, dimensions, metadata in (db.execute(line_query) if active_ids else ()):
+    # Stream the rows: a full year's lines with their JSON metadata, fetched at once, ran the server out of memory.
+    rows = db.execute(line_query, execution_options={"yield_per": 2000}) if active_ids and with_lines else ()
+    for entry_id, document_id, posting_date, document_date, line_id, account_id, amount, side, customer, supplier, dimensions, metadata in rows:
         entry = entries_by_id.get(entry_id)
         if entry is None:
             entry = entries_by_id[entry_id] = {"id": entry_id, "source_document_id": document_id, "posting_date": posting_date, "document_date": document_date, "lines": []}
@@ -198,8 +201,7 @@ def _dataset_for_engagement(db: Session, engagement: Engagement) -> dict[str, An
             "side": side,
             "customer": customer,
             "supplier": supplier,
-            "dimensions": dimensions or {},
-            "source_metadata": metadata or {},
+            # dimensions and source_metadata stay out: the engine reads them only for the due date, taken here.
             "due_date": _line_due_date(SimpleNamespace(dimensions=dimensions, source_metadata=metadata)),
             "account_name": getattr(account, "name", None),
             "account_group": getattr(account, "group_name", None),

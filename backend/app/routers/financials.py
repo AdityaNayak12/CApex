@@ -179,7 +179,7 @@ def get_mapping(engagement_id: int, db: Session = Depends(get_db), current_user:
     year = _year(engagement)
     pack = _pack(db, engagement)
     accounts = _accounts(db, engagement)
-    dataset = _dataset_for_engagement(db, engagement)
+    dataset = _dataset_for_engagement(db, engagement, with_lines=False)
     closing: dict[int, Any] = {}
     for snap in dataset["snapshots"]:
         closing[snap["ledger_account_id"]] = closing.get(snap["ledger_account_id"], 0) + snap["closing_balance"]
@@ -240,7 +240,7 @@ def accept_suggestions(engagement_id: int, payload: BulkAcceptInput, db: Session
     year = _year(engagement)
     pack = _pack(db, engagement)
     accounts = _accounts(db, engagement)
-    in_tb = {snap["ledger_account_id"] for snap in _dataset_for_engagement(db, engagement)["snapshots"]}
+    in_tb = {snap["ledger_account_id"] for snap in _dataset_for_engagement(db, engagement, with_lines=False)["snapshots"]}
     reviewed = _reviewed_codes(_mappings(db, engagement, year), pack)
     prior = _prior_codes(db, engagement, year)
     accepted = []
