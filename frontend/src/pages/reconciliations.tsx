@@ -28,7 +28,6 @@ import {
   bookFileLabel,
   booksFileRequired,
   canDiscardRecon,
-  defaultDayWindow,
   exceptionReasonCounts,
   exceptionRows,
   groupReconRows,
@@ -79,7 +78,6 @@ export default function ReconciliationsPage() {
   const [bankLedgers, setBankLedgers] = useState<BankLedger[]>([]);
   const [bookLedgerId, setBookLedgerId] = useState<number | null>(null);
   const [amountTolerance, setAmountTolerance] = useState("0.01");
-  const [dayWindow, setDayWindow] = useState(String(defaultDayWindow("gst_2b_purchases")));
   const [sourceJson, setSourceJson] = useState("");
   const [bookJson, setBookJson] = useState("");
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
@@ -133,10 +131,7 @@ export default function ReconciliationsPage() {
   const groups = useMemo(() => groupReconRows(recons), [recons]);
 
   const openPanel = (k?: ReconciliationKind) => {
-    if (k) {
-      setKind(k);
-      setDayWindow(String(defaultDayWindow(k)));
-    }
+    if (k) setKind(k);
     setPanel(true);
   };
 
@@ -146,7 +141,6 @@ export default function ReconciliationsPage() {
       return;
     }
     setKind(value);
-    setDayWindow(String(defaultDayWindow(value)));
     if (value === "bank") setSourceFiles((prev) => prev.slice(0, 1)); // a bank statement is matched one file at a time
     setIdempotencyKey(newIdempotencyKey());
   };
@@ -164,9 +158,8 @@ export default function ReconciliationsPage() {
       return;
     }
     const amount = amountTolerance.trim() || "0";
-    const days = Number(dayWindow || "0");
-    if (!/^\d+(\.\d{1,2})?$/.test(amount) || !Number.isInteger(days) || days < 0 || days > 366) {
-      toast("Check the tolerance", "Amount: rupees, up to 2 decimals. Day window: a whole number from 0 to 366.", "info");
+    if (!/^\d+(\.\d{1,2})?$/.test(amount)) {
+      toast("Check the tolerance", "Amount: rupees, up to 2 decimals.", "info");
       return;
     }
     let sourceRows: Array<Record<string, unknown>> = [];
@@ -183,7 +176,7 @@ export default function ReconciliationsPage() {
     }
     setImporting(true);
     try {
-      if (mode === "files" && sourceFiles.length) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFiles, ledgerBooks ? null : bookFile, idempotencyKey, ledgerBooks ? bookLedgerId : null, { amount, days }, fromTally);
+      if (mode === "files" && sourceFiles.length) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFiles, ledgerBooks ? null : bookFile, idempotencyKey, ledgerBooks ? bookLedgerId : null, { amount }, fromTally);
       else await createReconciliation(BASE_URL, authFetch, engagementId, { kind, source_rows: sourceRows, book_rows: bookRows, idempotency_key: idempotencyKey });
       toast(mode === "files" ? "Reconciliation imported" : "Reconciliation created");
       setSourceFiles([]);
@@ -362,11 +355,6 @@ export default function ReconciliationsPage() {
                   Amount tolerance (₹)
                   <input inputMode="decimal" value={amountTolerance} onChange={(e) => setAmountTolerance(e.target.value)} className={cn(inputCls, "mono")} />
                   <span className="text-[11px]">Differences up to this amount count as matched. Use 1 or 10 to absorb rounding.</span>
-                </label>
-                <label className={labelCls}>
-                  Day window
-                  <input inputMode="numeric" value={dayWindow} onChange={(e) => setDayWindow(e.target.value)} className={cn(inputCls, "mono")} />
-                  <span className="text-[11px]">Dates this many days apart still match. {kind === "bank" ? "3 covers cheque and NEFT clearing." : "0 means the dates must agree."}</span>
                 </label>
               </div>
             )}

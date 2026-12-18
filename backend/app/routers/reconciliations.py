@@ -54,8 +54,6 @@ class ReconciliationInput(BaseModel):
     source_rows: list[dict[str, Any]] = Field(default_factory=list)
     book_rows: list[dict[str, Any]] = Field(default_factory=list)
     amount_tolerance: Decimal = Field(default=Decimal("0.01"), ge=0)
-    date_tolerance_days: int = Field(default=0, ge=0, le=366)
-    timing_tolerance_days: int | None = Field(default=None, ge=0, le=366)
     idempotency_key: str | None = Field(default=None, max_length=255)
     evidence_reference: dict[str, Any] = Field(default_factory=dict)
 
@@ -190,13 +188,13 @@ def _row_payload(rows: list[dict[str, Any]], role: str) -> list[dict[str, Any]]:
     return [_canonical_row(row, index, role) for index, row in enumerate(rows)]
 
 
-def _fingerprint(kind: str, source_rows: list[dict[str, Any]], book_rows: list[dict[str, Any]], *, amount_tolerance: Decimal = Decimal("0.01"), date_tolerance_days: int = 0, timing_tolerance_days: int | None = None, evidence_reference: dict[str, Any] | None = None, source_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, book_file: tuple[str, str, dict[str, Any], bytes | None] | None = None) -> str:
+def _fingerprint(kind: str, source_rows: list[dict[str, Any]], book_rows: list[dict[str, Any]], *, amount_tolerance: Decimal = Decimal("0.01"), evidence_reference: dict[str, Any] | None = None, source_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, book_file: tuple[str, str, dict[str, Any], bytes | None] | None = None) -> str:
     def file_identity(value: tuple[str, str, dict[str, Any], bytes | None] | None) -> dict[str, Any] | None:
         if value is None:
             return None
         filename, media_type, metadata, content = value
         return {"filename": filename, "media_type": media_type, "metadata": metadata, "sha256": hashlib.sha256(content).hexdigest() if content is not None else None}
-    body = {"kind": kind, "source": source_rows, "book": book_rows, "tolerances": {"amount": format(amount_tolerance, "f"), "date_days": date_tolerance_days, "timing_days": timing_tolerance_days}, "evidence_reference": evidence_reference or {}, "source_file": [file_identity(item) for item in source_file] if isinstance(source_file, list) else file_identity(source_file), "book_file": file_identity(book_file)}
+    body = {"kind": kind, "source": source_rows, "book": book_rows, "tolerances": {"amount": format(amount_tolerance, "f")}, "evidence_reference": evidence_reference or {}, "source_file": [file_identity(item) for item in source_file] if isinstance(source_file, list) else file_identity(source_file), "book_file": file_identity(book_file)}
     body = json.dumps(body, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(body.encode()).hexdigest()
 
@@ -397,7 +395,7 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
         source_rows = _row_payload(source_rows if source_rows is not None else payload.source_rows, "source")
         parts = [(source_rows, source_file)]
     book_rows = _row_payload(book_rows if book_rows is not None else payload.book_rows, "book")
-    fingerprint = _fingerprint(payload.kind, source_rows, book_rows, amount_tolerance=payload.amount_tolerance, date_tolerance_days=payload.date_tolerance_days, timing_tolerance_days=payload.timing_tolerance_days, evidence_reference=payload.evidence_reference, source_file=[file_data for _, file_data in parts] if source_parts is not None else source_file, book_file=book_file)
+    fingerprint = _fingerprint(payload.kind, source_rows, book_rows, amount_tolerance=payload.amount_tolerance, evidence_reference=payload.evidence_reference, source_file=[file_data for _, file_data in parts] if source_parts is not None else source_file, book_file=book_file)
     if payload.idempotency_key:
         existing = db.scalar(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind == payload.kind, Reconciliation.idempotency_key == payload.idempotency_key))
         if existing is not None:
@@ -412,11 +410,7 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
         entity_id=engagement.entity_id,
         kind=payload.kind,
         status="not_started",
-        tolerance_config={
-            "amount_tolerance": format(payload.amount_tolerance, "f"),
-            "date_tolerance_days": payload.date_tolerance_days,
-            "timing_tolerance_days": payload.timing_tolerance_days if payload.timing_tolerance_days is not None else payload.date_tolerance_days,
-        },
+        tolerance_config={"amount_tolerance": format(payload.amount_tolerance, "f")},
         input_fingerprint=fingerprint,
         idempotency_key=payload.idempotency_key,
         created_by_user_id=user.id,
@@ -457,7 +451,6 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
     else:
         options = {
             "amount_tolerance": payload.amount_tolerance,
-            "date_tolerance_days": payload.timing_tolerance_days if payload.timing_tolerance_days is not None else payload.date_tolerance_days,
             "evidence_reference": {**payload.evidence_reference, "reconciliation_source_ids": source_ids},
         }
         try:
@@ -534,7 +527,6 @@ def import_reconciliation(
     books_from_tally: bool = Form(False),
     idempotency_key: str | None = Form(None),
     amount_tolerance: Decimal = Form(Decimal("0.01")),
-    date_tolerance_days: int = Form(0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -615,10 +607,10 @@ def import_reconciliation(
     files_data = [(name, media, {**metadata, "validation_status": status_}, evidence) for name, _, media, status_, metadata, evidence in parsed]
     shas = [hashlib.sha256(evidence).hexdigest() if evidence else None for *_, evidence in files_data]
     if len(parsed) == 1:
-        payload = ReconciliationInput(kind=normalized_kind, amount_tolerance=amount_tolerance, date_tolerance_days=date_tolerance_days, idempotency_key=idempotency_key, evidence_reference={"source_sha256": shas[0]})
+        payload = ReconciliationInput(kind=normalized_kind, amount_tolerance=amount_tolerance, idempotency_key=idempotency_key, evidence_reference={"source_sha256": shas[0]})
         row = _create(db, engagement, current_user, payload, source_rows=source_rows, book_rows=book_rows, source_file=files_data[0], book_file=book_data, response=response)
     else:
-        payload = ReconciliationInput(kind=normalized_kind, amount_tolerance=amount_tolerance, date_tolerance_days=date_tolerance_days, idempotency_key=idempotency_key, evidence_reference={"source_sha256": shas})
+        payload = ReconciliationInput(kind=normalized_kind, amount_tolerance=amount_tolerance, idempotency_key=idempotency_key, evidence_reference={"source_sha256": shas})
         row = _create(db, engagement, current_user, payload, book_rows=book_rows, source_parts=[(rows, file_data) for (_, rows, *_), file_data in zip(parsed, files_data)], book_file=book_data, response=response)
     return _response(row)
 
@@ -707,7 +699,6 @@ def _match(row: Reconciliation, statutory: list[dict[str, Any]], books: list[dic
         statutory,
         books,
         amount_tolerance=Decimal(str((row.tolerance_config or {}).get("amount_tolerance", "0.01"))),
-        date_tolerance_days=int((row.tolerance_config or {}).get("date_tolerance_days", 0)),
         evidence_reference={"reconciliation_source_ids": source_ids},
     )
 
