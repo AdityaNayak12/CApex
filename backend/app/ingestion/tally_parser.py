@@ -128,6 +128,10 @@ def _tax_details(ledger: etree._Element) -> dict[str, Any]:
         value = _text(ledger, tag)
         if value is not None:
             details[key] = value
+    # TallyPrime 3+ keeps the GSTIN in dated registration details and may leave PARTYGSTIN empty; the latest one wins.
+    registrations = [(_text(node, "APPLICABLEFROM") or "", _text(node, "GSTIN")) for node in _children(ledger, "LEDGSTREGDETAILS.LIST")]
+    if latest := max((r for r in registrations if r[1]), default=None):
+        details["gstin"] = latest[1]
     if "gstin" in details:
         details["gstin"] = details["gstin"].upper().replace(" ", "")
     if "pan" in details:
@@ -463,6 +467,9 @@ def _parse_vouchers(
         reference = _text(voucher, "REFERENCE")  # supplier's invoice number on a purchase voucher
         if reference:
             parsed_voucher["reference"] = reference
+        party_gstin = _text(voucher, "PARTYGSTIN")  # the party's GSTIN as of this voucher, even when its ledger has none
+        if party_gstin:
+            parsed_voucher["party_gstin"] = party_gstin.upper().replace(" ", "")
         vouchers.append(parsed_voucher)
     return vouchers, skipped
 

@@ -79,3 +79,19 @@ def test_entity_pan_migration_backfills_from_gstin(tmp_path):
     down = _alembic(db_path, "downgrade", "20261206_email_verification")
     assert down.returncode == 0, down.stderr
     assert "pan" not in {c["name"] for c in inspect(create_engine(f"sqlite:///{db_path}")).get_columns("entities")}
+
+
+def test_tally_gstin_from_registration_details_and_voucher():
+    # TallyPrime 3+: GSTIN in dated registration details, PARTYGSTIN empty; the voucher carries the party's GSTIN too.
+    xml = b"""<ENVELOPE><BODY><DATA><COLLECTION>
+      <LEDGER NAME="Magic Tech"><PARENT>Sundry Debtors</PARENT><OPENINGBALANCE>0</OPENINGBALANCE><PARTYGSTIN></PARTYGSTIN>
+        <LEDGSTREGDETAILS.LIST><APPLICABLEFROM>20170701</APPLICABLEFROM><GSTIN>06AAAAA1111A1Z1</GSTIN></LEDGSTREGDETAILS.LIST>
+        <LEDGSTREGDETAILS.LIST><APPLICABLEFROM>20240401</APPLICABLEFROM><GSTIN>07aaaaa1111a1z2</GSTIN></LEDGSTREGDETAILS.LIST></LEDGER>
+      <LEDGER NAME="Services"><PARENT>Sales Accounts</PARENT><OPENINGBALANCE>0</OPENINGBALANCE></LEDGER>
+      <VOUCHER VCHTYPE="Sales"><DATE>20250510</DATE><VOUCHERNUMBER>S1</VOUCHERNUMBER><PARTYGSTIN>07aaaaa1111a1z2</PARTYGSTIN>
+        <ALLLEDGERENTRIES.LIST><LEDGERNAME>Magic Tech</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-100</AMOUNT></ALLLEDGERENTRIES.LIST>
+        <ALLLEDGERENTRIES.LIST><LEDGERNAME>Services</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>100</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>
+    </COLLECTION></DATA></BODY></ENVELOPE>"""
+    parsed = parse_tally_xml(xml, fallback_entity_name="X", fallback_period_start=date(2025, 4, 1), fallback_period_end=date(2026, 3, 31), balance_sign="tally")
+    assert next(l for l in parsed["ledgers"] if l["name"] == "Magic Tech")["tax_details"] == {"gstin": "07AAAAA1111A1Z2"}
+    assert parsed["vouchers"][0]["party_gstin"] == "07AAAAA1111A1Z2"
