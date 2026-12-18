@@ -184,6 +184,10 @@ class ApiClient:
         finally:
             body.close()
 
+    def import_job(self, job_id: str) -> Dict[str, Any]:
+        """The server's import of a sync set, started by its last part (connector 0.4)."""
+        return self._json("GET", "/connector/jobs/{}".format(urllib.parse.quote(str(job_id), safe="")))
+
     # --- plumbing ---
 
     def _json(self, method: str, path: str, body: Any = None, content_type: Optional[str] = None,

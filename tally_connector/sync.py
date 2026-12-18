@@ -40,6 +40,9 @@ _LINEERROR_CHARS = 2048
 PART_XML_BYTES = 24 * 1024 * 1024
 # About 2.4 KB a voucher on real Tally (probe 0.6): about 20 MB a chunk. A bigger chunk is halved and pulled again.
 CHUNK_VOUCHERS = 8000
+# The server imports a sync set after its last part; the connector polls until it ends (job timeout is 30 min).
+IMPORT_POLL_S = 5.0
+IMPORT_WAIT_S = 40 * 60
 CANARY_FIX = ("Tally is not answering for '{}'. Look at the Tally window for an open message, prompt or "
               "'please wait', close it, check the company is open, then sync again.")
 
@@ -211,6 +214,8 @@ class _Run:
         try:
             reply = retry(lambda: self.api.upload(item.gz_path, item.metadata), self.cfg.max_retries,
                           sleep=self.sleep, on_retry=on_retry, should_stop=self.cancelled)
+            if reply.get("job_id"):
+                reply = self.await_import(name, str(reply["job_id"]))
         except TransientApiError as exc:
             self.spool.mark_failed(item, str(exc))
             if exc.code == "network_error":
@@ -238,6 +243,30 @@ class _Run:
         if reply.get("idempotent_replay"):
             return ItemResult(name, REPLAY, "{}Server already had this exact export: {}".format(label, detail), batch_id)
         return ItemResult(name, UPLOADED, "{}{}".format(label, detail), batch_id)
+
+    def await_import(self, name: str, job_id: str) -> dict:
+        """Poll the import the last part started. A failed import raises as an inline upload would have; one not
+        over yet raises TransientApiError, so the last part stays queued and the next sync finds the same import."""
+        self.log("{}: all parts sent; the server is importing".format(name))
+        for _ in range(int(IMPORT_WAIT_S / IMPORT_POLL_S)):
+            if self.cancelled():
+                raise TransientApiError(0, "cancelled", "Cancelled while the server was importing.")
+            job = retry(lambda: self.api.import_job(job_id), self.cfg.max_retries,
+                        sleep=self.sleep, should_stop=self.cancelled)
+            if job.get("status") == "succeeded":
+                return job.get("result") or {}
+            if job.get("status") == "failed":
+                error = job.get("error") or {}
+                detail = error.get("detail")
+                code, message = (detail.get("code"), detail.get("message")) if isinstance(detail, dict) else (None, detail)
+                status = int(error.get("status_code") or 500)
+                code, message = str(code or "http_{}".format(status)), str(message or "The import failed.")
+                if status >= 500:  # the server stopped mid-import: sending the last part again starts it again
+                    raise TransientApiError(status, code, message)
+                raise PermanentApiError(status, code, message)
+            self.sleep(IMPORT_POLL_S)
+        raise TransientApiError(0, "import_slow", "The server was still importing after {} minutes."
+                                .format(IMPORT_WAIT_S // 60))
 
     def local_failure(self, item: SpoolItem, name: str, label: str, exc: BaseException) -> ItemResult:
         """A queued export could not be read or processed locally. Keep it spooled and carry on."""

@@ -494,3 +494,56 @@ def test_tally_answering_for_another_company_fails(env, monkeypatch):
     summary = env.run()
     assert summary.items[0].status == "failed" and "Close the other companies" in summary.items[0].message
     assert env.api.uploads() == []
+
+
+# --- connector 0.4: the server imports in the background and the connector polls ---
+
+def _polls(env):
+    return [r for r in env.api.requests if r["path"].startswith("/connector/jobs/")]
+
+
+def test_import_job_is_polled_until_it_succeeds(env):
+    env.api.job_script = [{"status": "queued", "result": None, "error": None},
+                          {"status": "running", "result": None, "error": None}]
+    slept = []
+    summary = env.run([_req(entity_id=1)], sleep=slept.append)
+    assert [i.status for i in summary.items] == ["uploaded"] and summary.items[0].import_batch_id == 2
+    assert summary.items[0].message.startswith("7 vouchers, 5 ledgers")
+    assert len(_polls(env)) == 3 and slept == [sync.IMPORT_POLL_S] * 2
+    assert env.spool.pending() == [] and summary.exit_code == 0
+
+
+def test_import_refused_by_the_server_fails_and_drops_the_part(env):
+    env.api.job_script = [{"status": "failed", "result": None, "error": {"status_code": 422, "detail": {
+        "code": "rollforward_mismatch", "message": "3 ledgers do not roll forward."}}}]
+    summary = env.run([_req(entity_id=1)])
+    assert summary.items[0].status == "failed" and summary.exit_code == 1
+    assert "3 ledgers do not roll forward. (rollforward_mismatch)" in summary.items[0].message
+    assert env.spool.pending() == []
+
+
+def test_import_cut_off_by_a_server_restart_keeps_the_last_part_for_the_next_sync(env):
+    env.api.job_script = [{"status": "failed", "result": None, "error": {"status_code": 503, "detail": {
+        "code": "import_interrupted", "message": "The server restarted during the import. Sync again."}}}]
+    summary = env.run([_req(entity_id=1)])
+    assert summary.items[0].status == "spooled" and summary.exit_code == 4
+    [kept] = env.spool.pending()
+    assert kept.metadata["part_index"] == 1
+    again = env.run([])  # drain: the last part goes again, which starts the import again
+    assert [i.status for i in again.items] == ["replay"] and env.spool.pending() == []
+
+
+def test_import_still_running_after_the_wait_keeps_the_last_part(env, monkeypatch):
+    monkeypatch.setattr(sync, "IMPORT_WAIT_S", 2 * sync.IMPORT_POLL_S)
+    env.api.job_script = [{"status": "running", "result": None, "error": None}] * 2
+    summary = env.run([_req(entity_id=1)])
+    assert summary.items[0].status == "spooled" and "still importing" in summary.items[0].message
+    assert len(env.spool.pending()) == 1
+
+
+def test_cancel_while_the_server_imports_keeps_the_last_part(env):
+    cancel = threading.Event()
+    env.api.job_script = [{"status": "running", "result": None, "error": None}]
+    summary = env.run([_req(entity_id=1)], cancel=cancel, sleep=lambda seconds: cancel.set())
+    assert summary.items[0].status == "spooled" and "Cancelled" in summary.items[0].message
+    assert len(env.spool.pending()) == 1
