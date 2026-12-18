@@ -247,9 +247,19 @@ def _summary_row(code: str, label: str, value_key: str, taxable: Decimal | None,
     return row
 
 
+def _is_journal(entry: Mapping[str, Any]) -> bool:
+    # shortcut: by voucher type name, so a custom journal type not named "Journal" still counts; read the base type once the connector pulls it.
+    return "journal" in str(entry.get("document_type") or "").lower()
+
+
+def _journal_reversal(entry: Mapping[str, Any], c: Ledgers) -> bool:
+    """A Journal that takes income back (a year-end move to unbilled revenue): no credit note was issued, and Tally books those as their own voucher type."""
+    return _is_journal(entry) and _sum(entry["lines"], c.revenue) > 0
+
+
 def _no_gst_sale(entry: Mapping[str, Any], c: Ledgers) -> Decimal:
-    """Taxable value of a sales voucher that charges no GST (nil, exempt, non-GST or an export under LUT), else 0."""
-    if _gst_lines(entry, c):
+    """Taxable value of a sales voucher that charges no GST (nil, exempt, non-GST or an export under LUT), else 0. A Journal is no sale."""
+    if _gst_lines(entry, c) or _is_journal(entry):
         return ZERO
     return -_sum(entry["lines"], c.sales)
 
@@ -277,6 +287,8 @@ def gstr3b_figures(entries: Iterable[Mapping[str, Any]], c: Ledgers) -> tuple[li
     itc_heads, n_itc = _heads([], c, 1), 0
     for entry in entries:
         if _is_outward(entry, c):
+            if _journal_reversal(entry, c):
+                continue
             outward -= _sum(entry["lines"], c.revenue)
             for head, value in _heads(_gst_lines(entry, c), c, -1).items():
                 outward_heads[head] += value
@@ -306,6 +318,8 @@ def gstr1_figures(entries: Iterable[Mapping[str, Any]], c: Ledgers) -> tuple[lis
             if value := _no_gst_sale(entry, c):
                 buckets["8"]["taxable"] += value
                 buckets["8"]["n"] += 1
+            continue
+        if _journal_reversal(entry, c):
             continue
         taxable = -_sum(entry["lines"], c.revenue)
         heads = _heads(_gst_lines(entry, c), c, -1)
@@ -377,9 +391,18 @@ _LINE_BUILDERS = {
 _SUMMARY_BUILDERS = {"gstr1_sales": gstr1_figures, "gstr3b_books": gstr3b_figures}
 
 
+def _monthly(builder: Any, entries: list[Mapping[str, Any]], c: Ledgers) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Summary figures per posting month, so each monthly return is set beside its own month, not the whole period."""
+    months: dict[str, list[Mapping[str, Any]]] = {}
+    for entry in entries:
+        months.setdefault(entry["posting_date"].strftime("%Y-%m"), []).append(entry)
+    rows = [{**row, "row_id": f"tally:{month}:{row['reference']}", "month": month} for month in sorted(months) for row in builder(months[month], c)[0]]
+    return rows, {}
+
+
 def build(kind: str, entries: list[Mapping[str, Any]], c: Ledgers, *, summary: bool) -> tuple[list[dict[str, Any]], dict[str, Any], str]:
-    """Rows, metadata and file name. summary: the source is a PDF return, so give its table totals instead of lines."""
-    builder = (_SUMMARY_BUILDERS.get(kind) if summary else None) or _LINE_BUILDERS[kind]
-    rows, extra = builder(entries, c)
+    """Rows, metadata and file name. summary: the source is a PDF return, so give its table totals per month instead of lines."""
+    summary_builder = _SUMMARY_BUILDERS.get(kind) if summary else None
+    rows, extra = _monthly(summary_builder, entries, c) if summary_builder else _LINE_BUILDERS[kind](entries, c)
     name = (SUMMARY_NAMES.get(kind) if summary else None) or BOOK_NAMES[kind]
     return rows, {"validation_status": "validated", "row_count": len(rows), "source_family": "tally", **extra}, name
