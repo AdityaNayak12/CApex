@@ -13,7 +13,6 @@ from __future__ import annotations
 import codecs
 import hashlib
 import logging
-import os
 import re
 import socket
 import time
@@ -22,7 +21,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import date
-from typing import List, Union
+from typing import List, Optional, Tuple, Union
 from xml.sax.saxutils import escape
 
 from .config import Config
@@ -320,70 +319,82 @@ def build_ledger_request(company_name: str, period_start: date, period_end: date
 </ENVELOPE>""".encode("utf-8")
 
 
-@dataclass
-class PullResult:
-    path: str
-    bytes: int
-    sha256: str
-    voucher_count: int
-    line_count: int = 0
+# --- Year sync (connector 0.3) ----------------------------------------------------
+#
+# Tally Probe 0.6.1 on a real company: voucher date filters are exact only for windows from a 1st to a 31st,
+# so vouchers are never filtered on a date. A financial year (1 April to 31 March) is a safe scope, and AlterID
+# ranges are exact. See docs/tally-connector-audit/CONNECTOR_V2_DESIGN.md.
+
+CANARY_TIMEOUT_S = 30.0
+GROUP_FETCH = "Name, GUID, MasterID, Parent, ReservedName, IsRevenue, IsDeemedPositive, AffectsGrossProfit"
+LEDGER_FETCH = ("Name, GUID, MasterID, Parent, OpeningBalance, ClosingBalance, IncomeTaxNumber, IsTDSApplicable, "
+                "TDSApplicable, TDSRateName, TDSDeducteeType, TaxType, TDSDeducteeIsSpecialRate, "
+                "TDSDeducteeSpecialRate, PartyGSTIN")
+# Never BooksFrom or StartingFrom: the server reads a COMPANY's BOOKSFROM as the start of the year.
+IDENTITY_FETCH = "Name, GUID, AltVchID, AltMstID"
+CENSUS_FETCH = "GUID, AlterID, Date"
+VOUCHER_FETCH = ("GUID, VCHKEY, MasterID, AlterID, VoucherNumber, Date, VoucherTypeName, Narration, Reference, "
+                 "ReferenceDate, IsCancelled, IsOptional, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, "
+                 "AllLedgerEntries.IsDeemedPositive")
 
 
-_VOUCHER_TOKEN = "<vouchertypename"
-_LINE_TOKEN = "<ledgername"  # one per voucher ledger line; PARTYLEDGERNAME does not match
+def _collection(name: str, object_type: str, fetch: str, formulas: tuple = ()) -> str:
+    filters = ["{}F{}".format(name, i) for i in range(len(formulas))]
+    return ('<COLLECTION NAME="{name}" ISINITIALIZE="Yes"><TYPE>{type}</TYPE><FETCH>{fetch}</FETCH>{filter}'
+            "</COLLECTION>{systems}").format(
+        name=name, type=object_type, fetch=fetch,
+        filter="<FILTER>{}</FILTER>".format(", ".join(filters)) if filters else "",
+        systems="".join('<SYSTEM TYPE="Formulae" NAME="{}">{}</SYSTEM>'.format(n, f) for n, f in zip(filters, formulas)))
 
 
-def _scan_file(path: str):
-    """One streaming pass: size, sha256 of raw bytes, VOUCHERTYPENAME count (as the probe does), LEDGERNAME count."""
-    digest = hashlib.sha256()
-    size = 0
-    counts = {_VOUCHER_TOKEN: 0, _LINE_TOKEN: 0}
-    tails = dict.fromkeys(counts, "")
-    decoder = None
-    with open(path, "rb") as handle:
-        while True:
-            chunk = handle.read(READ_CHUNK_BYTES)
-            if not chunk:
-                break
-            if decoder is None:
-                decoder = codecs.getincrementaldecoder(sniff_codec(chunk[:4096]))("replace")
-            digest.update(chunk)
-            size += len(chunk)
-            text = decoder.decode(chunk).lower()
-            for token in counts:
-                joined = tails[token] + text
-                counts[token] += joined.count(token)
-                tails[token] = joined[-(len(token) - 1):]  # too short to hold a whole token, so no double count
-    return size, digest.hexdigest(), counts[_VOUCHER_TOKEN], counts[_LINE_TOKEN]
+def _request(request_id: str, company: str, tdl: str, start: Optional[date] = None,
+             end: Optional[date] = None) -> bytes:
+    dates = ('<SVFROMDATE TYPE="Date">{}</SVFROMDATE><SVTODATE TYPE="Date">{}</SVTODATE>'.format(
+        _tally_date(start), _tally_date(end)) if start else "")
+    return ("<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE>"
+            "<ID>{id}</ID></HEADER><BODY><DESC><STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>"
+            "<SVCURRENTCOMPANY>{company}</SVCURRENTCOMPANY>{dates}</STATICVARIABLES>"
+            "<TDL><TDLMESSAGE>{tdl}</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>").format(
+        id=request_id, company=escape(company), dates=dates, tdl=tdl).encode("utf-8")
 
 
-def pull_ledger_vouchers(cfg: Config, company: Union[Company, str], start: date, end: date,
-                         dest_path: str) -> PullResult:
-    """Stream Tally's ledger export for [start, end] to dest_path (atomic: .part then rename)."""
-    name = company.name if isinstance(company, Company) else str(company)
-    directory = os.path.dirname(os.path.abspath(dest_path))
-    os.makedirs(directory, exist_ok=True)
-    part = dest_path + ".part"
-    try:
-        post_to_file(cfg.tally_host, cfg.tally_port, build_ledger_request(name, start, end),
-                     cfg.tally_timeout_s, part)
-        size, sha256, count, lines = _scan_file(part)
-        os.replace(part, dest_path)
-    except BaseException:
-        if os.path.exists(part):
-            os.remove(part)
-        raise
-    return PullResult(path=dest_path, bytes=size, sha256=sha256, voucher_count=count, line_count=lines)
+_IDENTITY = _collection("TCIdentity", "Company", IDENTITY_FETCH, ("$Name = ##SVCurrentCompany",))
 
 
-# --- Splitting a large export ---------------------------------------------------
+def canary_request(company: str) -> bytes:
+    return _request("TCCanary", company, _collection("TCCanary", "Group", "Name"))
+
+
+def identity_request(company: str) -> bytes:
+    return _request("TCIdentity", company, _IDENTITY)
+
+
+def masters_request(company: str, start: date, end: date) -> bytes:
+    """Groups, ledgers (balances for the year) and the company identity, no vouchers."""
+    tdl = ('<COLLECTION NAME="TCMasters" ISINITIALIZE="Yes"><COLLECTION>TCIdentity, TCGroups, TCLedgers'
+           "</COLLECTION></COLLECTION>" + _IDENTITY + _collection("TCGroups", "Group", GROUP_FETCH)
+           + _collection("TCLedgers", "Ledger", LEDGER_FETCH))
+    return _request("TCMasters", company, tdl, start, end)
+
+
+def census_request(company: str, start: date, end: date) -> bytes:
+    return _request("TCCensus", company, _collection("TCCensus", "Voucher", CENSUS_FETCH), start, end)
+
+
+def chunk_request(company: str, start: date, end: date, low: int, high: int) -> bytes:
+    """The year's vouchers with AlterID in (low, high]: one filter per bound, both must hold."""
+    formulas = ("$AlterID &gt; {}".format(int(low)), "$AlterID &lt;= {}".format(int(high)))
+    return _request("TCChunk", company, _collection("TCChunk", "Voucher", VOUCHER_FETCH, formulas), start, end)
+
 
 # Vouchers sit inside <DATA>; DESC/CMPINFO before it holds a <VOUCHER>0</VOUCHER> count, not a voucher.
 _DATA_OPEN = re.compile(r"<DATA[\s>]", re.IGNORECASE)
 _VOUCHER_OPEN = re.compile(r"<VOUCHER[\s>]", re.IGNORECASE)
 _VOUCHER_CLOSE = re.compile(r"</VOUCHER\s*>", re.IGNORECASE)
-_LEADING_XML_DECL = re.compile(r"^\s*<\?xml[^>]*\?>")
-_SUFFIX_RESERVE_BYTES = 64 * 1024  # room for the closing tags after the last voucher
+_ALTERID = re.compile(r"<ALTERID[^>]*>\s*(-?\d+)\s*</ALTERID>", re.IGNORECASE)
+_DATE = re.compile(r"<DATE[^>]*>\s*(\d{8})\s*</DATE>", re.IGNORECASE)
+_GUID = re.compile(r"<GUID[^>]*>([^<]*)</GUID>", re.IGNORECASE)
+_LEDGERNAME = re.compile(r"<LEDGERNAME[\s>]", re.IGNORECASE)
 
 
 def _decoded_chunks(path: str):
@@ -395,95 +406,86 @@ def _decoded_chunks(path: str):
                 break
             if decoder is None:
                 decoder = codecs.getincrementaldecoder(sniff_codec(chunk[:4096]))("replace")
-                yield decoder.decode(chunk).lstrip("﻿")
+                yield decoder.decode(chunk).lstrip("\ufeff")
             else:
                 yield decoder.decode(chunk)
     if decoder is not None:
         yield decoder.decode(b"", True)
 
 
-def split_export(path: str, max_part_bytes: int) -> List[str]:
-    """Cut a pulled export into UTF-8 files of at most max_part_bytes.
-
-    Every part repeats the text around the vouchers (envelope, groups, ledgers) and carries a run of
-    whole vouchers, so each one parses on its own. Returns [] when the export fits in one part or has
-    no vouchers; the caller then uploads the original file. Streams: memory holds the masters and one
-    read chunk, never the whole export.
-    """
-    budget = max_part_bytes - _SUFFIX_RESERVE_BYTES
-    parts: List[str] = []
-    out = None
-    out_size = 0
-    prefix = b""
-    buf = ""
-    scan = 0  # where the next head search starts
-    data_at = -1
-    in_vouchers = False
-    try:
-        for text in _decoded_chunks(path):
-            buf += text
-            if not in_vouchers:
-                if data_at < 0:
-                    found = _DATA_OPEN.search(buf, scan)
-                    data_at = found.end() if found else -1
-                opened = _VOUCHER_OPEN.search(buf, max(scan, data_at)) if data_at >= 0 else None
-                if opened is None:
-                    if len(buf) > budget:
-                        raise TallyError("The ledgers and groups alone are too large to upload. Send connector.log to support.")
-                    scan = max(0, len(buf) - 16)  # a tag split across chunks is found next time
-                    continue
-                prefix = _LEADING_XML_DECL.sub("", buf[:opened.start()], count=1).encode("utf-8")
-                if len(prefix) >= budget:
-                    raise TallyError("The ledgers and groups alone are too large to upload. Send connector.log to support.")
-                buf = buf[opened.start():]
-                in_vouchers = True
-            pos = 0
-            while True:
-                closed = _VOUCHER_CLOSE.search(buf, pos)
-                if closed is None:
-                    break
-                voucher = buf[pos:closed.end()].encode("utf-8")
-                pos = closed.end()
-                if out is None or out_size + len(voucher) > budget:
-                    if out is not None:
-                        out.close()
-                    if len(prefix) + len(voucher) > budget:
-                        raise TallyError("One voucher is too large to upload. Send connector.log to support.")
-                    parts.append("{}.part{}.xml".format(path, len(parts)))
-                    out = open(parts[-1], "wb")
-                    out.write(prefix)
-                    out_size = len(prefix)
-                out.write(voucher)
-                out_size += len(voucher)
-            buf = buf[pos:]
-            if len(buf) > budget:
-                raise TallyError("One voucher is too large to upload. Send connector.log to support.")
-        if out is not None:
-            out.close()
-            out = None
-        suffix = buf.encode("utf-8")
-        if len(suffix) > _SUFFIX_RESERVE_BYTES:
-            raise TallyError("Tally sent unexpected data after the vouchers. Send connector.log to support.")
-        if len(parts) < 2:
-            _remove_files(parts)
-            return []
-        for part in parts:
-            with open(part, "ab") as handle:
-                handle.write(suffix)
-        return parts
-    except BaseException:
-        if out is not None:
-            out.close()
-        _remove_files(parts)
-        raise
+def iter_vouchers(path: str):
+    """Each <VOUCHER> element's text in a reply, streamed: memory holds one read chunk, not the reply."""
+    buf, data_seen = "", False
+    for text in _decoded_chunks(path):
+        buf += text
+        if not data_seen:
+            found = _DATA_OPEN.search(buf)
+            if found is None:
+                buf = buf[-16:]  # a tag split across chunks is found next time
+                continue
+            data_seen, buf = True, buf[found.end():]
+        pos = 0
+        while True:
+            opened = _VOUCHER_OPEN.search(buf, pos)
+            closed = _VOUCHER_CLOSE.search(buf, opened.end()) if opened else None
+            if closed is None:
+                break
+            yield buf[opened.start():closed.end()]
+            pos = closed.end()
+        buf = buf[pos:]
 
 
-def _remove_files(paths: List[str]) -> None:
-    for path in paths:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+@dataclass
+class VoucherRef:
+    alter_id: int
+    date: str  # YYYYMMDD
+    guid: str
+
+
+def _ref(block: str) -> VoucherRef:
+    alter, day, guid = _ALTERID.search(block), _DATE.search(block), _GUID.search(block)
+    if alter is None or day is None:
+        raise TallyError("Tally sent a voucher without an AlterID or date. Send connector.log to support.")
+    return VoucherRef(int(alter.group(1)), day.group(1), guid.group(1).strip() if guid else "")
+
+
+def read_census(path: str) -> List[VoucherRef]:
+    return [_ref(block) for block in iter_vouchers(path)]
+
+
+def scan_chunk(path: str) -> Tuple[List[int], int]:
+    """(AlterIDs, ledger line count) of a chunk reply."""
+    ids, lines = [], 0
+    for block in iter_vouchers(path):
+        ids.append(_ref(block).alter_id)
+        lines += len(_LEDGERNAME.findall(block))
+    return ids, lines
+
+
+@dataclass
+class Identity:
+    name: str
+    guid: str
+    alt_vch_id: int
+
+
+def parse_identity(raw: bytes) -> Identity:
+    companies = parse_companies(raw)
+    if len(companies) != 1:
+        raise TallyError("Tally named {} companies for the open company; expected exactly one.".format(len(companies)))
+    found = re.search(r"<ALTVCHID[^>]*>\s*(\d+)", decode_reply(raw), re.IGNORECASE)
+    return Identity(companies[0].name, companies[0].guid, int(found.group(1)) if found else 0)
+
+
+def plan_chunks(alter_ids: List[int], per_chunk: int) -> List[Tuple[int, int, List[int]]]:
+    """Cut sorted AlterIDs into ranges (low, high] of at most per_chunk vouchers, with the IDs each must hold."""
+    ids = sorted(alter_ids)
+    plan, low = [], 0
+    for at in range(0, len(ids), per_chunk):
+        part = ids[at:at + per_chunk]
+        plan.append((low, part[-1], part))
+        low = part[-1]
+    return plan
 
 
 def sha256_file(path: str) -> str:

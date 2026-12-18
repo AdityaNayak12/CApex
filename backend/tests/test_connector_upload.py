@@ -790,32 +790,6 @@ def test_multipart_rejects_a_voucher_repeated_across_parts():
     assert _batches(ctx["entity_id"]) == []
 
 
-def test_multipart_accepts_the_connectors_own_split(tmp_path):
-    import os
-    import sys
-    repo_root = str(Path(__file__).resolve().parents[2])
-    if repo_root not in sys.path:
-        sys.path.insert(0, repo_root)
-    from tally_connector.tally import _SUFFIX_RESERVE_BYTES, split_export
-
-    ctx = _setup()
-    single = _setup()
-    expected = _upload(single["token"], entity_id=single["entity_id"]).json()
-    source = tmp_path / "pull.xml"
-    source.write_bytes(_xml())
-    masters = _xml().index(b"<VOUCHER REMOTEID")
-    paths = split_export(str(source), masters + 6000 + _SUFFIX_RESERVE_BYTES)  # about three vouchers a part
-    assert len(paths) >= 2
-    parts = [Path(path).read_bytes() for path in paths]
-    for path in paths:
-        os.remove(path)
-    replies = [_upload_part(ctx["token"], parts, index, entity_id=ctx["entity_id"]) for index in range(len(parts))]
-    assert all(reply.status_code == 200 for reply in replies), [reply.text for reply in replies]
-    final = replies[-1].json()
-    assert final["import_batch_id"] is not None
-    assert (final["vouchers"], final["ledgers"]) == (expected["vouchers"], expected["ledgers"])
-
-
 def _imported_rows(entity_id: int) -> dict:
     from app.db.models import JournalEntry, JournalLine, LedgerAccount, Transaction, TrialBalanceSnapshot
     with TestingSessionLocal() as db:

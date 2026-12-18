@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import codecs
 import gzip
+import hashlib
 import os
 import re
 import shutil
@@ -19,8 +20,9 @@ from .api import ApiClient, ApiError, AuthError, PermanentApiError, TransientApi
 from .auth import redact
 from .config import Config, ConfigError, validate_ingest_url
 from .spool import Spool, SpoolItem
-from .tally import (READ_CHUNK_BYTES, TallyError, preflight, pull_ledger_vouchers, sha256_file, sniff_codec,
-                    split_export, verify_company_loaded)
+from .tally import (CANARY_TIMEOUT_S, READ_CHUNK_BYTES, Company, TallyError, canary_request, census_request,
+                    chunk_request, decode_reply, identity_request, masters_request, parse_identity, plan_chunks, post,
+                    post_to_file, preflight, read_census, scan_chunk, sha256_file, sniff_codec, verify_company_loaded)
 
 UPLOADED, REPLAY, SKIPPED_EMPTY, SPOOLED, FAILED = "uploaded", "replay", "skipped_empty", "spooled", "failed"
 # error_kind values on failed items: they decide the process exit code.
@@ -34,9 +36,23 @@ _HEAD_CHARS = 4096
 _TAIL_CHARS = 256
 _CARRY_CHARS = 48  # overlap so a tag split across two read chunks is still found
 _LINEERROR_CHARS = 2048
-# Larger exports go up in parts. Below the server's default 32 MiB cap on decompressed XML
-# (MAX_CONNECTOR_XML_BYTES), with room for the masters every part repeats.
+# Every uploaded part stays below the server's default 32 MiB cap on decompressed XML (MAX_CONNECTOR_XML_BYTES).
 PART_XML_BYTES = 24 * 1024 * 1024
+# About 2.4 KB a voucher on real Tally (probe 0.6): about 20 MB a chunk. A bigger chunk is halved and pulled again.
+CHUNK_VOUCHERS = 8000
+CANARY_FIX = ("Tally is not answering for '{}'. Look at the Tally window for an open message, prompt or "
+              "'please wait', close it, check the company is open, then sync again.")
+
+
+class _Edited(Exception):
+    """Vouchers changed in Tally while the year was being pulled."""
+
+
+@dataclass
+class YearPull:
+    masters: str
+    chunks: List[str]
+    voucher_count: int
 
 
 @dataclass
@@ -169,6 +185,7 @@ class _Run:
         self.work_dir = os.path.join(cfg.config_dir, "work")
         self.summary = SyncSummary()
         self.network_down = False  # circuit breaker: set after the first exhausted network failure
+        self.company_name = ""
 
     def log(self, message: str) -> None:
         self._log(redact(message, self.token))
@@ -238,7 +255,8 @@ class _Run:
 
     def drain(self) -> bool:
         """Upload spooled items oldest first. Returns False when an auth failure stops the run."""
-        for item in self.spool.pending():
+        pending = self.spool.pending()
+        for at, item in enumerate(pending):
             if self.cancelled():
                 break
             if self.network_down:
@@ -246,7 +264,11 @@ class _Run:
                 break
             name = str(item.metadata.get("company_name", "?"))
             try:
-                self.add(self.upload_item(item, label="(queued) "))
+                result = self.upload_item(item, label="(queued) ")
+                upload_id = item.metadata.get("upload_id")
+                more = upload_id and any(p.metadata.get("upload_id") == upload_id for p in pending[at + 1:])
+                if not (more and result.status in (UPLOADED, REPLAY)):  # one line per upload, not per part
+                    self.add(result)
             except AuthError as exc:
                 self.auth_stop(name, exc)
                 return False
@@ -254,83 +276,175 @@ class _Run:
                 self.add(self.local_failure(item, name, "(queued) ", exc))
         return True
 
+    # --- pulling a year ---
+
+    def fetch(self, body: bytes, label: str, files: List[str]) -> str:
+        """Pull one Tally reply to a work file and check it. A timeout re-checks Tally before giving up."""
+        path = os.path.join(self.work_dir, "{}-{}.xml".format(uuid.uuid4().hex, label))
+        files.append(path)
+        try:
+            post_to_file(self.cfg.tally_host, self.cfg.tally_port, body, self.cfg.tally_timeout_s, path)
+        except TallyError:
+            self.canary(self.company_name)
+            raise
+        problem = inspect_reply(path)
+        if problem is not None:
+            raise TallyError(problem)
+        return path
+
+    def canary(self, name: str) -> None:
+        try:
+            raw = post(self.cfg.tally_host, self.cfg.tally_port, canary_request(name), CANARY_TIMEOUT_S)
+        except TallyError:
+            raise TallyError(CANARY_FIX.format(name)) from None
+        if "<GROUP" not in decode_reply(raw).upper():
+            raise TallyError(CANARY_FIX.format(name))
+
+    def identity(self, company: Company):
+        raw = post(self.cfg.tally_host, self.cfg.tally_port, identity_request(company.name), CANARY_TIMEOUT_S)
+        found = parse_identity(raw)
+        if found.guid.casefold() != company.guid.casefold():
+            raise TallyError("Tally answered for '{}', not '{}'. Close the other companies in Tally and sync again."
+                             .format(found.name, company.name))
+        return found
+
+    def chunk(self, company: Company, request: SyncRequest, low: int, high: int, want: List[int],
+              files: List[str]) -> List[str]:
+        """Pull vouchers with AlterID in (low, high]; they must be exactly `want`. Too big: split in two."""
+        for attempt in (1, 2):
+            path = self.fetch(chunk_request(company.name, request.period_start, request.period_end, low, high),
+                              "chunk", files)
+            ids, lines = scan_chunk(path)
+            if sorted(ids) == want and (lines or not ids):
+                break
+            os.remove(path)
+            if attempt == 2:
+                if ids and not lines:
+                    raise TallyError("Tally sent {} vouchers without ledger lines; nothing uploaded. "
+                                     "Send connector.log to support.".format(len(ids)))
+                raise _Edited("Tally sent {} vouchers for AlterIDs {}-{}, expected {}.".format(
+                    len(ids), low + 1, high, len(want)))
+            self.log("{}: AlterIDs {}-{} came back with {} vouchers, expected {}; pulling again".format(
+                company.name, low + 1, high, len(ids), len(want)))
+        if os.path.getsize(path) > PART_XML_BYTES:
+            if len(want) < 2:
+                raise TallyError("One voucher is too large to upload. Send connector.log to support.")
+            os.remove(path)
+            middle = want[len(want) // 2 - 1]
+            return (self.chunk(company, request, low, middle, want[:len(want) // 2], files)
+                    + self.chunk(company, request, middle, high, want[len(want) // 2:], files))
+        return [path]
+
+    def pull_year(self, company: Company, request: SyncRequest, files: List[str]) -> Optional[YearPull]:
+        """Canary, identity, masters, census, then AlterID chunks checked against the census. None: no vouchers."""
+        name, start, end = company.name, request.period_start, request.period_end
+        self.canary(name)
+        before = self.identity(company)
+        masters = self.fetch(masters_request(name, start, end), "masters", files)
+        census_path = self.fetch(census_request(name, start, end), "census", files)
+        census = read_census(census_path)
+        os.remove(census_path)
+        if not census:
+            return None
+        outside = sum(not start.strftime("%Y%m%d") <= r.date <= end.strftime("%Y%m%d") for r in census)
+        if outside == len(census):
+            raise TallyError("Tally listed {} vouchers, none dated {} to {}, so it did not open that year. "
+                             "Send connector.log to support.".format(outside, start, end))
+        if outside:  # the server skips them and still counts them against the census
+            self.log("{}: {} of {} vouchers are dated outside the year".format(name, outside, len(census)))
+        plan = plan_chunks([r.alter_id for r in census], CHUNK_VOUCHERS)
+        self.log("{}: {} vouchers in the year; pulling them in {} chunks".format(name, len(census), len(plan)))
+        chunks: List[str] = []
+        for index, (low, high, want) in enumerate(plan, 1):
+            if self.cancelled():
+                raise TallyError("Cancelled.")
+            chunks += self.chunk(company, request, low, high, want, files)
+            self.log("{}: chunk {} of {} ({} vouchers, {} bytes)".format(
+                name, index, len(plan), len(want), sum(os.path.getsize(p) for p in chunks[-1:])))
+        if self.identity(company).alt_vch_id != before.alt_vch_id:
+            raise _Edited("Vouchers were changed in Tally during the pull.")
+        return YearPull(masters, chunks, len(census))
+
     def process(self, request: SyncRequest) -> bool:
         """Sync one company. Returns False only when an auth failure must stop the run."""
+        start, end = request.period_start, request.period_end
+        if (start.month, start.day, end.month, end.day, end.year - start.year) != (4, 1, 3, 31, 1):
+            # Tally scopes vouchers correctly only for whole months, and the server checks a whole year.
+            self.add(ItemResult(request.company_guid, FAILED, "Sync a whole financial year (1 April to 31 March); "
+                                "{} to {} is not one.".format(start, end), error_kind=KIND_OTHER))
+            return True
         try:
             company = verify_company_loaded(self.cfg, request.company_guid)
         except TallyError as exc:
             self.add(ItemResult(request.company_guid, FAILED, str(exc), error_kind=KIND_TALLY))
             return True
-        name = company.name
+        name = self.company_name = company.name
         if not company.guid:
             self.add(ItemResult(name, FAILED, "Tally did not report a GUID for this company.", error_kind=KIND_TALLY))
             return True
 
         os.makedirs(self.work_dir, exist_ok=True)
-        stem = os.path.join(self.work_dir, uuid.uuid4().hex)
-        xml_path, gz_path = stem + ".xml", stem + ".xml.gz"
-        parts: List[str] = []
+        files: List[str] = []
         items: List[SpoolItem] = []
         try:
             self.log("{}: pulling {} to {} from Tally".format(name, request.period_start, request.period_end))
-            try:
-                pulled = pull_ledger_vouchers(self.cfg, company, request.period_start, request.period_end, xml_path)
-            except TallyError as exc:
-                self.add(ItemResult(name, FAILED, str(exc), error_kind=KIND_TALLY))
-                return True
-            self.log("{}: received {} bytes from Tally ({} vouchers, {} ledger lines)".format(
-                name, pulled.bytes, pulled.voucher_count, pulled.line_count))
-            problem = inspect_reply(xml_path)
-            if problem is not None:
-                self.add(ItemResult(name, FAILED, problem, error_kind=KIND_TALLY))
-                return True
-            if pulled.voucher_count == 0:
+            pulled = None
+            for attempt in (1, 2):
+                try:
+                    pulled = self.pull_year(company, request, files)
+                    break
+                except _Edited as exc:
+                    _remove(*files)
+                    files.clear()
+                    if attempt == 2:
+                        self.add(ItemResult(name, FAILED, "{} Vouchers are being edited in Tally; sync again when it "
+                                            "is idle.".format(exc), error_kind=KIND_TALLY))
+                        return True
+                    self.log("{}: {} Pulling the year again.".format(name, exc))
+                except TallyError as exc:
+                    self.add(ItemResult(name, FAILED, str(exc), error_kind=KIND_OTHER if self.cancelled() else KIND_TALLY))
+                    return True
+            if pulled is None:
                 self.add(ItemResult(name, SKIPPED_EMPTY, "No vouchers in this period; nothing uploaded."))
                 return True
-            if pulled.line_count == 0:
-                # The request names line fields; if this Tally ignores them, uploading would store empty vouchers.
-                self.add(ItemResult(name, FAILED, "Tally sent {} vouchers without ledger lines; nothing uploaded. "
-                                    "Send connector.log to support.".format(pulled.voucher_count),
-                                    error_kind=KIND_TALLY))
-                return True
-            if self.cancelled():
-                self.add(ItemResult(name, FAILED, "Cancelled.", error_kind=KIND_OTHER))
-                return True
+            paths = [pulled.masters] + pulled.chunks
+            shas = [sha256_file(path) for path in paths]
             metadata = {
                 "company_guid": company.guid,
                 "company_name": company.name,
-                "report_type": "ledger_vouchers",
+                "report_type": "tally_sync_part",
                 "period_start": request.period_start.isoformat(),
                 "period_end": request.period_end.isoformat(),
                 "connector_version": __version__,
+                "upload_id": hashlib.sha256("".join(shas).encode("ascii")).hexdigest(),
+                "part_count": len(paths),
+                "voucher_count": pulled.voucher_count,
             }
             if request.entity_id is not None:
                 metadata["entity_id"] = request.entity_id
-            try:
-                parts = split_export(xml_path, PART_XML_BYTES)
-            except TallyError as exc:
-                self.add(ItemResult(name, FAILED, str(exc), error_kind=KIND_OTHER))
-                return True
-            if parts:
-                self.log("{}: too large for one upload; sending it in {} parts".format(name, len(parts)))
-                # A server without multi-part support rejects this report_type rather than import a fragment.
-                uploads = [(part, sha256_file(part), {"report_type": "ledger_vouchers_part", "upload_id": pulled.sha256,
-                                                      "part_index": index, "part_count": len(parts)})
-                           for index, part in enumerate(parts)]
-            else:
-                uploads = [(xml_path, pulled.sha256, {})]
-            for src, sha, extra in uploads:
-                gz_size = _gzip_file(src, gz_path)
-                self.log("{}: compressed to {} bytes".format(name, gz_size))
-                items.append(self.spool.add(gz_path, dict(metadata, idempotency_key=sha, **extra)))
+            gz_path = os.path.join(self.work_dir, uuid.uuid4().hex + ".xml.gz")
+            files.append(gz_path)
+            for index, (path, sha) in enumerate(zip(paths, shas)):
+                _gzip_file(path, gz_path)
+                # A chunk can repeat byte for byte in a later pull with new masters: key the queue by upload too.
+                key = hashlib.sha256((metadata["upload_id"] + sha).encode("ascii")).hexdigest()
+                items.append(self.spool.add(gz_path, dict(metadata, idempotency_key=sha, part_index=index), key=key))
+            self.log("{}: {} vouchers in {} parts queued for upload".format(name, pulled.voucher_count, len(paths)))
         finally:
-            _remove(xml_path, xml_path + ".part", gz_path, *parts)
-        for item in items:
+            _remove(*files)
+        result = None
+        for item in items:  # one line per company: the last part's reply, or the first part that did not go up
             try:
-                self.add(self.upload_item(item))
+                result = self.upload_item(item)
             except AuthError as exc:
                 self.auth_stop(name, exc)
                 return False
+            if result.status not in (UPLOADED, REPLAY):
+                if result.status == FAILED:  # the server refused a part, so it will never import this upload
+                    for rest in items[items.index(item) + 1:]:
+                        self.spool.mark_done(rest)
+                break
+        self.add(result)
         return True
 
 

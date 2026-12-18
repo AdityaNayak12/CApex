@@ -2,7 +2,7 @@
 
 Starts FakeTally and FakeApi from the test helpers, then drives the CLI as a
 subprocess: `pair` (exercises the real token store, DPAPI on Windows), then `sync`.
-Asserts exit code 0 for both and exactly one upload at the fake API.
+Asserts exit code 0 for both and one upload in two parts (masters, then vouchers) at the fake API.
 
 Usage (from the repo root):
     python tally_connector/build/smoke.py                          # runs python -m tally_connector
@@ -62,16 +62,19 @@ def main() -> int:
             assert synced.returncode == 0, "sync exited {}".format(synced.returncode)
             assert api.token not in synced.stdout, "token leaked in sync output"
             uploads = api.uploads()
-            assert len(uploads) == 1, "expected 1 upload, got {}".format(len(uploads))
-            assert len(api.batches) == 1, "expected 1 stored batch, got {}".format(len(api.batches))
-            batch = next(iter(api.batches.values()))
-            assert batch["xml"] == ft.voucher_xml(3), "uploaded XML differs from Tally reply"
-            assert batch["metadata"]["idempotency_key"] == hashlib.sha256(batch["xml"]).hexdigest()
+            assert len(uploads) == 2, "expected 2 part uploads, got {}".format(len(uploads))
+            parts = sorted(api.batches.values(), key=lambda b: b["metadata"]["part_index"])
+            assert len(parts) == 2, "expected 2 stored parts, got {}".format(len(parts))
+            assert len({p["metadata"]["upload_id"] for p in parts}) == 1, "parts belong to different uploads"
+            assert [p["xml"].count(b"<VOUCHER ") for p in parts] == [0, 3], "expected masters, then 3 vouchers"
+            for part in parts:
+                assert part["metadata"]["report_type"] == "tally_sync_part"
+                assert part["metadata"]["idempotency_key"] == hashlib.sha256(part["xml"]).hexdigest()
             assert any("Export" in b for b in tally.bodies), "no Export request reached Tally"
     finally:
         tally.stop()
         api.stop()
-    print("smoke OK: pair + sync, 1 upload")
+    print("smoke OK: pair + sync, 1 upload in 2 parts")
     return 0
 
 
