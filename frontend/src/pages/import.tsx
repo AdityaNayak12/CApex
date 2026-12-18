@@ -12,6 +12,7 @@ import { BASE_URL, requestErrorMessage, responseError } from "../utils";
 import type { IngestionResult } from "../types";
 import { cn } from "@/lib/utils";
 import EntityTallyBinding from "../components/EntityTallyBinding";
+import TallyRollforwardReview from "../components/TallyRollforwardReview";
 import ConnectorSettings from "../components/ConnectorSettings";
 import { setupSteps } from "../lib/live/connector";
 import { AlertTriangle, ArrowRight, CheckCircle2, Download, FileSpreadsheet, FileText, Landmark, Laptop, RefreshCw, UploadCloud, X } from "lucide-react";
@@ -229,6 +230,7 @@ export default function ImportPage() {
                   <span className="text-muted-foreground">This client:</span>
                   {activeEntity ? <EntityTallyBinding entity={activeEntity} /> : <span className="text-muted-foreground">No client selected</span>}
                 </div>
+                <TallyRollforwardReview />
                 {canWriteAudit(user?.role ?? null) && (
                   <button
                     type="button"
