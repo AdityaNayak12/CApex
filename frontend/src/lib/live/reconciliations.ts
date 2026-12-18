@@ -237,8 +237,19 @@ const REGISTER_CODES = new Set(["4A", "4B", "5 + 7", "6A", "6B", "6C", "8", "9B-
 export function returnSummaries(r: Reconciliation): ReturnSummaryView[] {
   const bookSource = sourcesOf(r, "book")[0];
   const books = new Map<string, Record<string, unknown>>();
-  for (const row of sourcesOf(r, "book").flatMap((s) => s.rows)) if (typeof row.reference === "string") books.set(row.reference === "B2C" ? "5 + 7" : row.reference, row);
-  const register = r.kind === "gstr1_sales" && !books.size ? registerTotals(sourcesOf(r, "book").flatMap((s) => s.rows)) : null;
+  // Tally figures carry their month; older reconciliations hold one row per table for the whole period.
+  const tallyMonths = new Map<string, Map<string, Record<string, unknown>>>();
+  const tallyCodes = new Set<string>();
+  for (const row of sourcesOf(r, "book").flatMap((s) => s.rows)) {
+    if (typeof row.reference !== "string") continue;
+    const code = row.reference === "B2C" ? "5 + 7" : row.reference;
+    if (typeof row.month !== "string") books.set(code, row);
+    else {
+      tallyCodes.add(code);
+      (tallyMonths.get(row.month) ?? tallyMonths.set(row.month, new Map()).get(row.month)!).set(code, row);
+    }
+  }
+  const register = r.kind === "gstr1_sales" && !books.size && !tallyCodes.size ? registerTotals(sourcesOf(r, "book").flatMap((s) => s.rows)) : null;
   const tolerance = Math.max(Number(r.tolerance_config?.amount_tolerance ?? 0.01) || 0.01, 0.01);
   return sourcesOf(r, "statutory")
     .filter((s) => s.validation_status === "evidence_only")
@@ -253,7 +264,10 @@ export function returnSummaries(r: Reconciliation): ReturnSummaryView[] {
       const monthTotals = register && month ? register.get(month) : undefined;
       const rows = withB2c(read, columns).map((row) => {
         // The register covers its months in full, so a table with no rows in the month is 0 in the books.
-        const sums = monthTotals && REGISTER_CODES.has(row.code) ? monthTotals.get(row.code) ?? {} : null;
+        const registerSums = monthTotals && REGISTER_CODES.has(row.code) ? monthTotals.get(row.code) ?? {} : null;
+        // The Tally vouchers cover every month too: a table Tally works out with nothing in this month is 0.
+        const tallySums = month && tallyCodes.has(row.code) ? tallyMonths.get(month)?.get(row.code) ?? {} : null;
+        const sums = registerSums ?? tallySums;
         const book = sums ?? books.get(row.code);
         if (!book) return row;
         const bookValues = Object.fromEntries(columns.map((c) => [c.key, sums ? (row.values[c.key] === null ? null : str(sums[c.key]) ?? "0.00") : str(book[c.key])]));
@@ -265,7 +279,7 @@ export function returnSummaries(r: Reconciliation): ReturnSummaryView[] {
       });
       const error = ref.extraction === "failed" ? `Figures could not be read: ${str(ref.extraction_error) ?? "unknown layout"}` : summary ? null : "Not a GSTR-3B or GSTR-1 PDF: kept as evidence only.";
       const registerName = bookSource?.original_filename ?? "the books register";
-      const booksFrom = register ? `totals of ${registerName} for ${month ? monthLabel(month) : "this month"}` : "worked out from the imported Tally vouchers";
+      const booksFrom = register ? `totals of ${registerName} for ${month ? monthLabel(month) : "this month"}` : `worked out from the imported Tally vouchers${tallyCodes.size && month ? ` for ${monthLabel(month)}` : ""}`;
       const covered = register ? [...register.keys()].sort().map(monthLabel).join(", ") : "";
       const booksNote = register && summary && !monthTotals ? `${registerName} has no rows for ${month ? monthLabel(month) : str(summary.period) ?? "this period"}; its rows are dated ${covered}. Upload the register for this month to compare.` : null;
       return { file: s.original_filename, form: summary ? String(summary.form ?? "").toUpperCase().replace("GSTR", "GSTR-") : null, period: str(summary?.period), gstin: str(summary?.gstin), error, columns, rows, hasBooks: rows.some((row) => row.books !== null), booksFrom, booksNote };

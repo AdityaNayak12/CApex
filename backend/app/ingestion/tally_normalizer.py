@@ -331,6 +331,8 @@ def _prepare_vouchers(
                 source_metadata["source_line_id"] = str(raw_entry["source_line_id"])
             if str(raw_voucher.get("reference") or "").strip():  # only when present, so older imports keep their fingerprint
                 source_metadata["tally_reference"] = str(raw_voucher["reference"]).strip()
+            if raw_voucher.get("party_gstin"):
+                source_metadata["tally_party_gstin"] = str(raw_voucher["party_gstin"])
             line_records.append(JournalLineRecord(
                 source_row_number=source_row_number,
                 ledger_account_code=ledger_code,
