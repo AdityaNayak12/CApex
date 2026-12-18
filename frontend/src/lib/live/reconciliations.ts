@@ -92,12 +92,9 @@ export const RECON_GUIDES: Record<ReconciliationKind, ReconGuide> = {
   bank: {
     source: "Bank statement as CSV / XLSX from net banking. One statement per reconciliation.",
     books: "Pick the bank ledger already imported from Tally: no extra file needed. Upload a books file only if the ledger is not imported.",
-    matchedOn: "Amount within the amount tolerance and date within the day window; same-amount ties go to the same cheque number, then the nearest date.",
+    matchedOn: "Amount within the amount tolerance, at any date in the year; same-amount ties go to the same cheque number, then the nearest date.",
   },
 };
-
-// Bank and books dates differ by clearing time; 3 days covers cheques and NEFT. Other kinds compare exact dates.
-export const defaultDayWindow = (kind: ReconciliationKind): number => (kind === "bank" ? 3 : 0);
 
 // A PDF source is kept as evidence: nothing is matched, so the matched / exceptions state is the reviewer's call.
 export const isEvidenceOnly = (r: Reconciliation): boolean => sourcesOf(r, "statutory").some((s) => s.validation_status === "evidence_only");

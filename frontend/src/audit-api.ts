@@ -393,7 +393,7 @@ export function createReconciliation(baseUrl: string, authFetch: AuthFetch, enga
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations`), json(payload));
 }
 
-export function importReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: ReconciliationKind, sourceFiles: File[], bookFile?: File | null, idempotencyKey?: string, bookLedgerId?: number | null, tolerance?: { amount: string; days: number }, booksFromTally = false) {
+export function importReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: ReconciliationKind, sourceFiles: File[], bookFile?: File | null, idempotencyKey?: string, bookLedgerId?: number | null, tolerance?: { amount: string }, booksFromTally = false) {
   const form = new FormData();
   form.append("kind", kind);
   // Several statutory files (e.g. one GSTR-2B per month) make one reconciliation.
@@ -404,8 +404,6 @@ export function importReconciliation(baseUrl: string, authFetch: AuthFetch, enga
     if (bookLedgerId != null) form.append("book_ledger_id", String(bookLedgerId));
   }
   if (tolerance) form.append("amount_tolerance", tolerance.amount);
-  // Bank and books dates differ by clearing time; 3 days covers cheques and NEFT.
-  form.append("date_tolerance_days", String(tolerance?.days ?? (kind === "bank" ? 3 : 0)));
   if (bookFile) form.append("book_file", bookFile);
   else if (booksFromTally) form.append("books_from_tally", "true");
   if (idempotencyKey?.trim()) form.append("idempotency_key", idempotencyKey.trim());
