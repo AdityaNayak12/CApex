@@ -63,7 +63,6 @@ def test_gst_missing_duplicate_and_tolerance_are_deterministic():
             {"row_id": "book-2", "invoice_number": "A", "invoice_date": "2025-05-02", "amount": "100.50"},
         ],
         amount_tolerance=Decimal("1"),
-        date_tolerance_days=2,
     )
 
     assert [item.code for item in result.exceptions if item.code != "EXTRA_BOOK_ROW"] == ["DUPLICATE", "MISSING"]
@@ -81,12 +80,11 @@ def test_gst_compares_selected_total_amount_even_when_invoice_identity_matches()
     assert result.status == "exceptions"
 
 
-def test_identifier_miss_can_use_explicit_amount_and_date_tolerance():
+def test_identifier_miss_falls_back_to_amount_at_any_date_in_the_year():
     result = match_gst(
         [{"row_id": "source-1", "invoice_number": "INV-1", "invoice_date": "2025-05-01", "amount": "100"}],
-        [{"row_id": "book-1", "invoice_number": "INV-OTHER", "invoice_date": "2025-05-02", "amount": "100.50"}],
+        [{"row_id": "book-1", "invoice_number": "INV-OTHER", "invoice_date": "2026-02-20", "amount": "100.50"}],
         amount_tolerance=Decimal("1"),
-        date_tolerance_days=2,
     )
 
     assert len(result.matches) == 1
@@ -112,13 +110,14 @@ def test_consumed_identifier_does_not_fallback_to_unrelated_target():
     assert extra.book_row_ids == ("book-b",)
 
 
-def test_exact_identifier_still_reports_invoice_date_mismatch():
+def test_exact_identifier_matches_whatever_the_invoice_dates():
     result = match_gst(
         [{"row_id": "source-1", "invoice_number": "INV-1", "invoice_date": "2025-05-01", "amount": "100"}],
         [{"row_id": "book-1", "invoice_number": "INV-1", "invoice_date": "2025-06-01", "amount": "100"}],
     )
 
-    assert any(item.code == "DATE_MISMATCH" for item in result.exceptions)
+    assert len(result.matches) == 1
+    assert not result.exceptions
 
 
 def test_matcher_carries_book_journal_line_lineage():
@@ -156,14 +155,13 @@ def test_malformed_numeric_input_is_rejected():
         )
 
 
-def test_tds_checks_pan_section_rate_timing_and_payable():
+def test_tds_checks_pan_section_rate_and_payable_but_not_timing():
     result = match_tds(
         [{"row_id": "26as-1", "pan": "abcde1234f", "section": "194C", "tds_amount": "100", "tds_rate": "5", "deduction_date": "2025-05-01"}],
         [{"row_id": "book-1", "pan": "ABCDE1234G", "section": "194J", "tds_amount": "90", "tds_rate": "10", "deduction_date": "2025-05-10"}],
-        timing_tolerance_days=2,
     )
 
-    assert {item.code for item in result.exceptions} == {"PAN_MISMATCH", "SECTION_MISMATCH", "RATE_MISMATCH", "TIMING_MISMATCH", "PAYABLE_MISMATCH"}
+    assert {item.code for item in result.exceptions} == {"PAN_MISMATCH", "SECTION_MISMATCH", "RATE_MISMATCH", "PAYABLE_MISMATCH"}
     assert result.source_total == result.matched_total + result.exception_total
 
 
