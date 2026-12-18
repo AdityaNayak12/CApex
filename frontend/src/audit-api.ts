@@ -1013,6 +1013,11 @@ export async function exportCorrectionRequest(baseUrl: string, authFetch: AuthFe
   return response.blob();
 }
 
+/** Let the next connector sync import although its ledgers do not roll forward (allow), or take that back. */
+export function setTallyRollforwardOverride(baseUrl: string, authFetch: AuthFetch, entityId: number, allow: boolean) {
+  return requestJson<Entity>(authFetch, endpoint(baseUrl, `/entities/${entityId}/tally-rollforward-override`), { method: allow ? "POST" : "DELETE" });
+}
+
 export function updateEntityConstitution(baseUrl: string, authFetch: AuthFetch, entityId: number, constitution: string) {
   return requestJson<{ id: number; constitution: string }>(authFetch, endpoint(baseUrl, `/entities/${entityId}`), { ...json({ constitution }), method: "PATCH" });
 }

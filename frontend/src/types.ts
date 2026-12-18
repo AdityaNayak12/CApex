@@ -18,6 +18,17 @@ export interface Entity {
   contact_name?: string | null;
   contact_email?: string | null;
   contact_phone?: string | null;
+  // The last connector sync refused because ledgers did not roll forward, and an approver's leave to import the next.
+  tally_rollforward_rejection?: TallyRollforwardRejection | null;
+  tally_rollforward_override?: { by_user_id: number; by: string; at: string } | null;
+}
+
+export interface TallyRollforwardRejection {
+  at: string;
+  period_start: string;
+  period_end: string;
+  ledger_count: number;
+  ledgers: { ledger: string; opening: string; vouchers: string; closing: string; difference: string }[];
 }
 
 export interface Exception {

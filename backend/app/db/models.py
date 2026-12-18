@@ -137,6 +137,10 @@ class Entity(Base):
     contact_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     contact_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     contact_phone: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    # The last connector sync refused because ledgers did not roll forward: when, which year, which ledgers.
+    tally_rollforward_rejection: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # An approver's leave for the next connector sync to import despite that; used up by the import.
+    tally_rollforward_override: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
     # Relationships
     organization: Mapped["Organization"] = relationship("Organization", back_populates="entities")

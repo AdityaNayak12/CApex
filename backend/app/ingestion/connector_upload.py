@@ -363,8 +363,9 @@ def _imported_set(db: Session, entity_id: int, meta: UploadMetadata) -> Optional
     )
 
 
-def _assemble_parts(db: Session, entity: Entity, meta: UploadMetadata) -> Optional[tuple[bytes, dict]]:
-    """Check every stored part, then return (raw gzip of all parts, parsed export with vouchers read part by part).
+def _assemble_parts(db: Session, entity: Entity, meta: UploadMetadata) -> Optional[tuple[bytes, dict, list[dict]]]:
+    """Check every stored part, then return (raw gzip of all parts, parsed export with vouchers read part by part,
+    roll-forward differences an approver let through).
 
     None when the parts are gone: a concurrent attempt imported the set and deleted them while this one waited.
 
@@ -414,10 +415,12 @@ def _assemble_parts(db: Session, entity: Entity, meta: UploadMetadata) -> Option
             yield from parse(index)["vouchers"]
 
     parsed = {**masters, "vouchers": VoucherStream(vouchers, count), "vouchers_outside_period": outside}
+    differences: list[dict] = []
     if meta.sync_v2:
-        _check_sync(masters, meta, count + outside + flagged, movements)
+        differences = _check_sync(masters, meta, count + outside + flagged, movements,
+                                  allow_rollforward=bool(entity.tally_rollforward_override))
     # Concatenated gzip members are one valid gzip stream: the raw record of the whole set.
-    return b"".join(blobs), parsed
+    return b"".join(blobs), parsed, differences
 
 
 class RollForwardError(TallyConnectorError):
@@ -448,8 +451,12 @@ def roll_forward_differences(ledgers: list[dict], movements: Dict[str, Decimal])
     return sorted(rows, key=lambda row: -abs(Decimal(row["difference"])))
 
 
-def _check_sync(masters: dict, meta: UploadMetadata, received: int, movements: Dict[str, Decimal]) -> None:
-    """Connector 0.3 checks: the company Tally named, the census count, and the ledger roll-forward."""
+def _check_sync(masters: dict, meta: UploadMetadata, received: int, movements: Dict[str, Decimal], *,
+                allow_rollforward: bool = False) -> list[dict]:
+    """Connector 0.3 checks: the company Tally named, the census count, and the ledger roll-forward.
+
+    Returns the roll-forward differences, which are only ever non-empty when allow_rollforward is set.
+    """
     guid = masters["entity"].get("guid")
     if guid != meta.company_guid:
         raise TallyConnectorError(
@@ -460,8 +467,9 @@ def _check_sync(masters: dict, meta: UploadMetadata, received: int, movements: D
             f"The parts hold {received} vouchers but Tally listed {meta.voucher_count} for the year. Sync again."
         )
     differences = roll_forward_differences(masters["ledgers"], movements)
-    if differences:
+    if differences and not allow_rollforward:
         raise RollForwardError(differences)
+    return differences
 
 
 def _wait_for_entity_upload(db: Session, entity_id: int) -> None:
@@ -582,6 +590,7 @@ def process_upload(
 
     # 6. parse + validate (same path as the server-side pull); a multi-part set waits for its last part
     contents = xml
+    differences: list[dict] = []
     if meta.multipart:
         done = _imported_set(db, entity.id, meta)
         if done is not None:  # a part re-sent after its set was imported
@@ -611,12 +620,19 @@ def process_upload(
                     raise TallyConnectorError("Some parts of this export are missing. Send the export again.")
                 logger.info("connector upload replay token_id=%s batch_id=%s", token_id, done.id)
                 return _replay_response(done, entity, None)
-            contents, parsed = assembled
+            contents, parsed, differences = assembled
             _validate_upload(parsed, meta)
         else:
             parsed = parse_and_validate_upload(xml, meta)
     except RollForwardError as exc:
         logger.warning("Connector upload rejected: %s ledgers do not roll forward", len(exc.ledgers))
+        # Kept on the entity so an approver can read the ledgers and let the next sync import anyway.
+        entity.tally_rollforward_rejection = {
+            "at": utcnow().isoformat(), "period_start": meta.period_start.isoformat(),
+            "period_end": meta.period_end.isoformat(), "ledger_count": len(exc.ledgers),
+            "ledgers": exc.ledgers[:ROLL_FORWARD_LISTED],
+        }
+        db.commit()
         raise error(422, "rollforward_mismatch", _safe_tally_error(exc), ledger_count=len(exc.ledgers),
                     ledgers=exc.ledgers[:ROLL_FORWARD_LISTED]) from None
     except Exception as exc:  # noqa: BLE001 - every parser failure is a client data problem
@@ -674,6 +690,8 @@ def process_upload(
                 "idempotency_key": meta.upload_id if meta.multipart else meta.idempotency_key,
                 "report_type": "ledger_vouchers",
                 **({"part_count": meta.part_count, "raw_format": "gzip_parts"} if meta.multipart else {}),
+                **({"rollforward_override": {**entity.tally_rollforward_override, "ledger_count": len(differences),
+                                             "ledgers": differences[:ROLL_FORWARD_LISTED]}} if differences else {}),
             },
         )
     except _BatchIngestionError as exc:
@@ -702,6 +720,10 @@ def process_upload(
         db.rollback()
         raise
 
+    if meta.sync_v2 and (entity.tally_rollforward_rejection or entity.tally_rollforward_override):
+        # A year imported: an earlier refusal is settled, and a leave to import is used up (or no longer needed).
+        entity.tally_rollforward_rejection = entity.tally_rollforward_override = None
+        db.commit()
     if meta.multipart:
         _drop_parts(db, entity.id, meta.upload_id)
     summary = _ingestion_response(db, entity, batch, message="Tally connector import successful")
