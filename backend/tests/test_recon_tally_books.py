@@ -143,3 +143,20 @@ def test_gstr1_figures_are_per_month_and_skip_a_journal_that_takes_sales_back():
     ]
     rows, _, _ = tally_books.build("gstr3b_books", [july, march, reversal, unbilled], ledgers, summary=True)
     assert [(r["row_id"], r["taxable_value"]) for r in rows] == [("tally:2025-07:3.1(a)", "100000.00"), ("tally:2026-03:3.1(a)", "200000.00")]
+
+
+def test_a_sale_is_b2b_when_only_the_voucher_carries_the_customer_gstin():
+    ledgers = tally_books.classify([
+        _ledger(1, "Customer Pvt Ltd", "Sundry Debtors"),
+        _ledger(2, "Services @18%", "Sales Accounts"),
+        _ledger(3, "Output IGST @18%", "Duties & Taxes", tax_type="GST"),
+    ])
+    sale = {**_entry(1, 10, (1, "118000"), (2, "-100000"), (3, "-18000")), "document_type": "Sales"}
+    rows, _, _ = tally_books.build("gstr1_sales", [sale], ledgers, summary=True)
+    assert [r["reference"] for r in rows] == ["B2C"]
+    for line in sale["lines"]:
+        line["meta"] = {"tally_party_gstin": "09AAKCR5540B1ZG"}
+    rows, _, _ = tally_books.build("gstr1_sales", [sale], ledgers, summary=True)
+    assert [r["reference"] for r in rows] == ["4A"]
+    register, _ = tally_books.sales_register([sale], ledgers)
+    assert register[0]["gstin"] == "09AAKCR5540B1ZG"

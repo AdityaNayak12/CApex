@@ -122,6 +122,11 @@ def _party(lines: list[Mapping[str, Any]], c: Ledgers, sign: int = 0) -> Mapping
     return max(hits, key=lambda l: (abs(Decimal(l["amount"])), -l["id"]), default=None)
 
 
+def _gstin(line: Mapping[str, Any], c: Ledgers) -> str:
+    """The party's GSTIN: its ledger's, else the one Tally stored on the voucher."""
+    return c.tax(line["ledger_account_id"]).get("gstin") or (line.get("meta") or {}).get("tally_party_gstin") or ""
+
+
 def _voucher_number(entry: Mapping[str, Any]) -> str:
     return next((l["meta"]["tally_voucher_number"] for l in entry["lines"] if (l.get("meta") or {}).get("tally_voucher_number")), None) or entry["source_document_id"]
 
@@ -162,7 +167,7 @@ def _purchase_document(entry: Mapping[str, Any], c: Ledgers) -> tuple[Mapping[st
     goods = _goods(entry, c)
     supplier = _party(entry["lines"], c, -1)
     # No GST in the voucher but a registered supplier: reverse charge or an exempt supply, both in 2B.
-    if supplier and any(Decimal(l["amount"]) > 0 for l in goods) and (tax > 0 or c.tax(supplier["ledger_account_id"]).get("gstin")):
+    if supplier and any(Decimal(l["amount"]) > 0 for l in goods) and (tax > 0 or _gstin(supplier, c)):
         return supplier, 1, tax
     supplier = _party(entry["lines"], c, 1)
     if supplier and any(Decimal(l["amount"]) < 0 for l in goods) and tax < 0:
@@ -187,7 +192,7 @@ def purchase_register(entries: Iterable[Mapping[str, Any]], c: Ledgers) -> tuple
         row = {
             "row_id": f"voucher:{entry['id']}",
             "journal_line_id": supplier["id"],
-            "gstin": c.tax(supplier["ledger_account_id"]).get("gstin") or "",
+            "gstin": _gstin(supplier, c),
             "supplier": c.name(supplier["ledger_account_id"]),
             "invoice_number": invoice,
             "document_type": "Invoice" if sign > 0 else "Credit Note",
@@ -217,12 +222,12 @@ def sales_register(entries: Iterable[Mapping[str, Any]], c: Ledgers) -> tuple[li
         if party is None:
             continue
         igst = -_sum([l for l in _gst_lines(entry, c) if c.gst_head[l["ledger_account_id"]] == "igst"], c.gst_head)
-        if not c.tax(party["ledger_account_id"]).get("gstin") and not (igst > 0 and Decimal(party["amount"]) > B2CL_LIMIT):
+        if not _gstin(party, c) and not (igst > 0 and Decimal(party["amount"]) > B2CL_LIMIT):
             continue
         rows.append({
             "row_id": f"voucher:{entry['id']}",
             "journal_line_id": party["id"],
-            "gstin": c.tax(party["ledger_account_id"]).get("gstin") or "",
+            "gstin": _gstin(party, c),
             "customer": c.name(party["ledger_account_id"]),
             "invoice_number": _voucher_number(entry),
             "invoice_date": entry["posting_date"].isoformat(),
@@ -325,7 +330,7 @@ def gstr1_figures(entries: Iterable[Mapping[str, Any]], c: Ledgers) -> tuple[lis
         heads = _heads(_gst_lines(entry, c), c, -1)
         party = _party(entry["lines"], c)
         sign = 1
-        if not (party and c.tax(party["ledger_account_id"]).get("gstin")):
+        if not (party and _gstin(party, c)):
             code = "B2C"
         elif taxable >= 0:
             code = "4A"

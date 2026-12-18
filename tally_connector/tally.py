@@ -309,11 +309,11 @@ def build_ledger_request(company_name: str, period_start: date, period_end: date
       </COLLECTION>
       <COLLECTION NAME="LedgerScrutinyLedgers" ISINITIALIZE="Yes">
         <TYPE>Ledger</TYPE>
-        <FETCH>Name, GUID, MasterID, Parent, OpeningBalance, ClosingBalance, IncomeTaxNumber, IsTDSApplicable, TDSApplicable, TDSRateName, TDSDeducteeType, TaxType, TDSDeducteeIsSpecialRate, TDSDeducteeSpecialRate, PartyGSTIN</FETCH>
+        <FETCH>Name, GUID, MasterID, Parent, OpeningBalance, ClosingBalance, IncomeTaxNumber, IsTDSApplicable, TDSApplicable, TDSRateName, TDSDeducteeType, TaxType, TDSDeducteeIsSpecialRate, TDSDeducteeSpecialRate, PartyGSTIN, LedGSTRegDetails.GSTIN, LedGSTRegDetails.ApplicableFrom</FETCH>
       </COLLECTION>
       <COLLECTION NAME="LedgerScrutinyVouchers" ISINITIALIZE="Yes">
         <TYPE>Voucher</TYPE>
-        <FETCH>GUID, VCHKEY, MasterID, VoucherNumber, Date, VoucherTypeName, Narration, Reference, ReferenceDate, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.IsDeemedPositive</FETCH>
+        <FETCH>GUID, VCHKEY, MasterID, VoucherNumber, Date, VoucherTypeName, Narration, Reference, ReferenceDate, PartyGSTIN, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.IsDeemedPositive</FETCH>
       </COLLECTION>
     </TDLMESSAGE></TDL>
   </DESC></BODY>
