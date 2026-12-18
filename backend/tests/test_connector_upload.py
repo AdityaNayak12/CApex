@@ -1038,15 +1038,23 @@ def test_clean_sync_settles_an_earlier_refusal():
 
 @pytest.fixture
 def background(monkeypatch):
-    """Run each sync import job at once, in the test's own database; `held` keeps jobs queued instead."""
+    """Sync import jobs wait until `run()`, after the request that queued them: run inside it, on Postgres a job
+    would join the request's transaction on the shared test connection and be rolled back when the request ends."""
     from app import jobs
     from app.jobs import runner
 
     monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.setattr(runner, "SessionLocal", TestingSessionLocal)
-    state = {"held": False}
-    monkeypatch.setattr(jobs, "start_thread", lambda job_id: None if state["held"] else runner.run_job(job_id))
-    return state
+    queued: list[str] = []
+    monkeypatch.setattr(jobs, "start_thread", queued.append)
+
+    class Jobs:
+        @staticmethod
+        def run():
+            while queued:
+                runner.run_job(queued.pop(0))
+
+    return Jobs
 
 
 def _async_sync_upload(ctx, parts: list[bytes], voucher_count: int = 7):
@@ -1072,6 +1080,7 @@ def test_last_part_of_a_04_sync_queues_the_import_and_the_job_holds_the_reply(ba
     ctx = _setup()
     reply = _async_sync_upload(ctx, _sync_parts((4, 3)))
     assert reply.json()["parts_received"] == 3 and reply.json()["import_batch_id"] is None
+    background.run()
     job = _poll(ctx["token"], reply)
     assert job["status"] == "succeeded" and job["error"] is None
     assert job["result"]["vouchers"] > 0 and job["result"]["import_batch_id"] is not None
@@ -1082,7 +1091,9 @@ def test_last_part_of_a_04_sync_queues_the_import_and_the_job_holds_the_reply(ba
 
 def test_04_sync_refused_for_roll_forward_fails_the_job_with_the_same_detail(background):
     ctx = _setup()
-    job = _poll(ctx["token"], _async_sync_upload(ctx, _unrolled_parts()))
+    reply = _async_sync_upload(ctx, _unrolled_parts())
+    background.run()
+    job = _poll(ctx["token"], reply)
     assert job["status"] == "failed" and job["result"] is None
     assert job["error"]["status_code"] == 422
     assert job["error"]["detail"]["code"] == "rollforward_mismatch"
@@ -1091,7 +1102,6 @@ def test_04_sync_refused_for_roll_forward_fails_the_job_with_the_same_detail(bac
 
 
 def test_last_part_sent_again_while_the_import_waits_polls_the_same_job(background):
-    background["held"] = True
     ctx = _setup()
     parts = _sync_parts((4, 3))
     first = _async_sync_upload(ctx, parts)
@@ -1120,7 +1130,6 @@ def test_import_cut_off_by_a_restart_is_closed_when_the_api_starts(background):
     from app.jobs import runner
     from app.jobs.models import BackgroundJob
 
-    background["held"] = True
     ctx = _setup()
     reply = _async_sync_upload(ctx, _sync_parts((4, 3)))
     assert runner.fail_orphaned_thread_jobs() == 1
