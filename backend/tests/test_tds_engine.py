@@ -306,3 +306,36 @@ def test_2025_act_pack_resolves_by_date_and_uses_new_labels_and_codes():
     assert result["liabilities"][0]["section"] == "393(1) T6(i)"
     for item in pack.natures.values():
         assert item["challan_codes"][0].isdigit() and len(item["challan_codes"][0]) == 4
+
+
+def _with_payable(closing):
+    return [{**a, "closing_balance": closing} if a["id"] == TDS else a for a in _accounts()]
+
+
+def test_year_end_payable_agrees_with_challans_paid_in_april():
+    entries = [_bill(1, date(2026, 3, 10), "50000", "1000")]
+    result = compute(PACK, _with_payable("-1000.00"), entries, {}, [_challan(date(2026, 4, 20), "1000")], as_of=AS_OF, period_end=AS_OF)
+    assert result["exceptions"] == []
+    summary = result["summary"]["year_end_payable"]
+    assert (summary["payable"], summary["challans"], summary["difference"]) == (Decimal("1000.00"), Decimal("1000"), Decimal("0.00"))
+    assert (summary["from"], summary["to"], summary["ledgers"]) == ("2026-04-01", "2026-04-30", ["TDS Payable 194C"])
+
+
+def test_year_end_payable_counts_only_challans_paid_1_to_30_april():
+    entries = [_bill(1, date(2026, 2, 10), "50000", "1000"), _bill(2, date(2026, 3, 10), "75000", "1500")]
+    challans = [_challan(date(2026, 3, 5), "1000"), _challan(date(2026, 4, 25), "1200", "00002"), _challan(date(2026, 5, 3), "300", "00003")]
+    result = compute(PACK, _with_payable("-1500.00"), entries, {}, challans, as_of=AS_OF, period_end=AS_OF)
+    mismatch = [e for e in result["exceptions"] if e["code"] == "PAYABLE_MISMATCH"]
+    assert len(mismatch) == 1
+    assert mismatch[0]["amount"] == Decimal("300")
+    assert mismatch[0]["lineage"]["challan_cins"] == [_challan(date(2026, 4, 25), "1200", "00002")["cin"]]
+    assert "300 more than the 1200" in mismatch[0]["explanation"]
+
+
+def test_year_end_payable_is_skipped_without_balances_or_period_end():
+    entries = [_bill(1, date(2026, 3, 10), "50000", "1000")]
+    challans = [_challan(date(2026, 4, 20), "999")]
+    no_balance = compute(PACK, _with_payable(None), entries, {}, challans, as_of=AS_OF, period_end=AS_OF)
+    assert "PAYABLE_MISMATCH" not in _codes(no_balance)
+    assert no_balance["summary"]["year_end_payable"]["missing_balance"] == ["TDS Payable 194C"]
+    assert compute(PACK, _with_payable("-1000.00"), entries, {}, challans, as_of=AS_OF)["summary"]["year_end_payable"] is None

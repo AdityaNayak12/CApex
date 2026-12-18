@@ -6,7 +6,7 @@ from datetime import date
 from fastapi.testclient import TestClient
 
 from app.audit.planning import Engagement
-from app.db.models import AuditActivity, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount
+from app.db.models import AuditActivity, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount, TrialBalanceSnapshot
 from app.ingestion.tally_parser import parse_tally_xml
 from app.main import app
 from conftest import TestingSessionLocal, sign_up
@@ -95,6 +95,7 @@ def test_tds_end_to_end_flow_is_scoped_logged_and_idempotent():
     assert sorted(by_code) == ["NOT_DEDUCTED"]
     assert by_code["NOT_DEDUCTED"]["amount"] == "6000.00" and by_code["NOT_DEDUCTED"]["section"] == "194J(b)"
     assert run["pack"]["signed_off"] is False and run["summary"]["deposit_match_rate"] == 1.0
+    assert run["summary"]["year_end_payable"]["missing_balance"] == ["TDS Payable"]  # these books carry no trial balance
 
     repeat = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={})
     assert repeat.status_code == 200 and repeat.json()["id"] == run["id"]
@@ -413,3 +414,23 @@ def test_source_delete_is_scoped_logged_and_changes_the_next_run():
     with TestingSessionLocal() as db:
         deleted = db.query(AuditActivity).filter_by(engagement_id=engagement_id, action="tds.source.deleted").one()
     assert deleted.object_id == source_id
+
+
+def test_year_end_tds_payable_is_checked_against_challans_paid_in_april():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    ids = _seed_books(engagement_id)
+    with TestingSessionLocal() as db:
+        batch = db.query(ImportBatch).filter_by(original_filename="tally.xml", entity_id=db.get(Engagement, engagement_id).entity_id).one()
+        # TDS Payable closes at 1,500 Cr in the trial balance: 500 opening + 1,000 deducted in May.
+        db.add(TrialBalanceSnapshot(import_batch_id=batch.id, entity_id=batch.entity_id, ledger_account_id=ids["tds"], period_start=date(2025, 4, 1), period_end=date(2026, 3, 31),
+                                    opening_balance=-500, total_debits=0, total_credits=1000, closing_balance=-1500))
+        db.commit()
+    challans = CHALLANS + b"0510308,25/04/2026,00012,94C,200,1200,0,0,1200\n"
+    assert client.post(f"/engagements/{engagement_id}/tds/challans", headers=headers, files={"files": ("challans.csv", challans, "text/csv")}).status_code == 201
+    run = client.post(f"/engagements/{engagement_id}/tds/runs", headers=headers, json={})
+    assert run.status_code == 201, run.text
+    summary = run.json()["summary"]["year_end_payable"]
+    assert (summary["payable"], summary["challans"], summary["difference"], summary["to"]) == ("1500.00", "1200", "300.00", "2026-04-30")
+    mismatch = [e for e in run.json()["exceptions"] if e["code"] == "PAYABLE_MISMATCH"]
+    assert len(mismatch) == 1 and mismatch[0]["amount"] == "300.00"

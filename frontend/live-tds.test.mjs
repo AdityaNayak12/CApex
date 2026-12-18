@@ -39,7 +39,7 @@ test("TDS codes split into the 26Q, challans and 26AS tabs", () => {
   const as26 = Object.keys(TDS_CODE_LABELS).filter((code) => tdsView(code) === "26as");
   assert.deepEqual(as26.sort(), ["CREDIT_NOT_IN_26AS", "CREDIT_NOT_IN_BOOKS", "TIMING"]);
   const challan = Object.keys(TDS_CODE_LABELS).filter((code) => tdsView(code) === "challans");
-  assert.deepEqual(challan.sort(), ["LATE_DEPOSIT", "NOT_DEPOSITED", "UNCONSUMED_CHALLAN"]);
+  assert.deepEqual(challan.sort(), ["LATE_DEPOSIT", "NOT_DEPOSITED", "PAYABLE_MISMATCH", "UNCONSUMED_CHALLAN"]);
   for (const code of ["NOT_REPORTED", "LATE_FILING", "NEEDS_REVIEW", "NOT_DEDUCTED"]) assert.equal(tdsView(code), "26q");
   assert.equal(tdsView("NEW_CODE"), "26q");
 });

@@ -4,7 +4,8 @@ Pure functions over plain dicts. The service layer loads data and persists the
 result; nothing here touches the database, the clock, or the network.
 
 Inputs:
-- accounts: {id, name, is_party_group, is_cash_bank, tax_details}
+- accounts: {id, name, is_party_group, is_cash_bank, tax_details, closing_balance?}
+  where closing_balance is the signed year-end balance (None when the books have no opening balances).
 - entries: {id, posting_date, source_document_id, lines: [{id, ledger_account_id, amount}]}
   where amount is signed (debit positive).
 - nature_overrides: {account_id: nature_code | None}; None means "not applicable".
@@ -34,6 +35,7 @@ OWNERS = {
     "NOT_DEPOSITED": "client",
     "LATE_DEPOSIT": "client",
     "UNCONSUMED_CHALLAN": "client",
+    "PAYABLE_MISMATCH": "client",
     "PAN_INOPERATIVE": "client",
     "NOT_REPORTED": "client",
     "PAN_MISMATCH": "client",
@@ -146,7 +148,8 @@ def _apply_threshold(events: list[_Event], threshold: Mapping[str, Any]) -> list
 
 def compute(pack: RulePack, accounts: list[Mapping[str, Any]], entries: list[Mapping[str, Any]],
             nature_overrides: Mapping[int, str | None], challans: list[Mapping[str, Any]], *, as_of: date,
-            statements: list[Mapping[str, Any]] = (), form26as: list[Mapping[str, Any]] = (), form26as_as_of: date | None = None) -> dict[str, Any]:
+            statements: list[Mapping[str, Any]] = (), form26as: list[Mapping[str, Any]] = (), form26as_as_of: date | None = None,
+            period_end: date | None = None) -> dict[str, Any]:
     tolerance = pack.amount_tolerance
     by_id = {account["id"]: account for account in accounts}
     exceptions: list[dict[str, Any]] = []
@@ -289,6 +292,8 @@ def compute(pack: RulePack, accounts: list[Mapping[str, Any]], entries: list[Map
             exceptions.append(_exception("LATE_DEDUCTION", explanation=f"{rupees(late_principal)} of TDS was deducted after it became deductible.", amount=late_principal, interest=late_interest, line_ids=line_ids, **common))
 
     exceptions.extend(_deposits(pack, deposit_events, challans, as_of=as_of))
+    payable_exceptions, year_end_payable = _year_end_payable(pack, accounts, challans, period_end=period_end, tolerance=tolerance)
+    exceptions.extend(payable_exceptions)
     statement_exceptions, statement_totals = _statements(pack, deposit_events, by_id, statements, challans, tolerance=tolerance)
     exceptions.extend(statement_exceptions)
     receivable_exceptions, receivable = _receivable(pack, entries, by_id, is_party, form26as, form26as_as_of, tolerance=tolerance)
@@ -307,6 +312,7 @@ def compute(pack: RulePack, accounts: list[Mapping[str, Any]], entries: list[Map
         "interest_total": sum((e["interest"] for e in exceptions), ZERO),
         "statements": statement_totals,
         "receivable": receivable,
+        "year_end_payable": year_end_payable,
         "gates": gates,
     }
     return {"liabilities": liabilities, "exceptions": exceptions, "summary": summary, "disallowances": disallowances}
@@ -372,6 +378,29 @@ def _deposits(pack: RulePack, deposit_events: list[tuple[str, _Event, str, int, 
             if challan["open"] > tolerance:
                 exceptions.append(_exception("UNCONSUMED_CHALLAN", explanation=f"Challan {challan['cin']} has {rupees(challan['open'])} not matched to any deduction in the books.", amount=challan["open"], section=section, period=challan["deposit_date"].strftime("%Y-%m"), cins=[challan["cin"]]))
     return exceptions
+
+
+def _year_end_payable(pack: RulePack, accounts: list[Mapping[str, Any]], challans: list[Mapping[str, Any]], *,
+                      period_end: date | None, tolerance: Decimal) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """TDS Payable at year end is the last month's TDS (plus any arrears), so it should equal the challans paid by that month's due date."""
+    ledgers = [a for a in accounts if str((a.get("tax_details") or {}).get("tax_type") or "").strip().upper() == "TDS" and not a.get("is_tds_receivable")]
+    if period_end is None or not ledgers:
+        return [], None
+    window = {"from": (period_end + timedelta(days=1)).isoformat(), "to": pack.deposit_due_date(period_end).isoformat(), "ledgers": sorted(a["name"] for a in ledgers)}
+    missing = sorted(a["name"] for a in ledgers if a.get("closing_balance") is None)
+    if missing:
+        return [], {**window, "payable": None, "challans": None, "difference": None, "missing_balance": missing}
+    payable = -sum((Decimal(a["closing_balance"]) for a in ledgers), ZERO)  # a credit balance is negative
+    paid = sorted((c for c in challans if period_end < c["deposit_date"] <= pack.deposit_due_date(period_end)), key=lambda c: (c["deposit_date"], c["cin"]))
+    challan_total = sum((Decimal(c["tax_amount"]) for c in paid), ZERO)
+    difference = payable - challan_total
+    summary = {**window, "payable": payable, "challans": challan_total, "difference": difference, "missing_balance": []}
+    if abs(difference) <= tolerance:
+        return [], summary
+    more = "more than" if difference > 0 else "less than"
+    explanation = (f"TDS Payable closing balance on {period_end.isoformat()} is {rupees(payable)}, {rupees(abs(difference))} {more} the {rupees(challan_total)} "
+                   f"of challans paid {window['from']} to {window['to']} ({len(paid)} challans).")
+    return [_exception("PAYABLE_MISMATCH", explanation=explanation, amount=abs(difference), period=period_end.strftime("%Y-%m"), cins=[c["cin"] for c in paid])], summary
 
 
 def bucket_name(bucket: Mapping[str, Any]) -> str:
