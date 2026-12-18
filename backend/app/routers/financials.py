@@ -21,7 +21,7 @@ from app.financials import compare, disclosures, engine, formatpack
 from app.financials.models import Adjustment, Disclosure, FinancialStatementDraft, ReclassOverride
 from app.financials.pdf import to_pdf
 from app.financials.render import to_xlsx
-from app.routers.analytics import _dataset_for_engagement, _financial_year
+from app.routers.analytics import _dataset_for_engagement, _financial_year, one_heavy_build_at_a_time
 from app.routers.reconciliations import WRITE_ROLES, _engagement
 from app.errors import public_detail
 from app.clock import utcnow
@@ -503,6 +503,7 @@ def delete_reclass_override(engagement_id: int, override_id: int, db: Session = 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@one_heavy_build_at_a_time
 def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[str, Any]:
     year = _year(engagement)
     pack = _pack(db, engagement)

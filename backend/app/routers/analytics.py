@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+import functools
 import hashlib
 import json
+import threading
 from types import SimpleNamespace
 from typing import Any, Literal
 
@@ -133,6 +135,19 @@ def _line_due_date(line: Any) -> Any:
             if due_date is not None:
                 return due_date
     return None
+
+
+# One full-year build at a time per process: each needs ~450 MB, and two at once (the
+# Analytics page asks for analytics and statements together) ran the 1 GB container out of memory.
+_HEAVY_BUILD = threading.RLock()
+
+
+def one_heavy_build_at_a_time(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _HEAVY_BUILD:
+            return fn(*args, **kwargs)
+    return wrapper
 
 
 def _active_snapshots(db: Session, engagement: Engagement) -> tuple[dict[str, Any], set[int], list[TrialBalanceSnapshot]]:
@@ -283,6 +298,7 @@ def _persist_findings(db: Session, engagement: Engagement, report: dict[str, Any
         ))
 
 
+@one_heavy_build_at_a_time
 def _report(db: Session, engagement: Engagement) -> dict[str, Any]:
     dataset = _dataset_for_engagement(db, engagement)
     report = build_schedule_iii(dataset, entity_id=engagement.entity_id)
