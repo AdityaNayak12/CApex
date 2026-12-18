@@ -513,3 +513,25 @@ def test_dataset_keeps_due_date_but_not_line_metadata(db_session_fixture):
     assert slim["journal_entries"] == []
     assert [snap["closing_balance"] for snap in slim["snapshots"]] == [Decimal("50")]
     db.close()
+
+
+def test_heavy_builds_run_one_at_a_time():
+    import threading
+    import time
+    from app.routers.analytics import one_heavy_build_at_a_time
+
+    running, peak = [0], [0]
+
+    @one_heavy_build_at_a_time
+    def build():
+        running[0] += 1
+        peak[0] = max(peak[0], running[0])
+        time.sleep(0.05)
+        running[0] -= 1
+
+    threads = [threading.Thread(target=build) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert peak[0] == 1

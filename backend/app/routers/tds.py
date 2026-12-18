@@ -23,7 +23,7 @@ from app.db.models import AuditException, LedgerAccount, User
 from app.db.session import get_db
 from app.ingestion.limits import MAX_UPLOAD_BYTES, read_upload_limited
 from app.ingestion.source_common import AdapterValidationError
-from app.routers.analytics import _dataset_for_engagement
+from app.routers.analytics import _dataset_for_engagement, one_heavy_build_at_a_time
 from app.audit.tally_books import is_tds_receivable as _is_tds_receivable
 from app.routers.reconciliations import WRITE_ROLES, _engagement
 from app.rules.account_groups import account_in_group
@@ -346,6 +346,7 @@ def _run_payload(row: TdsRun, *, with_details: bool = True) -> dict[str, Any]:
 
 
 @router.post("/engagements/{engagement_id}/tds/runs", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
+@one_heavy_build_at_a_time
 def create_run(engagement_id: int, payload: RunInput, response: Response, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     require_role(current_user, *WRITE_ROLES)
