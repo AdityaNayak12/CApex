@@ -21,6 +21,8 @@ _INVALID_CHAR_REFS = re.compile(
     rb"&#(?:[xX]0*(?:[0-8bBcCeEfF]|1[0-9a-fA-F])|0*(?:[0-8]|1[124-9]|2[0-9]|3[01]));"
 )
 _XML_DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>")
+_DECLARED_ENCODING = re.compile(rb"^\s*<\?xml[^>]*encoding=[\"']([\w.-]+)", re.I)
+_STRAY_BYTE = re.compile("[\udc80-\udcff]")
 # "tally": unsuffixed ledger balances follow Tally's export convention (negative = debit).
 # "debit_positive": unsuffixed positive balances are debits (legacy fixtures).
 BalanceSign = Literal["debit_positive", "tally"]
@@ -87,6 +89,19 @@ def _stable_identifier(node: etree._Element) -> str | None:
     return None
 
 
+def _repair_stray_bytes(xml_content: bytes) -> bytes:
+    """Read bytes that are not UTF-8 as Windows-1252: asked for UTF-8, TallyPrime still writes a no-break space as 0xA0."""
+    declared = _DECLARED_ENCODING.match(xml_content[:256])
+    if declared and declared.group(1).lower() not in (b"utf-8", b"utf8"):
+        return xml_content  # lxml decodes a declared encoding itself
+    try:
+        xml_content.decode("utf-8")
+        return xml_content
+    except UnicodeDecodeError:
+        text = xml_content.decode("utf-8", "surrogateescape")
+    return _STRAY_BYTE.sub(lambda m: bytes([ord(m.group()) - 0xDC00]).decode("cp1252", "replace"), text).encode("utf-8")
+
+
 def _prepare_xml(xml_content: bytes) -> bytes:
     """Return UTF-8 (or self-declared) bytes with Tally's illegal character references removed."""
     head = xml_content[:4]
@@ -98,6 +113,7 @@ def _prepare_xml(xml_content: bytes) -> bytes:
         text = xml_content.decode("utf-16-be")
     else:
         text = None
+        xml_content = _repair_stray_bytes(xml_content)
     if text is not None:
         xml_content = _XML_DECLARATION.sub("", text, count=1).encode("utf-8")
     return _INVALID_CHAR_REFS.sub(b"", xml_content)
