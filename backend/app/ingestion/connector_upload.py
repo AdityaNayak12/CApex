@@ -12,8 +12,9 @@ import re
 import threading
 import time
 import zlib
-from collections import deque
+from collections import defaultdict, deque
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Any, Deque, Dict, Literal, Optional
 
 from fastapi import HTTPException, UploadFile, status
@@ -144,7 +145,9 @@ class UploadMetadata(BaseModel):
     company_name: str = Field(min_length=1, max_length=255)
     entity_id: Optional[int] = None
     # A part has its own type so a server without multi-part support refuses it instead of importing a fragment.
-    report_type: Literal["ledger_vouchers", "ledger_vouchers_part"]
+    # tally_sync_part (connector 0.3+): part 0 holds the masters and company identity, the other parts hold
+    # vouchers only, and voucher_count is the connector's census of the year.
+    report_type: Literal["ledger_vouchers", "ledger_vouchers_part", "tally_sync_part"]
     period_start: date
     period_end: date
     connector_version: str = Field(min_length=1, max_length=32)
@@ -153,6 +156,7 @@ class UploadMetadata(BaseModel):
     upload_id: Optional[str] = None
     part_index: Optional[int] = Field(default=None, ge=0)
     part_count: Optional[int] = Field(default=None, ge=1, le=MAX_UPLOAD_PARTS)
+    voucher_count: Optional[int] = Field(default=None, ge=0)
 
     @field_validator("company_guid", "company_name", "connector_version")
     @classmethod
@@ -180,8 +184,12 @@ class UploadMetadata(BaseModel):
         fields = (self.upload_id, self.part_index, self.part_count)
         if any(value is None for value in fields) and any(value is not None for value in fields):
             raise ValueError("upload_id, part_index and part_count go together")
-        if (self.report_type == "ledger_vouchers_part") != (self.part_count is not None):
-            raise ValueError("report_type ledger_vouchers_part needs upload_id, part_index and part_count")
+        if (self.report_type != "ledger_vouchers") != (self.part_count is not None):
+            raise ValueError(f"report_type {self.report_type} needs upload_id, part_index and part_count")
+        if self.sync_v2 != (self.voucher_count is not None):
+            raise ValueError("voucher_count goes with report_type tally_sync_part only")
+        if self.sync_v2 and self.part_count < 2:
+            raise ValueError("a tally_sync_part set has the masters part and at least one voucher part")
         if self.part_count is not None and self.part_index >= self.part_count:
             raise ValueError("part_index must be below part_count")
         return self
@@ -189,6 +197,10 @@ class UploadMetadata(BaseModel):
     @property
     def multipart(self) -> bool:
         return self.part_count is not None and self.part_count > 1
+
+    @property
+    def sync_v2(self) -> bool:
+        return self.report_type == "tally_sync_part"
 
 
 def parse_metadata(raw: str) -> UploadMetadata:
@@ -259,7 +271,7 @@ def parse_and_validate_upload(xml: bytes, meta: "UploadMetadata") -> dict:
     return parsed
 
 
-def _parse_upload(xml: bytes, meta: "UploadMetadata") -> dict:
+def _parse_upload(xml: bytes, meta: "UploadMetadata", *, masters: bool = True) -> dict:
     return parse_tally_xml(
         xml,
         fallback_entity_name=meta.company_name,
@@ -269,6 +281,7 @@ def _parse_upload(xml: bytes, meta: "UploadMetadata") -> dict:
         balance_sign="tally",
         # Tally ignores the requested dates for voucher collections and can send vouchers from outside the period.
         keep_period=(meta.period_start, meta.period_end),
+        require_ledgers=masters,
     )
 
 
@@ -370,33 +383,85 @@ def _assemble_parts(db: Session, entity: Entity, meta: UploadMetadata) -> Option
         return None
     blobs = [row.gz_bytes for row in rows]
 
-    def parse(blob: bytes) -> dict:
-        return _parse_upload(read_gzip_bounded(blob, settings.max_connector_xml_bytes()), meta)
+    def parse(index: int) -> dict:
+        # v2: only part 0 carries masters; older sets repeat them in every part.
+        return _parse_upload(read_gzip_bounded(blobs[index], settings.max_connector_xml_bytes()), meta,
+                             masters=not meta.sync_v2 or index == 0)
 
     masters: Optional[dict] = None
     seen: set = set()
-    count = outside = 0
-    for blob in blobs:
-        part = parse(blob)
+    count = outside = flagged = 0
+    movements: Dict[str, Decimal] = defaultdict(Decimal)
+    for index in range(len(blobs)):
+        part = parse(index)
         for voucher in part["vouchers"]:
             if voucher["source_voucher_id"] in seen:
                 raise TallyConnectorError(
                     f"Tally response contains duplicate voucher identifier '{voucher['source_voucher_id']}'."
                 )
             seen.add(voucher["source_voucher_id"])
+            for line in voucher["entries"]:
+                movements[line["ledger_name"]] += line["amount"] if line["type"] == "debit" else -line["amount"]
         count += len(part["vouchers"])
         outside += part["vouchers_outside_period"]
+        flagged += part.get("vouchers_cancelled_or_optional", 0)
         if masters is None:
-            masters = {**part, "vouchers": None}  # every part repeats the same groups and ledgers
+            masters = {**part, "vouchers": None}
     assert masters is not None  # called only once part_count parts are stored
 
     def vouchers():
-        for blob in blobs:
-            yield from parse(blob)["vouchers"]
+        for index in range(len(blobs)):
+            yield from parse(index)["vouchers"]
 
     parsed = {**masters, "vouchers": VoucherStream(vouchers, count), "vouchers_outside_period": outside}
+    if meta.sync_v2:
+        _check_sync(masters, meta, count + outside + flagged, movements)
     # Concatenated gzip members are one valid gzip stream: the raw record of the whole set.
     return b"".join(blobs), parsed
+
+
+class RollForwardError(TallyConnectorError):
+    """Ledger balances that the vouchers don't explain: a voucher, a line or a period is missing."""
+
+    def __init__(self, ledgers: list[dict]):
+        super().__init__(f"{len(ledgers)} ledgers do not roll forward: opening + vouchers differs from closing.")
+        self.ledgers = ledgers
+
+
+ROLL_FORWARD_TOLERANCE = Decimal("0.01")
+ROLL_FORWARD_LISTED = 50
+
+
+def roll_forward_differences(ledgers: list[dict], movements: Dict[str, Decimal]) -> list[dict]:
+    """Ledgers whose opening + voucher movement (debit positive) is not their closing, largest first."""
+    rows = []
+    for ledger in ledgers:
+        # shortcut: Tally computes the reserved Profit & Loss A/c (under Primary) instead of posting to it;
+        # matched by group, so a user ledger placed directly under Primary is skipped too.
+        if ledger["group_name"] == "Primary" or ledger.get("closing_balance") is None:
+            continue
+        moved = movements.get(ledger["name"], Decimal("0"))
+        difference = ledger["opening_balance"] + moved - ledger["closing_balance"]
+        if abs(difference) > ROLL_FORWARD_TOLERANCE:
+            rows.append({"ledger": ledger["name"], "opening": str(ledger["opening_balance"]), "vouchers": str(moved),
+                         "closing": str(ledger["closing_balance"]), "difference": str(difference)})
+    return sorted(rows, key=lambda row: -abs(Decimal(row["difference"])))
+
+
+def _check_sync(masters: dict, meta: UploadMetadata, received: int, movements: Dict[str, Decimal]) -> None:
+    """Connector 0.3 checks: the company Tally named, the census count, and the ledger roll-forward."""
+    guid = masters["entity"].get("guid")
+    if guid != meta.company_guid:
+        raise TallyConnectorError(
+            "The masters part does not name the company being synced. Open only that company in Tally and sync again."
+        )
+    if received != meta.voucher_count:
+        raise TallyConnectorError(
+            f"The parts hold {received} vouchers but Tally listed {meta.voucher_count} for the year. Sync again."
+        )
+    differences = roll_forward_differences(masters["ledgers"], movements)
+    if differences:
+        raise RollForwardError(differences)
 
 
 def _wait_for_entity_upload(db: Session, entity_id: int) -> None:
@@ -550,6 +615,10 @@ def process_upload(
             _validate_upload(parsed, meta)
         else:
             parsed = parse_and_validate_upload(xml, meta)
+    except RollForwardError as exc:
+        logger.warning("Connector upload rejected: %s ledgers do not roll forward", len(exc.ledgers))
+        raise error(422, "rollforward_mismatch", _safe_tally_error(exc), ledger_count=len(exc.ledgers),
+                    ledgers=exc.ledgers[:ROLL_FORWARD_LISTED]) from None
     except Exception as exc:  # noqa: BLE001 - every parser failure is a client data problem
         logger.warning("Connector upload rejected: %s", error_origin(exc))
         raise error(
