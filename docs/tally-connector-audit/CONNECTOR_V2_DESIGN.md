@@ -1,6 +1,6 @@
 # Tally Connector v2: design
 
-Status: proposed 2026-12-18, from the Tally Probe 0.6.1 run on Ayaan Finserve (UP branch) CFY 26-27. This was the last probe run: every check the connector needs from now on runs inside the connector on each sync.
+Status: accepted 2026-12-18, from the Tally Probe 0.6.1 run on Ayaan Finserve (UP branch) CFY 26-27. This was the last probe run: every check the connector needs from now on runs inside the connector on each sync.
 
 ## 1. What the two real runs proved
 
@@ -63,9 +63,9 @@ Check 4 is new. An earlier probe measured it on real data (TALLY_SCHEMA_FINDINGS
 
 Order: A, then B (the server must accept v2 before a connector sends it), then C. D after a CA has used v2 for real.
 
-## 4. Decisions needed
+## 4. Decisions (accepted 2026-12-18)
 
-1. **Census or not.** The census costs one extra request (~13–20 s here) and gives per-chunk proof plus chunk sizing. Without it: fixed-width AlterID ranges, and only the server's roll-forward check (4) catches a gap, after upload. Recommended: keep it.
-2. **Roll-forward on failure: reject or warn.** Rejecting is safe but blocks a CA whose books have a real Tally quirk. Warning imports possibly incomplete data. Recommended: reject, with a list of the ledgers that differ, and an admin override.
-3. **Async import (C) now or later.** Needed if Railway times out a long last-part request. Recommended: in this round, right after B.
-4. **One year per sync, or a range of years.** Recommended: one year; the server asks for each year it needs.
+1. **Census: kept.** One extra request (~13–20 s here) for per-chunk proof and chunk sizing.
+2. **Roll-forward failure: reject**, with the list of ledgers that differ, and an admin override.
+3. **Async import (C): this round**, right after B.
+4. **One financial year per sync.** The server asks for each year it needs.
