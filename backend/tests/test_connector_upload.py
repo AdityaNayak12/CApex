@@ -950,3 +950,85 @@ def test_roll_forward_skips_the_computed_profit_and_loss_ledger():
                {"name": "Cash", "group_name": "Cash-in-Hand", "opening_balance": Decimal("10"),
                 "closing_balance": Decimal("4.995")}]
     assert connector_upload.roll_forward_differences(ledgers, {"Cash": Decimal("-5")}) == []
+
+
+# --- approver override for ledgers that do not roll forward -------------------------
+
+def _unrolled_parts() -> list[bytes]:
+    parts = _sync_parts((4, 3))
+    petty = re.search(rb'<LEDGER NAME="Petty Cash".*?</LEDGER>', parts[0], flags=re.S).group(0)
+    parts[0] = parts[0].replace(petty, petty.replace(b">-5000.00</CLOSINGBALANCE>", b">-6000.00</CLOSINGBALANCE>"))
+    return parts
+
+
+def _override(ctx, method: str = "post", headers=None):
+    return client.request(method.upper(), f"/entities/{ctx['entity_id']}/tally-rollforward-override",
+                          headers=headers or ctx["jwt"])
+
+
+def test_refused_sync_is_kept_on_the_entity_for_an_approver():
+    ctx = _setup()
+    assert _sync_upload(ctx, _unrolled_parts()).status_code == 422
+    rejection = _entity_row(ctx["entity_id"]).tally_rollforward_rejection
+    assert rejection["ledger_count"] == 1 and rejection["ledgers"][0]["ledger"] == "Petty Cash"
+    assert (rejection["period_start"], rejection["period_end"]) == (PERIOD_START, PERIOD_END)
+    listed = client.get("/entities", headers=ctx["jwt"]).json()
+    assert next(e for e in listed if e["id"] == ctx["entity_id"])["tally_rollforward_rejection"] == rejection
+
+
+def test_approver_lets_the_next_sync_import_once_and_it_is_recorded():
+    ctx = _setup()
+    parts = _unrolled_parts()
+    assert _sync_upload(ctx, parts).status_code == 422
+
+    allowed = _override(ctx)
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["tally_rollforward_override"]["by_user_id"] == ctx["user_id"]
+
+    imported = _sync_upload(ctx, parts)  # the connector syncs again; the refused set's parts are still staged
+    assert imported.status_code == 200, imported.text
+    [batch] = _batches(ctx["entity_id"])
+    record = batch.source_metadata["rollforward_override"]
+    assert record["by_user_id"] == ctx["user_id"] and record["ledger_count"] == 1
+    assert record["ledgers"][0]["ledger"] == "Petty Cash"
+    entity = _entity_row(ctx["entity_id"])
+    assert entity.tally_rollforward_override is None and entity.tally_rollforward_rejection is None
+    with TestingSessionLocal() as db:
+        actions = [row[0] for row in db.execute(text(
+            "select action from audit_activities where entity_id = :e"), {"e": ctx["entity_id"]})]
+    assert "tally_rollforward_override_allowed" in actions
+
+
+def test_override_needs_a_refused_sync_and_an_approver():
+    ctx = _setup()
+    assert _override(ctx).status_code == 409
+    assert _sync_upload(ctx, _unrolled_parts()).status_code == 422
+    preparer, _, _ = _make_user("preparer", ctx["org_id"])
+    assert _override(ctx, headers=preparer).status_code == 403
+    outsider, _, _ = _make_user("admin")
+    assert _override(ctx, headers=outsider).status_code == 404
+    assert _entity_row(ctx["entity_id"]).tally_rollforward_override is None
+
+
+def test_withdrawn_override_refuses_the_next_sync_again():
+    ctx = _setup()
+    parts = _unrolled_parts()
+    assert _sync_upload(ctx, parts).status_code == 422
+    assert _override(ctx).status_code == 200
+    withdrawn = _override(ctx, "delete")
+    assert withdrawn.status_code == 200 and withdrawn.json()["tally_rollforward_override"] is None
+    # The refused set is still staged, so its first part re-sent is refused at once.
+    again = _upload(ctx["token"], xml=parts[0], entity_id=ctx["entity_id"], report_type="tally_sync_part",
+                    upload_id=hashlib.sha256(b"".join(parts)).hexdigest(), part_index=0, part_count=3,
+                    voucher_count=7, connector_version="0.3.0")
+    assert again.json()["detail"]["code"] == "rollforward_mismatch"
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_clean_sync_settles_an_earlier_refusal():
+    ctx = _setup()
+    assert _sync_upload(ctx, _unrolled_parts()).status_code == 422
+    assert _sync_upload(ctx, _sync_parts((4, 3))).status_code == 200
+    assert _entity_row(ctx["entity_id"]).tally_rollforward_rejection is None
+    [batch] = _batches(ctx["entity_id"])
+    assert "rollforward_override" not in batch.source_metadata
