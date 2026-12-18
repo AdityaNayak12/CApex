@@ -65,14 +65,13 @@ PURCHASES = (
     ("P10", "S6", "KT-JAN-26-5590", 29, "1299.00", 18, {"only_books": True}),
     ("P11", "S3", "BPA-CN-09", 26, "5000.00", 18, {"credit_note": True}),
     ("P12", "S1", "NW/25-26/0399", 2, "9000.00", 18, {"rejected": True, "only_2b": True}),
-    ("P13", "S2", "INV-009", 10, "6000.00", 12, {"book_day": 11}),
+    ("P13", "S2", "INV-009", 10, "6000.00", 12, {"book_day": 11}),  # matches: dates only have to fall in the year
 )
 # What the 2B-vs-books reconciliation must report, by purchase key.
 PLANTED = {
     "P08": {"TAXABLE_MISMATCH", "TAX_MISMATCH", "AMOUNT_MISMATCH"},
     "P09": {"MISSING"},
     "P12": {"MISSING"},
-    "P13": {"DATE_MISMATCH"},
     "P10": {"EXTRA_BOOK_ROW"},
 }
 SALES_B2B = (("S-1001", "C1", 6, "120000.00", 18), ("S-1002", "C2", 19, "80000.00", 18))

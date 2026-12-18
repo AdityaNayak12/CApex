@@ -106,7 +106,7 @@ def test_gstr2b_against_purchase_register_reports_exactly_the_planted_difference
             found[key_of[numbers[row_id]]].add(item.code)
     planted = {key: codes for key, codes in fx.PLANTED.items()}
     assert dict(found) == planted
-    assert len(result.matches) == 8  # includes both "INV-001" invoices, told apart by supplier GSTIN
+    assert len(result.matches) == 9  # includes both "INV-001" invoices, told apart by supplier GSTIN
     assert result.source_total == result.matched_total + result.exception_total
 
 
@@ -229,7 +229,7 @@ def test_import_endpoint_reconciles_portal_2b_against_purchase_register():
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["status"] == "exceptions"
-    assert len(body["matches"]) == 8
+    assert len(body["matches"]) == 9
     assert {item["code"] for item in body["exceptions"]} == set().union(*fx.PLANTED.values())
 
 
@@ -321,7 +321,7 @@ def test_purchase_register_added_after_a_2b_only_reconciliation_gives_the_plante
     )
 
     assert added.status_code == 200, added.text
-    assert len(added.json()["matches"]) == 8
+    assert len(added.json()["matches"]) == 9
     assert {e["code"] for e in added.json()["exceptions"]} == set().union(*fx.PLANTED.values())
 
 
@@ -364,10 +364,10 @@ def test_import_takes_one_2b_per_month_as_one_reconciliation():
     assert len(ids) == len(set(ids)) and statutory[0]["row_count"] == statutory[1]["row_count"] > 0
     assert all(i.startswith("F1:") for i in (r["row_id"] for r in statutory[0]["rows"]))
     # February repeats January's invoices, so every January match now has a second 2B line for the same invoice.
-    assert len(body["matches"]) == 8 and body["exceptions"]
+    assert len(body["matches"]) == 9 and body["exceptions"]
 
     rerun = client_post_run(headers, engagement_id, body["id"])
-    assert rerun.status_code == 200 and len(rerun.json()["matches"]) == 8  # re-match reads both files
+    assert rerun.status_code == 200 and len(rerun.json()["matches"]) == 9  # re-match reads both files
 
 
 def client_post_run(headers, engagement_id, reconciliation_id):

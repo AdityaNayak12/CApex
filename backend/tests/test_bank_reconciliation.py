@@ -25,10 +25,10 @@ def test_matches_by_amount_and_date_and_reports_each_side():
         "05/04/25,SERVICE CHARGES,,118.00,,149882.00",
     )
     books = [
-        _book("receipt", "2025-04-02", debit="100000.00"),  # one day apart: within the window
+        _book("receipt", "2025-04-02", debit="100000.00"),  # one day apart
         _book("cheque-issued", "2025-03-30", credit="40000.00"),  # not yet presented
     ]
-    result = result_for_kind("bank", statement, books, amount_tolerance=Decimal("0.01"), date_tolerance_days=3)
+    result = result_for_kind("bank", statement, books, amount_tolerance=Decimal("0.01"))
 
     assert [(m.book_row_ids, m.source_amount) for m in result.matches] == [(("receipt",), Decimal("100000.00"))]
     by_code = {e.code: e for e in result.exceptions}
@@ -50,18 +50,18 @@ def test_same_amount_rows_pair_by_cheque_then_nearest_date_never_by_position():
         _book("chq-456", "2025-04-09", credit="5000.00", reference="000456"),
         _book("unrelated", "2025-04-25", credit="999.00"),
     ]
-    result = result_for_kind("bank", statement, books, date_tolerance_days=15)
+    result = result_for_kind("bank", statement, books)
 
     pairs = {m.source_row_ids[0].split(":")[-1]: m.book_row_ids[0] for m in result.matches}
     assert pairs == {"000456": "chq-456", "000123": "chq-123"}
     assert {e.code for e in result.exceptions} == {BANK_ONLY, BOOKS_ONLY}  # the 250 and the 999 are not forced together
 
 
-def test_outside_the_date_window_does_not_match():
+def test_rows_weeks_apart_still_match_since_only_the_year_has_to_agree():
     statement = _statement("01/04/25,NEFT,,,500.00,500.00")
-    result = result_for_kind("bank", statement, [_book("late", "2025-04-20", debit="500.00")], date_tolerance_days=3)
-    assert result.matches == ()
-    assert sorted(e.code for e in result.exceptions) == [BANK_ONLY, BOOKS_ONLY]
+    result = result_for_kind("bank", statement, [_book("late", "2025-04-20", debit="500.00")])
+    assert [m.book_row_ids for m in result.matches] == [("late",)]
+    assert result.exceptions == ()
 
 
 def test_bank_reconciliation_from_the_imported_bank_ledger():
@@ -79,7 +79,7 @@ def test_bank_reconciliation_from_the_imported_bank_ledger():
     assert [ledger["name"] for ledger in ledgers] == ["110000"]
 
     statement = b"Date,Narration,Chq./Ref.No.,Withdrawal Amt.,Deposit Amt.,Closing Balance\n02/04/25,CASH DEPOSIT,,,1000.00,1000.00\n30/04/25,SERVICE CHARGES,,50.00,,950.00\n"
-    form = {"kind": "bank", "adapter": "bank_statement", "book_ledger_id": str(ledgers[0]["id"]), "date_tolerance_days": "3"}
+    form = {"kind": "bank", "adapter": "bank_statement", "book_ledger_id": str(ledgers[0]["id"])}
     response = client.post(f"/engagements/{engagement_id}/reconciliations/import", headers=headers, data=form, files={"source_file": ("statement.csv", statement, "text/csv")})
     assert response.status_code == 201, response.text
     body = response.json()

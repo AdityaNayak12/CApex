@@ -389,17 +389,6 @@ def _identifier(row: Mapping[str, Any], kind: str) -> str:
     return ""
 
 
-def _dates(row: Mapping[str, Any], kind: str) -> tuple[date | None, date | None]:
-    if kind in {ReconciliationKind.PF.value, ReconciliationKind.PT.value, ReconciliationKind.ESI.value}:
-        return _parse_date(row.get("period_start") or row.get("period")), _parse_date(row.get("payment_date"))
-    return _parse_date(row.get("invoice_date") or row.get("deduction_date") or row.get("transaction_date") or row.get("date")), _parse_date(row.get("payment_date"))
-
-
-def _date_gap(source: Mapping[str, Any], target: Mapping[str, Any], kind: str) -> int | None:
-    left, right = _dates(source, kind)[0], _dates(target, kind)[0]
-    return abs((left - right).days) if left and right else None
-
-
 def _same_gstin(source: Mapping[str, Any], targets: Sequence[Mapping[str, Any]], candidates: list[int], kind: str) -> list[int]:
     """Two suppliers can issue the same invoice number; on GST kinds the supplier GSTIN picks the right one."""
     gstin = _norm(source.get("gstin"))
@@ -409,7 +398,7 @@ def _same_gstin(source: Mapping[str, Any], targets: Sequence[Mapping[str, Any]],
     return same if len(same) == 1 else candidates
 
 
-def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, Any]], index: int, kind: str, amount_tolerance: Decimal, date_tolerance_days: int, consumed: set[int], target_identifiers: dict[str, list[int]] = None) -> list[int]:
+def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, Any]], index: int, kind: str, amount_tolerance: Decimal, consumed: set[int], target_identifiers: dict[str, list[int]] = None) -> list[int]:
     identifier = _identifier(source, kind)
     if identifier:
         if target_identifiers is not None:
@@ -428,7 +417,7 @@ def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, An
                 return exact
             if any(_identifier(target, kind) == identifier for target in targets):
                 return []
-        # An explicit statutory identity is authoritative; amount/date similarity
+        # An explicit statutory identity is authoritative; amount similarity
         # cannot silently relabel a different challan or payment reference.
         explicit = _norm(source.get("challan_number") or source.get("payment_reference") or source.get("transaction_id") or source.get("reference"))
         if explicit:
@@ -438,12 +427,8 @@ def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, An
         return []
     if not identifier and kind in {ReconciliationKind.PF.value, ReconciliationKind.PT.value, ReconciliationKind.ESI.value} and not _norm(source.get("employee_id")):
         return []
-    # Unkeyed rows may only fall back to explicit date/amount tolerances.
-    candidates = [
-        i for i in available
-        if abs(_amount(source, kind) - _amount(targets[i], kind)) <= amount_tolerance
-        and (_date_gap(source, targets[i], kind) is None or _date_gap(source, targets[i], kind) <= date_tolerance_days)
-    ]
+    # Unkeyed rows fall back to the amount tolerance. Dates do not matter: the balance only has to agree over the year.
+    candidates = [i for i in available if abs(_amount(source, kind) - _amount(targets[i], kind)) <= amount_tolerance]
     if candidates:
         return candidates
     # For statutory exports that omit row keys, preserve deterministic row-order pairing
@@ -454,7 +439,7 @@ def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, An
     return []
 
 
-def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *, amount_tolerance: Decimal, date_tolerance_days: int) -> list[tuple[str, str]]:
+def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *, amount_tolerance: Decimal) -> list[tuple[str, str]]:
     differences: list[tuple[str, str]] = []
     if kind in {ReconciliationKind.GST_2B_PURCHASES.value, ReconciliationKind.GSTR1_SALES.value, ReconciliationKind.GSTR3B_BOOKS.value}:
         if source.get("gstin") and target.get("gstin") and _norm(source.get("gstin")) != _norm(target.get("gstin")):
@@ -471,9 +456,6 @@ def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *,
         reverse_charge_books = _norm(source.get("reverse_charge")) in {"YES", "Y"} and target.get("tax_amount") in (None, "") and target.get("taxable_amount") not in (None, "")
         if not reverse_charge_books and abs(_amount(source, kind) - _amount(target, kind)) > amount_tolerance:
             differences.append(("AMOUNT_MISMATCH", "The selected GST amount basis is outside the configured tolerance."))
-        gap = _date_gap(source, target, kind)
-        if gap is not None and gap > date_tolerance_days:
-            differences.append(("DATE_MISMATCH", "Invoice dates differ beyond the configured tolerance."))
         if source.get("tax_rate") is not None and target.get("tax_rate") is not None and _decimal(source.get("tax_rate")) != _decimal(target.get("tax_rate")):
             differences.append(("RATE_MISMATCH", "Tax rate differs; exact normalized rate comparison failed."))
         if source.get("itc") is not None and target.get("itc") is not None and _norm(source.get("itc")) != _norm(target.get("itc")):
@@ -495,9 +477,6 @@ def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *,
             differences.append(("SECTION_MISMATCH", "TDS section differs between source rows."))
         if source.get("tds_rate") is not None and target.get("tds_rate") is not None and _decimal(source.get("tds_rate")) != _decimal(target.get("tds_rate")):
             differences.append(("RATE_MISMATCH", "TDS rate differs; exact rate comparison failed."))
-        gap = _date_gap(source, target, kind)
-        if gap is not None and gap > date_tolerance_days:
-            differences.append(("TIMING_MISMATCH", "Deduction dates differ beyond the configured timing tolerance."))
         if abs(_amount(source, kind) - _amount(target, kind)) > amount_tolerance:
             differences.append(("PAYABLE_MISMATCH", "TDS payable differs beyond the configured amount tolerance."))
     else:
@@ -518,7 +497,7 @@ def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *,
     return differences
 
 
-def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[Mapping[str, Any]], kind: str, *, amount_tolerance: Decimal = Decimal("0.01"), date_tolerance_days: int = 0, evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
+def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[Mapping[str, Any]], kind: str, *, amount_tolerance: Decimal = Decimal("0.01"), evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
     source = tuple(_canonical_row(row, index, "source") for index, row in enumerate(source_rows))
     target = tuple(_canonical_row(row, index, "book") for index, row in enumerate(target_rows))
     for row in (*source, *target):
@@ -538,7 +517,7 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
     exception_total = Decimal("0")
     for index, row in enumerate(source):
         amount = _amount(row, kind)
-        candidates = _candidate_rows(row, target, index, kind, amount_tolerance, date_tolerance_days, consumed, target_identifiers)
+        candidates = _candidate_rows(row, target, index, kind, amount_tolerance, consumed, target_identifiers)
         if len(candidates) > 1:
             exceptions.append(ExceptionItem("DUPLICATE", (row["row_id"],), tuple(target[i]["row_id"] for i in candidates), amount, "More than one target row has the same normalized identity." , dict(evidence_reference or {})))
             exception_total += amount
@@ -550,7 +529,7 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
         target_index = candidates[0]
         consumed.add(target_index)
         target_row = target[target_index]
-        differences = _compare(row, target_row, kind, amount_tolerance=amount_tolerance, date_tolerance_days=date_tolerance_days)
+        differences = _compare(row, target_row, kind, amount_tolerance=amount_tolerance)
         if differences:
             first = True
             for code, explanation in differences:
@@ -568,7 +547,7 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
     return ReconciliationResult(normalize_kind(kind), source_total, matched_total, exception_total, "source_row_amount", tuple(matches), tuple(exceptions), status)
 
 
-def match_gst(source_rows: Iterable[Mapping[str, Any]] | None = None, book_rows: Iterable[Mapping[str, Any]] | None = None, *, purchases: Iterable[Mapping[str, Any]] | None = None, sales: Iterable[Mapping[str, Any]] | None = None, books: Iterable[Mapping[str, Any]] | None = None, statutory_rows: Iterable[Mapping[str, Any]] | None = None, kind: str | ReconciliationKind = ReconciliationKind.GST_2B_PURCHASES, amount_tolerance: Decimal | str = Decimal("0.01"), date_tolerance_days: int = 0, date_tolerance: int | None = None, tolerance: Decimal | str | None = None, evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
+def match_gst(source_rows: Iterable[Mapping[str, Any]] | None = None, book_rows: Iterable[Mapping[str, Any]] | None = None, *, purchases: Iterable[Mapping[str, Any]] | None = None, sales: Iterable[Mapping[str, Any]] | None = None, books: Iterable[Mapping[str, Any]] | None = None, statutory_rows: Iterable[Mapping[str, Any]] | None = None, kind: str | ReconciliationKind = ReconciliationKind.GST_2B_PURCHASES, amount_tolerance: Decimal | str = Decimal("0.01"), tolerance: Decimal | str | None = None, evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
     normalized_kind = normalize_kind(kind)
     left = source_rows if source_rows is not None else statutory_rows
     right = book_rows
@@ -576,21 +555,20 @@ def match_gst(source_rows: Iterable[Mapping[str, Any]] | None = None, book_rows:
         left = purchases if normalized_kind == ReconciliationKind.GST_2B_PURCHASES.value else sales
     if right is None:
         right = books
-    return _reconcile(left or (), right or (), normalized_kind, amount_tolerance=_decimal(tolerance if tolerance is not None else amount_tolerance), date_tolerance_days=date_tolerance if date_tolerance is not None else date_tolerance_days, evidence_reference=evidence_reference)
+    return _reconcile(left or (), right or (), normalized_kind, amount_tolerance=_decimal(tolerance if tolerance is not None else amount_tolerance), evidence_reference=evidence_reference)
 
 
-def match_tds(source_rows: Iterable[Mapping[str, Any]] | None = None, book_rows: Iterable[Mapping[str, Any]] | None = None, *, deductor_rows: Iterable[Mapping[str, Any]] | None = None, deductee_rows: Iterable[Mapping[str, Any]] | None = None, source: Iterable[Mapping[str, Any]] | None = None, books: Iterable[Mapping[str, Any]] | None = None, kind: str | ReconciliationKind = ReconciliationKind.TDS_26AS, amount_tolerance: Decimal | str = Decimal("0.01"), timing_tolerance_days: int = 0, timing_tolerance: int | None = None, date_tolerance_days: int | None = None, evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
+def match_tds(source_rows: Iterable[Mapping[str, Any]] | None = None, book_rows: Iterable[Mapping[str, Any]] | None = None, *, deductor_rows: Iterable[Mapping[str, Any]] | None = None, deductee_rows: Iterable[Mapping[str, Any]] | None = None, source: Iterable[Mapping[str, Any]] | None = None, books: Iterable[Mapping[str, Any]] | None = None, kind: str | ReconciliationKind = ReconciliationKind.TDS_26AS, amount_tolerance: Decimal | str = Decimal("0.01"), evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
     normalized_kind = normalize_kind(kind)
     left = source_rows if source_rows is not None else (deductor_rows or source or ())
     right = book_rows if book_rows is not None else (deductee_rows or books or ())
-    effective_timing = timing_tolerance if timing_tolerance is not None else (date_tolerance_days if date_tolerance_days is not None else timing_tolerance_days)
-    return _reconcile(left, right, normalized_kind, amount_tolerance=_decimal(amount_tolerance), date_tolerance_days=effective_timing, evidence_reference=evidence_reference)
+    return _reconcile(left, right, normalized_kind, amount_tolerance=_decimal(amount_tolerance), evidence_reference=evidence_reference)
 
 
-def match_payroll_challan(payroll_rows: Iterable[Mapping[str, Any]] | None = None, challan_rows: Iterable[Mapping[str, Any]] | None = None, *, source_rows: Iterable[Mapping[str, Any]] | None = None, book_rows: Iterable[Mapping[str, Any]] | None = None, kind: str | ReconciliationKind = ReconciliationKind.PF, amount_tolerance: Decimal | str = Decimal("0.01"), date_tolerance_days: int = 0, date_tolerance: int | None = None, evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
+def match_payroll_challan(payroll_rows: Iterable[Mapping[str, Any]] | None = None, challan_rows: Iterable[Mapping[str, Any]] | None = None, *, source_rows: Iterable[Mapping[str, Any]] | None = None, book_rows: Iterable[Mapping[str, Any]] | None = None, kind: str | ReconciliationKind = ReconciliationKind.PF, amount_tolerance: Decimal | str = Decimal("0.01"), evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
     left = payroll_rows if payroll_rows is not None else (source_rows or ())
     right = challan_rows if challan_rows is not None else (book_rows or ())
-    return _reconcile(left, right, normalize_kind(kind), amount_tolerance=_decimal(amount_tolerance), date_tolerance_days=date_tolerance if date_tolerance is not None else date_tolerance_days, evidence_reference=evidence_reference)
+    return _reconcile(left, right, normalize_kind(kind), amount_tolerance=_decimal(amount_tolerance), evidence_reference=evidence_reference)
 
 
 BANK_ONLY = "BANK_ONLY"
@@ -616,8 +594,8 @@ def _cheque(row: Mapping[str, Any]) -> str:
     return _norm(row.get("cheque_number") or row.get("cheque_no") or row.get("reference"))
 
 
-def match_bank(source_rows: Iterable[Mapping[str, Any]], book_rows: Iterable[Mapping[str, Any]], *, amount_tolerance: Decimal | str = Decimal("0.01"), date_tolerance_days: int = 0, evidence_reference: Mapping[str, Any] | None = None, **_: Any) -> ReconciliationResult:
-    """Pair statement and bank-ledger rows by amount within tolerance and date within the window.
+def match_bank(source_rows: Iterable[Mapping[str, Any]], book_rows: Iterable[Mapping[str, Any]], *, amount_tolerance: Decimal | str = Decimal("0.01"), evidence_reference: Mapping[str, Any] | None = None, **_: Any) -> ReconciliationResult:
+    """Pair statement and bank-ledger rows by amount within tolerance, at any date in the year.
 
     Same-amount rows are common (charges, EMIs), so ties go to the same cheque number, then the nearest date;
     they are not duplicates. Rows never pair by position. Totals are net flows into the account.
@@ -639,13 +617,13 @@ def match_bank(source_rows: Iterable[Mapping[str, Any]], book_rows: Iterable[Map
         when = _bank_date(row)
         source_total += flow
         gaps = {j: (abs((when - book_dates[j]).days) if when and book_dates[j] else None) for j in range(len(books)) if j not in consumed and abs(flow - book_flows[j]) <= tolerance}
-        candidates = [j for j, gap in gaps.items() if gap is None or gap <= date_tolerance_days]
+        candidates = list(gaps)
         if not candidates:
             exceptions.append(ExceptionItem(BANK_ONLY, (row["row_id"],), (), flow, "In the bank statement but not in the books: bank charges, interest, or receipts and payments not yet recorded.", evidence))
             exception_total += flow
             continue
         cheque = _cheque(row)
-        best = min(candidates, key=lambda j: (not (cheque and cheque == _cheque(books[j])), gaps[j] if gaps[j] is not None else date_tolerance_days + 1, j))
+        best = min(candidates, key=lambda j: (not (cheque and cheque == _cheque(books[j])), gaps[j] if gaps[j] is not None else float("inf"), j))
         consumed.add(best)
         matches.append(MatchItem((row["row_id"],), (books[best]["row_id"],), flow, book_flows[best], flow - book_flows[best], {"identity": "cheque" if cheque and cheque == _cheque(books[best]) else "amount_date", "date_gap_days": gaps[best]}, journal_line_id=_journal_line_id(books[best])))
         matched_total += flow
@@ -851,7 +829,6 @@ def to_xlsx(reconciliation: Any) -> bytes:
         ("Kind", reconciliation.kind),
         ("Status", reconciliation.status),
         ("Amount tolerance", _number(tolerance.get("amount_tolerance"))),
-        ("Day window", tolerance.get("date_tolerance_days")),
         ("Source total", _number(reconciliation.source_total)),
         ("Matched total", _number(reconciliation.matched_total)),
         ("Exception total", _number(reconciliation.exception_total)),

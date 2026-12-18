@@ -20,7 +20,6 @@ import {
   canDiscardRecon,
   bankStatementLines,
   RECON_GUIDES,
-  defaultDayWindow,
   isEvidenceOnly,
   tdsPageReconciles,
   returnSummaries,
@@ -40,7 +39,7 @@ const exception = (id, extra = {}) => ({
 const recon = (extra = {}) => ({
   id: 5, organization_id: 1, engagement_id: 2, entity_id: 3, kind: "gst_2b_purchases", status: "exceptions", amount_basis: "total",
   source_total: "100.00", matched_total: "60.00", exception_total: "40.00", conservation_ok: true,
-  tolerance_config: { amount_tolerance: "0.01", date_tolerance_days: 0 }, input_fingerprint: "f".repeat(64),
+  tolerance_config: { amount_tolerance: "0.01" }, input_fingerprint: "f".repeat(64),
   idempotency_key: null, reviewed_by_user_id: null, reviewed_at: null, approved_by_user_id: null, approved_at: null,
   created_by_user_id: 1, created_at: "2026-04-01T00:00:00Z", updated_at: "2026-04-01T00:00:00Z",
   sources: [
@@ -225,8 +224,6 @@ test("every kind has a guide; TDS kinds point to the TDS page; only bank gets a 
   assert.equal(RECON_GUIDES.tds_26as.note.to, "/app/tds");
   assert.equal(RECON_GUIDES.gst_2b_purchases.note, undefined);
   assert.match(RECON_GUIDES.bank.books, /no extra file/);
-  assert.equal(defaultDayWindow("bank"), 3);
-  assert.equal(defaultDayWindow("gst_2b_purchases"), 0);
 });
 
 test("PDF returns show the figures read, the read error, or that the PDF is not a return", () => {

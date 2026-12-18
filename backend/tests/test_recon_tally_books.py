@@ -36,7 +36,7 @@ def test_2b_against_tally_books_reports_exactly_the_planted_differences():
     client, headers, url = _zenith_with_books()
     body = _import(client, headers, url, "gst_2b_purchases", "2b.xlsx", fx.gstr2b_xlsx(), XLSX)
     # Same result as the hand-made purchase register: credit note and reverse-charge purchase match too.
-    assert len(body["matches"]) == 8
+    assert len(body["matches"]) == 9
     assert {e["code"] for e in body["exceptions"]} == set().union(*fx.PLANTED.values())
 
 

@@ -41,7 +41,7 @@ test("reconciliations page exposes loading and empty states", () => {
   assert.match(source, /No reconciliations yet. Click Upload recon input/);
 });
 
-test("bank reconciliation import sends the bank adapter, date window and ledger", async () => {
+test("bank reconciliation import sends the bank adapter and ledger, and no date window", async () => {
   let body;
   const authFetch = async (_url, options) => {
     body = options.body;
@@ -50,7 +50,7 @@ test("bank reconciliation import sends the bank adapter, date window and ledger"
   const statement = new File(["Date,Narration,Withdrawal Amt.,Deposit Amt.,Closing Balance"], "statement.csv", { type: "text/csv" });
   await importReconciliation("https://api.example", authFetch, 11, "bank", [statement], null, "k", 42);
   assert.equal(body.get("adapter"), "bank_statement");
-  assert.equal(body.get("date_tolerance_days"), "3");
+  assert.equal(body.get("date_tolerance_days"), null);
   assert.equal(body.get("book_ledger_id"), "42");
   assert.equal(body.get("book_file"), null);
   assert.equal(isReconciliationKind("bank"), true);
@@ -72,17 +72,16 @@ test("GST import sends several portal files as files and one as file", async () 
   assert.deepEqual(body.getAll("files"), []);
 });
 
-test("import sends the chosen tolerance, and a zero day window by default outside bank", async () => {
+test("import sends the chosen amount tolerance and no date window", async () => {
   let body;
   const authFetch = async (_url, options) => {
     body = options.body;
     return new Response(JSON.stringify({ id: 9 }), { status: 200, headers: { "Content-Type": "application/json" } });
   };
   const file = new File(["a"], "2b.xlsx");
-  await importReconciliation("https://api.example", authFetch, 11, "gst_2b_purchases", [file], file, "k", null, { amount: "10", days: 2 });
+  await importReconciliation("https://api.example", authFetch, 11, "gst_2b_purchases", [file], file, "k", null, { amount: "10" });
   assert.equal(body.get("amount_tolerance"), "10");
-  assert.equal(body.get("date_tolerance_days"), "2");
+  assert.equal(body.get("date_tolerance_days"), null);
   await importReconciliation("https://api.example", authFetch, 11, "gst_2b_purchases", [file], file, "k");
   assert.equal(body.get("amount_tolerance"), null);
-  assert.equal(body.get("date_tolerance_days"), "0");
 });
