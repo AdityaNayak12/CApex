@@ -869,3 +869,110 @@ def test_multipart_import_matches_a_single_upload(monkeypatch):
     for rows in (expected, actual):
         rows["report"].pop("dataset_fingerprint")
     assert actual == expected
+
+
+# --- connector 0.3 sync sets (tally_sync_part) ------------------------------------
+
+IDENTITY = f'<COMPANY NAME="{COMPANY}"><GUID TYPE="String">{GUID}</GUID></COMPANY>'.encode()
+
+
+def _sync_parts(sizes: tuple[int, ...], identity: bytes = IDENTITY) -> list[bytes]:
+    """Part 0: groups, ledgers and the company identity, no vouchers. Then voucher-only parts of `sizes`."""
+    xml = _xml()
+    data_start = xml.index(b"<GROUP NAME")
+    start = xml.index(b"<VOUCHER REMOTEID")
+    end = xml.rindex(b"</VOUCHER>") + len(b"</VOUCHER>")
+    vouchers = re.findall(rb"\s*<VOUCHER REMOTEID.*?</VOUCHER>", xml[start - 5:end], flags=re.S)
+    assert sum(sizes) == len(vouchers) == 7
+    parts = [xml[:data_start] + identity + xml[data_start:start] + xml[end:]]
+    taken = 0
+    for size in sizes:
+        parts.append(xml[:data_start] + b"".join(vouchers[taken:taken + size]) + xml[end:])
+        taken += size
+    return parts
+
+
+def _sync_upload(ctx, parts: list[bytes], voucher_count: int = 7):
+    upload_id = hashlib.sha256(b"".join(parts)).hexdigest()
+    responses = [_upload(ctx["token"], xml=part, entity_id=ctx["entity_id"], report_type="tally_sync_part",
+                         upload_id=upload_id, part_index=index, part_count=len(parts), voucher_count=voucher_count,
+                         connector_version="0.3.0")
+                 for index, part in enumerate(parts)]
+    for response in responses[:-1]:
+        assert response.status_code == 200, response.text
+    return responses[-1]
+
+
+def test_sync_set_imports_masters_part_and_voucher_only_parts():
+    ctx = _setup()
+    single = _setup()
+    expected = _upload(single["token"], entity_id=single["entity_id"]).json()
+    last = _sync_upload(ctx, _sync_parts((4, 3)))
+    assert last.status_code == 200, last.text
+    body = last.json()
+    assert (body["vouchers"], body["ledgers"]) == (expected["vouchers"], expected["ledgers"])
+    [batch] = _batches(ctx["entity_id"])
+    assert batch.status == "ACTIVE" and batch.source_metadata["part_count"] == 3
+    assert _staged_parts(ctx["entity_id"]) == 0
+
+
+def test_sync_set_from_another_company_is_rejected():
+    ctx = _setup()
+    other = f'<COMPANY NAME="{COMPANY}"><GUID TYPE="String">guid-other</GUID></COMPANY>'.encode()
+    response = _sync_upload(ctx, _sync_parts((4, 3), identity=other))
+    assert response.status_code == 422, response.text
+    assert "does not name the company" in response.json()["detail"]["message"]
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_sync_set_short_of_the_census_is_rejected():
+    ctx = _setup()
+    response = _sync_upload(ctx, _sync_parts((4, 3)), voucher_count=8)
+    assert response.status_code == 422, response.text
+    assert "hold 7 vouchers but Tally listed 8" in response.json()["detail"]["message"]
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_sync_set_whose_ledgers_do_not_roll_forward_lists_them():
+    ctx = _setup()
+    parts = _sync_parts((4, 3))
+    petty = re.search(rb'<LEDGER NAME="Petty Cash".*?</LEDGER>', parts[0], flags=re.S).group(0)
+    parts[0] = parts[0].replace(petty, petty.replace(b">-5000.00</CLOSINGBALANCE>", b">-6000.00</CLOSINGBALANCE>"))
+    response = _sync_upload(ctx, parts)
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "rollforward_mismatch" and detail["ledger_count"] == 1
+    assert detail["ledgers"] == [{"ledger": "Petty Cash", "opening": "20000.00", "vouchers": "-15000.00",
+                                  "closing": "6000.00", "difference": "-1000.00"}]
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_sync_set_skips_cancelled_and_optional_vouchers_but_counts_them():
+    ctx = _setup()
+    parts = _sync_parts((4, 3))
+    flagged = b"<ISOPTIONAL>Yes</ISOPTIONAL><ALLLEDGERENTRIES.LIST><LEDGERNAME>Petty Cash</LEDGERNAME>" \
+              b"<AMOUNT>-1.00</AMOUNT></ALLLEDGERENTRIES.LIST>"
+    extra = b'<VOUCHER REMOTEID="optional-1" VCHTYPE="Journal"><DATE>20250410</DATE>' + flagged + b"</VOUCHER>"
+    parts[2] = parts[2].replace(b"</COLLECTION>", extra + b"</COLLECTION>", 1)
+    response = _sync_upload(ctx, parts, voucher_count=8)
+    assert response.status_code == 200, response.text
+    assert response.json()["vouchers"] == 7  # the unbalanced optional voucher is neither imported nor rolled forward
+
+
+@pytest.mark.parametrize("overrides", [
+    {"report_type": "tally_sync_part", "upload_id": "a" * 64, "part_index": 0, "part_count": 1, "voucher_count": 1},
+    {"report_type": "tally_sync_part", "upload_id": "a" * 64, "part_index": 0, "part_count": 2},
+    {"voucher_count": 7},
+])
+def test_sync_metadata_rules(overrides):
+    ctx = _setup()
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"], **overrides)
+    assert response.status_code == 422 and response.json()["detail"]["code"] == "invalid_metadata", response.text
+
+
+def test_roll_forward_skips_the_computed_profit_and_loss_ledger():
+    ledgers = [{"name": "Profit & Loss A/c", "group_name": "Primary", "opening_balance": Decimal("0"),
+                "closing_balance": Decimal("-53700")},
+               {"name": "Cash", "group_name": "Cash-in-Hand", "opening_balance": Decimal("10"),
+                "closing_balance": Decimal("4.995")}]
+    assert connector_upload.roll_forward_differences(ledgers, {"Cash": Decimal("-5")}) == []
