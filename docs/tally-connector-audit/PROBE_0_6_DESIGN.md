@@ -190,3 +190,7 @@ A collection with several filters keeps only the objects that pass all of them (
 | Q4 passes on 31sts | Take Tally's balances at month ends on the 31st only. Otherwise the server derives them. |
 | `opening_differ` = 0 | The server needs vouchers from the books' start to get a later year's opening, or the CA's previous-year closing TB. |
 | Q12 counts > 0 | The import skips cancelled vouchers and flags optional ones. |
+
+## Results: 0.6.1, 2026-12-18 (last run)
+
+528 s. Every date-filter variant failed the same way: only windows from a 1st to a 31st are exact; 16–31 Oct returned the whole year to 31 Oct (41,818 vouchers). AlterID ranges are exact (Q11 PASS). Ledger balances follow the dates, openings included (Q4 PASS; the 0.6.0 FAIL was the date bug). The connector design built on these results: [CONNECTOR_V2_DESIGN.md](CONNECTOR_V2_DESIGN.md).

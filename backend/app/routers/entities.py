@@ -18,6 +18,7 @@ from app.audit.immutability import require_mutable_engagement
 from app.audit.planning import Engagement
 from app.db.models import Entity, FinancialPeriod, ImportBatch, TrialBalanceSnapshot, User
 from app.auth.security import get_current_user
+from app.clock import utcnow
 from app.errors import public_detail
 from app.gstin import GstinError, mask_pan, parse_gstin, parse_pan, parse_tan, suggest_constitution
 from app.rules.rulepack import SECTOR_IDS, SECTORS, get_pack
@@ -106,6 +107,8 @@ class EntityResponse(BaseModel):
     contact_name: Optional[str] = None
     contact_email: Optional[str] = None
     contact_phone: Optional[str] = None
+    tally_rollforward_rejection: Optional[dict] = None
+    tally_rollforward_override: Optional[dict] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -319,6 +322,55 @@ def update_entity(
         append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=entity.id, engagement_id=None, action=f"entity.{field}.updated", object_type="entity", object_id=entity.id, metadata={"before": before, "after": after})
     db.commit()
     db.refresh(entity)
+    return entity
+
+
+# Who may let a connector sync import ledgers that do not roll forward.
+ROLLFORWARD_APPROVER_ROLES = ("admin", "partner", "manager")
+
+
+def _rollforward_entity(db: Session, user: User, entity_id: int) -> Entity:
+    require_role(user, *ROLLFORWARD_APPROVER_ROLES)
+    entity = db.execute(
+        select(Entity).where(Entity.id == entity_id, Entity.organization_id == user.organization_id)
+    ).scalar_one_or_none()
+    if entity is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Entity with ID {entity_id} not found.")
+    return entity
+
+
+@router.post("/entities/{entity_id}/tally-rollforward-override", response_model=EntityResponse)
+def allow_rollforward_override(entity_id: int, current_user: User = Depends(get_current_user),
+                               db: Session = Depends(get_db)):
+    """Let the next connector sync import although its ledgers do not roll forward. Used up by that import."""
+    entity = _rollforward_entity(db, current_user, entity_id)
+    rejection = entity.tally_rollforward_rejection
+    if not rejection:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="No connector sync was refused for this client, so there is nothing to allow.")
+    entity.tally_rollforward_override = {"by_user_id": current_user.id, "by": current_user.email,
+                                         "at": utcnow().isoformat()}
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id,
+                    action="tally_rollforward_override_allowed", object_type="entity", object_id=entity.id,
+                    entity_id=entity.id, metadata={"period_end": rejection.get("period_end"),
+                                                   "ledger_count": rejection.get("ledger_count")})
+    db.commit()
+    db.refresh(entity)
+    return entity
+
+
+@router.delete("/entities/{entity_id}/tally-rollforward-override", response_model=EntityResponse)
+def withdraw_rollforward_override(entity_id: int, current_user: User = Depends(get_current_user),
+                                  db: Session = Depends(get_db)):
+    """Take back a leave that no sync has used yet."""
+    entity = _rollforward_entity(db, current_user, entity_id)
+    if entity.tally_rollforward_override:
+        entity.tally_rollforward_override = None
+        append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id,
+                        action="tally_rollforward_override_withdrawn", object_type="entity", object_id=entity.id,
+                        entity_id=entity.id)
+        db.commit()
+        db.refresh(entity)
     return entity
 
 

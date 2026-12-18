@@ -34,9 +34,9 @@ class Spool:
             raise ValueError("Spool key must be a lowercase sha256 hex string.")
         return (os.path.join(self.dir, key + ".xml.gz"), os.path.join(self.dir, key + ".json"))
 
-    def add(self, gz_src_path: str, metadata: Dict[str, Any]) -> SpoolItem:
-        """Queue a gzip export under its idempotency key. Adding the same key twice is a no-op."""
-        key = str(metadata.get("idempotency_key", ""))
+    def add(self, gz_src_path: str, metadata: Dict[str, Any], key: Optional[str] = None) -> SpoolItem:
+        """Queue a gzip export under `key` (default: its idempotency key). Adding the same key twice is a no-op."""
+        key = key or str(metadata.get("idempotency_key", ""))
         gz_dest, meta_dest = self._paths(key)
         os.makedirs(self.dir, exist_ok=True)
         existing = self._load(meta_dest)
@@ -82,7 +82,9 @@ class Spool:
         data = dict(item.metadata)
         data["attempts"] = item.attempts
         data["last_error"] = item.last_error
+        queued_at = os.path.getmtime(item.meta_path)
         self._write_meta(item.meta_path, data)
+        os.utime(item.meta_path, (queued_at, queued_at))  # keep its place: parts of an upload go up in order
 
     # --- internals ---
 
@@ -102,8 +104,8 @@ class Spool:
             return None
         if not isinstance(data, dict):
             return None
-        key = str(data.get("idempotency_key", ""))
-        if not _KEY.match(key) or os.path.basename(meta_path) != key + ".json":
+        key = os.path.basename(meta_path)[:-len(".json")]  # the idempotency key, or upload + part for 0.3 parts
+        if not _KEY.match(key) or not _KEY.match(str(data.get("idempotency_key", ""))):
             return None
         gz_path = os.path.join(self.dir, key + ".xml.gz")
         if not os.path.isfile(gz_path):

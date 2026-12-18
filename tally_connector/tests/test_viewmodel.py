@@ -218,7 +218,7 @@ def test_sync_uploads_and_reports(make_vm, fake_tally, fake_api):
     assert vm.busy is True
     vm.wait(15)
     assert vm.busy is False and len(done) == 1 and isinstance(done[0], SyncSummary)
-    assert done[0].items[0].status == "uploaded" and len(fake_api.uploads()) == 1
+    assert done[0].items[0].status == "uploaded" and len(fake_api.uploads()) == 2
     text = _drain_all(vm)
     assert "pulling 2025-04-01 to 2026-03-31" in text and fake_api.token not in text
     assert vm.log_lines and vm.needs_repair is False

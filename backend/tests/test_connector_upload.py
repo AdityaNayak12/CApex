@@ -790,32 +790,6 @@ def test_multipart_rejects_a_voucher_repeated_across_parts():
     assert _batches(ctx["entity_id"]) == []
 
 
-def test_multipart_accepts_the_connectors_own_split(tmp_path):
-    import os
-    import sys
-    repo_root = str(Path(__file__).resolve().parents[2])
-    if repo_root not in sys.path:
-        sys.path.insert(0, repo_root)
-    from tally_connector.tally import _SUFFIX_RESERVE_BYTES, split_export
-
-    ctx = _setup()
-    single = _setup()
-    expected = _upload(single["token"], entity_id=single["entity_id"]).json()
-    source = tmp_path / "pull.xml"
-    source.write_bytes(_xml())
-    masters = _xml().index(b"<VOUCHER REMOTEID")
-    paths = split_export(str(source), masters + 6000 + _SUFFIX_RESERVE_BYTES)  # about three vouchers a part
-    assert len(paths) >= 2
-    parts = [Path(path).read_bytes() for path in paths]
-    for path in paths:
-        os.remove(path)
-    replies = [_upload_part(ctx["token"], parts, index, entity_id=ctx["entity_id"]) for index in range(len(parts))]
-    assert all(reply.status_code == 200 for reply in replies), [reply.text for reply in replies]
-    final = replies[-1].json()
-    assert final["import_batch_id"] is not None
-    assert (final["vouchers"], final["ledgers"]) == (expected["vouchers"], expected["ledgers"])
-
-
 def _imported_rows(entity_id: int) -> dict:
     from app.db.models import JournalEntry, JournalLine, LedgerAccount, Transaction, TrialBalanceSnapshot
     with TestingSessionLocal() as db:
@@ -869,3 +843,192 @@ def test_multipart_import_matches_a_single_upload(monkeypatch):
     for rows in (expected, actual):
         rows["report"].pop("dataset_fingerprint")
     assert actual == expected
+
+
+# --- connector 0.3 sync sets (tally_sync_part) ------------------------------------
+
+IDENTITY = f'<COMPANY NAME="{COMPANY}"><GUID TYPE="String">{GUID}</GUID></COMPANY>'.encode()
+
+
+def _sync_parts(sizes: tuple[int, ...], identity: bytes = IDENTITY) -> list[bytes]:
+    """Part 0: groups, ledgers and the company identity, no vouchers. Then voucher-only parts of `sizes`."""
+    xml = _xml()
+    data_start = xml.index(b"<GROUP NAME")
+    start = xml.index(b"<VOUCHER REMOTEID")
+    end = xml.rindex(b"</VOUCHER>") + len(b"</VOUCHER>")
+    vouchers = re.findall(rb"\s*<VOUCHER REMOTEID.*?</VOUCHER>", xml[start - 5:end], flags=re.S)
+    assert sum(sizes) == len(vouchers) == 7
+    parts = [xml[:data_start] + identity + xml[data_start:start] + xml[end:]]
+    taken = 0
+    for size in sizes:
+        parts.append(xml[:data_start] + b"".join(vouchers[taken:taken + size]) + xml[end:])
+        taken += size
+    return parts
+
+
+def _sync_upload(ctx, parts: list[bytes], voucher_count: int = 7):
+    upload_id = hashlib.sha256(b"".join(parts)).hexdigest()
+    responses = [_upload(ctx["token"], xml=part, entity_id=ctx["entity_id"], report_type="tally_sync_part",
+                         upload_id=upload_id, part_index=index, part_count=len(parts), voucher_count=voucher_count,
+                         connector_version="0.3.0")
+                 for index, part in enumerate(parts)]
+    for response in responses[:-1]:
+        assert response.status_code == 200, response.text
+    return responses[-1]
+
+
+def test_sync_set_imports_masters_part_and_voucher_only_parts():
+    ctx = _setup()
+    single = _setup()
+    expected = _upload(single["token"], entity_id=single["entity_id"]).json()
+    last = _sync_upload(ctx, _sync_parts((4, 3)))
+    assert last.status_code == 200, last.text
+    body = last.json()
+    assert (body["vouchers"], body["ledgers"]) == (expected["vouchers"], expected["ledgers"])
+    [batch] = _batches(ctx["entity_id"])
+    assert batch.status == "ACTIVE" and batch.source_metadata["part_count"] == 3
+    assert _staged_parts(ctx["entity_id"]) == 0
+
+
+def test_sync_set_from_another_company_is_rejected():
+    ctx = _setup()
+    other = f'<COMPANY NAME="{COMPANY}"><GUID TYPE="String">guid-other</GUID></COMPANY>'.encode()
+    response = _sync_upload(ctx, _sync_parts((4, 3), identity=other))
+    assert response.status_code == 422, response.text
+    assert "does not name the company" in response.json()["detail"]["message"]
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_sync_set_short_of_the_census_is_rejected():
+    ctx = _setup()
+    response = _sync_upload(ctx, _sync_parts((4, 3)), voucher_count=8)
+    assert response.status_code == 422, response.text
+    assert "hold 7 vouchers but Tally listed 8" in response.json()["detail"]["message"]
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_sync_set_whose_ledgers_do_not_roll_forward_lists_them():
+    ctx = _setup()
+    parts = _sync_parts((4, 3))
+    petty = re.search(rb'<LEDGER NAME="Petty Cash".*?</LEDGER>', parts[0], flags=re.S).group(0)
+    parts[0] = parts[0].replace(petty, petty.replace(b">-5000.00</CLOSINGBALANCE>", b">-6000.00</CLOSINGBALANCE>"))
+    response = _sync_upload(ctx, parts)
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "rollforward_mismatch" and detail["ledger_count"] == 1
+    assert detail["ledgers"] == [{"ledger": "Petty Cash", "opening": "20000.00", "vouchers": "-15000.00",
+                                  "closing": "6000.00", "difference": "-1000.00"}]
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_sync_set_skips_cancelled_and_optional_vouchers_but_counts_them():
+    ctx = _setup()
+    parts = _sync_parts((4, 3))
+    flagged = b"<ISOPTIONAL>Yes</ISOPTIONAL><ALLLEDGERENTRIES.LIST><LEDGERNAME>Petty Cash</LEDGERNAME>" \
+              b"<AMOUNT>-1.00</AMOUNT></ALLLEDGERENTRIES.LIST>"
+    extra = b'<VOUCHER REMOTEID="optional-1" VCHTYPE="Journal"><DATE>20250410</DATE>' + flagged + b"</VOUCHER>"
+    parts[2] = parts[2].replace(b"</COLLECTION>", extra + b"</COLLECTION>", 1)
+    response = _sync_upload(ctx, parts, voucher_count=8)
+    assert response.status_code == 200, response.text
+    assert response.json()["vouchers"] == 7  # the unbalanced optional voucher is neither imported nor rolled forward
+
+
+@pytest.mark.parametrize("overrides", [
+    {"report_type": "tally_sync_part", "upload_id": "a" * 64, "part_index": 0, "part_count": 1, "voucher_count": 1},
+    {"report_type": "tally_sync_part", "upload_id": "a" * 64, "part_index": 0, "part_count": 2},
+    {"voucher_count": 7},
+])
+def test_sync_metadata_rules(overrides):
+    ctx = _setup()
+    response = _upload(ctx["token"], entity_id=ctx["entity_id"], **overrides)
+    assert response.status_code == 422 and response.json()["detail"]["code"] == "invalid_metadata", response.text
+
+
+def test_roll_forward_skips_the_computed_profit_and_loss_ledger():
+    ledgers = [{"name": "Profit & Loss A/c", "group_name": "Primary", "opening_balance": Decimal("0"),
+                "closing_balance": Decimal("-53700")},
+               {"name": "Cash", "group_name": "Cash-in-Hand", "opening_balance": Decimal("10"),
+                "closing_balance": Decimal("4.995")}]
+    assert connector_upload.roll_forward_differences(ledgers, {"Cash": Decimal("-5")}) == []
+
+
+# --- approver override for ledgers that do not roll forward -------------------------
+
+def _unrolled_parts() -> list[bytes]:
+    parts = _sync_parts((4, 3))
+    petty = re.search(rb'<LEDGER NAME="Petty Cash".*?</LEDGER>', parts[0], flags=re.S).group(0)
+    parts[0] = parts[0].replace(petty, petty.replace(b">-5000.00</CLOSINGBALANCE>", b">-6000.00</CLOSINGBALANCE>"))
+    return parts
+
+
+def _override(ctx, method: str = "post", headers=None):
+    return client.request(method.upper(), f"/entities/{ctx['entity_id']}/tally-rollforward-override",
+                          headers=headers or ctx["jwt"])
+
+
+def test_refused_sync_is_kept_on_the_entity_for_an_approver():
+    ctx = _setup()
+    assert _sync_upload(ctx, _unrolled_parts()).status_code == 422
+    rejection = _entity_row(ctx["entity_id"]).tally_rollforward_rejection
+    assert rejection["ledger_count"] == 1 and rejection["ledgers"][0]["ledger"] == "Petty Cash"
+    assert (rejection["period_start"], rejection["period_end"]) == (PERIOD_START, PERIOD_END)
+    listed = client.get("/entities", headers=ctx["jwt"]).json()
+    assert next(e for e in listed if e["id"] == ctx["entity_id"])["tally_rollforward_rejection"] == rejection
+
+
+def test_approver_lets_the_next_sync_import_once_and_it_is_recorded():
+    ctx = _setup()
+    parts = _unrolled_parts()
+    assert _sync_upload(ctx, parts).status_code == 422
+
+    allowed = _override(ctx)
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["tally_rollforward_override"]["by_user_id"] == ctx["user_id"]
+
+    imported = _sync_upload(ctx, parts)  # the connector syncs again; the refused set's parts are still staged
+    assert imported.status_code == 200, imported.text
+    [batch] = _batches(ctx["entity_id"])
+    record = batch.source_metadata["rollforward_override"]
+    assert record["by_user_id"] == ctx["user_id"] and record["ledger_count"] == 1
+    assert record["ledgers"][0]["ledger"] == "Petty Cash"
+    entity = _entity_row(ctx["entity_id"])
+    assert entity.tally_rollforward_override is None and entity.tally_rollforward_rejection is None
+    with TestingSessionLocal() as db:
+        actions = [row[0] for row in db.execute(text(
+            "select action from audit_activities where entity_id = :e"), {"e": ctx["entity_id"]})]
+    assert "tally_rollforward_override_allowed" in actions
+
+
+def test_override_needs_a_refused_sync_and_an_approver():
+    ctx = _setup()
+    assert _override(ctx).status_code == 409
+    assert _sync_upload(ctx, _unrolled_parts()).status_code == 422
+    preparer, _, _ = _make_user("preparer", ctx["org_id"])
+    assert _override(ctx, headers=preparer).status_code == 403
+    outsider, _, _ = _make_user("admin")
+    assert _override(ctx, headers=outsider).status_code == 404
+    assert _entity_row(ctx["entity_id"]).tally_rollforward_override is None
+
+
+def test_withdrawn_override_refuses_the_next_sync_again():
+    ctx = _setup()
+    parts = _unrolled_parts()
+    assert _sync_upload(ctx, parts).status_code == 422
+    assert _override(ctx).status_code == 200
+    withdrawn = _override(ctx, "delete")
+    assert withdrawn.status_code == 200 and withdrawn.json()["tally_rollforward_override"] is None
+    # The refused set is still staged, so its first part re-sent is refused at once.
+    again = _upload(ctx["token"], xml=parts[0], entity_id=ctx["entity_id"], report_type="tally_sync_part",
+                    upload_id=hashlib.sha256(b"".join(parts)).hexdigest(), part_index=0, part_count=3,
+                    voucher_count=7, connector_version="0.3.0")
+    assert again.json()["detail"]["code"] == "rollforward_mismatch"
+    assert _batches(ctx["entity_id"]) == []
+
+
+def test_clean_sync_settles_an_earlier_refusal():
+    ctx = _setup()
+    assert _sync_upload(ctx, _unrolled_parts()).status_code == 422
+    assert _sync_upload(ctx, _sync_parts((4, 3))).status_code == 200
+    assert _entity_row(ctx["entity_id"]).tally_rollforward_rejection is None
+    [batch] = _batches(ctx["entity_id"])
+    assert "rollforward_override" not in batch.source_metadata

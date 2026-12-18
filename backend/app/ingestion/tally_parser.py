@@ -382,12 +382,19 @@ def _voucher_id(
 
 def _parse_vouchers(
     root: etree._Element, keep_period: tuple[date, date] | None = None
-) -> tuple[list[dict[str, Any]], int]:
-    """Parse vouchers; with keep_period, skip those dated outside it before validating them. Returns (vouchers, skipped)."""
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Parse vouchers; with keep_period, skip those dated outside it before validating them.
+
+    Cancelled and optional vouchers are skipped too: they move no ledger balance.
+    Returns (vouchers, skipped outside the period, skipped as cancelled or optional).
+    """
     vouchers: list[dict[str, Any]] = []
     voucher_ids: set[str] = set()
-    skipped = 0
+    skipped = flagged = 0
     for voucher in _descendants(root, "VOUCHER"):
+        if _yes_no(_text(voucher, "ISCANCELLED")) or _yes_no(_text(voucher, "ISOPTIONAL")):
+            flagged += 1
+            continue
         voucher_type = _attribute(voucher, "VCHTYPE", "TYPE") or _text(
             voucher, "VOUCHERTYPENAME", "VCHTYPE", "TYPE"
         )
@@ -471,7 +478,7 @@ def _parse_vouchers(
         if party_gstin:
             parsed_voucher["party_gstin"] = party_gstin.upper().replace(" ", "")
         vouchers.append(parsed_voucher)
-    return vouchers, skipped
+    return vouchers, skipped, flagged
 
 
 def parse_tally_xml(
@@ -483,13 +490,15 @@ def parse_tally_xml(
     require_status: bool = False,
     balance_sign: BalanceSign = "debit_positive",
     keep_period: tuple[date, date] | None = None,
+    require_ledgers: bool = True,
 ) -> Dict[str, Any]:
     """Parse and validate entity, account, balance, and voucher data.
 
     Company and period come from the XML when present, else from the fallbacks
     (TDL collection exports carry neither, so callers pass request metadata).
     With keep_period, vouchers dated outside it are skipped unvalidated and
-    counted in "vouchers_outside_period".
+    counted in "vouchers_outside_period". Without require_ledgers, a reply with no
+    ledgers (a voucher-only part of a connector sync) parses with none.
     """
     if not xml_content:
         raise TallyConnectorError("Tally response was empty.")
@@ -518,8 +527,12 @@ def parse_tally_xml(
         fallback_period_start=fallback_period_start,
         fallback_period_end=fallback_period_end,
     )
-    ledgers, groups = _parse_ledgers(root, report_name, balance_sign)
-    vouchers, skipped = _parse_vouchers(root, keep_period)
+    if require_ledgers or _descendants(root, "LEDGER"):
+        ledgers, groups = _parse_ledgers(root, report_name, balance_sign)
+    else:
+        ledgers, groups = [], []
+    vouchers, skipped, flagged = _parse_vouchers(root, keep_period)
+    company = next(iter(_descendants(root, "COMPANY")), None)
     parsed: Dict[str, Any] = {
         "entity": {
             "name": entity_name,
@@ -532,4 +545,9 @@ def parse_tally_xml(
     }
     if keep_period is not None:
         parsed["vouchers_outside_period"] = skipped
+    # Only when present, so exports that lack them parse (and fingerprint) exactly as before.
+    if guid := _text(company, "GUID"):
+        parsed["entity"]["guid"] = guid
+    if flagged:
+        parsed["vouchers_cancelled_or_optional"] = flagged
     return parsed

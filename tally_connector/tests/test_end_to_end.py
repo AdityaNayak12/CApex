@@ -95,17 +95,19 @@ def test_full_flow_against_real_server(server, fake_tally, make_cfg):
 
 
 @needs_backend
-def test_voucher_outside_period_is_skipped_not_fatal(server, fake_tally, make_cfg):
-    # Tally ignores the requested dates for voucher collections, so a reply can include a later voucher.
+def test_balances_that_do_not_roll_forward_are_rejected(server, fake_tally, make_cfg):
+    # A voucher moved out of the year while Tally's closings still include it: the server skips the voucher,
+    # so two ledgers no longer roll forward and nothing is imported.
     fake_tally.ledger_reply = FIXTURE.read_bytes().replace(
         b'<DATE TYPE="Date">20250405</DATE>', b'<DATE TYPE="Date">20260405</DATE>', 1)
     cfg = make_cfg(fake_tally.port, ingest_base_url=server["url"], max_retries=1)
     request = SyncRequest(GUID, date(2025, 4, 1), date(2026, 3, 31), entity_id=server["entity_id"])
 
     summary = run_sync(cfg, server["token"], [request], [].append, sleep=lambda s: None)
-    assert [i.status for i in summary.items] == ["uploaded"], [i.message for i in summary.items]
-    assert summary.items[0].message.startswith("6 vouchers, 12 ledgers")
-    assert "(batch 1); skipped 1 dated outside the period" in summary.items[0].message
+    item = summary.items[0]
+    assert item.status == "failed" and "rollforward_mismatch" in item.message and "2 ledgers" in item.message
+    assert summary.exit_code == 1
+    assert _rows(server["db"], "select count(*) from import_batches") == [(0,)]
 
 
 @needs_backend
