@@ -20,6 +20,9 @@ class FakeApi:
 
     Entries: ("status", code, body_dict, headers_dict), ("drop_before",) closes the socket after
     reading part of the body, ("drop_after",) stores the batch then closes without replying.
+
+    The last part of a set starts an import job, as on the server for connector 0.4. Each poll of a job pops one
+    entry of `job_script` (a job body without its id); with none left the job has succeeded.
     """
 
     def __init__(self, token: str = "tcn_" + "a" * 43):
@@ -29,6 +32,8 @@ class FakeApi:
         self.batches: Dict[str, Dict[str, Any]] = {}  # idempotency_key -> {id, entity_id, xml, metadata}
         self.requests: List[Dict[str, Any]] = []
         self.script: List[tuple] = []
+        self.jobs: Dict[str, Dict[str, Any]] = {}  # job id -> the reply the import ends with
+        self.job_script: List[Dict[str, Any]] = []
         self.org_name = "Test Firm"
         outer = self
 
@@ -67,6 +72,11 @@ class FakeApi:
                                      "scopes": "ingest", "min_connector_version": "0.1.0"})
                 elif self.path == "/connector/entities":
                     self._send(200, outer.entities)
+                elif self.path.startswith("/connector/jobs/") and self.path[len("/connector/jobs/"):] in outer.jobs:
+                    job_id = self.path[len("/connector/jobs/"):]
+                    body = outer.job_script.pop(0) if outer.job_script else {
+                        "status": "succeeded", "result": outer.jobs[job_id], "error": None}
+                    self._send(200, dict(body, job_id=job_id))
                 else:
                     self._send(404, {"detail": "Not Found"})
 
@@ -138,6 +148,12 @@ class FakeApi:
                                          "parts_received": len(got), "part_count": metadata["part_count"],
                                          "message": "part received"})
                         return
+                    reply = {"import_batch_id": batch["id"], "entity_id": metadata.get("entity_id") or 1,
+                             "idempotent_replay": replay, "ledgers": 5, "vouchers": 7, "message": "ok"}
+                    job_id = "job-{}".format(len(outer.jobs) + 1)
+                    outer.jobs[job_id] = reply
+                    self._send(202, {"job_id": job_id, "status": "queued", "status_url": "/connector/jobs/" + job_id})
+                    return
                 self._send(200, {"import_batch_id": batch["id"], "entity_id": metadata.get("entity_id") or 1,
                                  "idempotent_replay": replay, "ledgers": 5, "vouchers": 7,
                                  "message": "ok"})

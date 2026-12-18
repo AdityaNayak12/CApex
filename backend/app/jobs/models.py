@@ -16,7 +16,7 @@ from app.db.base import Base
 class BackgroundJob(Base):
     __tablename__ = "background_jobs"
     __table_args__ = (
-        CheckConstraint("kind IN ('tally_upload', 'gl_xlsx_confirm', 'scrutiny_run')", name="ck_background_jobs_kind"),
+        CheckConstraint("kind IN ('tally_upload', 'gl_xlsx_confirm', 'scrutiny_run', 'tally_sync')", name="ck_background_jobs_kind"),
         CheckConstraint("status IN ('queued', 'running', 'succeeded', 'failed')", name="ck_background_jobs_status"),
         Index("ix_background_jobs_status_created_at", "status", "created_at"),
     )
