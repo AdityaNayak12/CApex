@@ -62,7 +62,7 @@ export default function TdsPage() {
   const [excPage, setExcPage] = useState(1);
   const [view, setView] = useState<TdsView | "ledgers">(() => {
     const asked = new URLSearchParams(window.location.search).get("view");
-    return asked === "26as" || asked === "ledgers" ? asked : "26q";
+    return asked === "challans" || asked === "26as" || asked === "ledgers" ? asked : "26q";
   });
   const sequence = useRef(0);
 
@@ -157,7 +157,7 @@ export default function TdsPage() {
   const excPages = Math.max(1, Math.ceil(shown.length / EXCEPTION_PAGE_SIZE));
   const excPageSafe = Math.min(excPage, excPages);
   const excSlice = shown.slice((excPageSafe - 1) * EXCEPTION_PAGE_SIZE, excPageSafe * EXCEPTION_PAGE_SIZE);
-  const byView = { "26q": exceptionTotals(exceptions.filter((e) => tdsView(e.code) === "26q")), "26as": exceptionTotals(exceptions.filter((e) => tdsView(e.code) === "26as")) };
+  const openIn = (v: TdsView) => exceptionTotals(exceptions.filter((e) => tdsView(e.code) === v)).open;
   const receivable = run?.summary.receivable ?? null;
   const natures = pack ? Object.entries(pack.natures) : [];
 
@@ -207,8 +207,9 @@ export default function TdsPage() {
       <div className="mb-4">
         <SegTabs
           tabs={[
-            { key: "26q", label: "26Q · TDS deducted by this entity", count: run ? byView["26q"].open : undefined },
-            { key: "26as", label: "26AS · TDS deducted from this entity", count: run ? byView["26as"].open : undefined },
+            { key: "26q", label: "26Q · TDS deducted by this entity", count: run ? openIn("26q") : undefined },
+            { key: "challans", label: "Challans · TDS deposited", count: run ? openIn("challans") : undefined },
+            { key: "26as", label: "26AS · TDS deducted from this entity", count: run ? openIn("26as") : undefined },
             { key: "ledgers", label: "Ledgers from Tally", count: gaps.partiesWithoutPan + gaps.unmappedExpenses || undefined },
           ]}
           cur={view}
@@ -227,6 +228,14 @@ export default function TdsPage() {
             <Stat label="Open exceptions" value={run ? viewTotals.open : "—"} tone="high" sub={run ? `interest ${inr(viewTotals.interest)}` : undefined} />
           </div>
         </>
+      )}
+      {view === "challans" && (
+        <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
+          <Stat label="TDS deducted" value={run ? inr(money(run.summary.tds_deducted)) : "—"} sub={run ? undefined : "Run to compute"} />
+          <Stat label="Challans" value={run ? inr(money(run.summary.challan_total)) : "—"} sub={plural(challanCount, "challan")} />
+          <Stat label="Deposit match" value={run ? matchRateLabel(run.summary.deposit_match_rate) : "—"} tone="success" sub="Deducted TDS covered by challans" />
+          <Stat label="Open exceptions" value={run ? viewTotals.open : "—"} tone="high" sub={run ? `interest ${inr(viewTotals.interest)}` : undefined} />
+        </div>
       )}
       {view === "26as" && (
         <>
@@ -252,7 +261,11 @@ export default function TdsPage() {
         {!run ? (
           <div className="p-4 text-[12px] text-muted-foreground">No run yet.</div>
         ) : shown.length === 0 ? (
-          <div className="p-4 text-[12px] text-muted-foreground">{view === "26as" ? "No exceptions: 26AS credits agree with the TDS receivable in books." : "No exceptions: books liability, deduction and deposit agree."}</div>
+          <div className="p-4 text-[12px] text-muted-foreground">{view === "26as"
+              ? "No exceptions: 26AS credits agree with the TDS receivable in books."
+              : view === "challans"
+                ? "No exceptions: every deduction is covered by a challan deposited on time, and every challan is matched."
+                : "No exceptions: books liability, deduction and 26Q statements agree."}</div>
         ) : (
           <>
             <div className="overflow-x-auto">
@@ -343,47 +356,6 @@ export default function TdsPage() {
 
       {view === "26q" && (
         <>
-          <Card
-            className="mt-4"
-            title="Challans"
-            action={
-              challans.length > 0 && (
-                <span className="text-[12px] text-muted-foreground">
-                  {plural(challans.length, "file")} · {plural(challanCount, "challan")} · {inr(challanTotal)}
-                </span>
-              )
-            }
-          >
-            <div className="space-y-3">
-              {canWrite && (
-                <FileDrop
-                  accept=".csv,.xlsx,.pdf"
-                  disabled={busy}
-                  hint="OLTAS / TRACES export (CSV, XLSX) or e-Pay Tax challan receipts (PDF). Select or drop several at once."
-                  onFiles={(files, skipped) => upload("challan file", files, skipped, () => uploadTdsChallans(BASE_URL, authFetch, engagementId, files))}
-                />
-              )}
-              {challans.length === 0 ? (
-                <div className="text-[12px] text-muted-foreground">No challans yet. An export needs BSR Code, Date of Deposit, Challan Serial No, Section and TDS (or Total) columns; minor head 400 rows are skipped.</div>
-              ) : (
-                <SourceList
-                  rows={challans.map((c) => ({
-                    id: c.id,
-                    name: c.original_filename,
-                    details: (
-                      <>
-                        <Chip>{c.row_count === 1 ? `${c.rows[0].section_code} · ${c.rows[0].deposit_date}` : plural(c.row_count, "challan")}</Chip>
-                        <Chip>{inr(c.rows.reduce((sum, r) => sum + money(r.tax_amount), 0))}</Chip>
-                      </>
-                    ),
-                  }))}
-                  onRemove={canWrite ? remove : undefined}
-                  disabled={busy}
-                />
-              )}
-            </div>
-          </Card>
-
           <Card className="mt-4" title="Quarterly statements (26Q text / FVU)">
             <div className="space-y-3">
               {canWrite && (
@@ -442,6 +414,48 @@ export default function TdsPage() {
             </Card>
           )}
         </>
+      )}
+      {view === "challans" && (
+        <Card
+          className="mt-4"
+          title="Challans"
+          action={
+            challans.length > 0 && (
+              <span className="text-[12px] text-muted-foreground">
+                {plural(challans.length, "file")} · {plural(challanCount, "challan")} · {inr(challanTotal)}
+              </span>
+            )
+          }
+        >
+          <div className="space-y-3">
+            {canWrite && (
+              <FileDrop
+                accept=".csv,.xlsx,.pdf"
+                disabled={busy}
+                hint="OLTAS / TRACES export (CSV, XLSX) or e-Pay Tax challan receipts (PDF). Select or drop several at once."
+                onFiles={(files, skipped) => upload("challan file", files, skipped, () => uploadTdsChallans(BASE_URL, authFetch, engagementId, files))}
+              />
+            )}
+            {challans.length === 0 ? (
+              <div className="text-[12px] text-muted-foreground">No challans yet. An export needs BSR Code, Date of Deposit, Challan Serial No, Section and TDS (or Total) columns; minor head 400 rows are skipped.</div>
+            ) : (
+              <SourceList
+                rows={challans.map((c) => ({
+                  id: c.id,
+                  name: c.original_filename,
+                  details: (
+                    <>
+                      <Chip>{c.row_count === 1 ? `${c.rows[0].section_code} · ${c.rows[0].deposit_date}` : plural(c.row_count, "challan")}</Chip>
+                      <Chip>{inr(c.rows.reduce((sum, r) => sum + money(r.tax_amount), 0))}</Chip>
+                    </>
+                  ),
+                }))}
+                onRemove={canWrite ? remove : undefined}
+                disabled={busy}
+              />
+            )}
+          </div>
+        </Card>
       )}
       {view === "26as" && (
         <>

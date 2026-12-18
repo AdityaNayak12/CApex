@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FORM26AS_CODES, TDS_CODE_LABELS, exceptionTotals, gatePill, ledgerGaps, matchRateLabel, money, tdsCodeLabel, tdsView } from "./src/lib/live/tds.ts";
+import { CHALLAN_CODES, FORM26AS_CODES, TDS_CODE_LABELS, exceptionTotals, gatePill, ledgerGaps, matchRateLabel, money, tdsCodeLabel, tdsView } from "./src/lib/live/tds.ts";
 
 test("TDS helpers total open exceptions and interest from decimal strings", () => {
   const rows = [
@@ -34,10 +34,12 @@ test("TDS gate statuses map to pass/warn/fail pills and new codes have labels", 
   for (const code of ["NOT_REPORTED", "LATE_FILING", "CREDIT_NOT_IN_26AS", "TIMING"]) assert.notEqual(tdsCodeLabel(code), code);
 });
 
-test("TDS codes split into the 26Q and 26AS tabs", () => {
-  for (const code of FORM26AS_CODES) assert.ok(code in TDS_CODE_LABELS, code);
+test("TDS codes split into the 26Q, challans and 26AS tabs", () => {
+  for (const code of [...FORM26AS_CODES, ...CHALLAN_CODES]) assert.ok(code in TDS_CODE_LABELS, code);
   const as26 = Object.keys(TDS_CODE_LABELS).filter((code) => tdsView(code) === "26as");
   assert.deepEqual(as26.sort(), ["CREDIT_NOT_IN_26AS", "CREDIT_NOT_IN_BOOKS", "TIMING"]);
+  const challan = Object.keys(TDS_CODE_LABELS).filter((code) => tdsView(code) === "challans");
+  assert.deepEqual(challan.sort(), ["LATE_DEPOSIT", "NOT_DEPOSITED", "UNCONSUMED_CHALLAN"]);
   for (const code of ["NOT_REPORTED", "LATE_FILING", "NEEDS_REVIEW", "NOT_DEDUCTED"]) assert.equal(tdsView(code), "26q");
   assert.equal(tdsView("NEW_CODE"), "26q");
 });
