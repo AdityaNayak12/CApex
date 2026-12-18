@@ -276,6 +276,29 @@ test("PDF returns show the Tally books figures beside each table, flagging diffe
   assert.equal(TALLY_BOOK_KINDS.has("gstr3b_books"), true);
 });
 
+test("each monthly PDF return is set beside the Tally figures of its own month", () => {
+  const pdf = (name, period, tables) => source("statutory", [], { original_filename: name, validation_status: "evidence_only", evidence_reference: { extraction: "gstr1", return_summary: { form: "gstr1", financial_year: "2025-26", period, tables } } });
+  const r = recon({
+    kind: "gstr1_sales",
+    status: "imported",
+    sources: [
+      pdf("sep.pdf", "September", { "4A": { value: "556053.20", igst: "100089.58" } }),
+      pdf("may.pdf", "May", { "4A": { value: "0.00", igst: "0.00" }, "6A": { value: "0.00", igst: "0.00" } }),
+      source("book", [
+        { row_id: "tally:2025-09:4A", reference: "4A", month: "2025-09", value: "556053.00", igst: "100088.64" },
+        { row_id: "tally:2026-03:4A", reference: "4A", month: "2026-03", value: "2941404.84", igst: "245679.72" },
+      ]),
+    ],
+  });
+  const [sep, may] = returnSummaries(r);
+  assert.deepEqual(sep.rows[0].books, { value: "556053.00", igst: "100088.64" });
+  assert.deepEqual(sep.rows[0].differs, ["value", "igst"]);
+  assert.match(sep.booksFrom, /Tally vouchers for September 2025/);
+  // no Tally sales in May: 0 for a table Tally works out, nothing for one it does not
+  assert.deepEqual(may.rows[0].books, { value: "0.00", igst: "0.00" });
+  assert.equal(may.rows[1].books, null);
+});
+
 test("an uploaded GSTR-1 register is totalled into the return's tables for the PDF's month", () => {
   const pdf = (name, period, tables) => source("statutory", [], { original_filename: name, validation_status: "evidence_only", evidence_reference: { extraction: "gstr1", return_summary: { form: "gstr1", financial_year: "2026-27", period, tables } } });
   const line = (type, date, extra = {}) => ({ type, "supplier invoice date": date, "taxable value of goods or service": 0, "igst amount": 0, "cgst amount": 0, "sgst amount": 0, "cess amount": 0, ...extra });
