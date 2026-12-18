@@ -18,7 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from app.db.base import Base
 from app.db.models import LedgerAccount, TrialBalanceSnapshot
 from app.ingestion.tally_normalizer import normalize_tally_data
-from app.ingestion.tally_parser import TallyConnectorError, parse_tally_xml
+from app.ingestion.tally_parser import TallyConnectorError, _repair_stray_bytes, parse_tally_xml
 from app.rules.account_groups import UnrecognizedAccountGroupError, resolve_normal_balance
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "tally_prime_collection_synthetic.xml")
@@ -90,6 +90,14 @@ def test_default_sign_convention_is_unchanged_for_unsuffixed_balances():
 def test_utf16_responses_parse_like_utf8(encoding):
     text = _raw().decode("utf-8")
     assert _parse(text.encode(encoding)) == _parse()
+
+
+def test_stray_windows_1252_bytes_parse_as_their_characters():
+    # TallyPrime asked for UTF-8 still writes a no-break space as the single byte 0xA0.
+    parsed = _parse(_raw().replace(b"Customer One", b"Customer\xa0One"))
+    assert "Customer\u00a0One" in {ledger["name"] for ledger in parsed["ledgers"]}
+    # Real UTF-8 beside a stray byte keeps its meaning.
+    assert _repair_stray_bytes(b"<A>\xe2\x82\xb9\xa0</A>") == "<A>\u20b9\u00a0</A>".encode("utf-8")
 
 
 def test_group_flags_and_reserved_names_reach_hierarchy_records():
