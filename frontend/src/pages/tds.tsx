@@ -159,6 +159,7 @@ export default function TdsPage() {
   const excSlice = shown.slice((excPageSafe - 1) * EXCEPTION_PAGE_SIZE, excPageSafe * EXCEPTION_PAGE_SIZE);
   const openIn = (v: TdsView) => exceptionTotals(exceptions.filter((e) => tdsView(e.code) === v)).open;
   const receivable = run?.summary.receivable ?? null;
+  const yearEnd = run?.summary.year_end_payable ?? null;
   const natures = pack ? Object.entries(pack.natures) : [];
 
   const saveMapping = () => {
@@ -235,6 +236,14 @@ export default function TdsPage() {
           <Stat label="Challans" value={run ? inr(money(run.summary.challan_total)) : "—"} sub={plural(challanCount, "challan")} />
           <Stat label="Deposit match" value={run ? matchRateLabel(run.summary.deposit_match_rate) : "—"} tone="success" sub="Deducted TDS covered by challans" />
           <Stat label="Open exceptions" value={run ? viewTotals.open : "—"} tone="high" sub={run ? `interest ${inr(viewTotals.interest)}` : undefined} />
+          {yearEnd && (
+            <Stat
+              label="TDS Payable at year end"
+              value={yearEnd.payable === null ? "—" : inr(money(yearEnd.payable))}
+              tone={yearEnd.difference !== null && money(yearEnd.difference) === 0 ? "success" : "high"}
+              sub={yearEnd.payable === null ? `No closing balance for ${yearEnd.missing_balance.join(", ")}` : `challans ${yearEnd.from} to ${yearEnd.to}: ${inr(money(yearEnd.challans))}`}
+            />
+          )}
         </div>
       )}
       {view === "26as" && (
