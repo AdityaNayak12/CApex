@@ -121,3 +121,25 @@ def test_tds_rows_from_tally():
     assert [(r["deductor_name"], r["tds_amount"], r["transaction_date"]) for r in receivable] == [("Customer Ltd", "1000.00", "2025-07-05")]
     deducted, _ = tally_books.tds_deductions(entries, ledgers)
     assert [(r["deductee_name"], r["pan"], r["tds_amount"]) for r in deducted] == [("Consultant", "ABCDE1234F", "5000.00")]
+
+
+def test_gstr1_figures_are_per_month_and_skip_a_journal_that_takes_sales_back():
+    ledgers = tally_books.classify([
+        _ledger(1, "Customer Pvt Ltd", "Sundry Debtors", gstin="09AAKCR5540B1ZG"),
+        _ledger(2, "Services @18%", "Sales Accounts"),
+        _ledger(3, "Output IGST @18%", "Duties & Taxes", tax_type="GST"),
+        _ledger(4, "Unbilled Revenue", "Current Assets"),
+    ])
+    july = _entry(1, 10, (1, "118000"), (2, "-100000"), (3, "-18000"))
+    july["document_type"] = "Sales"
+    march = {**_entry(2, 20, (1, "236000"), (2, "-200000"), (3, "-36000")), "posting_date": date(2026, 3, 20), "document_type": "Sales"}
+    # Year end: the March invoice taken back to unbilled revenue. No credit note was issued, so GSTR-1 still shows the invoice.
+    reversal = {**_entry(3, 31, (2, "200000"), (3, "36000"), (1, "-236000")), "posting_date": date(2026, 3, 31)}
+    unbilled = {**_entry(4, 31, (4, "200000"), (2, "-200000")), "posting_date": date(2026, 3, 31)}
+    rows, _, _ = tally_books.build("gstr1_sales", [july, march, reversal, unbilled], ledgers, summary=True)
+    assert [(r["row_id"], r["month"], r["value"], r["igst"]) for r in rows] == [
+        ("tally:2025-07:4A", "2025-07", "100000.00", "18000.00"),
+        ("tally:2026-03:4A", "2026-03", "200000.00", "36000.00"),
+    ]
+    rows, _, _ = tally_books.build("gstr3b_books", [july, march, reversal, unbilled], ledgers, summary=True)
+    assert [(r["row_id"], r["taxable_value"]) for r in rows] == [("tally:2025-07:3.1(a)", "100000.00"), ("tally:2026-03:3.1(a)", "200000.00")]
