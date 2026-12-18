@@ -37,21 +37,29 @@ def env(fake_tally, fake_api, make_cfg):
     e = Env()
     e.tally, e.api, e.cfg, e.logs, e.run = fake_tally, fake_api, cfg, logs, run
     e.spool = Spool(cfg.spool_dir)
-    e.ledger_requests = lambda: [b for b in fake_tally.bodies if "LedgerScrutinyCollection" in b]
+    e.ledger_requests = lambda: [b for b in fake_tally.bodies if "<ID>TCMasters</ID>" in b]
     return e
 
 
-def test_happy_path_uploads_one_batch(env):
+def _parts(env):
+    return sorted(env.api.batches.items(), key=lambda kv: kv[1]["metadata"]["part_index"])
+
+
+def test_happy_path_uploads_masters_then_vouchers(env):
     summary = env.run([_req(entity_id=1)])
     assert [(i.status, i.company_name) for i in summary.items] == [("uploaded", "ABC & Sons Pvt Ltd")]
-    assert summary.items[0].import_batch_id == 1 and summary.exit_code == 0
-    key, batch = next(iter(env.api.batches.items()))
-    assert hashlib.sha256(batch["xml"]).hexdigest() == key
-    assert batch["xml"] == ft.voucher_xml(3)
-    assert batch["metadata"] == {
-        "company_guid": GUID_A, "company_name": "ABC & Sons Pvt Ltd", "report_type": "ledger_vouchers",
-        "period_start": "2025-04-01", "period_end": "2026-03-31", "connector_version": __version__,
-        "idempotency_key": key, "entity_id": 1}
+    assert summary.items[0].import_batch_id == 2 and summary.exit_code == 0
+    (key0, masters), (key1, vouchers) = _parts(env)
+    upload_id = hashlib.sha256((key0 + key1).encode()).hexdigest()
+    for index, (key, part) in enumerate(_parts(env)):
+        assert hashlib.sha256(part["xml"]).hexdigest() == key
+        assert part["metadata"] == {
+            "company_guid": GUID_A, "company_name": "ABC & Sons Pvt Ltd", "report_type": "tally_sync_part",
+            "period_start": "2025-04-01", "period_end": "2026-03-31", "connector_version": __version__,
+            "idempotency_key": key, "entity_id": 1, "upload_id": upload_id, "part_index": index, "part_count": 2,
+            "voucher_count": 3}
+    assert b"<ALTVCHID>3</ALTVCHID>" in masters["xml"] and b"<VOUCHER " not in masters["xml"]
+    assert vouchers["xml"].count(b"<VOUCHER ") == 3 and b"<ALTERID> 3</ALTERID>" in vouchers["xml"]
     assert env.spool.pending() == []
     assert not os.path.isdir(os.path.join(env.cfg.config_dir, "work")) or os.listdir(
         os.path.join(env.cfg.config_dir, "work")) == []
@@ -66,7 +74,7 @@ def test_rerun_same_data_is_replay(env):
     env.run()
     again = env.run()
     assert again.items[0].status == "replay" and again.exit_code == 0
-    assert len(env.api.batches) == 1
+    assert len(env.api.batches) == 2
 
 
 def test_empty_period_skips_without_upload(env):
@@ -97,7 +105,7 @@ def test_one_company_failing_does_not_block_the_other(env):
     summary = env.run([_req(guid="missing"), _req(guid=GUID_B)])
     assert [i.status for i in summary.items] == ["failed", "uploaded"]
     assert summary.exit_code == 2
-    assert len(env.api.batches) == 1
+    assert {b["metadata"]["company_guid"] for b in env.api.batches.values()} == {GUID_B}
     assert next(iter(env.api.batches.values()))["metadata"]["company_name"] == "Zed Traders"
 
 
@@ -174,7 +182,7 @@ def test_503_then_ok_retries_with_jittered_sleep(env):
     summary = env.run(sleep=sleeps.append)
     assert summary.items[0].status == "uploaded"
     assert len(sleeps) == 2 and all(0 <= s <= 2 for s in sleeps)
-    assert len(env.api.batches) == 1
+    assert len(env.api.batches) == 2
 
 
 def test_429_retry_after_is_honoured(env):
@@ -191,7 +199,7 @@ def test_permanent_error_is_failed_dropped_and_not_retried(env):
     item = summary.items[0]
     assert item.status == "failed" and "Pick an entity." in item.message and "company_not_mapped" in item.message
     assert summary.exit_code == 1 and sleeps == []
-    assert len(env.api.uploads()) == 1 and env.spool.pending() == []
+    assert len(env.api.uploads()) == 1 and env.spool.pending() == []  # the vouchers part is dropped too
 
 
 def test_persistent_503_is_spooled_exit_4(env):
@@ -199,26 +207,27 @@ def test_persistent_503_is_spooled_exit_4(env):
     summary = env.run()
     assert summary.items[0].status == "spooled" and summary.exit_code == 4
     pending = env.spool.pending()
-    assert len(pending) == 1 and pending[0].attempts == 1 and pending[0].last_error
+    assert len(pending) == 2 and pending[0].attempts == 1 and pending[0].last_error
 
 
 def test_network_drop_mid_upload_spools_then_next_run_drains_ac6(env):
     env.api.script += [("drop_before",)] * 3
     first = env.run()
     assert first.items[0].status == "spooled" and first.exit_code == 4
-    assert env.api.batches == {} and len(env.spool.pending()) == 1
-    second = env.run([])  # drain only
+    assert env.api.batches == {} and len(env.spool.pending()) == 2
+    second = env.run([])  # drain only: one line for the two parts
     assert [i.status for i in second.items] == ["uploaded"] and second.exit_code == 0
-    assert len(env.api.batches) == 1 and env.spool.pending() == []
+    assert second.items[0].import_batch_id is not None
+    assert len(env.api.batches) == 2 and env.spool.pending() == []
 
 
 def test_response_lost_after_server_stored_batch_does_not_duplicate(env):
     env.api.script += [("drop_after",)] * 3
     assert env.run().items[0].status == "spooled"
-    assert len(env.api.batches) == 1
+    assert len(env.api.batches) == 1  # the masters part got there; its reply did not
     drained = env.run([])
-    assert [i.status for i in drained.items] == ["replay"]
-    assert len(env.api.batches) == 1 and env.spool.pending() == []
+    assert [i.status for i in drained.items] == ["uploaded"]
+    assert len(env.api.batches) == 2 and env.spool.pending() == []
 
 
 def test_drain_runs_before_new_pull_and_same_data_replays(env):
@@ -227,7 +236,7 @@ def test_drain_runs_before_new_pull_and_same_data_replays(env):
     again = env.run()  # drains the queued export, then pulls identical data
     assert [i.status for i in again.items] == ["uploaded", "replay"]
     assert again.items[0].message.startswith("(queued)")
-    assert len(env.api.batches) == 1
+    assert len(env.api.batches) == 2
 
 
 # --- auth ---
@@ -235,7 +244,7 @@ def test_drain_runs_before_new_pull_and_same_data_replays(env):
 def test_auth_error_on_fresh_upload_keeps_spool_exit_3(env):
     summary = env.run(token="tcn_" + "w" * 43)
     assert summary.exit_code == 3 and summary.items[-1].status == "failed"
-    assert len(env.spool.pending()) == 1 and env.api.batches == {}
+    assert len(env.spool.pending()) == 2 and env.api.batches == {}
 
 
 def test_auth_error_during_drain_keeps_spool_and_skips_pull(env):
@@ -244,7 +253,7 @@ def test_auth_error_during_drain_keeps_spool_and_skips_pull(env):
     before = len(env.ledger_requests())
     summary = env.run(token="tcn_" + "w" * 43)
     assert summary.exit_code == 3
-    assert len(env.spool.pending()) == 1
+    assert len(env.spool.pending()) == 2
     assert len(env.ledger_requests()) == before  # stopped before touching Tally again
 
 
@@ -327,7 +336,7 @@ def test_cancel_during_backoff_stops_retrying_and_keeps_export(env):
     summary = env.run(cancel=event, sleep=cancelling_sleep)
     assert len(env.api.uploads()) == 1 and sleeps == [30.0]
     assert summary.items[0].status == "spooled" and "Cancelled" in summary.items[0].message
-    assert len(env.spool.pending()) == 1
+    assert len(env.spool.pending()) == 2
 
 
 # --- spool robustness (final review I2) ---
@@ -403,7 +412,7 @@ def test_circuit_breaker_also_skips_fresh_pull_upload(env):
     summary = env.run([_req(), _req(guid=GUID_B)])
     assert len(env.api.uploads()) == 3  # first company burns the retries, second is not attempted
     assert [i.status for i in summary.items] == ["spooled", "spooled"] and summary.exit_code == 4
-    assert len(env.spool.pending()) == 1  # both companies pulled identical data -> one idempotency key
+    assert len(env.spool.pending()) == 4  # two parts each; the identical chunks are queued per upload
 
 
 def test_503_does_not_open_circuit_breaker(env):
@@ -419,21 +428,69 @@ def _distinct_vouchers(count: int) -> bytes:
     return ft.VOUCHER_HEAD + b"".join(one.replace(b"xxxxxx", b"%06d" % i, 1) for i in range(count)) + ft.VOUCHER_TAIL
 
 
-def test_large_export_goes_up_in_parts_and_imports_after_the_last(env, monkeypatch):
-    from tally_connector import tally
-    monkeypatch.setattr(sync, "PART_XML_BYTES", tally._SUFFIX_RESERVE_BYTES + 4000)
+def _chunk_ranges(env):
+    import re
+    return [tuple(int(n) for n in re.findall(r"\$AlterID &[gl]t;=? (\d+)", body))
+            for body in env.tally.bodies if "<ID>TCChunk</ID>" in body]
+
+
+def test_year_goes_up_in_alterid_chunks_and_imports_after_the_last(env, monkeypatch):
+    monkeypatch.setattr(sync, "CHUNK_VOUCHERS", 4)
     env.tally.ledger_reply = _distinct_vouchers(10)
     summary = env.run([_req(entity_id=1)])
-    statuses = [(i.status, i.import_batch_id) for i in summary.items]
-    assert len(statuses) == 4 and summary.exit_code == 0
-    assert all(status == "uploaded" for status, _ in statuses)
-    assert [batch_id for _, batch_id in statuses][:3] == [None, None, None] and statuses[-1][1] is not None
-    assert "part 1 of 4 sent" in summary.items[0].message
-    metas = sorted((b["metadata"] for b in env.api.batches.values()), key=lambda m: m["part_index"])
+    assert [i.status for i in summary.items] == ["uploaded"] and summary.items[0].import_batch_id is not None
+    assert _chunk_ranges(env) == [(0, 4), (4, 8), (8, 10)]
+    metas = [b["metadata"] for _, b in _parts(env)]
     assert [m["part_index"] for m in metas] == [0, 1, 2, 3]
-    assert {m["upload_id"] for m in metas} == {hashlib.sha256(_distinct_vouchers(10)).hexdigest()}
-    assert {m["part_count"] for m in metas} == {4}
-    assert {m["report_type"] for m in metas} == {"ledger_vouchers_part"}
-    assert all(m["entity_id"] == 1 for m in metas)
-    assert env.spool.pending() == []
-    assert os.listdir(os.path.join(env.cfg.config_dir, "work")) == []
+    assert {m["part_count"] for m in metas} == {4} and {m["voucher_count"] for m in metas} == {10}
+    assert {m["report_type"] for m in metas} == {"tally_sync_part"} and len({m["upload_id"] for m in metas}) == 1
+    assert [b["xml"].count(b"<VOUCHER ") for _, b in _parts(env)] == [0, 4, 4, 2]
+    assert env.spool.pending() == [] and os.listdir(os.path.join(env.cfg.config_dir, "work")) == []
+
+
+def test_chunk_over_the_part_size_is_halved(env, monkeypatch):
+    monkeypatch.setattr(sync, "PART_XML_BYTES", 3000)
+    env.tally.ledger_reply = _distinct_vouchers(4)
+    summary = env.run()
+    assert summary.items[0].status == "uploaded"
+    assert _chunk_ranges(env) == [(0, 4), (0, 2), (2, 4)]
+    assert [b["xml"].count(b"<VOUCHER ") for _, b in _parts(env)] == [0, 2, 2]
+
+
+def test_chunk_missing_a_voucher_is_pulled_again(env):
+    env.tally.chunk_drops = 1
+    summary = env.run()
+    assert summary.items[0].status == "uploaded"
+    assert len(_chunk_ranges(env)) == 2 and any("pulling again" in line for line in env.logs)
+
+
+def test_vouchers_changed_during_pull_restarts_once_then_fails(env):
+    env.tally.altered_during_pull = True
+    assert env.run().items[0].status == "uploaded"  # second pull is clean
+    assert len(env.ledger_requests()) == 2
+
+    env.tally.chunk_drops = 4  # every chunk short, twice per pull, two pulls
+    summary = env.run()
+    item = summary.items[0]
+    assert item.status == "failed" and item.error_kind == "tally" and "being edited" in item.message
+    assert summary.exit_code == 2
+
+
+def test_vouchers_dated_outside_the_year_are_logged_and_sent(env):
+    env.tally.ledger_reply = ft.voucher_xml(2).replace(b"20250402", b"20270101", 1)
+    assert env.run().items[0].status == "uploaded"
+    assert any("1 of 2 vouchers are dated outside the year" in line for line in env.logs)
+
+
+def test_census_with_no_voucher_in_the_year_fails_without_upload(env):
+    env.tally.ledger_reply = ft.voucher_xml(2).replace(b"20250402", b"20270101")
+    summary = env.run()
+    assert summary.items[0].status == "failed" and "none dated 2025-04-01 to 2026-03-31" in summary.items[0].message
+    assert env.api.uploads() == []
+
+
+def test_tally_answering_for_another_company_fails(env, monkeypatch):
+    monkeypatch.setattr(sync, "verify_company_loaded", lambda cfg, guid: sync.Company("ABC & Sons Pvt Ltd", GUID_B))
+    summary = env.run()
+    assert summary.items[0].status == "failed" and "Close the other companies" in summary.items[0].message
+    assert env.api.uploads() == []

@@ -216,9 +216,9 @@ def test_sync_network_drop_then_status_then_next_sync_drains(world):
     world.api.script.append(("drop_before",))
     assert world.run("sync", "--company", GUID_A) == 4
     assert world.run("status") == 0
-    assert "1 export(s) waiting" in world.last and "ABC & Sons Pvt Ltd" in world.last
+    assert "2 export(s) waiting" in world.last and "ABC & Sons Pvt Ltd" in world.last
     assert world.run("sync", "--company", GUID_A) == 0
-    assert len(world.api.batches) == 1
+    assert len(world.api.batches) == 2
     assert world.run("status") == 0 and "Nothing waiting" in world.last
 
 

@@ -1,13 +1,10 @@
 import datetime as dt
-import hashlib
-import os
 
 import pytest
 
 from tally_connector import tally
 from tally_connector.tally import (Company, CompanyNotLoadedError, TallyError, assert_read_only,
-                                   build_ledger_request, list_companies, preflight, pull_ledger_vouchers,
-                                   verify_company_loaded)
+                                   build_ledger_request, list_companies, preflight, verify_company_loaded)
 from tally_connector.tests import fake_tally as ft
 
 FIX = ("Fix: open Tally, press F1 (Help) > Settings > Connectivity, set 'TallyPrime acts as' to Server or "
@@ -139,92 +136,82 @@ def test_build_ledger_request_shape():
     assert_read_only(body)
 
 
-def test_pull_streams_large_reply_to_file(make_cfg, fake_tally, tmp_path):
+def test_post_to_file_streams_large_reply(make_cfg, fake_tally, tmp_path):
     payload = ft.voucher_xml(20000)  # about 20 MB
-    assert len(payload) > 19 * 1024 * 1024
     fake_tally.ledger_reply = payload
-    dest = tmp_path / "spool" / "pull.xml"
-    result = pull_ledger_vouchers(make_cfg(fake_tally.port), Company("ABC & Sons Pvt Ltd"),
-                                  dt.date(2025, 4, 1), dt.date(2026, 3, 31), str(dest))
-    assert result.path == str(dest)
-    assert result.bytes == len(payload) == os.path.getsize(dest)
-    assert result.sha256 == hashlib.sha256(payload).hexdigest()
-    assert result.voucher_count == 20000 and result.line_count == 20000
-    assert dest.read_bytes() == payload
-    assert not os.path.exists(str(dest) + ".part")
-    sent = fake_tally.bodies[-1]
-    assert "<SVCURRENTCOMPANY>ABC &amp; Sons Pvt Ltd</SVCURRENTCOMPANY>" in sent
+    dest = str(tmp_path / "pull.xml")
+    tally.post_to_file("127.0.0.1", fake_tally.port, build_ledger_request("Co", dt.date(2025, 4, 1),
+                       dt.date(2026, 3, 31)), 30.0, dest)
+    assert open(dest, "rb").read() == payload
 
 
-@pytest.mark.parametrize("codec", ["utf-16", "utf-16-le"])
-def test_pull_counts_vouchers_in_utf16(make_cfg, fake_tally, tmp_path, codec):
-    payload = ft.voucher_xml(7, 10).decode("utf-8").encode(codec)
-    fake_tally.ledger_reply = payload
-    result = pull_ledger_vouchers(make_cfg(fake_tally.port), "Co", dt.date(2025, 4, 1), dt.date(2025, 4, 30),
-                                  str(tmp_path / "u.xml"))
-    assert result.voucher_count == 7 and result.line_count == 7
-    assert result.sha256 == hashlib.sha256(payload).hexdigest()
+# --- year sync requests and replies ---
+
+FY = (dt.date(2025, 4, 1), dt.date(2026, 3, 31))
 
 
-def test_pull_failure_leaves_no_partial_file(make_cfg, free_port, tmp_path):
-    dest = tmp_path / "x.xml"
-    with pytest.raises(TallyError):
-        pull_ledger_vouchers(make_cfg(free_port), "Co", dt.date(2025, 4, 1), dt.date(2025, 4, 30), str(dest))
-    assert not dest.exists() and not os.path.exists(str(dest) + ".part")
+def test_year_requests_are_read_only_and_scoped_to_the_year():
+    for body in (tally.masters_request("A & B", *FY), tally.census_request("A & B", *FY),
+                 tally.chunk_request("A & B", *FY, 10, 20)):
+        text = body.decode("utf-8")
+        assert_read_only(text)
+        assert "<SVCURRENTCOMPANY>A &amp; B</SVCURRENTCOMPANY>" in text
+        assert '<SVFROMDATE TYPE="Date">1-Apr-2025</SVFROMDATE>' in text
+        assert '<SVTODATE TYPE="Date">31-Mar-2026</SVTODATE>' in text
+    for body in (tally.canary_request("Co"), tally.identity_request("Co")):
+        assert "SVFROMDATE" not in body.decode("utf-8")
 
 
-# --- split_export ---
-
-CMPINFO_HEAD = (b"<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER><BODY>"
-                b"<DESC><CMPINFO><LEDGER>0</LEDGER><VOUCHER>0</VOUCHER></CMPINFO></DESC><DATA><COLLECTION>"
-                b'<LEDGER NAME="Cash"><PARENT>Cash-in-Hand</PARENT></LEDGER>')
-
-
-def _vouchers(xml: bytes) -> list:
-    import re
-    return re.findall(rb"<VOUCHER .*?</VOUCHER>", xml, flags=re.S)
+def test_chunk_request_filters_on_alterid_only():
+    text = tally.chunk_request("Co", *FY, 10, 20).decode("utf-8")
+    assert '<FILTER>TCChunkF0, TCChunkF1</FILTER>' in text
+    assert '<SYSTEM TYPE="Formulae" NAME="TCChunkF0">$AlterID &gt; 10</SYSTEM>' in text
+    assert '<SYSTEM TYPE="Formulae" NAME="TCChunkF1">$AlterID &lt;= 20</SYSTEM>' in text
+    assert "$Date" not in text  # date filters are wrong on real Tally (probe 0.6.1)
+    assert "AllLedgerEntries.*" not in text
 
 
-def _write(tmp_path, data: bytes) -> str:
-    path = str(tmp_path / "pull.xml")
-    with open(path, "wb") as handle:
-        handle.write(data)
-    return path
+def test_identity_never_fetches_books_from():
+    # The server reads a COMPANY's BOOKSFROM as the year start; the masters part must not carry one.
+    text = tally.masters_request("Co", *FY).decode("utf-8")
+    assert "BooksFrom" not in text and "StartingFrom" not in text
+    assert "AltVchID" in text and "$Name = ##SVCurrentCompany" in text
 
 
-def test_split_export_keeps_small_exports_whole(tmp_path):
-    path = _write(tmp_path, ft.voucher_xml(3))
-    assert tally.split_export(path, 10 * 1024 * 1024) == []
-    assert os.listdir(str(tmp_path)) == ["pull.xml"]
+def test_plan_chunks_covers_every_alterid_once():
+    plan = tally.plan_chunks([9, 3, 4, 20, 7], 2)
+    assert plan == [(0, 4, [3, 4]), (4, 9, [7, 9]), (9, 20, [20])]
+    assert tally.plan_chunks([], 2) == []
 
 
-@pytest.mark.parametrize("chunk", [7, 1024 * 1024])
-def test_split_export_repeats_masters_and_keeps_every_voucher_once(tmp_path, monkeypatch, chunk):
+CENSUS = (b"<ENVELOPE><BODY><DESC><CMPINFO><VOUCHER>0</VOUCHER></CMPINFO></DESC><DATA><COLLECTION>"
+          b'<VOUCHER REMOTEID="g1"><GUID>g1</GUID><ALTERID> 5</ALTERID><DATE TYPE="Date">20250401</DATE></VOUCHER>'
+          b'<VOUCHER><DATE TYPE="Date">20260331</DATE><ALTERID>9</ALTERID>'
+          b"<ALLLEDGERENTRIES.LIST><LEDGERNAME>Cash</LEDGERNAME></ALLLEDGERENTRIES.LIST></VOUCHER>"
+          b"</COLLECTION></DATA></BODY></ENVELOPE>")
+
+
+@pytest.mark.parametrize("codec,chunk", [("utf-8", 7), ("utf-16", 7), ("utf-8", 1 << 20)])
+def test_census_and_chunk_scans_stream_any_codec(tmp_path, monkeypatch, codec, chunk):
     monkeypatch.setattr(tally, "READ_CHUNK_BYTES", chunk)
-    original = ft.voucher_xml(10).replace(ft.VOUCHER_HEAD, CMPINFO_HEAD)
-    path = _write(tmp_path, original)
-    parts = tally.split_export(path, tally._SUFFIX_RESERVE_BYTES + 4000)  # about three vouchers per part
-    assert len(parts) == 4
-    texts = [open(part, "rb").read() for part in parts]
-    for text in texts:
-        assert text.startswith(CMPINFO_HEAD) and text.endswith(ft.VOUCHER_TAIL)
-        assert len(text) <= tally._SUFFIX_RESERVE_BYTES + 4000
-    assert b"".join(v for text in texts for v in _vouchers(text)) == b"".join(_vouchers(original))
+    path = tmp_path / "r.xml"
+    path.write_bytes(CENSUS.decode("utf-8").encode(codec))
+    refs = tally.read_census(str(path))
+    assert [(r.alter_id, r.date, r.guid) for r in refs] == [(5, "20250401", "g1"), (9, "20260331", "")]
+    assert tally.scan_chunk(str(path)) == ([5, 9], 1)
 
 
-def test_split_export_writes_utf8_from_a_utf16_reply(tmp_path):
-    original = '<?xml version="1.0" encoding="UTF-16"?>' + ft.voucher_xml(6).decode("utf-8").replace(
-        "xxxx", "₹xxx", 1)
-    path = _write(tmp_path, original.encode("utf-16"))
-    parts = tally.split_export(path, tally._SUFFIX_RESERVE_BYTES + 3000)
-    assert len(parts) > 1
-    joined = [open(part, "rb").read().decode("utf-8") for part in parts]
-    assert all(text.startswith("<ENVELOPE>") for text in joined)
-    assert "₹" in joined[0]
+def test_voucher_without_alterid_is_an_error(tmp_path):
+    path = tmp_path / "r.xml"
+    path.write_bytes(CENSUS.replace(b"<ALTERID> 5</ALTERID>", b""))
+    with pytest.raises(TallyError, match="without an AlterID"):
+        tally.read_census(str(path))
 
 
-def test_split_export_refuses_a_voucher_larger_than_a_part(tmp_path):
-    path = _write(tmp_path, ft.voucher_xml(3, narration_bytes=8000))
-    with pytest.raises(TallyError, match="One voucher is too large"):
-        tally.split_export(path, tally._SUFFIX_RESERVE_BYTES + 4000)
-    assert os.listdir(str(tmp_path)) == ["pull.xml"]
+def test_parse_identity_reads_altvchid():
+    raw = (b"<ENVELOPE><BODY><DATA><COLLECTION><COMPANY NAME=\"Co\"><GUID>g-1</GUID><ALTVCHID TYPE=\"Number\"> 148468"
+           b"</ALTVCHID></COMPANY></COLLECTION></DATA></BODY></ENVELOPE>")
+    found = tally.parse_identity(raw)
+    assert (found.name, found.guid, found.alt_vch_id) == ("Co", "g-1", 148468)
+    with pytest.raises(TallyError, match="2 companies"):
+        tally.parse_identity(raw.replace(b"</COLLECTION>", b"<COMPANY NAME=\"X\"><GUID>g-2</GUID></COMPANY></COLLECTION>"))
