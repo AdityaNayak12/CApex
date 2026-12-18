@@ -1,6 +1,10 @@
-"""Slow uploads and scrutiny runs on an RQ worker when REDIS_URL is set; inline in the request when it is not."""
+"""Slow uploads and scrutiny runs on an RQ worker when REDIS_URL is set; inline in the request when it is not.
+
+Connector sync imports always run in the background: on the worker, or without Redis in a thread of the API process.
+"""
 
 import logging
+import threading
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -41,6 +45,13 @@ def get_queue() -> Queue:
     return Queue(QUEUE_NAME, connection=_redis_client())
 
 
+def start_thread(job_id: str) -> None:
+    """Without Redis: run the job in this process. A restart loses it; `fail_orphaned_thread_jobs` closes it then."""
+    from app.jobs.runner import run_job
+
+    threading.Thread(target=run_job, args=(job_id,), name=f"job-{job_id}", daemon=True).start()
+
+
 def enqueue_job(
     db: Session,
     *,
@@ -49,8 +60,10 @@ def enqueue_job(
     entity: Entity,
     params: dict[str, Any],
     payload: bytes | None = None,
+    status_path: str = "/jobs",
+    reply: dict[str, Any] | None = None,
 ) -> JSONResponse:
-    """Record the job, hand its id to Redis, and answer 202 with where to poll."""
+    """Record the job, hand its id to Redis (or, without Redis, to a thread), and answer 202 with where to poll."""
     from app.jobs.runner import fail_stuck_jobs  # runner imports this module
 
     try:  # a hard-killed job stays `running` until swept; it must not count toward the cap
@@ -82,7 +95,10 @@ def enqueue_job(
     db.commit()
     job_id = job.id
     try:
-        get_queue().enqueue("app.jobs.runner.run_job", job_id, job_id=job_id, job_timeout=JOB_TIMEOUT_SECONDS)
+        if async_enabled():
+            get_queue().enqueue("app.jobs.runner.run_job", job_id, job_id=job_id, job_timeout=JOB_TIMEOUT_SECONDS)
+        else:
+            start_thread(job_id)
     except Exception:
         logger.exception("Could not enqueue background job %s", job_id)
         job.status, job.payload, job.finished_at = "failed", None, utcnow()
@@ -91,5 +107,5 @@ def enqueue_job(
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The background queue is unavailable.") from None
     return JSONResponse(
         status_code=status.HTTP_202_ACCEPTED,
-        content={"job_id": job_id, "status": "queued", "status_url": f"/jobs/{job_id}"},
+        content={**(reply or {}), "job_id": job_id, "status": "queued", "status_url": f"{status_path}/{job_id}"},
     )

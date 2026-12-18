@@ -56,6 +56,10 @@ def _execute(db: Session, job: BackgroundJob) -> Any:
             target_period_end=_date(params["target_period_end"]),
             clear_only_period=params["clear_only_period"],
         )
+    if job.kind == "tally_sync":
+        from app.ingestion.connector_upload import run_background_import
+
+        return run_background_import(db, entity, user, params)
     if job.kind == "scrutiny_run":
         return execute_scrutiny_run(
             db, entity, user,
@@ -115,6 +119,27 @@ def fail_stuck_jobs(db: Session) -> int:
         .values(status="failed", error_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 error_detail="The background job did not finish.", finished_at=now, payload=None)
     ).rowcount
+
+
+def fail_orphaned_thread_jobs() -> int:
+    """At API start without Redis: a sync import still queued or running ran in a thread of the process that stopped."""
+    from app.jobs import async_enabled
+
+    if async_enabled():
+        return 0
+    with SessionLocal() as db:
+        closed = db.execute(
+            update(BackgroundJob)
+            .where(BackgroundJob.kind == "tally_sync", BackgroundJob.status.in_(("queued", "running")))
+            .values(status="failed", error_status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    error_detail={"code": "import_interrupted",
+                                  "message": "The server restarted during the import. Sync again."},
+                    finished_at=utcnow(), payload=None)
+        ).rowcount
+        db.commit()
+    if closed:
+        logger.warning("Closed %s connector imports interrupted by a restart", closed)
+    return closed
 
 
 def sweep_stuck_jobs() -> int:
