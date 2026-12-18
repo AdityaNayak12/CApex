@@ -367,6 +367,12 @@ class _Run:
 
     def process(self, request: SyncRequest) -> bool:
         """Sync one company. Returns False only when an auth failure must stop the run."""
+        start, end = request.period_start, request.period_end
+        if (start.month, start.day, end.month, end.day, end.year - start.year) != (4, 1, 3, 31, 1):
+            # Tally scopes vouchers correctly only for whole months, and the server checks a whole year.
+            self.add(ItemResult(request.company_guid, FAILED, "Sync a whole financial year (1 April to 31 March); "
+                                "{} to {} is not one.".format(start, end), error_kind=KIND_OTHER))
+            return True
         try:
             company = verify_company_loaded(self.cfg, request.company_guid)
         except TallyError as exc:

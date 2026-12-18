@@ -185,12 +185,18 @@ def test_sync_uploads_with_default_period(world):
 
 def test_sync_explicit_dates_and_replay(world):
     world.store.save(world.api.token)
-    args = ["sync", "--company", GUID_A, "--from", "2025-04-01", "--to", "2025-06-30"]
+    args = ["sync", "--company", GUID_A, "--from", "2025-04-01", "--to", "2026-03-31"]
     assert world.run(*args) == 0
     meta = next(iter(world.api.batches.values()))["metadata"]
-    assert (meta["period_start"], meta["period_end"]) == ("2025-04-01", "2025-06-30")
-    assert any("1-Apr-2025" in b and "30-Jun-2025" in b for b in world.tally.bodies)
+    assert (meta["period_start"], meta["period_end"]) == ("2025-04-01", "2026-03-31")
+    assert any("1-Apr-2025" in b and "31-Mar-2026" in b for b in world.tally.bodies)
     assert world.run(*args) == 0 and "replay" in world.last
+
+
+def test_sync_refuses_part_of_a_year(world):
+    world.store.save(world.api.token)
+    assert world.run("sync", "--company", GUID_A, "--from", "2025-04-01", "--to", "2025-06-30") == 1
+    assert "whole financial year" in world.last and world.api.uploads() == []
 
 
 def test_sync_validation_and_unpaired(world):
