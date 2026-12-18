@@ -31,7 +31,7 @@ from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.db.models import AuditActivity, AuditException, LedgerAccount, User
 from app.db.session import get_db
-from app.routers.analytics import _dataset_for_engagement
+from app.routers.analytics import _dataset_for_engagement, one_heavy_build_at_a_time
 from app.errors import public_detail
 from app.financials.models import Disclosure
 from app.rules.account_groups import account_in_group
@@ -130,6 +130,7 @@ def _loans_schedule(db: Session, engagement: Engagement, dataset: dict[str, Any]
     ]
 
 
+@one_heavy_build_at_a_time
 def _schedule_iii(db: Session, engagement: Engagement, cache: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """(dataset, Schedule III report) for the engagement, or None without data; `cache` shares it across types."""
     if cache is not None and "schedule_iii" in cache:
