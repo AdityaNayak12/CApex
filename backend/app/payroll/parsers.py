@@ -1,4 +1,5 @@
-"""Parsers for PF inputs: the payroll register (CSV/XLSX), the EPFO ECR text file, and a PF challan listing (CSV/XLSX).
+"""Parsers for PF and ESI inputs: the payroll register (CSV/XLSX), the EPFO ECR text file, the ESIC monthly
+contribution file (CSV/XLSX), and a PF or ESI challan listing (CSV/XLSX).
 
 Each returns canonical rows with Decimal amounts and the source row number; any bad row rejects the whole file.
 """
@@ -22,14 +23,25 @@ REGISTER_ALIASES = {
     "basic": ("basic", "basic salary", "basic pay"),
     "da": ("da", "dearness allowance"),
     "employee_pf": ("employee pf", "pf deducted", "pf", "epf", "pf employee", "employee pf contribution", "pf deduction"),
+    "ip_number": ("ip number", "ip no", "esi ip number", "esi ip no", "esic ip number", "esi number", "esi no", "insurance number"),
+    "employee_esi": ("employee esi", "esi deducted", "esi", "esic", "esi employee", "employee esic", "esi deduction", "employee esi contribution"),
 }
 CHALLAN_ALIASES = {
     "month": ("wage month", "month", "contribution month", "period"),
-    "trrn": ("trrn", "trrn no", "trrn number"),
+    "trrn": ("trrn", "trrn no", "trrn number", "challan no", "challan number", "transaction no", "transaction number"),
     "paid_on": ("payment date", "date of payment", "paid on", "date of credit", "challan date", "date"),
     "employee_share": ("employee share", "ee share", "a/c 1 ee share", "ac 1 ee share", "a/c 1 employee share"),
     "total": ("total", "total amount", "amount", "amount paid"),
 }
+# ESIC monthly contribution template headers carry instructions, e.g. "IP Number (10 Digits)": match on the start.
+ESI_RETURN_PREFIXES = {
+    "ip_number": ("ip number", "ip no", "insurance number"),
+    "name": ("ip name", "name"),
+    "days": ("no of days", "no. of days", "number of days", "days"),
+    "wages": ("total monthly wages", "monthly wages", "wages"),
+    "reason": ("reason code",),
+}
+OLE_MAGIC = b"\xd0\xcf\x11\xe0"
 ECR_FIELDS = ("uan", "name", "gross_wages", "epf_wages", "eps_wages", "edli_wages", "ee_share", "eps_share", "er_share", "ncp_days", "refund")
 MONTHS = {name: number for number, name in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
 
@@ -88,6 +100,15 @@ def _uan(value: Any, row_number: int) -> str | None:
     return text
 
 
+def _ip(value: Any, row_number: int) -> str | None:
+    text = str(value or "").strip().removesuffix(".0")
+    if not text:
+        return None
+    if not re.fullmatch(r"\d{10}", text):
+        raise AdapterValidationError(f"Row {row_number}: ESI IP number '{text}' must be 10 digits.", row_number=row_number)
+    return text
+
+
 def _date(value: Any, row_number: int) -> date:
     if isinstance(value, datetime):
         return value.date()
@@ -135,6 +156,8 @@ def parse_register(content: bytes, filename: str | None = None) -> list[dict[str
             "gross": gross,
             "basic_da": basic_da,
             "employee_pf": _amount(_pick(row, REGISTER_ALIASES["employee_pf"]), "employee PF", row_number),
+            "ip_number": _ip(_pick(row, REGISTER_ALIASES["ip_number"]), row_number),
+            "employee_esi": _amount(_pick(row, REGISTER_ALIASES["employee_esi"]), "employee ESI", row_number),
             "source_row_number": row_number,
         })
     return result
@@ -174,8 +197,49 @@ def parse_ecr(content: bytes, filename: str | None = None) -> list[dict[str, Any
     return result
 
 
+def _pick_prefix(row: dict[str, Any], prefixes: tuple[str, ...]) -> Any:
+    keyed = [(_key(header), value) for header, value in row.items() if header is not None]
+    for prefix in prefixes:
+        for header, value in keyed:
+            if header.startswith(prefix) and value not in (None, ""):
+                return value
+    return None
+
+
+def parse_esi_return(content: bytes, filename: str | None = None) -> list[dict[str, Any]]:
+    """ESIC monthly contribution file: IP number, IP name, days worked, total monthly wages, reason code for zero days."""
+    if bytes(content[:4]) == OLE_MAGIC:
+        raise AdapterValidationError("This is an old-format .xls file; save it as .xlsx or CSV and upload again.")
+    rows, _, _, _ = read_tabular(content, filename)
+    result, seen = [], set()
+    for row_number, row in rows:
+        values = {field: _pick_prefix(row, prefixes) for field, prefixes in ESI_RETURN_PREFIXES.items()}
+        if all(value is None for value in values.values()):
+            continue
+        ip_number = _ip(values["ip_number"], row_number)
+        if ip_number is None:
+            raise AdapterValidationError(f"Row {row_number}: IP number is missing.", row_number=row_number)
+        if ip_number in seen:
+            raise AdapterValidationError(f"Row {row_number}: IP number {ip_number} appears twice.", row_number=row_number)
+        seen.add(ip_number)
+        days = _amount(values["days"], "days", row_number)
+        if days != days.to_integral_value() or days > 31:
+            raise AdapterValidationError(f"Row {row_number}: days '{values['days']}' must be a whole number up to 31.", row_number=row_number)
+        result.append({
+            "ip_number": ip_number,
+            "name": str(values["name"] or "").strip() or None,
+            "days": int(days),
+            "wages": _amount(values["wages"], "total monthly wages", row_number),
+            "reason": str(values["reason"]).strip().removesuffix(".0") if values["reason"] is not None else None,
+            "source_row_number": row_number,
+        })
+    if not result:
+        raise AdapterValidationError("ESI contribution file has no IP rows.")
+    return result
+
+
 def parse_challans(content: bytes, filename: str | None = None) -> list[dict[str, Any]]:
-    """PF challan listing: wage month, TRRN, payment date, total and (optionally) the A/c 1 employee share."""
+    """Challan listing: wage month, TRRN (PF) or challan number (ESI), payment date, total and (optionally) the employee share."""
     rows, _, _, _ = read_tabular(content, filename)
     if not rows:
         raise AdapterValidationError("Challan file has no rows.")
