@@ -555,3 +555,76 @@ def test_heavy_builds_run_one_at_a_time():
     for thread in threads:
         thread.join()
     assert peak[0] == 1
+
+
+def test_analytics_report_is_cached_until_its_inputs_change(db_session_fixture, monkeypatch):
+    from conftest import TestingSessionLocal
+    from app.auth.security import create_access_token, hash_password
+    from app.audit.planning import Engagement
+    from app.db.models import Entity, FinancialPeriod, ImportBatch, LedgerAccount, Organization, TrialBalanceSnapshot, User
+    from app.main import app
+    from app.routers import analytics as analytics_router
+    from fastapi.testclient import TestClient
+
+    db = TestingSessionLocal()
+    organization = Organization(name="Cache firm")
+    db.add(organization)
+    db.flush()
+    user = User(organization_id=organization.id, email="cache@example.com", hashed_password=hash_password("password-123"), email_verified=True)
+    entity = Entity(organization_id=organization.id, name="Cache client", materiality_threshold=Decimal("100"))
+    db.add_all([user, entity])
+    db.flush()
+    engagement = Engagement(organization_id=organization.id, entity_id=entity.id, name="FY25", period_start=date(2025, 4, 1), period_end=date(2026, 3, 31))
+    account = LedgerAccount(entity_id=entity.id, external_code="1100", name="Cash", group_name="Bank Accounts")
+    other = LedgerAccount(entity_id=entity.id, external_code="1200", name="Petty cash", group_name="Cash-in-Hand")
+    period = FinancialPeriod(entity_id=entity.id, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31), source="xlsx_trial_balance")
+    db.add_all([engagement, account, other, period])
+    db.flush()
+    batch = ImportBatch(entity_id=entity.id, financial_period_id=period.id, source="xlsx_trial_balance", original_filename="tb.xlsx", content_sha256="a" * 64, status="ACTIVE")
+    db.add(batch)
+    db.flush()
+    db.add(TrialBalanceSnapshot(
+        import_batch_id=batch.id, entity_id=entity.id, ledger_account_id=account.id,
+        period_start=date(2025, 4, 1), period_end=date(2026, 3, 31),
+        opening_balance=Decimal("100"), total_debits=Decimal("25"), total_credits=Decimal("5"), closing_balance=Decimal("120"),
+    ))
+    db.commit()
+    builds = []
+    real_build = analytics_router.build_schedule_iii
+    monkeypatch.setattr(analytics_router, "build_schedule_iii", lambda *a, **k: builds.append(1) or real_build(*a, **k))
+    client = TestClient(app)
+    auth = {"Authorization": f"Bearer {create_access_token(user.id, organization.id)}"}
+    url = f"/engagements/{engagement.id}/analytics"
+
+    first = client.get(url, headers=auth)
+    assert first.status_code == 200
+    etag = first.headers["ETag"]
+    assert first.headers["Cache-Control"] == "private, no-cache"
+
+    # Unchanged inputs: the browser's copy is still good, and nothing is rebuilt.
+    unchanged = client.get(url, headers={**auth, "If-None-Match": etag})
+    assert unchanged.status_code == 304
+    assert unchanged.content == b""
+    again = client.get(url, headers=auth)
+    assert again.json() == first.json()
+    assert client.get(f"{url}/rollforward", headers=auth).status_code == 200
+    assert len(builds) == 1
+
+    # A re-sync renames the ledger: the old ETag no longer matches and the report is rebuilt.
+    account.name = "Cash at bank"
+    db.commit()
+    changed = client.get(url, headers={**auth, "If-None-Match": etag})
+    assert changed.status_code == 200
+    assert changed.headers["ETag"] != etag
+    assert len(builds) == 2
+
+    # So does a newly imported balance.
+    db.add(TrialBalanceSnapshot(
+        import_batch_id=batch.id, entity_id=entity.id, ledger_account_id=other.id,
+        period_start=date(2025, 4, 1), period_end=date(2026, 3, 31),
+        opening_balance=Decimal("0"), total_debits=Decimal("10"), total_credits=Decimal("0"), closing_balance=Decimal("10"),
+    ))
+    db.commit()
+    assert client.get(url, headers={**auth, "If-None-Match": changed.headers["ETag"]}).status_code == 200
+    assert len(builds) == 3
+    db.close()
