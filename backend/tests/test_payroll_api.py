@@ -40,7 +40,8 @@ def test_pf_flow_is_scoped_idempotent_and_logged():
     base = f"/engagements/{engagement_id}/payroll/pf"
 
     packs = client.get("/payroll/rule-packs", headers=headers).json()
-    assert [p["version"] for p in packs] == ["2025-26.1", "2026-27.1"] and not packs[1]["signed_off"]
+    assert [(p["pack"], p["version"]) for p in packs] == [("esi", "2025-26.1"), ("esi", "2026-27.1"), ("pf", "2025-26.1"), ("pf", "2026-27.1")]
+    assert not any(p["signed_off"] for p in packs)
 
     assert client.post(base + "/runs", headers=headers, json={}).status_code == 422  # no register yet
     upload = client.post(base + "/register", headers=headers, files={"files": ("register.csv", REGISTER, "text/csv")})

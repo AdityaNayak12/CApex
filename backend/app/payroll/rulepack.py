@@ -1,4 +1,4 @@
-"""Versioned, effective-dated PF rule packs (one per financial year).
+"""Versioned, effective-dated PF and ESI rule packs (one per scheme per financial year).
 
 Like app/tds/rulepack.py: the law lives in JSON, the engine only knows the
 closed set of mechanisms validated here, and every run records the pack hash.
@@ -18,7 +18,9 @@ from typing import Any
 
 PACK_DIR = Path(__file__).parent / "packs"
 SHARE_TESTS = {"labour_due_date", "return_due_date"}
-REQUIRED = ("pack", "version", "law", "effective_from", "effective_to", "wage_ceiling", "wages_50pct_rule_from", "rates", "due_day", "interest_rate", "damages", "employee_share_test", "tolerances")
+REQUIRED = ("pack", "version", "law", "effective_from", "effective_to", "wage_ceiling", "rates", "due_day", "interest_rate", "damages", "employee_share_test", "tolerances")
+RATES = {"pf": ("employee", "employer", "employer_eps"), "esi": ("employee", "employer")}
+DAMAGES_CAPS = {None, "arrears"}
 
 
 class RulePackError(ValueError):
@@ -86,12 +88,18 @@ class RulePack:
         return amount
 
     def fifty_percent_rule(self, month: str) -> bool:
-        return month_end(month) >= date.fromisoformat(self.data["wages_50pct_rule_from"])
+        start = self.data.get("wages_50pct_rule_from")
+        return bool(start) and month_end(month) >= date.fromisoformat(start)
 
     def due_date(self, month: str) -> date:
         end = month_end(month)
         year, number = (end.year + 1, 1) if end.month == 12 else (end.year, end.month + 1)
         return date(year, number, int(self.data["due_day"]))
+
+    @property
+    def damages_capped(self) -> bool:
+        """Damages may not exceed the arrears they are levied on."""
+        return self.data["damages"].get("cap") == "arrears"
 
     def damages_rate(self, months_late: Decimal) -> Decimal:
         for band in self.data["damages"]["bands"]:
@@ -129,12 +137,17 @@ def validate(data: dict[str, Any], sha256: str) -> RulePack:
             raise RulePackError("wage_ceiling steps must be in date order")
         previous = on
         _decimal(step["amount"], "wage_ceiling.amount")
-    _date(data["wages_50pct_rule_from"], "wages_50pct_rule_from")
-    for name in ("employee", "employer", "employer_eps"):
+    if data["pack"] not in RATES:
+        raise RulePackError(f"pack '{data['pack']}' is not a registered scheme")
+    if data["pack"] == "pf":
+        _date(data.get("wages_50pct_rule_from"), "wages_50pct_rule_from")
+    for name in RATES[data["pack"]]:
         _decimal(data["rates"].get(name), f"rates.{name}")
     if not 1 <= int(data["due_day"]) <= 28:
         raise RulePackError("due_day must be between 1 and 28")
     _decimal(data["interest_rate"], "interest_rate")
+    if data["damages"].get("cap") not in DAMAGES_CAPS:
+        raise RulePackError(f"damages cap '{data['damages'].get('cap')}' is not a registered mechanism")
     bands = data["damages"].get("bands") or []
     if not bands or bands[-1]["below_months"] is not None:
         raise RulePackError("damages bands must end with an open band (below_months null)")
