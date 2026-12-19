@@ -233,6 +233,28 @@ def _source_data(db: Session, engagement: Engagement, workpaper_type: str, cache
             return None
         statements = [{"reconciliation_id": row.id, "status": row.status, **bank_summary(row)} for row in rows]  # one per bank account
         return {**source, "analytics": {"bank_reconciliation": {"status": "ready", "statements": statements}}, "source_references": {"reconciliation_ids": [row.id for row in rows]}}
+    if workpaper_type in {"pf_reconciliation", "esi_reconciliation"}:
+        from app.payroll.models import PayrollRun
+        from app.payroll.rulepack import RulePackError
+        from app.routers.payroll import _run_payload, tax_schedule
+        from app.routers.tds import _jsonable
+
+        scheme = workpaper_type.removesuffix("_reconciliation")
+        rows = [{"id": row.id, "kind": row.kind, "status": row.status, "source_total": row.source_total, "matched_total": row.matched_total, "exception_total": row.exception_total}
+                for row in db.scalars(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind == scheme, Reconciliation.status != "discarded"))]
+        run = db.scalar(select(PayrollRun).where(PayrollRun.engagement_id == engagement.id, PayrollRun.scheme == scheme).order_by(PayrollRun.id.desc()))
+        if run is not None:
+            payload = _run_payload(run, with_details=False)
+            try:
+                schedule = tax_schedule(db, engagement)
+            except RulePackError:
+                schedule = None
+            rows.append(_jsonable({
+                "payroll_run_id": run.id, "kind": f"payroll_{scheme}", "pack": f"{run.pack_id} {run.pack_version}", "pack_signed_off": run.pack_signed_off,
+                "reconciled": payload["reconciled"], "gates": payload["gates"], "summary": run.summary,
+                "tax_schedule": {**schedule, "employee": [r for r in schedule["employee"] if r["scheme"] == scheme], "employer": [r for r in schedule["employer"] if r["scheme"] == scheme]} if schedule else None,
+            }))
+        return {**source, "reconciliations": {scheme: rows}} if rows else None
     recon_types = {key.removesuffix("_reconciliation") for key in ("gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee", "pf_reconciliation", "pt_reconciliation", "esi_reconciliation")}
     recon_kind = workpaper_type.removesuffix("_reconciliation")
     if workpaper_type in recon_types or recon_kind in {"gst_2b_purchases", "gstr1_sales", "gstr3b_books", "tds_26as", "tds_deductor_deductee", "pf", "pt", "esi"}:

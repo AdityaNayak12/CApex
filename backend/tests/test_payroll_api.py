@@ -135,6 +135,9 @@ def test_esi_shares_the_register_and_keeps_its_own_returns_and_runs():
     assert [row["fund"] for row in tax.json()["totals"]] == ["Employees' State Insurance", "Provident Fund"]
     xlsx = client.get(root + "/tax-schedule?format=xlsx", headers=headers)
     assert xlsx.status_code == 200 and xlsx.headers["content-type"].startswith("application/vnd.openxmlformats")
+    for kind in ("esi", "pf"):
+        workpaper = client.post(f"/engagements/{engagement_id}/workpapers", headers=headers, json={"workpaper_type": f"{kind}_reconciliation"})
+        assert workpaper.status_code == 201 and f"payroll_{kind}" in workpaper.text, workpaper.text
 
     assert client.delete(f"{root}/esi/sources/{upload.json()[0]['id']}", headers=headers).status_code == 204  # the shared register
     assert client.post(root + "/esi/runs", headers=headers, json={"as_of": "2027-04-30"}).status_code == 422
