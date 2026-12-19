@@ -270,6 +270,69 @@ def test_books_can_be_added_once_to_a_reconciliation_created_without_them():
     assert again.status_code == 409, again.text
 
 
+_Q1 = ("q1.csv", b"row_id,invoice_number,amount\n1,inv-1,100\n", "text/csv")
+_Q2 = ("q2.csv", b"row_id,invoice_number,amount\n1,inv-2,200\n", "text/csv")
+
+
+def test_several_books_files_make_one_books_side_and_survive_a_rerun():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = client.post(
+        f"/engagements/{engagement_id}/reconciliations/import",
+        headers=headers,
+        data={"kind": "gst_2b_purchases"},
+        files=[
+            ("file", ("2b.csv", b"invoice_number,amount\nINV-1,100\nINV-2,200\n", "text/csv")),
+            ("book_file", _Q1),
+            ("book_file", _Q2),
+            ("book_file", _Q2),  # the same file picked twice
+        ],
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["status"] == "matched" and body["exceptions"] == []
+    assert [(s["source_role"], s["original_filename"]) for s in body["sources"]] == [("statutory", "2b.csv"), ("book", "q1.csv"), ("book", "q2.csv")]
+    # Both files number their rows from 1: the ids are kept apart per file.
+    assert sorted(m["book_row_ids"][0] for m in body["matches"]) == ["B1:1", "B2:1"]
+
+    rerun = client.post(f"/engagements/{engagement_id}/reconciliations/{body['id']}/run", headers=headers)
+
+    assert rerun.status_code == 200, rerun.text
+    assert rerun.json()["status"] == "matched" and rerun.json()["exceptions"] == []
+    exported = client.get(f"/engagements/{engagement_id}/reconciliations/{body['id']}/export", headers=headers)
+    assert exported.status_code == 200, exported.text
+
+
+def test_several_books_files_can_be_added_to_a_reconciliation():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = client.post(
+        f"/engagements/{engagement_id}/reconciliations",
+        headers=headers,
+        json={"kind": "gst_2b_purchases", "source_rows": [{"row_id": "s-1", "invoice_number": "INV-1", "amount": "100"}, {"row_id": "s-2", "invoice_number": "INV-2", "amount": "200"}], "book_rows": []},
+    )
+    assert created.status_code == 201, created.text
+
+    added = client.post(f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/books", headers=headers, files=[("book_file", _Q1), ("book_file", _Q2)])
+
+    assert added.status_code == 200, added.text
+    assert added.json()["status"] == "matched"
+    assert [s["original_filename"] for s in added.json()["sources"] if s["source_role"] == "book"] == ["q1.csv", "q2.csv"]
+
+
+def test_a_pdf_among_several_books_files_is_rejected():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = _books_less(headers, engagement_id)
+
+    added = client.post(f"/engagements/{engagement_id}/reconciliations/{created['id']}/books", headers=headers, files=[("book_file", _Q1), ("book_file", ("books.pdf", b"%PDF-opaque", "application/pdf"))])
+
+    assert added.status_code == 422, added.text
+    assert added.json()["detail"].startswith("books.pdf: ")
+    after = client.get(f"/engagements/{engagement_id}/reconciliations/{created['id']}", headers=headers).json()
+    assert [s["source_role"] for s in after["sources"]] == ["statutory"]
+
+
 def _books_less(headers, engagement_id):
     created = client.post(
         f"/engagements/{engagement_id}/reconciliations",

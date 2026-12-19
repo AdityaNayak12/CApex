@@ -393,7 +393,7 @@ export function createReconciliation(baseUrl: string, authFetch: AuthFetch, enga
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations`), json(payload));
 }
 
-export function importReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: ReconciliationKind, sourceFiles: File[], bookFile?: File | null, idempotencyKey?: string, bookLedgerId?: number | null, tolerance?: { amount: string }, booksFromTally = false) {
+export function importReconciliation(baseUrl: string, authFetch: AuthFetch, engagementId: number, kind: ReconciliationKind, sourceFiles: File[], bookFiles: File[] = [], idempotencyKey?: string, bookLedgerId?: number | null, tolerance?: { amount: string }, booksFromTally = false) {
   const form = new FormData();
   form.append("kind", kind);
   // Several statutory files (e.g. one GSTR-2B per month) make one reconciliation.
@@ -404,8 +404,9 @@ export function importReconciliation(baseUrl: string, authFetch: AuthFetch, enga
     if (bookLedgerId != null) form.append("book_ledger_id", String(bookLedgerId));
   }
   if (tolerance) form.append("amount_tolerance", tolerance.amount);
-  if (bookFile) form.append("book_file", bookFile);
-  else if (booksFromTally) form.append("books_from_tally", "true");
+  // Several books files (e.g. a purchase register per quarter) make one books side.
+  for (const file of bookFiles) form.append("book_file", file);
+  if (!bookFiles.length && booksFromTally) form.append("books_from_tally", "true");
   if (idempotencyKey?.trim()) form.append("idempotency_key", idempotencyKey.trim());
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/import`), { method: "POST", body: form });
 }
@@ -420,9 +421,9 @@ export function listBankLedgers(baseUrl: string, authFetch: AuthFetch, engagemen
   return requestJson<BankLedger[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/bank-ledgers`));
 }
 
-export function addReconciliationBooks(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, bookFile: File) {
+export function addReconciliationBooks(baseUrl: string, authFetch: AuthFetch, engagementId: number, reconciliationId: number, bookFiles: File[]) {
   const form = new FormData();
-  form.append("book_file", bookFile);
+  for (const file of bookFiles) form.append("book_file", file);
   return requestJson<Reconciliation>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/reconciliations/${reconciliationId}/books`), { method: "POST", body: form });
 }
 
