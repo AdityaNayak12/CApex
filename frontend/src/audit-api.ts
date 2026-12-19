@@ -56,6 +56,7 @@ import type { PreviewSheet } from "./lib/preview";
 import { settleJob } from "./lib/live/jobs.ts";
 import type { AisException, AisExceptionState, AisMappings, AisPartyLinks, AisRun, AisSource } from "./lib/live/ais";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
+import type { PayrollException, PayrollExceptionState, PayrollLedger, PayrollRulePack, PayrollRun, PayrollScheme, PayrollSource, PayrollTaxSchedule } from "./lib/live/payroll";
 import type { FsAdjustment, FsAdjustmentKind, FsAdjustmentLine, FsApprovalMeeting, FsDisclosure, FsDraft, FsDraftComparison, FsFormatPack, FsMappingRow, FsPayload, FsReclassOverride, FsStatements } from "./lib/live/financials";
 import type { AppNotification } from "./lib/live/notifications";
 import type { SearchResult } from "./lib/live/search";
@@ -556,6 +557,79 @@ export function createTdsRun(baseUrl: string, authFetch: AuthFetch, engagementId
 
 export function updateTdsException(baseUrl: string, authFetch: AuthFetch, engagementId: number, exceptionId: number, payload: { state: TdsExceptionState; rationale: string }) {
   return requestJson<TdsException>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/tds/exceptions/${exceptionId}`), { ...json(payload), method: "PATCH" });
+}
+
+// PF & ESI (backend: app/routers/payroll.py). The payroll register is shared; returns, challans and runs are per scheme.
+const payrollUrl = (baseUrl: string, engagementId: number, path: string) => endpoint(baseUrl, `/engagements/${engagementId}/payroll${path}`);
+
+export function listPayrollRulePacks(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<PayrollRulePack[]>(authFetch, endpoint(baseUrl, "/payroll/rule-packs"));
+}
+
+export function listPayrollSources(baseUrl: string, authFetch: AuthFetch, engagementId: number, scheme: PayrollScheme) {
+  return requestJson<PayrollSource[]>(authFetch, payrollUrl(baseUrl, engagementId, `/${scheme}/sources`));
+}
+
+export function uploadPayrollRegister(baseUrl: string, authFetch: AuthFetch, engagementId: number, files: File[]) {
+  const form = new FormData();
+  for (const file of files) form.append("files", file);
+  return requestJson<PayrollSource[]>(authFetch, payrollUrl(baseUrl, engagementId, "/register"), { method: "POST", body: form });
+}
+
+export function uploadPayrollReturn(baseUrl: string, authFetch: AuthFetch, engagementId: number, scheme: PayrollScheme, file: File, wageMonth: string) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("wage_month", wageMonth);
+  return requestJson<PayrollSource[]>(authFetch, payrollUrl(baseUrl, engagementId, `/${scheme}/returns`), { method: "POST", body: form });
+}
+
+export function uploadPayrollChallans(baseUrl: string, authFetch: AuthFetch, engagementId: number, scheme: PayrollScheme, files: File[]) {
+  const form = new FormData();
+  for (const file of files) form.append("files", file);
+  return requestJson<PayrollSource[]>(authFetch, payrollUrl(baseUrl, engagementId, `/${scheme}/challans`), { method: "POST", body: form });
+}
+
+export async function deletePayrollSource(baseUrl: string, authFetch: AuthFetch, engagementId: number, scheme: PayrollScheme, sourceId: number) {
+  const response = await authFetch(payrollUrl(baseUrl, engagementId, `/${scheme}/sources/${sourceId}`), { method: "DELETE" });
+  if (!response.ok) throw new Error(`Remove failed (HTTP ${response.status})`);
+}
+
+export function listPayrollLedgers(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<PayrollLedger[]>(authFetch, payrollUrl(baseUrl, engagementId, "/ledgers"));
+}
+
+export function setPayrollLedgerMapping(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { ledger_account_id: number; role: PayrollLedger["role"]; rationale: string }) {
+  return requestJson<{ ledger_account_id: number; role: string }>(authFetch, payrollUrl(baseUrl, engagementId, "/ledger-mappings"), { ...json(payload), method: "PUT" });
+}
+
+export function listPayrollRuns(baseUrl: string, authFetch: AuthFetch, engagementId: number, scheme: PayrollScheme) {
+  return requestJson<PayrollRun[]>(authFetch, payrollUrl(baseUrl, engagementId, `/${scheme}/runs`));
+}
+
+export function getPayrollRun(baseUrl: string, authFetch: AuthFetch, engagementId: number, scheme: PayrollScheme, runId: number) {
+  return requestJson<PayrollRun>(authFetch, payrollUrl(baseUrl, engagementId, `/${scheme}/runs/${runId}`));
+}
+
+export function createPayrollRun(baseUrl: string, authFetch: AuthFetch, engagementId: number, scheme: PayrollScheme) {
+  return requestJson<PayrollRun>(authFetch, payrollUrl(baseUrl, engagementId, `/${scheme}/runs`), json({}));
+}
+
+export function updatePayrollException(baseUrl: string, authFetch: AuthFetch, engagementId: number, scheme: PayrollScheme, exceptionId: number, payload: { state: PayrollExceptionState; rationale: string }) {
+  return requestJson<PayrollException>(authFetch, payrollUrl(baseUrl, engagementId, `/${scheme}/exceptions/${exceptionId}`), { ...json(payload), method: "PATCH" });
+}
+
+// 404 until a PF or ESI run exists.
+export async function getPayrollTaxSchedule(baseUrl: string, authFetch: AuthFetch, engagementId: number): Promise<PayrollTaxSchedule | null> {
+  const response = await authFetch(payrollUrl(baseUrl, engagementId, "/tax-schedule"));
+  if (response.status === 404) return null;
+  if (!response.ok) throw await failure(response);
+  return response.json() as Promise<PayrollTaxSchedule>;
+}
+
+export async function exportPayrollTaxSchedule(baseUrl: string, authFetch: AuthFetch, engagementId: number): Promise<Blob> {
+  const response = await authFetch(payrollUrl(baseUrl, engagementId, "/tax-schedule?format=xlsx"));
+  if (!response.ok) throw new Error(`Export failed (HTTP ${response.status})`);
+  return response.blob();
 }
 
 export function listAccountMappings(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
