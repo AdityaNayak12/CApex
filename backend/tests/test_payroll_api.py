@@ -1,9 +1,11 @@
 import uuid
+from datetime import date
 
 from fastapi.testclient import TestClient
 
 from app.audit.evidence import EvidenceRequest
-from app.db.models import AuditActivity, AuditException
+from app.audit.planning import Engagement
+from app.db.models import AuditActivity, AuditException, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount, TrialBalanceSnapshot
 from app.main import app
 from conftest import TestingSessionLocal, sign_up
 from payroll_fixtures import challans_csv, ecr_text, esi_return_csv, register_csv
@@ -139,3 +141,59 @@ def test_esi_shares_the_register_and_keeps_its_own_returns_and_runs():
     with TestingSessionLocal() as db:
         actions = {row.action for row in db.query(AuditActivity).filter_by(engagement_id=engagement_id)}
     assert {"payroll.register.uploaded", "payroll.esi.return.uploaded", "payroll.esi.challan.uploaded", "payroll.esi.run.created", "payroll.esi.source.deleted"} <= actions
+
+
+def _seed_payables(engagement_id):
+    """PF Payable credited 6,400 for April (6,480 due), paid 6,480, closing 80 Cr; an ESIC Payable ledger with no entries."""
+    with TestingSessionLocal() as db:
+        engagement = db.get(Engagement, engagement_id)
+        period = db.query(FinancialPeriod).filter_by(entity_id=engagement.entity_id, period_start=date(2026, 4, 1)).one()
+        batch = ImportBatch(entity_id=engagement.entity_id, financial_period_id=period.id, source="tally", source_family="tally", original_filename="tally.xml", content_sha256="c" * 64,
+                            status="ACTIVE", coverage_start=date(2026, 4, 1), coverage_end=date(2027, 3, 31))
+        accounts = {
+            "pf": LedgerAccount(entity_id=engagement.entity_id, name="PF Payable", group_name="Duties & Taxes"),
+            "esi": LedgerAccount(entity_id=engagement.entity_id, name="ESIC Payable", group_name="Current Liabilities"),
+            "salary": LedgerAccount(entity_id=engagement.entity_id, name="Salaries and PF Contribution", group_name="Indirect Expenses"),
+            "bank": LedgerAccount(entity_id=engagement.entity_id, name="HDFC Bank", group_name="Bank Accounts"),
+        }
+        db.add_all([batch, *accounts.values()])
+        db.flush()
+        for number, (on, lines) in enumerate([
+            (date(2026, 4, 30), [("salary", "6400", "debit"), ("pf", "-6400", "credit")]),
+            (date(2026, 5, 20), [("pf", "6480", "debit"), ("bank", "-6480", "credit")]),
+        ], 1):
+            entry = JournalEntry(import_batch_id=batch.id, entity_id=engagement.entity_id, source_document_id=f"P-{number}", posting_date=on)
+            db.add(entry)
+            db.flush()
+            for row, (key, amount, side) in enumerate(lines, 1):
+                db.add(JournalLine(journal_entry_id=entry.id, ledger_account_id=accounts[key].id, source_row_number=row, amount=amount, side=side))
+        db.add(TrialBalanceSnapshot(import_batch_id=batch.id, entity_id=engagement.entity_id, ledger_account_id=accounts["pf"].id, period_start=date(2026, 4, 1), period_end=date(2027, 3, 31),
+                                    opening_balance=0, total_debits=6480, total_credits=6400, closing_balance=-80))
+        db.commit()
+        return {key: account.id for key, account in accounts.items()}
+
+
+def test_books_tie_out_uses_named_or_mapped_payable_ledgers():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    ids = _seed_payables(engagement_id)
+    root = f"/engagements/{engagement_id}/payroll"
+    ledgers = client.get(root + "/ledgers", headers=headers).json()
+    assert [(row["name"], row["role"], row["mapping_source"]) for row in ledgers] == [("PF Payable", "pf_payable", "name"), ("ESIC Payable", "esi_payable", "name")]
+    mapped = client.put(root + "/ledger-mappings", headers=headers, json={"ledger_account_id": ids["esi"], "role": "none", "rationale": "Closed ledger, not used"})
+    assert mapped.status_code == 200 and mapped.json()["role"] == "none"
+    assert {row["name"]: row["role"] for row in client.get(root + "/ledgers", headers=headers).json()}["ESIC Payable"] == "none"
+
+    client.post(root + "/register", headers=headers, files={"files": ("register.csv", REGISTER, "text/csv")})
+    client.post(root + "/pf/returns", headers=headers, files={"file": ("ecr.txt", ECR, "text/plain")}, data={"wage_month": "2026-04"})
+    client.post(root + "/pf/challans", headers=headers, files={"files": ("challans.csv", challans_csv([("2026-04", "1000000000001", "20/05/2026", 3240, 6480)]), "text/csv")})
+    run = client.post(root + "/pf/runs", headers=headers, json={})
+    assert run.status_code == 201, run.text
+    body = run.json()
+    books = {e["code"]: e for e in body["exceptions"] if e["code"] in {"BOOKS_VS_RETURN", "YEAR_END_PAYABLE"}}
+    assert (books["BOOKS_VS_RETURN"]["period"], books["BOOKS_VS_RETURN"]["amount"]) == ("2026-04", "80.00")
+    assert books["YEAR_END_PAYABLE"]["amount"] == "80.00"
+    assert body["summary"]["books"] == {"ledgers": ["PF Payable"], "closing_payable": "80.00", "expected_payable": "0"}
+    assert next(g for g in body["gates"] if g["key"] == "books")["status"] == "failed"
+    esi = client.post(root + "/esi/runs", headers=headers, json={})
+    assert esi.status_code == 201 and esi.json()["summary"]["books"] is None  # the ESIC ledger is mapped out
