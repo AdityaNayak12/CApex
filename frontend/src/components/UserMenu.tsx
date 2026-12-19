@@ -66,15 +66,15 @@ export function UserMenu({ onShortcuts }: { onShortcuts: () => void }) {
           </button>
         </div>
       )}
-      <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2.5 rounded-md p-1.5 text-left hover:bg-white/15 dark:hover:bg-elevated">
-        <Avatar initials={initialsFromUser(user?.email)} className="bg-ink-900/15 text-ink-900 dark:bg-teal/20 dark:text-teal" />
+      <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2.5 rounded-md p-1.5 text-left hover:bg-elevated">
+        <Avatar initials={initialsFromUser(user?.email)} />
         <div className="min-w-0 flex-1 leading-tight">
           <div className="truncate text-[13px] font-semibold">{displayNameFromEmail(user?.email)}</div>
-          <div className="truncate text-[11px] text-sidebar-foreground/80 dark:text-muted-foreground">
+          <div className="truncate text-[11px] text-muted-foreground">
             {roleLabel(user?.role)} · {user?.organization_name ?? ""}
           </div>
         </div>
-        <ChevronsUpDown className="size-4 shrink-0 text-sidebar-foreground/80 dark:text-muted-foreground" />
+        <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
       </button>
       {showAccount && <AccountDialog onClose={() => setShowAccount(false)} />}
     </div>
