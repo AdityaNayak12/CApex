@@ -70,3 +70,18 @@ def test_clean_month_passes_every_gate():
                   [("2026-05", "1000000000003", "15/06/2026", 1800, 3600)], as_of=date(2027, 3, 31))
     assert result["exceptions"] == [] and result["disallowances"] == []
     assert all(g["passed"] for g in result["summary"]["gates"])
+
+
+def test_books_tie_out_flags_monthly_and_year_end_differences():
+    pack = rulepack.pack_for_date(date(2026, 4, 1))
+    register = parse_register(register_csv([("E2", "Ravi", U2, "2026-04", 20000, 15000, 1800)]), "r.csv")
+    ecrs = {"2026-04": parse_ecr(ecr_text([(U2, "RAVI", 20000, 15000, 1800)]))}
+    challans = parse_challans(challans_csv([("2026-04", "1000000000001", "10/05/2026", 1800, 3600)]), "c.csv")
+    books = {"ledgers": ["PF Payable"], "months": {"2026-04": {"credits": Decimal("3600"), "debits": Decimal("3600")}, "2026-05": {"credits": Decimal("100"), "debits": Decimal("0")}},
+             "closing_payable": Decimal("500")}
+    result = compute(pack, register, ecrs, challans, as_of=date(2027, 3, 31), books=books, period_end=date(2027, 3, 31))
+    assert _codes(result) == [("BOOKS_VS_RETURN", "2026-05", None), ("YEAR_END_PAYABLE", "year-end", None)]
+    assert [e["amount"] for e in result["exceptions"]] == [Decimal("100.00"), Decimal("500.00")]
+    assert result["summary"]["books"] == {"ledgers": ["PF Payable"], "closing_payable": Decimal("500"), "expected_payable": Decimal("0")}
+    gates = {g["key"]: g["passed"] for g in result["summary"]["gates"]}
+    assert gates["books"] is False and gates["deposits"] is True

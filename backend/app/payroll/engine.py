@@ -18,7 +18,7 @@ DAYS_IN_MONTH = Decimal("30")
 OWNERS = {
     "NOT_ENROLLED": "client", "UNDER_DEDUCTED": "client", "WAGE_50PCT_ADDBACK": "client",
     "NO_RETURN": "client", "NOT_IN_RETURN": "client", "RETURN_VS_REGISTER": "client",
-    "NOT_DEPOSITED": "client", "LATE_DEPOSIT": "client",
+    "NOT_DEPOSITED": "client", "LATE_DEPOSIT": "client", "BOOKS_VS_RETURN": "client", "YEAR_END_PAYABLE": "client",
 }
 # scheme -> (name, authority, return)
 LABELS = {"pf": ("PF", "EPFO", "ECR"), "esi": ("ESI", "ESIC", "ESI contribution file")}
@@ -66,8 +66,8 @@ def _late(pack: RulePack, amount: Decimal, due: date, paid: date) -> tuple[int, 
 
 
 def compute(pack: RulePack, register: list[Mapping[str, Any]], ecrs: Mapping[str, list[Mapping[str, Any]]],
-            challans: list[Mapping[str, Any]], *, as_of: date) -> dict[str, Any]:
-    """ecrs: wage month -> ECR member rows. Returns liabilities (one per wage month), exceptions, disallowances and summary."""
+            challans: list[Mapping[str, Any]], *, as_of: date, books: Mapping[str, Any] | None = None, period_end: date | None = None) -> dict[str, Any]:
+    """ecrs: wage month -> ECR member rows; books: see _books. Returns liabilities (one per wage month), exceptions, disallowances and summary."""
     tolerance = pack.tolerance
     ee_rate = pack.rate("employee")
     exceptions: list[dict[str, Any]] = []
@@ -134,7 +134,7 @@ def compute(pack: RulePack, register: list[Mapping[str, Any]], ecrs: Mapping[str
             "due_total": due_total, "has_return": ecr is not None, **deposit,
         })
 
-    return _result(pack, register, liabilities, exceptions, disallowances)
+    return _result(pack, register, liabilities, exceptions, disallowances, _books(pack, liabilities, challans, books, period_end, exceptions))
 
 
 def esi_share(wages: Decimal, rate: Decimal) -> Decimal:
@@ -151,7 +151,7 @@ def contribution_period(month: str) -> str:
 
 
 def compute_esi(pack: RulePack, register: list[Mapping[str, Any]], returns: Mapping[str, list[Mapping[str, Any]]],
-                challans: list[Mapping[str, Any]], *, as_of: date) -> dict[str, Any]:
+                challans: list[Mapping[str, Any]], *, as_of: date, books: Mapping[str, Any] | None = None, period_end: date | None = None) -> dict[str, Any]:
     """returns: wage month -> ESI contribution file rows. Same output shape as compute()."""
     tolerance = pack.tolerance
     ee_rate, er_rate = pack.rate("employee"), pack.rate("employer")
@@ -230,7 +230,7 @@ def compute_esi(pack: RulePack, register: list[Mapping[str, Any]], returns: Mapp
             "deducted": sum((r["employee_esi"] for r in covered), ZERO), "employee_share": employee_share, "employer_share": employer_share,
             "due_total": due_total, "has_return": filed is not None, **deposit,
         })
-    return _result(pack, register, liabilities, exceptions, disallowances)
+    return _result(pack, register, liabilities, exceptions, disallowances, _books(pack, liabilities, challans, books, period_end, exceptions))
 
 
 def _deposits(pack: RulePack, month: str, *, due_total: Decimal, employee_share: Decimal, paid: list[Mapping[str, Any]], as_of: date,
@@ -263,8 +263,33 @@ def _deposits(pack: RulePack, month: str, *, due_total: Decimal, employee_share:
     return {"deposited": deposited, "due_date": due_on, "paid_on": paid_on, "trrns": trrns, "employee_share_paid_on": share_paid_on}
 
 
+def _books(pack: RulePack, liabilities: list[dict[str, Any]], challans: list[Mapping[str, Any]], books: Mapping[str, Any] | None,
+           period_end: date | None, exceptions: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Tie the scheme's payable ledgers to the returns: monthly credits against contributions due, and the year-end
+    payable against contributions not yet paid. books: {"ledgers": [names], "months": {month: {"credits", "debits"}},
+    "closing_payable": credit balance or None}."""
+    if books is None:
+        return None
+    name, _, return_name = LABELS[pack.pack]
+    tolerance = pack.tolerance
+    due = {row["month"]: row["due_total"] for row in liabilities}
+    for month in sorted(set(due) | set(books["months"])):
+        booked = books["months"].get(month, {}).get("credits", ZERO)
+        if abs(booked - due.get(month, ZERO)) > tolerance:
+            exceptions.append(_exception("BOOKS_VS_RETURN", period=month, amount=abs(booked - due.get(month, ZERO)),
+                                         explanation=f"{name} payable ledgers were credited {booked:,.2f} for {month} against {due.get(month, ZERO):,.2f} due per the {return_name}."))
+    closing, expected = books.get("closing_payable"), None
+    if closing is not None and period_end is not None:
+        paid = sum((c["total"] for c in challans if c["paid_on"] <= period_end), ZERO)
+        expected = sum(due.values(), ZERO) - paid
+        if abs(closing - expected) > tolerance:
+            exceptions.append(_exception("YEAR_END_PAYABLE", period="year-end", amount=abs(closing - expected),
+                                         explanation=f"{name} payable is {closing:,.2f} in the books at {period_end:%d %b %Y}; contributions due less challans paid by then leave {expected:,.2f}."))
+    return {"ledgers": list(books["ledgers"]), "closing_payable": closing, "expected_payable": expected}
+
+
 def _result(pack: RulePack, register: list[Mapping[str, Any]], liabilities: list[dict[str, Any]], exceptions: list[dict[str, Any]],
-            disallowances: list[dict[str, Any]]) -> dict[str, Any]:
+            disallowances: list[dict[str, Any]], books: dict[str, Any] | None = None) -> dict[str, Any]:
     counts: dict[str, int] = defaultdict(int)
     for item in exceptions:
         counts[item["code"]] += 1
@@ -278,19 +303,23 @@ def _result(pack: RulePack, register: list[Mapping[str, Any]], liabilities: list
         "damages_estimate": sum((item["damages"] for item in exceptions), ZERO),
         "disallowed_employee_share": sum((row["amount"] for row in disallowances), ZERO),
         "exception_counts": dict(counts),
-        "gates": _gates(counts, LABELS[pack.pack][2]),
+        "books": books,
+        "gates": _gates(counts, LABELS[pack.pack][2], books_checked=books is not None),
     }
     return {"liabilities": liabilities, "exceptions": exceptions, "disallowances": disallowances, "summary": summary}
 
 
-def _gates(counts: Mapping[str, int], return_name: str) -> list[dict[str, Any]]:
+def _gates(counts: Mapping[str, int], return_name: str, *, books_checked: bool = False) -> list[dict[str, Any]]:
     def gate(key: str, label: str, codes: list[str], waivable: bool = True) -> dict[str, Any]:
         found = sum(counts.get(code, 0) for code in codes)
         return {"key": key, "label": label, "passed": not found, "detail": f"{found} exceptions" if found else "no exceptions", "codes": codes, "waivable": waivable}
 
-    return [
+    gates = [
         gate("returns_loaded", f"Every wage month in the register has an {return_name}", ["NO_RETURN"], waivable=False),
         gate("statutory_minimum", "Deductions meet the statutory minimum", ["NOT_ENROLLED", "UNDER_DEDUCTED", "WAGE_50PCT_ADDBACK"]),
         gate("returns_vs_register", f"{return_name[0].upper()}{return_name[1:]} agrees with the payroll register", ["NOT_IN_RETURN", "RETURN_VS_REGISTER"]),
         gate("deposits", "Every month deposited in full by the due date", ["NOT_DEPOSITED", "LATE_DEPOSIT"]),
     ]
+    if books_checked:
+        gates.append(gate("books", "Payable ledgers agree with the returns and the year-end payable", ["BOOKS_VS_RETURN", "YEAR_END_PAYABLE"]))
+    return gates
