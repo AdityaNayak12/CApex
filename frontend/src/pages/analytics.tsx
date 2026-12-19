@@ -61,6 +61,11 @@ export default function AnalyticsPage() {
   const [lineLabel, setLineLabel] = useState<Record<string, string>>({});
   const [ratios, setRatios] = useState<FsRatio[] | null>(null);
   const [ratiosFailed, setRatiosFailed] = useState(false);
+  // Ratios need the full statements build (~11 s on a full year), so they load only when the Ratios tab opens.
+  // dataVersion bumps on every load, so ratios fetched before a mapping change are fetched again.
+  const [ratiosPending, setRatiosPending] = useState(false);
+  const [dataVersion, setDataVersion] = useState(0);
+  const ratiosVersion = useRef<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState<number | null>(null);
   const [mappingQuery, setMappingQuery] = useState("");
@@ -77,13 +82,18 @@ export default function AnalyticsPage() {
       setLineLabel({});
       setRatios(null);
       setRatiosFailed(false);
+      setRatiosPending(false);
       setLoading(false);
       return;
     }
     setLoading(true);
-    // Start every request now, but paint the report as soon as analytics and mappings are in; ratios and suggestions follow.
+    setDataVersion((v) => v + 1);
+    setRatios(null);
+    setRatiosFailed(false);
+    setRatiosPending(!!constitution);
+    // Start every request now, but paint the report as soon as analytics and mappings are in; suggestions follow.
     const core = Promise.allSettled([getAnalytics(BASE_URL, authFetch, engagementId), listAccountMappings(BASE_URL, authFetch, engagementId)]);
-    const extra = Promise.allSettled([constitution ? getFsStatements(BASE_URL, authFetch, engagementId) : Promise.resolve(null), constitution ? getFsMapping(BASE_URL, authFetch, engagementId) : Promise.resolve(null), constitution ? listFsFormatPacks(BASE_URL, authFetch) : Promise.resolve(null)]);
+    const extra = Promise.allSettled([constitution ? getFsMapping(BASE_URL, authFetch, engagementId) : Promise.resolve(null), constitution ? listFsFormatPacks(BASE_URL, authFetch) : Promise.resolve(null)]);
     const [analytics, maps] = await core;
     if (requestId !== requestSequence.current) return;
     if (analytics.status === "fulfilled") setReport(analytics.value);
@@ -96,7 +106,7 @@ export default function AnalyticsPage() {
       setMappings([]);
       toast("Could not load account mappings", requestErrorMessage(maps.reason), "info");
     }
-    const [statements, suggestions, packs] = await extra;
+    const [suggestions, packs] = await extra;
     if (requestId !== requestSequence.current) return;
     if (suggestions.status === "fulfilled" && packs.status === "fulfilled") {
       setFsRows(suggestions.value?.rows ?? []);
@@ -107,20 +117,35 @@ export default function AnalyticsPage() {
       const failed = suggestions.status === "rejected" ? suggestions.reason : packs.status === "rejected" ? packs.reason : null;
       if (failed) toast("Could not load mapping suggestions", requestErrorMessage(failed), "info");
     }
-    if (statements.status === "fulfilled") {
-      setRatios(statements.value?.notes.find((n) => n.ratios)?.ratios ?? null);
-      setRatiosFailed(false);
-    } else {
-      setRatios(null);
-      setRatiosFailed(true);
-      toast("Could not load ratios", requestErrorMessage(statements.reason), "info");
-    }
     setLoading(false);
   }, [authFetch, engagementId, constitution, toast]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (tab !== "Ratios" || engagementId === null || !constitution || ratiosVersion.current === dataVersion) return;
+    const version = dataVersion;
+    ratiosVersion.current = version;
+    // A newer load (another engagement, a mapping change) supersedes this request; leaving the tab does not.
+    const current = () => ratiosVersion.current === version;
+    getFsStatements(BASE_URL, authFetch, engagementId).then(
+      (statements) => {
+        if (!current()) return;
+        setRatios(statements.notes.find((n) => n.ratios)?.ratios ?? null);
+        setRatiosFailed(false);
+        setRatiosPending(false);
+      },
+      (err: unknown) => {
+        if (!current()) return;
+        setRatios(null);
+        setRatiosFailed(true);
+        setRatiosPending(false);
+        toast("Could not load ratios", requestErrorMessage(err), "info");
+      },
+    );
+  }, [tab, engagementId, constitution, dataVersion, authFetch, toast]);
 
   const view = useMemo(() => {
     if (!report) return null;
@@ -618,7 +643,7 @@ export default function AnalyticsPage() {
 
       {tab === "Ratios" && (
         <div className="mt-4">
-          {loading && ratios === null && !ratiosFailed ? (
+          {ratiosPending ? (
             <div className="text-sm text-muted-foreground">Loading ratios…</div>
           ) : ratioView.length === 0 ? (
             <>
