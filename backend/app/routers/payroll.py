@@ -19,17 +19,18 @@ from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_role
 from app.audit.immutability import require_mutable_engagement
+from app.audit.next_steps import request_documents
 from app.audit.planning import Engagement
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.clock import utcnow
-from app.db.models import User
+from app.db.models import AuditException, User
 from app.db.session import get_db
 from app.errors import public_detail
 from app.ingestion.limits import MAX_UPLOAD_BYTES, read_upload_limited
 from app.ingestion.source_common import AdapterValidationError
 from app.payroll import rulepack, schedule
-from app.payroll.engine import compute, compute_esi
+from app.payroll.engine import OWNERS, compute, compute_esi
 from app.payroll.models import PayrollException, PayrollRun, PayrollSource
 from app.payroll.parsers import parse_challans, parse_ecr, parse_esi_return, parse_month, parse_register
 from app.routers.reconciliations import WRITE_ROLES, _engagement
@@ -259,11 +260,38 @@ def create_run(engagement_id: int, scheme: Scheme, payload: RunInput, response: 
     db.flush()
     for item in result["exceptions"]:
         db.add(PayrollException(run_id=run.id, organization_id=run.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, **item))
+    request_documents(db, engagement, current_user, _mirror_findings(db, engagement, scheme, pack, result["exceptions"], as_of))
     append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action=f"payroll.{scheme}.run.created",
                     object_type="payroll_run", object_id=run.id, metadata={"pack": f"{pack.pack} {pack.version}", "pack_sha256": pack.sha256, "input_fingerprint": fingerprint, "exceptions": len(result["exceptions"])})
     db.commit()
     db.refresh(run)
     return _run_payload(run)
+
+
+FINDING_CODES = set(OWNERS)
+ERROR_CODES = {"NOT_ENROLLED", "UNDER_DEDUCTED", "WAGE_50PCT_ADDBACK", "NOT_DEPOSITED"}
+
+
+def _mirror_findings(db: Session, engagement: Engagement, scheme: str, pack: rulepack.RulePack, exceptions: list[dict[str, Any]], as_of: date) -> list[AuditException]:
+    """One finding per default, like TDS; a re-run with the same default keeps the existing finding and its review state. Returns the new findings."""
+    start, end = engagement.period_start or as_of, engagement.period_end or as_of
+    added = []
+    for item in exceptions:
+        if item["code"] not in FINDING_CODES:
+            continue
+        who = item.get("employee_id") or item.get("uan") or ""
+        fingerprint = hashlib.sha256(f"payroll|{scheme}|{item['code']}|{who}|{item.get('period') or ''}".encode()).hexdigest()
+        if db.scalar(select(AuditException.id).where(AuditException.engagement_id == engagement.id, AuditException.fingerprint == fingerprint)) is not None:
+            continue
+        added.append(AuditException(
+            fingerprint=fingerprint, rule_version=f"payroll-{scheme}-v1", engagement_id=engagement.id, entity_id=engagement.entity_id,
+            period_start=start, period_end=end, rule_name=f"{scheme}_{item['code'].lower()}", rule_id=f"{scheme.upper()}-{item['code']}",
+            severity="error" if item["code"] in ERROR_CODES else "warning", message=item["explanation"][:1000], status="open",
+            professional_reference=f"Code on Social Security 2020; {pack.share_test['form']}",
+            journal_refs=[], source_reference={"payroll_code": item["code"], "scheme": scheme, "challans": item["lineage"]["trrns"]},
+        ))
+        db.add(added[-1])
+    return added
 
 
 def _run_or_404(db: Session, engagement: Engagement, scheme: str, run_id: int) -> PayrollRun:
