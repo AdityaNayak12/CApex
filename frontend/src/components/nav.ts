@@ -17,6 +17,7 @@ import {
   Settings,
   ShieldCheck,
   Upload,
+  Users,
 } from "lucide-react";
 
 // The sidebar, and the pages the search palette can jump to.
@@ -39,6 +40,7 @@ export const navGroups = [
       { to: "/app/evidence", icon: FolderOpen, label: "Evidence room" },
       { to: "/app/reconciliations", icon: GitCompareArrows, label: "Reconciliations" },
       { to: "/app/tds", icon: Landmark, label: "TDS reconciliation" },
+      { to: "/app/payroll", icon: Users, label: "PF & ESI audit" },
       { to: "/app/ais", icon: FileSearch, label: "AIS reconciliation" },
       { to: "/app/financials", icon: Scale, label: "Financial statements" },
       { to: "/app/workpapers", icon: FileStack, label: "Workpapers" },
