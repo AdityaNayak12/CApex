@@ -12,7 +12,7 @@ export default function DocumentsPage() {
     <Shell>
       <PageHeader
         title="Documents required"
-        desc="What the client still owes: request each document by email or WhatsApp, remove what does not apply, or add your own. Scrutiny runs add to this list."
+        desc="The documents asked for on most audits: request each by email or WhatsApp, remove what does not apply, or add your own. Documents raised from ledgers and findings stay in the evidence room."
       />
       {loading ? (
         <div className="text-sm text-muted-foreground">Loading engagement…</div>
