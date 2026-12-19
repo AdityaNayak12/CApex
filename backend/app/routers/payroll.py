@@ -106,10 +106,9 @@ def _store(db: Session, engagement: Engagement, user: User, response: Response, 
         if sha in seen:
             continue
         seen.add(sha)
-        existing = next((source for source in stored if source.content_sha256 == sha), None)
+        # An ECR names no month, so the same bytes can be two months' return when salaries did not change.
+        existing = next((source for source in stored if source.content_sha256 == sha and (source.meta or {}) == meta), None)
         if existing is not None:
-            if (existing.meta or {}) != meta:
-                raise HTTPException(status_code=409, detail=f"{name}: the same file is already loaded as {existing.original_filename} for another wage month. Delete it first to load it again.")
             results.append(existing)
             continue
         try:
@@ -122,7 +121,7 @@ def _store(db: Session, engagement: Engagement, user: User, response: Response, 
             raise HTTPException(status_code=409, detail=f"{name}: {' '.join(clash)} is already loaded from {loaded[clash]}. Delete that file first.")
         loaded.update(dict.fromkeys(keys, name))
         source = PayrollSource(organization_id=user.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, scheme=scheme, kind=kind,
-                               original_filename=name, content_sha256=sha, row_count=len(rows), rows=rows, meta=meta, raw_evidence=content, uploaded_by_user_id=user.id)
+                               original_filename=name, wage_month=meta.get("wage_month", ""), content_sha256=sha, row_count=len(rows), rows=rows, meta=meta, raw_evidence=content, uploaded_by_user_id=user.id)
         new.append(source)
         results.append(source)
     db.add_all(new)
