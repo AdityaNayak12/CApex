@@ -1,0 +1,200 @@
+"""Parsers for PF inputs: the payroll register (CSV/XLSX), the EPFO ECR text file, and a PF challan listing (CSV/XLSX).
+
+Each returns canonical rows with Decimal amounts and the source row number; any bad row rejects the whole file.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from app.ingestion.source_common import AdapterValidationError, read_tabular
+
+REGISTER_ALIASES = {
+    "employee_id": ("employee id", "emp id", "employee code", "emp code", "employee no", "emp no"),
+    "name": ("employee name", "name", "emp name"),
+    "uan": ("uan", "uan no", "uan number"),
+    "month": ("month", "wage month", "pay month", "salary month", "period"),
+    "gross": ("gross", "gross wages", "gross salary", "gross earnings", "total earnings"),
+    "basic_da": ("basic + da", "basic+da", "basic da", "basic and da"),
+    "basic": ("basic", "basic salary", "basic pay"),
+    "da": ("da", "dearness allowance"),
+    "employee_pf": ("employee pf", "pf deducted", "pf", "epf", "pf employee", "employee pf contribution", "pf deduction"),
+}
+CHALLAN_ALIASES = {
+    "month": ("wage month", "month", "contribution month", "period"),
+    "trrn": ("trrn", "trrn no", "trrn number"),
+    "paid_on": ("payment date", "date of payment", "paid on", "date of credit", "challan date", "date"),
+    "employee_share": ("employee share", "ee share", "a/c 1 ee share", "ac 1 ee share", "a/c 1 employee share"),
+    "total": ("total", "total amount", "amount", "amount paid"),
+}
+ECR_FIELDS = ("uan", "name", "gross_wages", "epf_wages", "eps_wages", "edli_wages", "ee_share", "eps_share", "er_share", "ncp_days", "refund")
+MONTHS = {name: number for number, name in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+
+
+def _key(value: Any) -> str:
+    return " ".join(str(value).strip().casefold().replace("_", " ").split())
+
+
+def _pick(row: dict[str, Any], aliases: tuple[str, ...]) -> Any:
+    keyed = {_key(header): value for header, value in row.items() if header is not None}
+    for alias in aliases:
+        if keyed.get(alias) not in (None, ""):
+            return keyed[alias]
+    return None
+
+
+def _amount(value: Any, label: str, row_number: int) -> Decimal:
+    if value in (None, ""):
+        return Decimal("0")
+    try:
+        result = Decimal(str(value).replace(",", "").replace("₹", "").strip())
+    except InvalidOperation as exc:
+        raise AdapterValidationError(f"Row {row_number}: {label} is not a number.", row_number=row_number) from exc
+    if result < 0:
+        raise AdapterValidationError(f"Row {row_number}: {label} is negative.", row_number=row_number)
+    return result
+
+
+def parse_month(value: Any, row_number: int | None = None) -> str:
+    """'2026-04', '04/2026', 'Apr-2026', 'April 2026' or a date cell to 'YYYY-MM'."""
+    if isinstance(value, (date, datetime)):
+        return f"{value.year:04d}-{value.month:02d}"
+    text = str(value or "").strip().casefold()
+    match = re.fullmatch(r"(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?", text) or re.fullmatch(r"(\d{1,2})[-/](\d{4})", text)
+    if match:
+        a, b = match.groups()
+        year, month = (int(a), int(b)) if len(a) == 4 else (int(b), int(a))
+    else:
+        match = re.fullmatch(r"([a-z]{3})[a-z]*[\s\-/']*(\d{2}|\d{4})", text)
+        if not match or match.group(1) not in MONTHS:
+            where = f"Row {row_number}: " if row_number else ""
+            raise AdapterValidationError(f"{where}month '{value}' is not recognised; use YYYY-MM.", row_number=row_number)
+        month, year = MONTHS[match.group(1)], int(match.group(2))
+        year += 2000 if year < 100 else 0
+    if not 1 <= month <= 12:
+        raise AdapterValidationError(f"Row {row_number}: month '{value}' is not recognised; use YYYY-MM.", row_number=row_number)
+    return f"{year:04d}-{month:02d}"
+
+
+def _uan(value: Any, row_number: int) -> str | None:
+    text = str(value or "").strip().removesuffix(".0")
+    if not text:
+        return None
+    if not re.fullmatch(r"\d{12}", text):
+        raise AdapterValidationError(f"Row {row_number}: UAN '{text}' must be 12 digits.", row_number=row_number)
+    return text
+
+
+def _date(value: Any, row_number: int) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value or "").strip()
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d-%b-%Y", "%d %b %Y", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    raise AdapterValidationError(f"Row {row_number}: payment date '{text}' is not a recognised date.", row_number=row_number)
+
+
+def parse_register(content: bytes, filename: str | None = None) -> list[dict[str, Any]]:
+    """One row per employee per wage month."""
+    rows, _, _, _ = read_tabular(content, filename)
+    if not rows:
+        raise AdapterValidationError("Payroll register has no rows.")
+    result, seen = [], set()
+    for row_number, row in rows:
+        employee_id = str(_pick(row, REGISTER_ALIASES["employee_id"]) or "").strip().removesuffix(".0")
+        month_cell = _pick(row, REGISTER_ALIASES["month"])
+        if not employee_id or month_cell is None:
+            raise AdapterValidationError(f"Row {row_number}: employee ID and month are required.", row_number=row_number)
+        month = parse_month(month_cell, row_number)
+        if (employee_id, month) in seen:
+            raise AdapterValidationError(f"Row {row_number}: employee {employee_id} appears twice for {month}.", row_number=row_number)
+        seen.add((employee_id, month))
+        gross = _amount(_pick(row, REGISTER_ALIASES["gross"]), "gross", row_number)
+        basic_da = _pick(row, REGISTER_ALIASES["basic_da"])
+        if basic_da is not None:
+            basic_da = _amount(basic_da, "basic + DA", row_number)
+        elif _pick(row, REGISTER_ALIASES["basic"]) is not None:
+            basic_da = _amount(_pick(row, REGISTER_ALIASES["basic"]), "basic", row_number) + _amount(_pick(row, REGISTER_ALIASES["da"]), "DA", row_number)
+        else:
+            raise AdapterValidationError(f"Row {row_number}: a basic (or basic + DA) column is required.", row_number=row_number)
+        if basic_da > gross:
+            raise AdapterValidationError(f"Row {row_number}: basic + DA is more than gross.", row_number=row_number)
+        result.append({
+            "employee_id": employee_id,
+            "name": str(_pick(row, REGISTER_ALIASES["name"]) or "").strip() or None,
+            "uan": _uan(_pick(row, REGISTER_ALIASES["uan"]), row_number),
+            "month": month,
+            "gross": gross,
+            "basic_da": basic_da,
+            "employee_pf": _amount(_pick(row, REGISTER_ALIASES["employee_pf"]), "employee PF", row_number),
+            "source_row_number": row_number,
+        })
+    return result
+
+
+def parse_ecr(content: bytes, filename: str | None = None) -> list[dict[str, Any]]:
+    """EPFO ECR 2.0 member file: 11 '#~#'-separated fields per line, whole rupees."""
+    try:
+        text = bytes(content).decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = bytes(content).decode("latin-1")
+    result, seen = [], set()
+    for line_number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        fields = [part.strip() for part in line.split("#~#")]
+        if len(fields) == 8:
+            raise AdapterValidationError("This is an arrear ECR (8 fields); upload the monthly ECR instead.", row_number=line_number)
+        if len(fields) != len(ECR_FIELDS):
+            raise AdapterValidationError(f"Line {line_number}: expected 11 '#~#'-separated fields, found {len(fields)}. Is this an ECR 2.0 text file?", row_number=line_number)
+        row: dict[str, Any] = dict(zip(ECR_FIELDS, fields))
+        row["uan"] = _uan(row["uan"], line_number)
+        if row["uan"] is None:
+            raise AdapterValidationError(f"Line {line_number}: UAN is missing.", row_number=line_number)
+        if row["uan"] in seen:
+            raise AdapterValidationError(f"Line {line_number}: UAN {row['uan']} appears twice.", row_number=line_number)
+        seen.add(row["uan"])
+        for name in ECR_FIELDS[2:]:
+            value = row[name] or "0"
+            if not re.fullmatch(r"\d+", value):
+                raise AdapterValidationError(f"Line {line_number}: {name.replace('_', ' ')} '{value}' must be whole rupees.", row_number=line_number)
+            row[name] = Decimal(value)
+        row["source_row_number"] = line_number
+        result.append(row)
+    if not result:
+        raise AdapterValidationError("ECR file has no member lines.")
+    return result
+
+
+def parse_challans(content: bytes, filename: str | None = None) -> list[dict[str, Any]]:
+    """PF challan listing: wage month, TRRN, payment date, total and (optionally) the A/c 1 employee share."""
+    rows, _, _, _ = read_tabular(content, filename)
+    if not rows:
+        raise AdapterValidationError("Challan file has no rows.")
+    result, seen = [], set()
+    for row_number, row in rows:
+        values = {field: _pick(row, aliases) for field, aliases in CHALLAN_ALIASES.items()}
+        for field in ("month", "trrn", "paid_on", "total"):
+            if values[field] is None:
+                raise AdapterValidationError(f"Row {row_number}: missing {field.replace('_', ' ')}.", row_number=row_number)
+        trrn = str(values["trrn"]).strip().removesuffix(".0")
+        if trrn in seen:
+            raise AdapterValidationError(f"Row {row_number}: TRRN {trrn} appears twice.", row_number=row_number)
+        seen.add(trrn)
+        result.append({
+            "trrn": trrn,
+            "month": parse_month(values["month"], row_number),
+            "paid_on": _date(values["paid_on"], row_number),
+            "employee_share": None if values["employee_share"] is None else _amount(values["employee_share"], "employee share", row_number),
+            "total": _amount(values["total"], "total", row_number),
+            "source_row_number": row_number,
+        })
+    return result
