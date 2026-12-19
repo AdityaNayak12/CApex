@@ -1,0 +1,294 @@
+"""Engagement-scoped PF compliance API: upload the payroll register, ECRs and challans, then run the PF engine.
+
+Mirrors app/routers/tds.py: uploads are idempotent on content hash and kept as evidence, runs are idempotent
+on an input fingerprint and record the rule pack hash, and every change is in the activity log.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import date
+from decimal import Decimal
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.audit.activity import append_activity, require_role
+from app.audit.immutability import require_mutable_engagement
+from app.audit.planning import Engagement
+from app.auth.rate_limit import limit_heavy
+from app.auth.security import get_current_user
+from app.clock import utcnow
+from app.db.models import User
+from app.db.session import get_db
+from app.errors import public_detail
+from app.ingestion.limits import MAX_UPLOAD_BYTES, read_upload_limited
+from app.ingestion.source_common import AdapterValidationError
+from app.payroll import rulepack
+from app.payroll.engine import compute
+from app.payroll.models import PayrollException, PayrollRun, PayrollSource
+from app.payroll.parsers import parse_challans, parse_ecr, parse_month, parse_register
+from app.routers.reconciliations import WRITE_ROLES, _engagement
+from app.routers.tds import MAX_FILES_PER_UPLOAD, _digest, _jsonable
+
+router = APIRouter(tags=["payroll"])
+SCHEME = "pf"
+PREFIX = "/engagements/{engagement_id}/payroll/pf"
+AMOUNTS = {
+    "register": ("gross", "basic_da", "employee_pf"),
+    "return": ("gross_wages", "epf_wages", "eps_wages", "edli_wages", "ee_share", "eps_share", "er_share", "ncp_days", "refund"),
+    "challan": ("total", "employee_share"),
+}
+
+
+def _pack(engagement: Engagement) -> rulepack.RulePack:
+    if engagement.period_start is None:
+        raise HTTPException(status_code=422, detail="Engagement needs a period start to choose a PF rule pack")
+    try:
+        pack = rulepack.pack_for_date(engagement.period_start)
+    except rulepack.RulePackError as exc:
+        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
+    if engagement.period_end is not None and engagement.period_end > pack.effective_to:
+        raise HTTPException(status_code=422, detail=f"Engagement period runs past {pack.effective_to.isoformat()}, the end of PF rule pack {pack.version}; PF runs must stay within one financial year")
+    return pack
+
+
+def _sources(db: Session, engagement: Engagement, kind: str | None = None) -> list[PayrollSource]:
+    query = select(PayrollSource).where(PayrollSource.engagement_id == engagement.id, PayrollSource.scheme == SCHEME)
+    if kind:
+        query = query.where(PayrollSource.kind == kind)
+    return db.scalars(query.order_by(PayrollSource.id)).all()
+
+
+def _source_payload(row: PayrollSource) -> dict[str, Any]:
+    return {"id": row.id, "kind": row.kind, "original_filename": row.original_filename, "content_sha256": row.content_sha256, "row_count": row.row_count, "rows": row.rows, "meta": row.meta or {}, "created_at": row.created_at}
+
+
+def _store(db: Session, engagement: Engagement, user: User, response: Response, *, kind: str, files: list[UploadFile], parse, key, meta: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """All files stored or none; idempotent on content hash; rejects rows (by `key`) already loaded from another file."""
+    require_role(user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    if len(files) > MAX_FILES_PER_UPLOAD:
+        raise HTTPException(status_code=413, detail=f"Upload at most {MAX_FILES_PER_UPLOAD} files at a time.")
+    meta = meta or {}
+    stored = _sources(db, engagement, kind)
+    loaded = {key(source.meta or {}, row): source.original_filename for source in stored for row in source.rows}
+    results, new, seen, total = [], [], set(), 0
+    for file in files:
+        name = file.filename or kind
+        try:
+            content = read_upload_limited(file, MAX_UPLOAD_BYTES - total)
+        except ValueError as exc:
+            raise HTTPException(status_code=413, detail=f"{name}: the files together exceed {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB.") from exc
+        total += len(content)
+        sha = hashlib.sha256(content).hexdigest()
+        if sha in seen:
+            continue
+        seen.add(sha)
+        existing = next((source for source in stored if source.content_sha256 == sha), None)
+        if existing is not None:
+            if (existing.meta or {}) != meta:
+                raise HTTPException(status_code=409, detail=f"{name}: the same file is already loaded as {existing.original_filename} for another wage month. Delete it first to load it again.")
+            results.append(existing)
+            continue
+        try:
+            rows = _jsonable(parse(content, name))
+        except AdapterValidationError as exc:
+            raise HTTPException(status_code=422, detail=f"{name}: {public_detail(exc)}") from exc
+        keys = [key(meta, row) for row in rows]
+        clash = next((k for k in keys if k in loaded), None)
+        if clash is not None:
+            raise HTTPException(status_code=409, detail=f"{name}: {' '.join(clash)} is already loaded from {loaded[clash]}. Delete that file first.")
+        loaded.update(dict.fromkeys(keys, name))
+        source = PayrollSource(organization_id=user.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, scheme=SCHEME, kind=kind,
+                               original_filename=name, content_sha256=sha, row_count=len(rows), rows=rows, meta=meta, raw_evidence=content, uploaded_by_user_id=user.id)
+        new.append(source)
+        results.append(source)
+    db.add_all(new)
+    db.flush()
+    for source in new:
+        append_activity(db, actor_id=user.id, organization_id=user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action=f"payroll.pf.{kind}.uploaded",
+                        object_type="payroll_source", object_id=source.id, metadata={"rows": source.row_count, "sha256": source.content_sha256, **source.meta})
+    db.commit()
+    if not new:
+        response.status_code = status.HTTP_200_OK
+    return [_source_payload(source) for source in results]
+
+
+@router.get("/payroll/rule-packs")
+def list_rule_packs(current_user: User = Depends(get_current_user)):
+    return [pack.describe() for pack in rulepack.all_packs()]
+
+
+@router.post(PREFIX + "/register", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
+def upload_register(engagement_id: int, response: Response, files: list[UploadFile] = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Payroll register (CSV/XLSX), one row per employee per wage month; several files (e.g. one per month) at once."""
+    engagement = _engagement(db, engagement_id, current_user)
+    return _store(db, engagement, current_user, response, kind="register", files=files, parse=parse_register,
+                  key=lambda _meta, row: ("employee", row["employee_id"], "for", row["month"]))
+
+
+@router.post(PREFIX + "/returns", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
+def upload_return(engagement_id: int, response: Response, file: UploadFile = File(...), wage_month: str = Form(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """One ECR 2.0 text file plus its wage month, which the file does not carry."""
+    engagement = _engagement(db, engagement_id, current_user)
+    try:
+        month = parse_month(wage_month)
+    except AdapterValidationError as exc:
+        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
+    return _store(db, engagement, current_user, response, kind="return", files=[file], parse=parse_ecr,
+                  key=lambda meta, _row: ("the ECR", "for", meta["wage_month"]), meta={"wage_month": month})
+
+
+@router.post(PREFIX + "/challans", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
+def upload_challans(engagement_id: int, response: Response, files: list[UploadFile] = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """PF challan listing (CSV/XLSX): wage month, TRRN, payment date, total and the A/c 1 employee share."""
+    engagement = _engagement(db, engagement_id, current_user)
+    return _store(db, engagement, current_user, response, kind="challan", files=files, parse=parse_challans,
+                  key=lambda _meta, row: ("TRRN", row["trrn"]))
+
+
+@router.get(PREFIX + "/sources")
+def list_sources(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return [_source_payload(row) for row in _sources(db, _engagement(db, engagement_id, current_user))]
+
+
+@router.delete(PREFIX + "/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_source(engagement_id: int, source_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Remove a wrongly uploaded file; earlier runs keep their stored results."""
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    source = db.scalar(select(PayrollSource).where(PayrollSource.id == source_id, PayrollSource.engagement_id == engagement.id, PayrollSource.scheme == SCHEME))
+    if source is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="payroll.pf.source.deleted",
+                    object_type="payroll_source", object_id=source.id, metadata={"kind": source.kind, "filename": source.original_filename, "rows": source.row_count, "sha256": source.content_sha256})
+    db.delete(source)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _typed(kind: str, row: dict[str, Any]) -> dict[str, Any]:
+    typed = {**row, **{name: Decimal(row[name]) for name in AMOUNTS[kind] if row.get(name) is not None}}
+    if kind == "challan":
+        typed["paid_on"] = date.fromisoformat(row["paid_on"])
+    return typed
+
+
+def _exception_payload(row: PayrollException) -> dict[str, Any]:
+    return {
+        "id": row.id, "run_id": row.run_id, "code": row.code, "owner": row.owner, "employee_id": row.employee_id, "employee_name": row.employee_name,
+        "uan": row.uan, "period": row.period, "amount": _jsonable(row.amount), "interest": _jsonable(row.interest), "damages": _jsonable(row.damages),
+        "explanation": row.explanation, "lineage": row.lineage, "state": row.state, "rationale": row.rationale, "updated_at": row.updated_at,
+    }
+
+
+def _run_payload(row: PayrollRun, *, with_details: bool = True) -> dict[str, Any]:
+    payload = {
+        "id": row.id, "engagement_id": row.engagement_id, "scheme": row.scheme,
+        "pack": {"id": row.pack_id, "version": row.pack_version, "sha256": row.pack_sha256, "signed_off": row.pack_signed_off},
+        "config": row.config, "input_fingerprint": row.input_fingerprint, "result_fingerprint": row.result_fingerprint, "summary": row.summary, "created_at": row.created_at,
+    }
+    open_codes = {item.code for item in row.exceptions if item.state == "open"}
+    gates = [
+        {**gate, "status": "passed" if gate["passed"] else ("waived" if gate.get("waivable") and not set(gate["codes"]) & open_codes else "failed")}
+        for gate in row.summary.get("gates", ())
+    ]
+    payload["gates"] = gates
+    payload["reconciled"] = bool(gates) and all(gate["status"] != "failed" for gate in gates)
+    if with_details:
+        payload["liabilities"] = row.liabilities
+        payload["disallowances"] = row.disallowances
+        payload["exceptions"] = [_exception_payload(item) for item in row.exceptions]
+    return payload
+
+
+class RunInput(BaseModel):
+    as_of: date | None = None
+
+
+@router.post(PREFIX + "/runs", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
+def create_run(engagement_id: int, payload: RunInput, response: Response, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    pack = _pack(engagement)
+    as_of = payload.as_of or engagement.period_end
+    if as_of is None:
+        raise HTTPException(status_code=422, detail="Provide as_of or set the engagement period end")
+    start, end = engagement.period_start, engagement.period_end or pack.effective_to
+
+    def in_period(month: str) -> bool:
+        return start <= rulepack.month_end(month) <= end
+
+    register = [_typed("register", row) for source in _sources(db, engagement, "register") for row in source.rows if in_period(row["month"])]
+    if not register:
+        raise HTTPException(status_code=422, detail="Upload the payroll register for this period before running PF")
+    ecrs = {source.meta["wage_month"]: [_typed("return", row) for row in source.rows] for source in _sources(db, engagement, "return") if in_period(source.meta["wage_month"])}
+    challans = [_typed("challan", row) for source in _sources(db, engagement, "challan") for row in source.rows if in_period(row["month"])]
+    config = {"as_of": as_of.isoformat(), "period_start": start.isoformat(), "period_end": end.isoformat()}
+    fingerprint = _digest({"pack": pack.sha256, "config": config, "register": register, "ecrs": ecrs, "challans": challans})
+    existing = db.scalar(select(PayrollRun).where(PayrollRun.engagement_id == engagement.id, PayrollRun.scheme == SCHEME, PayrollRun.input_fingerprint == fingerprint))
+    if existing is not None:
+        response.status_code = status.HTTP_200_OK
+        return _run_payload(existing)
+    result = compute(pack, register, ecrs, challans, as_of=as_of)
+    run = PayrollRun(
+        organization_id=current_user.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, scheme=SCHEME,
+        pack_id=pack.pack, pack_version=pack.version, pack_sha256=pack.sha256, pack_signed_off=pack.signed_off,
+        config=config, input_fingerprint=fingerprint, result_fingerprint=_digest(result), summary=_jsonable(result["summary"]),
+        liabilities=_jsonable(result["liabilities"]), disallowances=_jsonable(result["disallowances"]), created_by_user_id=current_user.id,
+    )
+    db.add(run)
+    db.flush()
+    for item in result["exceptions"]:
+        db.add(PayrollException(run_id=run.id, organization_id=run.organization_id, engagement_id=engagement.id, entity_id=engagement.entity_id, **item))
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="payroll.pf.run.created",
+                    object_type="payroll_run", object_id=run.id, metadata={"pack": f"{pack.pack} {pack.version}", "pack_sha256": pack.sha256, "input_fingerprint": fingerprint, "exceptions": len(result["exceptions"])})
+    db.commit()
+    db.refresh(run)
+    return _run_payload(run)
+
+
+def _run_or_404(db: Session, engagement: Engagement, run_id: int) -> PayrollRun:
+    row = db.scalar(select(PayrollRun).where(PayrollRun.id == run_id, PayrollRun.engagement_id == engagement.id, PayrollRun.scheme == SCHEME))
+    if row is None:
+        raise HTTPException(status_code=404, detail="PF run not found")
+    return row
+
+
+@router.get(PREFIX + "/runs")
+def list_runs(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    rows = db.scalars(select(PayrollRun).where(PayrollRun.engagement_id == engagement.id, PayrollRun.scheme == SCHEME).order_by(PayrollRun.id.desc())).all()
+    return [_run_payload(row, with_details=False) for row in rows]
+
+
+@router.get(PREFIX + "/runs/{run_id}")
+def get_run(engagement_id: int, run_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return _run_payload(_run_or_404(db, _engagement(db, engagement_id, current_user), run_id))
+
+
+class ExceptionUpdate(BaseModel):
+    state: Literal["open", "reviewed", "resolved", "accepted"]
+    rationale: str = Field(min_length=3, max_length=2000)
+
+
+@router.patch(PREFIX + "/exceptions/{exception_id}")
+def update_exception(engagement_id: int, exception_id: int, payload: ExceptionUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    row = db.scalar(select(PayrollException).join(PayrollRun).where(PayrollException.id == exception_id, PayrollException.engagement_id == engagement.id, PayrollRun.scheme == SCHEME))
+    if row is None:
+        raise HTTPException(status_code=404, detail="PF exception not found")
+    before = row.state
+    row.state, row.rationale, row.updated_by_user_id, row.updated_at = payload.state, payload.rationale, current_user.id, utcnow()
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="payroll.pf.exception.dispositioned",
+                    object_type="payroll_exception", object_id=row.id, metadata={"code": row.code, "before": before, "after": payload.state, "rationale": payload.rationale})
+    db.commit()
+    return _exception_payload(row)

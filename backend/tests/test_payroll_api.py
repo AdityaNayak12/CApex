@@ -1,0 +1,92 @@
+import uuid
+
+from fastapi.testclient import TestClient
+
+from app.db.models import AuditActivity
+from app.main import app
+from conftest import TestingSessionLocal, sign_up
+from payroll_fixtures import challans_csv, ecr_text, register_csv
+
+client = TestClient(app)
+U1, U2 = "100000000001", "100000000002"
+
+
+def _register():
+    response = sign_up(client, {"organization_name": f"Firm {uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Password123!"})
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def _engagement(headers, start="2026-04-01", end="2027-03-31"):
+    entity = client.post("/entities", headers=headers, json={"name": "Client", "materiality_threshold": "100"})
+    assert entity.status_code == 201, entity.text
+    engagement = client.post("/engagements", headers=headers, json={"entity_id": entity.json()["id"], "name": "FY27", "period_start": start, "period_end": end})
+    assert engagement.status_code == 201, engagement.text
+    return engagement.json()["id"]
+
+
+REGISTER = register_csv([
+    ("E1", "Asha", U1, "2026-04", 30000, 12000, 1440),
+    ("E2", "Ravi", U2, "2026-04", 20000, 15000, 1800),
+    ("E9", "Old Year", U2, "2026-03", 20000, 15000, 1800),  # outside the engagement period: ignored
+])
+ECR = ecr_text([(U1, "ASHA", 30000, 12000, 1440), (U2, "RAVI", 20000, 15000, 1800)])
+CHALLANS = challans_csv([("2026-04", "1000000000001", "20/05/2026", 3240, 6480)])
+
+
+def test_pf_flow_is_scoped_idempotent_and_logged():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    base = f"/engagements/{engagement_id}/payroll/pf"
+
+    packs = client.get("/payroll/rule-packs", headers=headers).json()
+    assert [p["version"] for p in packs] == ["2025-26.1", "2026-27.1"] and not packs[1]["signed_off"]
+
+    assert client.post(base + "/runs", headers=headers, json={}).status_code == 422  # no register yet
+    upload = client.post(base + "/register", headers=headers, files={"files": ("register.csv", REGISTER, "text/csv")})
+    assert upload.status_code == 201, upload.text
+    again = client.post(base + "/register", headers=headers, files={"files": ("register.csv", REGISTER, "text/csv")})
+    assert again.status_code == 200 and again.json()[0]["id"] == upload.json()[0]["id"]
+    clash = client.post(base + "/register", headers=headers, files={"files": ("copy.csv", REGISTER + b"\n", "text/csv")})
+    assert clash.status_code == 409 and "employee E1 for 2026-04 is already loaded from register.csv" in clash.text
+
+    bad = client.post(base + "/returns", headers=headers, files={"file": ("ecr.txt", b"1#~#2", "text/plain")}, data={"wage_month": "2026-04"})
+    assert bad.status_code == 422 and "11" in bad.text
+    ecr = client.post(base + "/returns", headers=headers, files={"file": ("ecr.txt", ECR, "text/plain")}, data={"wage_month": "Apr-2026"})
+    assert ecr.status_code == 201 and ecr.json()[0]["meta"] == {"wage_month": "2026-04"}
+    other_month = client.post(base + "/returns", headers=headers, files={"file": ("ecr.txt", ECR, "text/plain")}, data={"wage_month": "2026-05"})
+    assert other_month.status_code == 409
+    assert client.post(base + "/challans", headers=headers, files={"files": ("challans.csv", CHALLANS, "text/csv")}).status_code == 201
+    assert len(client.get(base + "/sources", headers=headers).json()) == 3
+
+    run = client.post(base + "/runs", headers=headers, json={"as_of": "2027-03-31"})
+    assert run.status_code == 201, run.text
+    body = run.json()
+    assert body["pack"]["version"] == "2026-27.1" and body["reconciled"] is False
+    assert sorted(e["code"] for e in body["exceptions"]) == ["LATE_DEPOSIT", "WAGE_50PCT_ADDBACK"]
+    assert [row["month"] for row in body["liabilities"]] == ["2026-04"]  # March 2026 is outside the period
+    assert body["disallowances"] == []
+    assert client.post(base + "/runs", headers=headers, json={"as_of": "2027-03-31"}).json()["id"] == body["id"]
+
+    for item in body["exceptions"]:
+        patched = client.patch(f"{base}/exceptions/{item['id']}", headers=headers, json={"state": "accepted", "rationale": "Agreed with client"})
+        assert patched.status_code == 200, patched.text
+    rerun = client.get(f"{base}/runs/{body['id']}", headers=headers).json()
+    assert rerun["reconciled"] is True and {g["status"] for g in rerun["gates"]} == {"passed", "waived"}
+    assert len(client.get(base + "/runs", headers=headers).json()) == 1
+
+    other = _register()
+    assert client.get(base + "/sources", headers=other).status_code == 404
+    source_id = upload.json()[0]["id"]
+    assert client.delete(f"{base}/sources/{source_id}", headers=headers).status_code == 204
+    with TestingSessionLocal() as db:
+        actions = {row.action for row in db.query(AuditActivity).filter_by(engagement_id=engagement_id)}
+    assert {"payroll.pf.register.uploaded", "payroll.pf.return.uploaded", "payroll.pf.challan.uploaded", "payroll.pf.run.created", "payroll.pf.exception.dispositioned", "payroll.pf.source.deleted"} <= actions
+
+
+def test_period_spanning_two_packs_is_rejected():
+    headers = _register()
+    engagement_id = _engagement(headers, start="2026-01-01", end="2026-12-31")
+    client.post(f"/engagements/{engagement_id}/payroll/pf/register", headers=headers, files={"files": ("r.csv", REGISTER, "text/csv")})
+    response = client.post(f"/engagements/{engagement_id}/payroll/pf/runs", headers=headers, json={})
+    assert response.status_code == 422 and "one financial year" in response.text
