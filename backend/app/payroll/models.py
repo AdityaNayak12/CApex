@@ -15,7 +15,7 @@ from app.db.base import Base
 
 class PayrollSource(Base):
     __tablename__ = "payroll_sources"
-    __table_args__ = (UniqueConstraint("engagement_id", "scheme", "kind", "content_sha256", name="uq_payroll_source_engagement_sha"),)
+    __table_args__ = (UniqueConstraint("engagement_id", "scheme", "kind", "wage_month", "content_sha256", name="uq_payroll_source_engagement_sha"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -24,6 +24,7 @@ class PayrollSource(Base):
     scheme: Mapped[str] = mapped_column(String(10), nullable=False)  # pf | esi | payroll (the shared register)
     kind: Mapped[str] = mapped_column(String(20), nullable=False)  # register | return | challan
     original_filename: Mapped[str] = mapped_column(String(512), nullable=False)
+    wage_month: Mapped[str] = mapped_column(String(7), nullable=False, default="", server_default="")  # a return's month; "" for registers and challans
     content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     rows: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)

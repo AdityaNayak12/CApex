@@ -59,8 +59,6 @@ def test_pf_flow_is_scoped_idempotent_and_logged():
     assert bad.status_code == 422 and "11" in bad.text
     ecr = client.post(base + "/returns", headers=headers, files={"file": ("ecr.txt", ECR, "text/plain")}, data={"wage_month": "Apr-2026"})
     assert ecr.status_code == 201 and ecr.json()[0]["meta"] == {"wage_month": "2026-04"}
-    other_month = client.post(base + "/returns", headers=headers, files={"file": ("ecr.txt", ECR, "text/plain")}, data={"wage_month": "2026-05"})
-    assert other_month.status_code == 409
     assert client.post(base + "/challans", headers=headers, files={"files": ("challans.csv", CHALLANS, "text/csv")}).status_code == 201
     assert len(client.get(base + "/sources", headers=headers).json()) == 3
 
@@ -200,3 +198,16 @@ def test_books_tie_out_uses_named_or_mapped_payable_ledgers():
     assert next(g for g in body["gates"] if g["key"] == "books")["status"] == "failed"
     esi = client.post(root + "/esi/runs", headers=headers, json={})
     assert esi.status_code == 201 and esi.json()["summary"]["books"] is None  # the ESIC ledger is mapped out
+
+
+def test_same_ecr_loads_for_two_wage_months():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    base = f"/engagements/{engagement_id}/payroll/pf"
+    april = client.post(base + "/returns", headers=headers, files={"file": ("ecr.txt", ECR, "text/plain")}, data={"wage_month": "2026-04"})
+    may = client.post(base + "/returns", headers=headers, files={"file": ("ecr.txt", ECR, "text/plain")}, data={"wage_month": "2026-05"})
+    again = client.post(base + "/returns", headers=headers, files={"file": ("ecr.txt", ECR, "text/plain")}, data={"wage_month": "2026-05"})
+    assert (april.status_code, may.status_code, again.status_code) == (201, 201, 200), may.text
+    assert april.json()[0]["id"] != may.json()[0]["id"] == again.json()[0]["id"]
+    months = sorted(s["meta"]["wage_month"] for s in client.get(base + "/sources", headers=headers).json() if s["kind"] == "return")
+    assert months == ["2026-04", "2026-05"]
