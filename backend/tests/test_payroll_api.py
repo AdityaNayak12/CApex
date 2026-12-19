@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from app.db.models import AuditActivity
 from app.main import app
 from conftest import TestingSessionLocal, sign_up
-from payroll_fixtures import challans_csv, ecr_text, register_csv
+from payroll_fixtures import challans_csv, ecr_text, esi_return_csv, register_csv
 
 client = TestClient(app)
 U1, U2 = "100000000001", "100000000002"
@@ -38,17 +38,18 @@ def test_pf_flow_is_scoped_idempotent_and_logged():
     headers = _register()
     engagement_id = _engagement(headers)
     base = f"/engagements/{engagement_id}/payroll/pf"
+    register_url = f"/engagements/{engagement_id}/payroll/register"
 
     packs = client.get("/payroll/rule-packs", headers=headers).json()
     assert [(p["pack"], p["version"]) for p in packs] == [("esi", "2025-26.1"), ("esi", "2026-27.1"), ("pf", "2025-26.1"), ("pf", "2026-27.1")]
     assert not any(p["signed_off"] for p in packs)
 
     assert client.post(base + "/runs", headers=headers, json={}).status_code == 422  # no register yet
-    upload = client.post(base + "/register", headers=headers, files={"files": ("register.csv", REGISTER, "text/csv")})
+    upload = client.post(register_url, headers=headers, files={"files": ("register.csv", REGISTER, "text/csv")})
     assert upload.status_code == 201, upload.text
-    again = client.post(base + "/register", headers=headers, files={"files": ("register.csv", REGISTER, "text/csv")})
+    again = client.post(register_url, headers=headers, files={"files": ("register.csv", REGISTER, "text/csv")})
     assert again.status_code == 200 and again.json()[0]["id"] == upload.json()[0]["id"]
-    clash = client.post(base + "/register", headers=headers, files={"files": ("copy.csv", REGISTER + b"\n", "text/csv")})
+    clash = client.post(register_url, headers=headers, files={"files": ("copy.csv", REGISTER + b"\n", "text/csv")})
     assert clash.status_code == 409 and "employee E1 for 2026-04 is already loaded from register.csv" in clash.text
 
     bad = client.post(base + "/returns", headers=headers, files={"file": ("ecr.txt", b"1#~#2", "text/plain")}, data={"wage_month": "2026-04"})
@@ -82,12 +83,47 @@ def test_pf_flow_is_scoped_idempotent_and_logged():
     assert client.delete(f"{base}/sources/{source_id}", headers=headers).status_code == 204
     with TestingSessionLocal() as db:
         actions = {row.action for row in db.query(AuditActivity).filter_by(engagement_id=engagement_id)}
-    assert {"payroll.pf.register.uploaded", "payroll.pf.return.uploaded", "payroll.pf.challan.uploaded", "payroll.pf.run.created", "payroll.pf.exception.dispositioned", "payroll.pf.source.deleted"} <= actions
+    assert {"payroll.register.uploaded", "payroll.pf.return.uploaded", "payroll.pf.challan.uploaded", "payroll.pf.run.created", "payroll.pf.exception.dispositioned", "payroll.pf.source.deleted"} <= actions
 
 
 def test_period_spanning_two_packs_is_rejected():
     headers = _register()
     engagement_id = _engagement(headers, start="2026-01-01", end="2026-12-31")
-    client.post(f"/engagements/{engagement_id}/payroll/pf/register", headers=headers, files={"files": ("r.csv", REGISTER, "text/csv")})
+    client.post(f"/engagements/{engagement_id}/payroll/register", headers=headers, files={"files": ("r.csv", REGISTER, "text/csv")})
     response = client.post(f"/engagements/{engagement_id}/payroll/pf/runs", headers=headers, json={})
     assert response.status_code == 422 and "one financial year" in response.text
+
+
+def test_esi_shares_the_register_and_keeps_its_own_returns_and_runs():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    root = f"/engagements/{engagement_id}/payroll"
+    register = register_csv([
+        ("E1", "Asha", U1, "2026-04", 18000, 9000, 1080, "1100000001", 135),
+        ("E2", "Ravi", U2, "2026-04", 30000, 15000, 1800, "", 0),  # above Rs 21,000: not covered by ESI
+    ])
+    upload = client.post(root + "/register", headers=headers, files={"files": ("register.csv", register, "text/csv")})
+    assert upload.status_code == 201 and upload.json()[0]["scheme"] == "payroll"
+    contribution = esi_return_csv([("1100000001", "Asha", 26, 18000, 0)])
+    assert client.post(root + "/esi/returns", headers=headers, files={"file": ("mc.csv", contribution, "text/csv")}, data={"wage_month": "2026-04"}).status_code == 201
+    challan = b"Month,Challan Number,Challan Date,Amount\n2026-04,ESIC-1,10/05/2026,720\n"
+    assert client.post(root + "/esi/challans", headers=headers, files={"files": ("esi.csv", challan, "text/csv")}).status_code == 201
+    assert [s["kind"] for s in client.get(root + "/esi/sources", headers=headers).json()] == ["register", "return", "challan"]
+    assert [s["kind"] for s in client.get(root + "/pf/sources", headers=headers).json()] == ["register"]
+
+    run = client.post(root + "/esi/runs", headers=headers, json={})
+    assert run.status_code == 201, run.text
+    body = run.json()
+    assert body["scheme"] == "esi" and body["pack"]["id"] == "esi" and body["exceptions"] == [] and body["reconciled"] is True
+    assert body["liabilities"][0]["due_total"] == "720"
+    pf = client.post(root + "/pf/runs", headers=headers, json={})
+    assert pf.status_code == 201 and pf.json()["scheme"] == "pf" and "NO_RETURN" in {e["code"] for e in pf.json()["exceptions"]}
+    assert [r["id"] for r in client.get(root + "/esi/runs", headers=headers).json()] == [body["id"]]
+    assert client.get(f"{root}/pf/runs/{body['id']}", headers=headers).status_code == 404
+    assert client.get(root + "/pt/runs", headers=headers).status_code == 422
+
+    assert client.delete(f"{root}/esi/sources/{upload.json()[0]['id']}", headers=headers).status_code == 204  # the shared register
+    assert client.post(root + "/esi/runs", headers=headers, json={"as_of": "2027-04-30"}).status_code == 422
+    with TestingSessionLocal() as db:
+        actions = {row.action for row in db.query(AuditActivity).filter_by(engagement_id=engagement_id)}
+    assert {"payroll.register.uploaded", "payroll.esi.return.uploaded", "payroll.esi.challan.uploaded", "payroll.esi.run.created", "payroll.esi.source.deleted"} <= actions
