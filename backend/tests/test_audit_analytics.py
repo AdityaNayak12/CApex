@@ -501,7 +501,7 @@ def test_dataset_keeps_due_date_but_not_line_metadata(db_session_fixture):
     db.flush()
     db.add(TrialBalanceSnapshot(import_batch_id=batch.id, entity_id=entity.id, ledger_account_id=account.id, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31), opening_balance=Decimal("0"), total_debits=Decimal("50"), total_credits=Decimal("0"), closing_balance=Decimal("50")))
     entry = JournalEntry(import_batch_id=batch.id, entity_id=entity.id, source_document_id="INV-1", posting_date=date(2025, 6, 1))
-    entry.lines = [JournalLine(ledger_account_id=account.id, source_row_number=1, amount=Decimal("50"), side="debit", customer="Debtor A", source_metadata={"due_date": "2025-07-01", "raw": "x" * 500})]
+    entry.lines = [JournalLine(ledger_account_id=account.id, source_row_number=1, amount=Decimal("50"), side="debit", customer="Debtor A", dimensions={"due_date": ""}, source_metadata={"due_date": "2025-07-01", "raw": "x" * 500})]
     db.add(entry)
     db.commit()
 
