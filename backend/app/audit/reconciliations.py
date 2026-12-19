@@ -815,6 +815,204 @@ def _append(sheet: Any, values: Sequence[Any]) -> None:
             cell.data_type = "s"
 
 
+# --- PDF return: its table figures beside the books. Same rules as returnSummaries in frontend/src/lib/live/reconciliations.ts. ---
+
+_RETURN_TABLE_LABELS = {
+    "3.1(a)": "Outward taxable supplies", "3.1(b)": "Outward zero-rated supplies", "3.1(c)": "Nil-rated and exempted supplies",
+    "3.1(d)": "Inward supplies under reverse charge", "3.1(e)": "Non-GST outward supplies",
+    "4A(1)": "ITC: import of goods", "4A(2)": "ITC: import of services", "4A(3)": "ITC: reverse charge (other)",
+    "4A(4)": "ITC: inward supplies from ISD", "4A(5)": "ITC: all other",
+    "4B(1)": "ITC reversed: rules 38, 42, 43 and s.17(5)", "4B(2)": "ITC reversed: others", "4C": "Net ITC available",
+    "4A": "B2B supplies", "4B": "B2B supplies under reverse charge", "5": "B2C large invoices", "6A": "Exports",
+    "6B": "Supplies to SEZ", "6C": "Deemed exports", "7": "B2C others", "8": "Nil-rated, exempted and non-GST",
+    "9B-CDNR": "Credit / debit notes (registered)", "9B-CDNUR": "Credit / debit notes (unregistered)", "5 + 7": "B2C supplies",
+}
+_RETURN_COLUMNS = (("taxable_value", "Taxable value"), ("value", "Value"), ("igst", "IGST"), ("cgst", "CGST"), ("sgst", "SGST"), ("cess", "Cess"), ("nil", "Nil"), ("exempted", "Exempted"), ("non_gst", "Non-GST"))
+_MONTH_NAMES = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
+_REGISTER_CODES = {"4A", "4B", "5 + 7", "6A", "6B", "6C", "8", "9B-CDNR", "9B-CDNUR"}
+
+
+def _str(value: Any) -> str | None:
+    return value if isinstance(value, str) and value != "" else None
+
+
+def _col(row: Mapping[str, Any], *names: str) -> Any:
+    """Column lookup ignoring case, spaces and punctuation: "IGST Amount" and "igst_amount" are the same column."""
+    for key, value in row.items():
+        if re.sub(r"[^a-z0-9]", "", str(key).lower()) in names and value not in (None, ""):
+            return value
+    return None
+
+
+def _num(value: Any) -> Decimal:
+    try:
+        parsed = Decimal(str(value).replace(",", "")) if value not in (None, "") else Decimal("0")
+    except InvalidOperation:
+        return Decimal("0")
+    return parsed if parsed.is_finite() else Decimal("0")
+
+
+def _month_label(ym: str) -> str:
+    return f"{_MONTH_NAMES[int(ym[5:]) - 1].capitalize()} {ym[:4]}"
+
+
+def _return_month(period: str | None, financial_year: str | None) -> str | None:
+    """Period "April" in financial year "2026-27" is 2026-04; January to March fall in the later year."""
+    name = (period or "").strip().lower()
+    start = re.match(r"(\d{4})", financial_year or "")
+    if name not in _MONTH_NAMES or not start:
+        return None
+    month = _MONTH_NAMES.index(name) + 1
+    return f"{int(start[1]) + (0 if month >= 4 else 1)}-{month:02d}"
+
+
+def _date_month(value: Any) -> str | None:
+    text = "" if value is None else str(value)
+    if iso := re.match(r"(\d{4})-(\d{2})", text):
+        return f"{iso[1]}-{iso[2]}"
+    dmy = re.match(r"\d{1,2}[-/.](\d{1,2})[-/.](\d{4})", text)
+    return f"{dmy[2]}-{int(dmy[1]):02d}" if dmy else None
+
+
+def _register_table(row: Mapping[str, Any]) -> str | None:
+    # shortcut: column names are those of the SAP GSTR-1 register export (ZGST-01), as in the frontend; add another export's names in both.
+    kind = str(_col(row, "type", "gstr1type", "section") or "").upper()
+    if kind == "B2B":
+        invoice_type = str(_col(row, "invoicetype") or "").upper()
+        if invoice_type in ("SEWP", "SEWOP"):
+            return "6B"
+        if invoice_type == "DE":
+            return "6C"
+        return "4B" if str(_col(row, "reversecharge") or "").upper().startswith("Y") else "4A"
+    return {"B2CL": "5 + 7", "B2CS": "5 + 7", "EXP": "6A", "NIL": "8", "CDNR": "9B-CDNR", "CDNUR": "9B-CDNUR"}.get(kind)
+
+
+def _register_totals(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, dict[str, str]]] | None:
+    """A GSTR-1 register (a row per invoice or note with a GSTR-1 type column) totalled into the return's tables, by month.
+    A credit note counts negative; a note falls in the month of its own date, not the invoice's."""
+    typed = [(row, table) for row in rows if (table := _register_table(row)) is not None]
+    if not typed:
+        return None
+    months: dict[str, dict[str, dict[str, Decimal]]] = {}
+    for row, table in typed:
+        note = table.startswith("9B")
+        when = (_col(row, "creditdebitnotedate", "notedate") or _col(row, "supplierinvoicedate", "invoicedate")) if note else _col(row, "supplierinvoicedate", "invoicedate", "documentdate")
+        month = _date_month(when)
+        if not month:
+            continue
+        sign = -1 if note and str(_col(row, "creditdebitnotetype", "notetype") or "C").upper().startswith("C") else 1
+        nil, exempted, non_gst = _num(_col(row, "totalnilratedoutwardsupplies", "nilrated")), _num(_col(row, "totalexemptedoutwardsupplies", "exempted")), _num(_col(row, "totalnongstoutwardsupplies", "nongst"))
+        add = {
+            "value": nil + exempted + non_gst if table == "8" else _num(_col(row, "taxablevalueofgoodsorservice", "taxablevalue")),
+            "igst": _num(_col(row, "igstamount", "igst")),
+            "cgst": _num(_col(row, "cgstamount", "cgst")),
+            "sgst": _num(_col(row, "sgstamount", "sgst")) + _num(_col(row, "utgstamount", "utgst")),
+            "cess": _num(_col(row, "cessamount", "cess")),
+            **({"nil": nil, "exempted": exempted, "non_gst": non_gst} if table == "8" else {}),
+        }
+        sums = months.setdefault(month, {}).setdefault(table, {})
+        for key, value in add.items():
+            sums[key] = sums.get(key, Decimal("0")) + sign * value
+    return {month: {code: {key: format(value.quantize(Decimal("0.01")), "f") for key, value in sums.items()} for code, sums in tables.items()} for month, tables in months.items()}
+
+
+def return_summaries(reconciliation: Any) -> list[dict[str, Any]]:
+    """What was read from each PDF return, table by table, with the books figure beside it where the books give one."""
+    book_sources = [source for source in reconciliation.sources if source.source_role == "book"]
+    book_rows = [row for source in book_sources for row in (source.rows or [])]
+    books: dict[str, Mapping[str, Any]] = {}
+    # Tally figures carry their month; older reconciliations hold one row per table for the whole period.
+    tally_months: dict[str, dict[str, Mapping[str, Any]]] = {}
+    tally_codes: set[str] = set()
+    for row in book_rows:
+        if not isinstance(row.get("reference"), str):
+            continue
+        code = "5 + 7" if row["reference"] == "B2C" else row["reference"]
+        if isinstance(row.get("month"), str):
+            tally_codes.add(code)
+            tally_months.setdefault(row["month"], {})[code] = row
+        else:
+            books[code] = row
+    register = _register_totals(book_rows) if reconciliation.kind == ReconciliationKind.GSTR1_SALES.value and not books and not tally_codes else None
+    tolerance = max(_num((reconciliation.tolerance_config or {}).get("amount_tolerance")) or Decimal("0.01"), Decimal("0.01"))
+    register_name = book_sources[0].original_filename if book_sources else "the books register"
+    out = []
+    for source in reconciliation.sources:
+        if source.source_role != "statutory" or source.validation_status != "evidence_only":
+            continue
+        ref = source.evidence_reference or {}
+        summary = ref.get("return_summary") or None
+        tables: Mapping[str, Mapping[str, Any]] = (summary or {}).get("tables") or {}
+        present = {key for values in tables.values() for key in values}
+        columns = [(key, label) for key, label in _RETURN_COLUMNS if key in present]
+        rows = [{"code": code, "values": {key: _str(values.get(key)) for key, _ in columns}} for code, values in tables.items()]
+        # GSTR-1 splits B2C into tables 5 and 7; the books cannot tell large from small inter-state B2C, so they are compared together.
+        b2c = [row for row in rows if row["code"] in ("5", "7")]
+        if b2c:
+            def b2c_sum(key: str) -> str | None:
+                found = [_num(row["values"][key]) for row in b2c if row["values"][key] is not None]
+                return format(sum(found, Decimal("0")).quantize(Decimal("0.01")), "f") if found else None
+            rows.append({"code": "5 + 7", "values": {key: b2c_sum(key) for key, _ in columns}})
+        month = _return_month(_str((summary or {}).get("period")), _str((summary or {}).get("financial_year")))
+        month_totals = register.get(month) if register and month else None
+        for row in rows:
+            # The register (or the Tally vouchers) cover every month, so a table with nothing in this month is 0 in the books.
+            register_sums = month_totals.get(row["code"], {}) if month_totals is not None and row["code"] in _REGISTER_CODES else None
+            tally_sums = tally_months.get(month, {}).get(row["code"], {}) if month and row["code"] in tally_codes else None
+            sums = register_sums if register_sums is not None else tally_sums
+            book = sums if sums is not None else books.get(row["code"])
+            row["label"] = _RETURN_TABLE_LABELS.get(row["code"], row["code"])
+            row["books"], row["differs"] = None, []
+            if book is None:
+                continue
+            row["books"] = {key: (None if row["values"][key] is None else _str(sums.get(key)) or "0.00") if sums is not None else _str(book.get(key)) for key, _ in columns}
+            row["differs"] = [key for key, _ in columns if row["books"][key] is not None and abs(_num(row["values"][key]) - _num(row["books"][key])) > tolerance]
+        if ref.get("extraction") == "failed":
+            error = f"Figures could not be read: {_str(ref.get('extraction_error')) or 'unknown layout'}"
+        else:
+            error = None if summary else "Not a GSTR-3B or GSTR-1 PDF: kept as evidence only."
+        if register:
+            books_from = f"totals of {register_name} for {_month_label(month) if month else 'this month'}"
+        else:
+            books_from = f"worked out from the imported Tally vouchers{f' for {_month_label(month)}' if tally_codes and month else ''}"
+        books_note = None
+        if register and summary and month_totals is None:
+            covered = ", ".join(_month_label(m) for m in sorted(register))
+            books_note = f"{register_name} has no rows for {_month_label(month) if month else _str(summary.get('period')) or 'this period'}; its rows are dated {covered}. Upload the register for this month to compare."
+        form = str(summary.get("form") or "").upper().replace("GSTR", "GSTR-") if summary else None
+        out.append({"file": source.original_filename, "form": form, "period": _str((summary or {}).get("period")), "gstin": _str((summary or {}).get("gstin")), "error": error, "columns": columns, "rows": rows, "has_books": any(row["books"] is not None for row in rows), "books_from": books_from, "books_note": books_note})
+    return out
+
+
+def _return_sheet(book: Any, summaries: list[dict[str, Any]]) -> None:
+    sheet = book.create_sheet("Return vs books")
+    for index, item in enumerate(summaries):
+        if index:
+            _append(sheet, ())
+        _append(sheet, ("Return file", item["file"]))
+        for label, value in (("Form", item["form"]), ("Period", item["period"]), ("GSTIN", item["gstin"])):
+            if value:
+                _append(sheet, (label, value))
+        if item["error"]:
+            _append(sheet, ("Note", item["error"]))
+            continue
+        _append(sheet, ("Books figures", item["books_from"] if item["has_books"] else "none: add the books to compare"))
+        if item["books_note"]:
+            _append(sheet, ("Note", item["books_note"]))
+        _append(sheet, ())
+        header = ["Table", "Description"]
+        for _, label in item["columns"]:
+            header += [f"{label} (return)", f"{label} (books)", f"{label} difference"]
+        _append(sheet, (*header, "Result"))
+        for row in item["rows"]:
+            cells: list[Any] = [row["code"], row["label"]]
+            for key, _ in item["columns"]:
+                ret, bk = _number(row["values"][key]), _number((row["books"] or {}).get(key))
+                cells += [ret, bk, None if bk is None else round((ret or 0) - bk, 2)]
+            result = "No books figure" if row["books"] is None else ("Differs" if row["differs"] else "Agrees")
+            _append(sheet, (*cells, result))
+
+
 def to_xlsx(reconciliation: Any) -> bytes:
     from openpyxl import Workbook
 
@@ -841,6 +1039,9 @@ def to_xlsx(reconciliation: Any) -> bytes:
     _append(sheet, ("Input files", "Side", "Rows", "Status"))
     for source in reconciliation.sources:
         _append(sheet, (source.original_filename, "Books" if source.source_role == "book" else "Source", source.row_count, source.validation_status))
+    # A PDF return has no rows to match: its comparison is table figures against the books.
+    if summaries := return_summaries(reconciliation):
+        _return_sheet(book, summaries)
 
     sheet = book.create_sheet("Exceptions")
     _append(sheet, ("Code", "Reason", "Status", "Party", "Document", "Date", "Books amount", "Source amount", "Explanation", "Resolution"))
