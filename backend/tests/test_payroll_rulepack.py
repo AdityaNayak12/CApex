@@ -66,3 +66,10 @@ def test_validate_rejects_unknown_scheme_missing_rate_and_cap():
     pf = json.loads((rulepack.PACK_DIR / "pf_fy2026-27.json").read_text())
     with pytest.raises(rulepack.RulePackError, match="wages_50pct_rule_from"):
         rulepack.validate({key: value for key, value in pf.items() if key != "wages_50pct_rule_from"}, "x")
+
+
+def test_employer_share_test_and_version_lookup():
+    assert rulepack.pack_for_date(date(2025, 4, 1)).employer_test == {"date": "2026-10-31", "section": "43B(b)", "form": "Form 3CD clause 26"}
+    assert rulepack.pack_by_version("esi", "2026-27.1").employer_test["form"] == "Form 26 clause 32(a)"
+    with pytest.raises(rulepack.RulePackError, match="not installed"):
+        rulepack.pack_by_version("pf", "1999-00.1")

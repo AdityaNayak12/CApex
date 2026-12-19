@@ -102,6 +102,7 @@ def test_esi_shares_the_register_and_keeps_its_own_returns_and_runs():
         ("E1", "Asha", U1, "2026-04", 18000, 9000, 1080, "1100000001", 135),
         ("E2", "Ravi", U2, "2026-04", 30000, 15000, 1800, "", 0),  # above Rs 21,000: not covered by ESI
     ])
+    assert client.get(root + "/tax-schedule", headers=headers).status_code == 404
     upload = client.post(root + "/register", headers=headers, files={"files": ("register.csv", register, "text/csv")})
     assert upload.status_code == 201 and upload.json()[0]["scheme"] == "payroll"
     contribution = esi_return_csv([("1100000001", "Asha", 26, 18000, 0)])
@@ -121,6 +122,11 @@ def test_esi_shares_the_register_and_keeps_its_own_returns_and_runs():
     assert [r["id"] for r in client.get(root + "/esi/runs", headers=headers).json()] == [body["id"]]
     assert client.get(f"{root}/pf/runs/{body['id']}", headers=headers).status_code == 404
     assert client.get(root + "/pt/runs", headers=headers).status_code == 422
+    tax = client.get(root + "/tax-schedule", headers=headers)
+    assert tax.status_code == 200 and tax.json()["runs"] == {"pf": pf.json()["id"], "esi": body["id"]}
+    assert [row["fund"] for row in tax.json()["totals"]] == ["Employees' State Insurance", "Provident Fund"]
+    xlsx = client.get(root + "/tax-schedule?format=xlsx", headers=headers)
+    assert xlsx.status_code == 200 and xlsx.headers["content-type"].startswith("application/vnd.openxmlformats")
 
     assert client.delete(f"{root}/esi/sources/{upload.json()[0]['id']}", headers=headers).status_code == 204  # the shared register
     assert client.post(root + "/esi/runs", headers=headers, json={"as_of": "2027-04-30"}).status_code == 422

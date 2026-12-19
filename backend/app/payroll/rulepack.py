@@ -18,7 +18,7 @@ from typing import Any
 
 PACK_DIR = Path(__file__).parent / "packs"
 SHARE_TESTS = {"labour_due_date", "return_due_date"}
-REQUIRED = ("pack", "version", "law", "effective_from", "effective_to", "wage_ceiling", "rates", "due_day", "interest_rate", "damages", "employee_share_test", "tolerances")
+REQUIRED = ("pack", "version", "law", "effective_from", "effective_to", "wage_ceiling", "rates", "due_day", "interest_rate", "damages", "employee_share_test", "employer_share_test", "tolerances")
 RATES = {"pf": ("employee", "employer", "employer_eps"), "esi": ("employee", "employer")}
 DAMAGES_CAPS = {None, "arrears"}
 
@@ -111,6 +111,11 @@ class RulePack:
     def share_test(self) -> dict[str, Any]:
         return self.data["employee_share_test"]
 
+    @property
+    def employer_test(self) -> dict[str, Any]:
+        """Employer share is deductible if paid by the return due date (s.43B of the 1961 Act, s.37 of the 2025 Act)."""
+        return self.data["employer_share_test"]
+
     def describe(self) -> dict[str, Any]:
         return {
             "pack": self.pack, "version": self.version, "law": self.law,
@@ -160,6 +165,7 @@ def validate(data: dict[str, Any], sha256: str) -> RulePack:
         raise RulePackError(f"employee_share_test kind '{test.get('kind')}' is not a registered mechanism")
     if test["kind"] == "return_due_date":
         _date(test.get("date"), "employee_share_test.date")
+    _date(data["employer_share_test"].get("date"), "employer_share_test.date")
     _decimal(data["tolerances"].get("amount"), "tolerances.amount")
     return RulePack(pack=data["pack"], version=data["version"], law=data["law"], effective_from=start, effective_to=end,
                     approved_by=data.get("approved_by") or None, sha256=sha256, data=data)
@@ -181,6 +187,13 @@ def all_packs() -> tuple[RulePack, ...]:
         if earlier.pack == later.pack and later.effective_from <= earlier.effective_to:
             raise RulePackError(f"packs {earlier.version} and {later.version} overlap")
     return packs
+
+
+def pack_by_version(pack: str, version: str) -> RulePack:
+    for item in all_packs():
+        if item.pack == pack and item.version == version:
+            return item
+    raise RulePackError(f"{pack.upper()} rule pack {version} is not installed")
 
 
 def pack_for_date(on: date, pack: str = "pf") -> RulePack:
