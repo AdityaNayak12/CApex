@@ -179,10 +179,19 @@ export function Shell({ children }: { children: React.ReactNode }) {
                     to={it.to}
                     className={cn(
                       "group my-[1px] flex items-center gap-2.5 rounded-md px-3 py-[7px] text-[13px] transition-colors",
-                      active ? "bg-teal/15 font-semibold text-teal" : "text-sidebar-foreground/80 hover:bg-elevated hover:text-foreground",
+                      active
+                        ? "bg-white/30 font-semibold text-ink-900 dark:bg-teal/15 dark:text-teal"
+                        : "text-sidebar-foreground/85 hover:bg-white/15 hover:text-sidebar-foreground dark:text-sidebar-foreground/80 dark:hover:bg-elevated dark:hover:text-foreground",
                     )}
                   >
-                    <it.icon className={cn("size-4", active ? "text-teal" : "text-muted-foreground group-hover:text-foreground")} />
+                    <it.icon
+                      className={cn(
+                        "size-4",
+                        active
+                          ? "text-ink-900 dark:text-teal"
+                          : "text-sidebar-foreground/80 group-hover:text-sidebar-foreground dark:text-muted-foreground dark:group-hover:text-foreground",
+                      )}
+                    />
                     <span className="flex-1">{it.label}</span>
                   </Link>
                 );

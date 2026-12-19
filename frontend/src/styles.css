@@ -63,9 +63,9 @@
   --border: rgba(34, 40, 49, 0.1);
   --input: rgba(34, 40, 49, 0.14);
   --ring: #76abae;
-  --sidebar: #ffffff;
-  --sidebar-foreground: #31363f;
-  --sidebar-border: rgba(34, 40, 49, 0.08);
+  --sidebar: #76abae;
+  --sidebar-foreground: #222831;
+  --sidebar-border: rgba(34, 40, 49, 0.14);
 }
 
 .dark {
@@ -124,6 +124,10 @@
   }
   .caps {
     @apply text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground;
+  }
+  :root:not(.dark) #app-sidebar > a .caps,
+  :root:not(.dark) #app-sidebar > nav .caps {
+    color: color-mix(in srgb, var(--sidebar-foreground) 85%, transparent);
   }
   .mono {
     font-family: var(--font-mono);
