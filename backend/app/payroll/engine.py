@@ -1,6 +1,6 @@
-"""PF engine: per employee-month, compare what the law requires, what payroll deducted, what the ECR returned
-and what the challans deposited; then deposit timing, interest, estimated damages and the employee-share
-tax disallowance. Pure function of its inputs and the rule pack, like app/tds/engine.py.
+"""PF and ESI engines: per employee-month, compare what the law requires, what payroll deducted, what the return
+(ECR or ESIC contribution file) shows and what the challans deposited; then deposit timing, interest, estimated
+damages and the employee-share tax disallowance. Pure functions of their inputs and the rule pack, like app/tds/engine.py.
 """
 
 from __future__ import annotations
@@ -20,6 +20,8 @@ OWNERS = {
     "NO_RETURN": "client", "NOT_IN_RETURN": "client", "RETURN_VS_REGISTER": "client",
     "NOT_DEPOSITED": "client", "LATE_DEPOSIT": "client",
 }
+# scheme -> (name, authority, return)
+LABELS = {"pf": ("PF", "EPFO", "ECR"), "esi": ("ESI", "ESIC", "ESI contribution file")}
 
 
 def rupees(value: Decimal) -> Decimal:
@@ -58,6 +60,8 @@ def _late(pack: RulePack, amount: Decimal, due: date, paid: date) -> tuple[int, 
     months = Decimal(days) / DAYS_IN_MONTH
     interest = amount * pack.interest_rate * Decimal(days) / DAYS_IN_YEAR
     damages = amount * pack.damages_rate(months) * months
+    if pack.damages_capped:
+        damages = min(damages, amount)
     return days, interest, damages
 
 
@@ -122,35 +126,49 @@ def compute(pack: RulePack, register: list[Mapping[str, Any]], ecrs: Mapping[str
         employee_share = sum((m["ee_share"] for m in ecr), ZERO) if ecr is not None else sum((r["employee_pf"] for r in rows if r["uan"]), ZERO)
         employer_share = sum((m["eps_share"] + m["er_share"] for m in ecr), ZERO) if ecr is not None else employee_share  # 12% + 12%
         due_total = employee_share + employer_share
-        deposited = sum((c["total"] for c in paid), ZERO)
-        due_on = pack.due_date(month)
-        paid_on = max((c["paid_on"] for c in paid), default=None)
-        trrns = [c["trrn"] for c in paid]
-        short = due_total - deposited
-        if due_total > 0 and (not paid or short > tolerance):
-            # shortcut: challan totals include admin and EDLI charges, so a small shortfall can hide behind them; phase 3 splits accounts.
-            unpaid = due_total if not paid else short
-            days, interest, damages = _late(pack, unpaid, due_on, as_of)
-            exceptions.append(_exception("NOT_DEPOSITED", period=month, amount=unpaid, interest=interest, damages=damages, trrns=trrns,
-                                         explanation=f"PF of {due_total} for {month} was due by {due_on:%d %b %Y}; challans show {deposited}. {days} days outstanding at {as_of:%d %b %Y}."))
-        if paid_on and paid_on > due_on:
-            days, interest, damages = _late(pack, min(deposited, due_total), due_on, paid_on)
-            exceptions.append(_exception("LATE_DEPOSIT", period=month, amount=min(deposited, due_total), interest=interest, damages=damages, trrns=trrns,
-                                         explanation=f"PF for {month} was paid on {paid_on:%d %b %Y}, {days} days after the {due_on:%d %b %Y} due date. Damages are an estimate; EPFO levies them after notice."))
-
-        test = pack.share_test
-        test_date = due_on if test["kind"] == "labour_due_date" else date.fromisoformat(test["date"])
-        share_paid_on = paid_on if paid and short <= tolerance else None
-        if employee_share > 0 and (share_paid_on is None or share_paid_on > test_date):
-            disallowances.append({"month": month, "section": test["section"], "form": test["form"], "employee_share": employee_share,
-                                  "due_date": due_on, "test_date": test_date, "paid_on": share_paid_on, "amount": employee_share})
+        deposit = _deposits(pack, month, due_total=due_total, employee_share=employee_share, paid=paid, as_of=as_of,
+                            exceptions=exceptions, disallowances=disallowances)
         liabilities.append({
             "month": month, "employees": len(rows), "ceiling": ceiling, "statutory_employee_share": statutory,
             "deducted": sum((r["employee_pf"] for r in rows), ZERO), "employee_share": employee_share, "employer_share": employer_share,
-            "due_total": due_total, "deposited": deposited, "due_date": due_on, "paid_on": paid_on, "has_return": ecr is not None, "trrns": trrns,
-            "employee_share_paid_on": share_paid_on,
+            "due_total": due_total, "has_return": ecr is not None, **deposit,
         })
 
+    return _result(pack, register, liabilities, exceptions, disallowances)
+
+
+def _deposits(pack: RulePack, month: str, *, due_total: Decimal, employee_share: Decimal, paid: list[Mapping[str, Any]], as_of: date,
+              exceptions: list[dict[str, Any]], disallowances: list[dict[str, Any]]) -> dict[str, Any]:
+    """Deposit checks, interest, estimated damages and the employee-share disallowance for one wage month."""
+    name, authority, _ = LABELS[pack.pack]
+    tolerance = pack.tolerance
+    deposited = sum((c["total"] for c in paid), ZERO)
+    due_on = pack.due_date(month)
+    paid_on = max((c["paid_on"] for c in paid), default=None)
+    trrns = [c["trrn"] for c in paid]
+    short = due_total - deposited
+    if due_total > 0 and (not paid or short > tolerance):
+        # shortcut: PF challan totals include admin and EDLI charges, so a small shortfall can hide behind them; phase 3 splits accounts.
+        unpaid = due_total if not paid else short
+        days, interest, damages = _late(pack, unpaid, due_on, as_of)
+        exceptions.append(_exception("NOT_DEPOSITED", period=month, amount=unpaid, interest=interest, damages=damages, trrns=trrns,
+                                     explanation=f"{name} of {due_total} for {month} was due by {due_on:%d %b %Y}; challans show {deposited}. {days} days outstanding at {as_of:%d %b %Y}."))
+    if paid_on and paid_on > due_on:
+        days, interest, damages = _late(pack, min(deposited, due_total), due_on, paid_on)
+        exceptions.append(_exception("LATE_DEPOSIT", period=month, amount=min(deposited, due_total), interest=interest, damages=damages, trrns=trrns,
+                                     explanation=f"{name} for {month} was paid on {paid_on:%d %b %Y}, {days} days after the {due_on:%d %b %Y} due date. Damages are an estimate; {authority} levies them after notice."))
+
+    test = pack.share_test
+    test_date = due_on if test["kind"] == "labour_due_date" else date.fromisoformat(test["date"])
+    share_paid_on = paid_on if paid and short <= tolerance else None
+    if employee_share > 0 and (share_paid_on is None or share_paid_on > test_date):
+        disallowances.append({"month": month, "section": test["section"], "form": test["form"], "employee_share": employee_share,
+                              "due_date": due_on, "test_date": test_date, "paid_on": share_paid_on, "amount": employee_share})
+    return {"deposited": deposited, "due_date": due_on, "paid_on": paid_on, "trrns": trrns, "employee_share_paid_on": share_paid_on}
+
+
+def _result(pack: RulePack, register: list[Mapping[str, Any]], liabilities: list[dict[str, Any]], exceptions: list[dict[str, Any]],
+            disallowances: list[dict[str, Any]]) -> dict[str, Any]:
     counts: dict[str, int] = defaultdict(int)
     for item in exceptions:
         counts[item["code"]] += 1
@@ -164,19 +182,19 @@ def compute(pack: RulePack, register: list[Mapping[str, Any]], ecrs: Mapping[str
         "damages_estimate": sum((item["damages"] for item in exceptions), ZERO),
         "disallowed_employee_share": sum((row["amount"] for row in disallowances), ZERO),
         "exception_counts": dict(counts),
-        "gates": _gates(counts),
+        "gates": _gates(counts, LABELS[pack.pack][2]),
     }
     return {"liabilities": liabilities, "exceptions": exceptions, "disallowances": disallowances, "summary": summary}
 
 
-def _gates(counts: Mapping[str, int]) -> list[dict[str, Any]]:
+def _gates(counts: Mapping[str, int], return_name: str) -> list[dict[str, Any]]:
     def gate(key: str, label: str, codes: list[str], waivable: bool = True) -> dict[str, Any]:
         found = sum(counts.get(code, 0) for code in codes)
         return {"key": key, "label": label, "passed": not found, "detail": f"{found} exceptions" if found else "no exceptions", "codes": codes, "waivable": waivable}
 
     return [
-        gate("returns_loaded", "Every wage month in the register has an ECR", ["NO_RETURN"], waivable=False),
+        gate("returns_loaded", f"Every wage month in the register has an {return_name}", ["NO_RETURN"], waivable=False),
         gate("statutory_minimum", "Deductions meet the statutory minimum", ["NOT_ENROLLED", "UNDER_DEDUCTED", "WAGE_50PCT_ADDBACK"]),
-        gate("returns_vs_register", "ECR agrees with the payroll register", ["NOT_IN_RETURN", "RETURN_VS_REGISTER"]),
+        gate("returns_vs_register", f"{return_name[0].upper()}{return_name[1:]} agrees with the payroll register", ["NOT_IN_RETURN", "RETURN_VS_REGISTER"]),
         gate("deposits", "Every month deposited in full by the due date", ["NOT_DEPOSITED", "LATE_DEPOSIT"]),
     ]
