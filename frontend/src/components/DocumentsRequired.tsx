@@ -22,7 +22,7 @@ import type { EvidenceRequest } from "../types";
 const btn = "flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[12px] hover:bg-elevated disabled:opacity-50";
 const field = "mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm";
 
-/** Every document still to be received for the engagement, shown after scrutiny: request it, remove it, or add one. */
+/** The generic audit documents still to be received, plus any added by hand: request one, remove it, or add one. */
 export function DocumentsRequired({ engagementId, periodEnd }: { engagementId: number; periodEnd?: string | null }) {
   const { authFetch } = useSession();
   const { toast } = useToast();
@@ -35,8 +35,9 @@ export function DocumentsRequired({ engagementId, periodEnd }: { engagementId: n
   const load = useCallback(async () => {
     try {
       const room = await getEvidence(BASE_URL, authFetch, engagementId);
-      // Still owed: never received, or received and rejected.
-      setRows(room.requests.filter((r) => r.status === "requested" || r.status === "rejected"));
+      // Still owed (never received, or received and rejected), and only the generic list and hand-added items:
+      // requests raised from ledgers and findings stay in the evidence room.
+      setRows(room.requests.filter((r) => (r.status === "requested" || r.status === "rejected") && (r.source === "Standard" || r.source === "Other")));
     } catch (err: unknown) {
       toast("Could not load the documents required", requestErrorMessage(err), "info");
       setRows([]);

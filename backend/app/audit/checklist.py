@@ -37,6 +37,7 @@ class Context(NamedTuple):
     stock: bool
     fixed_assets: bool
     creditors: bool
+    loans: bool
 
 
 class StandardItem(NamedTuple):
@@ -46,26 +47,25 @@ class StandardItem(NamedTuple):
     applies: Callable[[Context], bool] = lambda ctx: True
 
 
+# The generic documents asked for on almost every audit: at most 15 apply to one entity (one constitution item at a time).
 STANDARD: tuple[StandardItem, ...] = (
     StandardItem("prior_year_fs", "Prior-year audited financial statements", ("Audited financial statements with notes", "Tax audit report (Form 3CA/3CB and 3CD), if audited under section 44AB")),
     StandardItem("prior_year_itr", "Prior-year income tax return", ("ITR acknowledgement", "Computation of total income")),
     StandardItem("form_26as", "Form 26AS, AIS and TIS for the year", ("Form 26AS", "Annual Information Statement (AIS)", "Taxpayer Information Summary (TIS)")),
     StandardItem("tax_challans", "Advance tax and self-assessment tax challans", ("Challans for every advance tax instalment", "Self-assessment tax challan, if paid")),
     StandardItem("registrations", "PAN and registration certificates", ("PAN card of the entity", "Shops and establishment, Udyam or other registrations held")),
-    StandardItem("related_parties", "Related parties and transactions with them", ("List of related parties and the relationship", "Transactions with each during the year")),
-    StandardItem("gst_registration", "GST registration certificates", ("Registration certificate for every GSTIN",), lambda ctx: ctx.gstin),
-    StandardItem("gstr1", "GSTR-1 returns", ("GSTR-1 for every month or quarter of the year",), lambda ctx: ctx.gstin),
-    StandardItem("gstr3b", "GSTR-3B returns", ("GSTR-3B for every month or quarter of the year",), lambda ctx: ctx.gstin),
-    StandardItem("gstr2b", "GSTR-2B statements", ("GSTR-2B for every month of the year",), lambda ctx: ctx.gstin),
-    StandardItem("gstr9", "GST annual return and reconciliation", ("GSTR-9", "GSTR-9C, if applicable"), lambda ctx: ctx.gstin),
-    StandardItem("tds_returns", "TDS returns and certificates", ("TDS returns (24Q, 26Q, 27Q) for every quarter", "Form 16 and 16A issued"), lambda ctx: ctx.tds),
-    StandardItem("tds_challans", "TDS challans", ("Challans for every TDS deposit",), lambda ctx: ctx.tds),
     StandardItem("company_records", "Company statutory records", ("Memorandum and Articles of Association", "Board and general meeting minutes", "Statutory registers"), lambda ctx: ctx.constitution == "company"),
     StandardItem("partnership_deed", "Partnership deed or LLP agreement", ("Deed or agreement with every amendment", "Partners' capital and interest working"), lambda ctx: ctx.constitution in {"partnership", "llp"}),
     StandardItem("trust_deed", "Trust deed and registrations", ("Trust deed", "12A/12AB and 80G registration certificates"), lambda ctx: ctx.constitution == "trust"),
-    StandardItem("msme", "MSME status of creditors", ("Udyam registration status of each creditor", "Ageing of amounts due to MSME creditors"), lambda ctx: ctx.creditors),
+    StandardItem("bank_statements", "Bank statements and reconciliations", ("Statement of every bank account for the full year", "Bank reconciliation statement as at the year end", "Balance confirmation from each bank as at the year end")),
+    StandardItem("balance_confirmations", "Balance confirmations from debtors and creditors", ("Confirmations from major debtors and creditors as at the year end", "Ageing of debtors and creditors")),
+    StandardItem("related_parties", "Related parties and transactions with them", ("List of related parties and the relationship", "Transactions with each during the year")),
+    StandardItem("gst_returns", "GST registrations and returns", ("Registration certificate for every GSTIN", "GSTR-1 and GSTR-3B for every month or quarter", "GSTR-2B for every month", "GSTR-9 and GSTR-9C, if applicable"), lambda ctx: ctx.gstin),
+    StandardItem("tds_returns", "TDS returns, certificates and challans", ("TDS returns (24Q, 26Q, 27Q) for every quarter", "Form 16 and 16A issued", "Challans for every TDS deposit"), lambda ctx: ctx.tds),
+    StandardItem("loans", "Loan statements and confirmations", ("Loan account statements for the year", "Sanction letters and repayment schedules", "Confirmation of the balance from each lender"), lambda ctx: ctx.loans),
+    StandardItem("fixed_asset_register", "Fixed asset register", ("Fixed asset register", "Purchase invoices for additions during the year", "Depreciation working under the Companies Act and the Income-tax Act"), lambda ctx: ctx.fixed_assets),
     StandardItem("stock", "Year-end stock statement", ("Physical verification record as at the year end", "Stock valuation and its basis"), lambda ctx: ctx.stock),
-    StandardItem("fixed_asset_register", "Fixed asset register", ("Fixed asset register", "Depreciation working under the Companies Act and the Income-tax Act"), lambda ctx: ctx.fixed_assets),
+    StandardItem("msme", "MSME status of creditors", ("Udyam registration status of each creditor", "Ageing of amounts due to MSME creditors"), lambda ctx: ctx.creditors),
 )
 
 
@@ -103,6 +103,7 @@ def checklist_items(entity: Any, snapshots: list[Any], materiality: Decimal | No
         stock=any(account_in_group(a, "Stock-in-hand") for a, *_ in active),
         fixed_assets=any(account_in_group(a, "Fixed Assets") for a, *_ in active),
         creditors=any(account_in_group(a, "Sundry Creditors") for a, *_ in active),
+        loans=any(account_in_group(a, *SECURED_GROUPS, *UNSECURED_GROUPS) for a, *_ in active),
     )
     items = [Item(f"std:{s.code}", s.title, _docs("Standard document for the tax audit.", s.documents)) for s in STANDARD if s.applies(ctx)]
 
