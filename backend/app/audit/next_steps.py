@@ -172,6 +172,44 @@ CATALOGUE: dict[str, NextStep] = {
     ),
 }
 
+# PF and ESI defaults (Code on Social Security 2020; Form 3CD clause 20(b) / Form 26 clause 27(b)).
+_PAYROLL_STEPS = {
+    "NOT_ENROLLED": ("{name}: eligible employee not enrolled",
+                     "Enrol the employee, get a {member}, and pay the contributions due from the date of eligibility with interest.",
+                     ("Joining date and monthly wage records for the employee", "{member} allotment, if any")),
+    "UNDER_DEDUCTED": ("{name} deducted short",
+                       "Quantify the shortfall per month and recover the employer's liability; check the wage base and the ceiling applied.",
+                       ("Salary structure and payslips for the months", "{name} working from the payroll software")),
+    "WAGE_50PCT_ADDBACK": ("{name} wages below the 50% rule",
+                           "Allowances above 50% of pay are wages under the Code: recompute contributions on the higher wages from 21 Nov 2025.",
+                           ("Salary structure showing basic, DA and allowances", "{name} working from the payroll software")),
+    "NO_RETURN": ("{name} return not provided",
+                  "Obtain the {ret} filed for the month before concluding on the month.",
+                  ("{ret} filed for the month", "Portal acknowledgement of the filing")),
+    "NOT_IN_RETURN": ("Employee missing from the {name} return",
+                      "Confirm why the employee is in payroll but not in the {ret}; file a revised or supplementary return if due.",
+                      ("{ret} filed for the month", "Employee's exit or exemption records, if any")),
+    "RETURN_VS_REGISTER": ("{name} return differs from payroll",
+                           "Reconcile the {ret} with the payroll register for the month and explain each difference.",
+                           ("{ret} filed for the month", "Payroll register for the month")),
+    "NOT_DEPOSITED": ("{name} not deposited",
+                      "Contributions are unpaid: quantify interest at 12% a year and estimated damages, and report the employee share in the tax audit.",
+                      ("{name} challans for the month", "Bank statement showing the payment", "{name} payable ledger")),
+    "LATE_DEPOSIT": ("{name} deposited late",
+                     "Quantify interest at 12% a year and estimated damages, and report the employee share in the tax audit.",
+                     ("{name} challans with payment dates", "Bank statement showing the payment dates")),
+    "BOOKS_VS_RETURN": ("{name} in the books differs from the return",
+                        "Reconcile the {name} payable ledger with the contributions due for the month.",
+                        ("{name} payable ledger", "Salary and contribution journals for the month")),
+    "YEAR_END_PAYABLE": ("{name} payable at year end is unexplained",
+                         "Agree the year-end {name} payable to unpaid contributions; trace the payment after year end.",
+                         ("{name} payable ledger", "Challans paid after year end", "Bank statement showing the payment")),
+}
+for _scheme, _name, _member, _ret in (("PF", "PF", "UAN", "ECR"), ("ESI", "ESI", "IP number", "ESI contribution file")):
+    for _code, (_title, _action, _documents) in _PAYROLL_STEPS.items():
+        _fill = {"name": _name, "member": _member, "ret": _ret}
+        CATALOGUE[f"{_scheme}-{_code}"] = NextStep(_title.format(**_fill), _action.format(**_fill), tuple(doc.format(**_fill) for doc in _documents))
+
 
 def rule_key(row: AuditException) -> str:
     return row.rule_id or row.rule_name

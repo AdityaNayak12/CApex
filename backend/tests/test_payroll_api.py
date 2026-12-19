@@ -2,7 +2,8 @@ import uuid
 
 from fastapi.testclient import TestClient
 
-from app.db.models import AuditActivity
+from app.audit.evidence import EvidenceRequest
+from app.db.models import AuditActivity, AuditException
 from app.main import app
 from conftest import TestingSessionLocal, sign_up
 from payroll_fixtures import challans_csv, ecr_text, esi_return_csv, register_csv
@@ -69,6 +70,11 @@ def test_pf_flow_is_scoped_idempotent_and_logged():
     assert [row["month"] for row in body["liabilities"]] == ["2026-04"]  # March 2026 is outside the period
     assert body["disallowances"] == []
     assert client.post(base + "/runs", headers=headers, json={"as_of": "2027-03-31"}).json()["id"] == body["id"]
+    with TestingSessionLocal() as db:
+        findings = db.query(AuditException).filter_by(engagement_id=engagement_id).all()
+        requests = db.query(EvidenceRequest).filter_by(engagement_id=engagement_id).count()
+    assert sorted(f.rule_id for f in findings) == ["PF-LATE_DEPOSIT", "PF-WAGE_50PCT_ADDBACK"]
+    assert {f.severity for f in findings} == {"error", "warning"} and requests == 2
 
     for item in body["exceptions"]:
         patched = client.patch(f"{base}/exceptions/{item['id']}", headers=headers, json={"state": "accepted", "rationale": "Agreed with client"})
