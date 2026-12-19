@@ -154,6 +154,26 @@ def test_mapping_precedence_ignores_older_year_mapping(dataset):
     assert build_account_rollforward(dataset)[0].line_item is None
 
 
+def test_mapping_lookup_matches_by_code_and_stays_linear_on_a_fully_mapped_book():
+    import time
+
+    n = 3000
+    dataset = {
+        "engagement_id": 77,
+        "financial_year": 2025,
+        "accounts": [{"id": i, "external_code": f"L{i}", "name": f"Ledger {i}"} for i in range(n)],
+        "snapshots": [{"ledger_account_id": i, "opening_balance": 0, "total_debits": 1, "total_credits": 0, "closing_balance": 1} for i in range(n)],
+        # Matched by code, not id: the lookup must keep both routes the scan had.
+        "mappings": [{"id": i, "ledger_account_id": None, "account_code": f"L{i}", "engagement_id": 77, "financial_year": 2025, "review_state": "APPROVED", "statement_section": "balance_sheet", "line_item": f"Item {i}"} for i in range(n)],
+    }
+
+    started = time.perf_counter()
+    rows = build_account_rollforward(dataset)
+
+    assert time.perf_counter() - started < 2  # the per-ledger scan took about 8 s here
+    assert {row.account_id: row.line_item for row in rows} == {i: f"Item {i}" for i in range(n)}
+
+
 def test_legacy_group_name_requires_reviewed_mapping(dataset):
     dataset.pop("mappings")
 

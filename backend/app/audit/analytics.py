@@ -10,7 +10,8 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any
 
 from app.financials.ageing import fifo_parts
 
@@ -139,43 +140,68 @@ def _account_for(snapshot: Any, by_id: dict[Any, Any], by_key: dict[str, Any]) -
     return None
 
 
-def _mapping_for(account: Any, account_id: Any, dataset: Any, mappings: Any = None) -> Any:
-    """Choose one mapping for the requested account and current dataset scope.
+def _numeric(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _mapping_lookup(dataset: Any, mappings: Any = None) -> Callable[[Any, Any], Any]:
+    """A function choosing one mapping for an account in the current dataset scope.
 
     The precedence is deliberately narrow: reviewed or pending mappings from
     the engagement's current financial year win over global current-year
     mappings. A mapping must have the current financial year and either the
     current engagement or no engagement scope; yearless and foreign mappings
     never classify a current-period account.
+
+    The mappings are indexed by ledger id and code once per build: scanning every
+    mapping for every ledger took about 15 minutes per roll-forward on a 22k-ledger
+    book with every ledger mapped.
     """
     raw = mappings if mappings is not None else _field(dataset, "mappings", _field(dataset, "account_mappings", ()))
+    current_year = _numeric(_field(dataset, "financial_year"))
+    engagement_id = _numeric(_field(dataset, "engagement_id"))
     if isinstance(raw, Mapping):
-        candidate = raw.get(account_id) or raw.get(str(account_id))
-        if candidate is not None:
-            raw = [candidate]
-        else:
-            raw = []
-    def numeric(value: Any) -> int | None:
-        if value is None or value == "":
-            return None
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            return None
+        def keyed(account: Any, account_id: Any) -> Any:
+            candidate = raw.get(account_id) or raw.get(str(account_id))
+            return _choose_mapping(account, account_id, [] if candidate is None else [candidate], current_year, engagement_id)
+        return keyed
+    # Index only the mappings the scan could accept; _choose_mapping re-checks each candidate.
+    by_id: dict[Any, list[tuple[int, Any]]] = defaultdict(list)
+    by_code: dict[str, list[tuple[int, Any]]] = defaultdict(list)
+    if current_year is not None:
+        for position, item in enumerate(_as_rows(raw)):
+            if _numeric(_field(item, "financial_year")) != current_year or _numeric(_field(item, "engagement_id")) not in {None, engagement_id}:
+                continue
+            by_id[_field(item, "ledger_account_id", _field(item, "account_id"))].append((position, item))
+            by_code[str(_field(item, "account_code", _field(item, "external_code")))].append((position, item))
 
-    current_year = numeric(_field(dataset, "financial_year"))
-    engagement_id = numeric(_field(dataset, "engagement_id"))
+    def indexed(account: Any, account_id: Any) -> Any:
+        account_code = _field(account, "external_code")
+        candidates = dict(by_id.get(account_id, ()))
+        if account_code:
+            candidates.update(by_code.get(str(account_code), ()))
+        # Original order matters: the scan keeps the first of equally ranked mappings.
+        return _choose_mapping(account, account_id, [candidates[position] for position in sorted(candidates)], current_year, engagement_id)
+    return indexed
+
+
+def _choose_mapping(account: Any, account_id: Any, items: list[Any], current_year: int | None, engagement_id: int | None) -> Any:
     candidates: list[Any] = []
     if current_year is None:
         return None
     account_code = _field(account, "external_code")
-    for item in _as_rows(raw):
+    for item in items:
         item_account_id = _field(item, "ledger_account_id", _field(item, "account_id"))
         item_code = _field(item, "account_code", _field(item, "external_code"))
         if item_account_id != account_id and not (account_code and str(item_code) == str(account_code)):
             continue
-        item_year = numeric(_field(item, "financial_year"))
-        item_engagement_id = numeric(_field(item, "engagement_id"))
+        item_year = _numeric(_field(item, "financial_year"))
+        item_engagement_id = _numeric(_field(item, "engagement_id"))
         if item_year != current_year or item_engagement_id not in {None, engagement_id}:
             continue
         candidates.append(item)
@@ -183,8 +209,8 @@ def _mapping_for(account: Any, account_id: Any, dataset: Any, mappings: Any = No
         return None
 
     def scope(item: Any) -> tuple[int, int, int]:
-        item_engagement_id = numeric(_field(item, "engagement_id"))
-        item_year = numeric(_field(item, "financial_year"))
+        item_engagement_id = _numeric(_field(item, "engagement_id"))
+        item_year = _numeric(_field(item, "financial_year"))
         # Exact engagement/current-year wins over global/current-year.
         if engagement_id is not None and item_engagement_id == engagement_id and item_year == current_year:
             rank = 3
@@ -243,11 +269,12 @@ def _source_ref(snapshot: Any, dataset: Any) -> dict[str, Any]:
 def build_account_rollforward(dataset: Any, *, mappings: Any = None) -> list[AnalyticsRow]:
     """Build account-level opening + movement = closing rows from snapshots."""
     by_id, by_key = _accounts(dataset)
+    mapping_for = _mapping_lookup(dataset, mappings)
     rows: list[AnalyticsRow] = []
     for snapshot in _snapshot_rows(dataset):
         account_id = _field(snapshot, "ledger_account_id", _field(snapshot, "account_id"))
         account = _account_for(snapshot, by_id, by_key)
-        mapping = _mapping_for(account, account_id, dataset, mappings)
+        mapping = mapping_for(account, account_id)
         opening = _decimal(_field(snapshot, "opening_balance"))
         debits = _decimal(_field(snapshot, "total_debits", _field(snapshot, "debits")))
         credits = _decimal(_field(snapshot, "total_credits", _field(snapshot, "credits")))
@@ -276,12 +303,12 @@ def build_account_rollforward(dataset: Any, *, mappings: Any = None) -> list[Ana
     return sorted(rows, key=lambda row: (str(row.account_code), str(row.account_name)))
 
 
-def build_lead_schedule(dataset: Any, statement: str = "balance_sheet", *, mappings: Any = None) -> list[AnalyticsRow]:
-    """Aggregate canonical roll-forward rows by reviewed Schedule III line."""
+def build_lead_schedule(dataset: Any, statement: str = "balance_sheet", *, mappings: Any = None, rollforward: list[AnalyticsRow] | None = None) -> list[AnalyticsRow]:
+    """Aggregate canonical roll-forward rows by reviewed Schedule III line; pass `rollforward` when it is already built."""
     target = str(statement).lower().replace("&", "and")
     target = "profit_loss" if target in {"profit_loss", "profit_and_loss", "profit and loss", "p&l", "pnl"} else "balance_sheet"
     grouped: dict[str, AnalyticsRow] = {}
-    for row in build_account_rollforward(dataset, mappings=mappings):
+    for row in rollforward if rollforward is not None else build_account_rollforward(dataset, mappings=mappings):
         if row.statement_section != target or not row.line_item:
             continue
         key = str(row.line_item)
@@ -649,8 +676,8 @@ def build_schedule_iii(
     for child in (monthly_trends, quarterly_trends, receivables_ageing, payables_ageing, fixed_assets, bank_reconciliation, related_party, loans_advances, contingent_liabilities):
         unsupported.extend(child.get("unsupported", []))
         missing_inputs.extend(child.get("missing_inputs", []))
-    balance_sheet = build_lead_schedule(dataset, statement="balance_sheet", mappings=mappings)
-    profit_and_loss = build_lead_schedule(dataset, statement="profit_loss", mappings=mappings)
+    balance_sheet = build_lead_schedule(dataset, statement="balance_sheet", rollforward=rollforward)
+    profit_and_loss = build_lead_schedule(dataset, statement="profit_loss", rollforward=rollforward)
     report = AnalyticsResult({
         "status": "partial" if mapping_exceptions or comparison["status"] != "ready" or unsupported else "ready",
         "entity_id": actual_entity if actual_entity is not None else entity_id,
