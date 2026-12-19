@@ -17,5 +17,6 @@
   "interest_rate": "0.12",
   "damages": {"bands": [{"below_months": null, "rate": "0.01"}]},
   "employee_share_test": {"kind": "labour_due_date", "section": "36(1)(va)", "form": "Form 3CD clause 20(b)"},
+  "employer_share_test": {"date": "2026-10-31", "section": "43B(b)", "form": "Form 3CD clause 26"},
   "tolerances": {"amount": "1"}
 }

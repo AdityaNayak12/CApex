@@ -28,7 +28,7 @@ from app.db.session import get_db
 from app.errors import public_detail
 from app.ingestion.limits import MAX_UPLOAD_BYTES, read_upload_limited
 from app.ingestion.source_common import AdapterValidationError
-from app.payroll import rulepack
+from app.payroll import rulepack, schedule
 from app.payroll.engine import compute, compute_esi
 from app.payroll.models import PayrollException, PayrollRun, PayrollSource
 from app.payroll.parsers import parse_challans, parse_ecr, parse_esi_return, parse_month, parse_register
@@ -271,6 +271,35 @@ def _run_or_404(db: Session, engagement: Engagement, scheme: str, run_id: int) -
     if row is None:
         raise HTTPException(status_code=404, detail=f"{SCHEMES[scheme]['name']} run not found")
     return row
+
+
+def tax_schedule(db: Session, engagement: Engagement) -> dict[str, Any] | None:
+    """Clause 20(b)/26 or Form 26 27(b)/32(a) from the latest PF and ESI runs; None before any run. Raises RulePackError if a run's pack is gone."""
+    runs = {}
+    for scheme in SCHEMES:
+        row = db.scalar(select(PayrollRun).where(PayrollRun.engagement_id == engagement.id, PayrollRun.scheme == scheme).order_by(PayrollRun.id.desc()))
+        if row is not None:
+            runs[scheme] = row
+    if not runs:
+        return None
+    packs = {scheme: rulepack.pack_by_version(row.pack_id, row.pack_version) for scheme, row in runs.items()}
+    return {**schedule.build({scheme: _run_payload(row) for scheme, row in runs.items()}, packs), "runs": {scheme: row.id for scheme, row in runs.items()}}
+
+
+@router.get(BASE + "/tax-schedule", dependencies=[Depends(limit_heavy)])
+def get_tax_schedule(engagement_id: int, format: Literal["json", "xlsx"] = "json", db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Tax-audit schedule for PF and ESI from the latest run of each."""
+    engagement = _engagement(db, engagement_id, current_user)
+    try:
+        built = tax_schedule(db, engagement)
+    except rulepack.RulePackError as exc:
+        raise HTTPException(status_code=409, detail=f"{public_detail(exc)}; run PF and ESI again") from exc
+    if built is None:
+        raise HTTPException(status_code=404, detail="Run PF or ESI first")
+    if format == "xlsx":
+        return Response(schedule.to_xlsx(built), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="payroll-tax-schedule-{engagement.id}.xlsx"'})
+    return _jsonable(built)
 
 
 @router.get(PREFIX + "/runs")

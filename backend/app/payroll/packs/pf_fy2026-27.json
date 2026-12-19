@@ -18,5 +18,6 @@
   "interest_rate": "0.12",
   "damages": {"bands": [{"below_months": "2", "rate": "0.0025"}, {"below_months": "4", "rate": "0.005"}, {"below_months": null, "rate": "0.01"}]},
   "employee_share_test": {"kind": "return_due_date", "date": "2027-10-31", "section": "29(1)(e)", "form": "Form 26 clause 27(b)"},
+  "employer_share_test": {"date": "2027-10-31", "section": "37", "form": "Form 26 clause 32(a)"},
   "tolerances": {"amount": "1"}
 }
