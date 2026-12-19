@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import Any, Iterable, Mapping
 
 from app.payroll.rulepack import RulePack
@@ -134,6 +134,102 @@ def compute(pack: RulePack, register: list[Mapping[str, Any]], ecrs: Mapping[str
             "due_total": due_total, "has_return": ecr is not None, **deposit,
         })
 
+    return _result(pack, register, liabilities, exceptions, disallowances)
+
+
+def esi_share(wages: Decimal, rate: Decimal) -> Decimal:
+    """ESI contributions are rounded up to the next rupee."""
+    return (wages * rate).quantize(Decimal("1"), rounding=ROUND_CEILING)
+
+
+def contribution_period(month: str) -> str:
+    """Start month of the ESI contribution period (April-September or October-March) holding `month`."""
+    year, number = (int(part) for part in month.split("-"))
+    if 4 <= number <= 9:
+        return f"{year:04d}-04"
+    return f"{year if number >= 10 else year - 1:04d}-10"
+
+
+def compute_esi(pack: RulePack, register: list[Mapping[str, Any]], returns: Mapping[str, list[Mapping[str, Any]]],
+                challans: list[Mapping[str, Any]], *, as_of: date) -> dict[str, Any]:
+    """returns: wage month -> ESI contribution file rows. Same output shape as compute()."""
+    tolerance = pack.tolerance
+    ee_rate, er_rate = pack.rate("employee"), pack.rate("employer")
+    # An employee is covered from the first month in a contribution period with gross wages within the ceiling to the
+    # end of that period, even if wages later rise above it.
+    covered_from: dict[tuple[str, str], str] = {}
+    for row in sorted(register, key=lambda r: r["month"]):
+        key = (row["employee_id"], contribution_period(row["month"]))
+        if key not in covered_from and 0 < row["gross"] <= pack.ceiling(row["month"]):
+            covered_from[key] = row["month"]
+
+    exceptions: list[dict[str, Any]] = []
+    by_month: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for row in register:
+        by_month[row["month"]].append(row)
+    paid_by_month: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for challan in challans:
+        paid_by_month[challan["month"]].append(challan)
+
+    liabilities, disallowances = [], []
+    for month in sorted(set(by_month) | set(returns) | set(paid_by_month)):
+        rows, filed, paid = by_month.get(month, []), returns.get(month), paid_by_month.get(month, [])
+        ceiling = pack.ceiling(month)
+        statutory = ZERO
+        covered = []
+        for row in rows:
+            start = covered_from.get((row["employee_id"], contribution_period(month)))
+            if start is None or month < start:
+                continue  # wages above the ceiling: not covered this period
+            # shortcut: the employee share is not waived for average daily wages up to Rs 176; needs days worked in the register.
+            expected = esi_share(row["gross"], ee_rate)
+            if not row["ip_number"]:
+                exceptions.append(_exception("NOT_ENROLLED", period=month, employee=row, amount=expected, register_rows=[row["source_row_number"]],
+                                             explanation=f"{row['employee_id']} is covered by ESI for {month} (gross {row['gross']:,.2f}, ceiling {ceiling:,.0f}) but has no IP number; ESI of {expected} was due."))
+                continue
+            covered.append(row)
+            statutory += expected
+            shortfall = expected - row["employee_esi"]
+            if shortfall > tolerance:
+                carried = f" Covered since {start} for the contribution period, although wages now exceed {ceiling:,.0f}." if row["gross"] > ceiling else ""
+                exceptions.append(_exception("UNDER_DEDUCTED", period=month, employee=row, amount=shortfall, uan=row["ip_number"], register_rows=[row["source_row_number"]],
+                                             explanation=f"{row['employee_id']}: employee ESI deducted {row['employee_esi']} against {expected} due on gross {row['gross']:,.2f} at {ee_rate * 100:g}%.{carried}"))
+
+        if filed is None:
+            if covered:
+                exceptions.append(_exception("NO_RETURN", period=month, register_rows=[r["source_row_number"] for r in covered],
+                                             explanation=f"No ESI contribution file loaded for wage month {month}; the register has {len(covered)} covered employees."))
+        else:
+            in_return = {member["ip_number"]: member for member in filed}
+            in_register = {row["ip_number"]: row for row in covered}
+            for ip_number, row in in_register.items():
+                member = in_return.get(ip_number)
+                if member is None:
+                    exceptions.append(_exception("NOT_IN_RETURN", period=month, employee=row, uan=ip_number, amount=row["employee_esi"], register_rows=[row["source_row_number"]],
+                                                 explanation=f"{row['employee_id']} (IP {ip_number}) is covered in the register for {month} but not in the ESI contribution file."))
+                elif abs(member["wages"] - row["gross"]) > tolerance:
+                    exceptions.append(_exception("RETURN_VS_REGISTER", period=month, employee=row, uan=ip_number, amount=abs(member["wages"] - row["gross"]),
+                                                 register_rows=[row["source_row_number"]], ecr_rows=[member["source_row_number"]],
+                                                 explanation=f"{row['employee_id']} (IP {ip_number}): wages {member['wages']:,.2f} in the ESI contribution file vs gross {row['gross']:,.2f} in payroll."))
+            for ip_number, member in in_return.items():
+                if ip_number not in in_register:
+                    exceptions.append(_exception("RETURN_VS_REGISTER", period=month, uan=ip_number, amount=member["wages"], ecr_rows=[member["source_row_number"]],
+                                                 explanation=f"IP {ip_number} ({member['name']}) is in the ESI contribution file for {month} but is not a covered employee in the payroll register."))
+
+        if filed is not None:
+            employee_share = sum((esi_share(m["wages"], ee_rate) for m in filed), ZERO)
+            employer_share = sum((esi_share(m["wages"], er_rate) for m in filed), ZERO)
+        else:
+            employee_share = sum((r["employee_esi"] for r in covered), ZERO)
+            employer_share = sum((esi_share(r["gross"], er_rate) for r in covered), ZERO)
+        due_total = employee_share + employer_share
+        deposit = _deposits(pack, month, due_total=due_total, employee_share=employee_share, paid=paid, as_of=as_of,
+                            exceptions=exceptions, disallowances=disallowances)
+        liabilities.append({
+            "month": month, "employees": len(covered), "ceiling": ceiling, "statutory_employee_share": statutory,
+            "deducted": sum((r["employee_esi"] for r in covered), ZERO), "employee_share": employee_share, "employer_share": employer_share,
+            "due_total": due_total, "has_return": filed is not None, **deposit,
+        })
     return _result(pack, register, liabilities, exceptions, disallowances)
 
 
