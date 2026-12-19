@@ -194,7 +194,7 @@ def _fingerprint(kind: str, source_rows: list[dict[str, Any]], book_rows: list[d
             return None
         filename, media_type, metadata, content = value
         return {"filename": filename, "media_type": media_type, "metadata": metadata, "sha256": hashlib.sha256(content).hexdigest() if content is not None else None}
-    body = {"kind": kind, "source": source_rows, "book": book_rows, "tolerances": {"amount": format(amount_tolerance, "f")}, "evidence_reference": evidence_reference or {}, "source_file": [file_identity(item) for item in source_file] if isinstance(source_file, list) else file_identity(source_file), "book_file": file_identity(book_file)}
+    body = {"kind": kind, "source": source_rows, "book": book_rows, "tolerances": {"amount": format(amount_tolerance, "f")}, "evidence_reference": evidence_reference or {}, "source_file": [file_identity(item) for item in source_file] if isinstance(source_file, list) else file_identity(source_file), "book_file": [file_identity(item) for item in book_file] if isinstance(book_file, list) else file_identity(book_file)}
     body = json.dumps(body, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(body.encode()).hexdigest()
 
@@ -384,8 +384,8 @@ def _tally_books(db: Session, engagement: Engagement, kind: str, *, summary: boo
     return rows, (name, "application/json", metadata, None)
 
 
-def _create(db: Session, engagement: Engagement, user: User, payload: ReconciliationInput, *, source_rows: list[dict[str, Any]] | None = None, book_rows: list[dict[str, Any]] | None = None, source_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, book_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, source_parts: list[tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]] | None = None, response: Response | None = None) -> Reconciliation:
-    """source_parts: several statutory files (e.g. one GSTR-2B per month), each stored as its own source and matched together."""
+def _create(db: Session, engagement: Engagement, user: User, payload: ReconciliationInput, *, source_rows: list[dict[str, Any]] | None = None, book_rows: list[dict[str, Any]] | None = None, source_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, book_file: tuple[str, str, dict[str, Any], bytes | None] | None = None, source_parts: list[tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]] | None = None, book_parts: list[tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]] | None = None, response: Response | None = None) -> Reconciliation:
+    """source_parts / book_parts: several statutory or books files (e.g. one GSTR-2B per month, a purchase register per quarter), each stored as its own source and matched together."""
     require_role(user, *WRITE_ROLES)
     require_mutable_engagement(engagement)
     if source_parts is not None:
@@ -394,8 +394,13 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
     else:
         source_rows = _row_payload(source_rows if source_rows is not None else payload.source_rows, "source")
         parts = [(source_rows, source_file)]
-    book_rows = _row_payload(book_rows if book_rows is not None else payload.book_rows, "book")
-    fingerprint = _fingerprint(payload.kind, source_rows, book_rows, amount_tolerance=payload.amount_tolerance, evidence_reference=payload.evidence_reference, source_file=[file_data for _, file_data in parts] if source_parts is not None else source_file, book_file=book_file)
+    if book_parts is not None:
+        books = [(_row_payload(rows, "book"), file_data) for rows, file_data in book_parts]
+        book_rows = [row for rows, _ in books for row in rows]
+    else:
+        book_rows = _row_payload(book_rows if book_rows is not None else payload.book_rows, "book")
+        books = [(book_rows, book_file)]
+    fingerprint = _fingerprint(payload.kind, source_rows, book_rows, amount_tolerance=payload.amount_tolerance, evidence_reference=payload.evidence_reference, source_file=[file_data for _, file_data in parts] if source_parts is not None else source_file, book_file=[file_data for _, file_data in books] if book_parts is not None else book_file)
     if payload.idempotency_key:
         existing = db.scalar(select(Reconciliation).where(Reconciliation.engagement_id == engagement.id, Reconciliation.kind == payload.kind, Reconciliation.idempotency_key == payload.idempotency_key))
         if existing is not None:
@@ -418,7 +423,7 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
     db.add(reconciliation)
     db.flush()
     source_ids: list[int] = []
-    for role, rows, file_data in [*(("statutory", rows, file_data) for rows, file_data in parts), ("book", book_rows, book_file)]:
+    for role, rows, file_data in [*(("statutory", rows, file_data) for rows, file_data in parts), *(("book", rows, file_data) for rows, file_data in books)]:
         if not rows and file_data is None:
             continue
         filename, media_type, metadata, raw_evidence = file_data or (
@@ -443,7 +448,7 @@ def _create(db: Session, engagement: Engagement, user: User, payload: Reconcilia
         db.add(source)
         db.flush()
         source_ids.append(source.id)
-    if any(file_data is not None and str(file_data[2].get("validation_status", "validated")) == "evidence_only" for file_data in (*(file_data for _, file_data in parts), book_file)):
+    if any(file_data is not None and str(file_data[2].get("validation_status", "validated")) == "evidence_only" for file_data in (*(file_data for _, file_data in parts), *(file_data for _, file_data in books))):
         reconciliation.status = "imported"
         reconciliation.source_total = Decimal("0")
         reconciliation.matched_total = Decimal("0")
@@ -497,16 +502,40 @@ def create_reconciliation(engagement_id: int, payload: ReconciliationInput, resp
     return _response(_create(db, _engagement(db, engagement_id, current_user), current_user, payload, response=response))
 
 
-def _read_book_file(upload: UploadFile) -> tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]:
-    try:
-        content = read_upload_limited(upload, MAX_UPLOAD_BYTES)
-    except ValueError as exc:
-        raise HTTPException(status_code=413, detail=public_detail(exc)) from exc
-    try:
-        rows, media, validation_status, metadata, evidence = parse_reconciliation_file(upload.filename or "book", content)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
-    return rows, (upload.filename or "book", media, {**metadata, "validation_status": validation_status}, evidence)
+def _read_book_files(uploads: list[UploadFile]) -> list[tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]]:
+    """Several books files (e.g. a purchase register per quarter) make one books side: rows only, no file twice, row ids made unique per file."""
+    if len(uploads) > MAX_SOURCE_FILES:
+        raise HTTPException(status_code=413, detail=f"Upload at most {MAX_SOURCE_FILES} books files at a time.")
+    parts: list[tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]] = []
+    seen: set[str] = set()
+    total = 0
+    for upload in uploads:
+        name = upload.filename or "book"
+
+        def named(message: str) -> str:
+            return f"{name}: {message}" if len(uploads) > 1 else message
+
+        try:
+            content = read_upload_limited(upload, MAX_UPLOAD_BYTES - total)
+        except ValueError as exc:
+            raise HTTPException(status_code=413, detail=named(public_detail(exc))) from exc
+        total += len(content)
+        digest = hashlib.sha256(content).hexdigest()
+        if digest in seen:
+            continue  # the same file picked twice
+        seen.add(digest)
+        try:
+            rows, media, validation_status, metadata, evidence = parse_reconciliation_file(name, content)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=named(public_detail(exc))) from exc
+        if validation_status == "evidence_only" and len(uploads) > 1:
+            raise HTTPException(status_code=422, detail=named("Books files must be CSV or XLSX with rows; a PDF cannot be matched."))
+        parts.append((rows, (name, media, {**metadata, "validation_status": validation_status}, evidence)))
+    if len(parts) > 1:
+        for index, (rows, _) in enumerate(parts, 1):
+            for row in rows:  # CSV ids fall back to row order or the invoice number: both can repeat across files
+                row["row_id"] = f"B{index}:{row['row_id']}"
+    return parts
 
 
 @router.post("/engagements/{engagement_id}/reconciliations/import", response_model=ReconciliationResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
@@ -520,7 +549,7 @@ def import_reconciliation(
     source_file: UploadFile | None = File(None),
     statutory_file: UploadFile | None = File(None),
     statutory: UploadFile | None = File(None),
-    book_file: UploadFile | None = File(None),
+    book_file: list[UploadFile] | None = File(None),
     book: UploadFile | None = File(None),
     books: UploadFile | None = File(None),
     book_ledger_id: int | None = Form(None),
@@ -580,8 +609,13 @@ def import_reconciliation(
     source_status = "evidence_only" if parsed[0][3] == "evidence_only" else "validated"
     book_data = None
     book_rows: list[dict[str, Any]] = []
-    selected_book = book_file or book or books
+    book_parts = None
+    selected_books = book_file or [upload for upload in (book, books) if upload is not None][:1]
+    selected_book = selected_books[0] if selected_books else None
     engagement = _engagement(db, engagement_id, current_user)
+    if len(selected_books) > 1 and normalized_kind == "bank":
+        # The bank statement summary reads the books closing balance from its one books source.
+        raise HTTPException(status_code=422, detail="Upload one books file for a bank reconciliation.")
     if book_ledger_id is not None:
         if normalized_kind != "bank":
             raise HTTPException(status_code=422, detail="Books from a ledger are only for bank reconciliations.")
@@ -602,16 +636,20 @@ def import_reconciliation(
     elif selected_book is None and source_rows and source_status != "evidence_only":
         # Without books every source row would be reported MISSING; a PDF source is evidence only and needs none.
         raise HTTPException(status_code=422, detail="A books file (book_file) is required to reconcile the source rows.")
-    if selected_book is not None:
-        book_rows, book_data = _read_book_file(selected_book)
+    if selected_books:
+        read = _read_book_files(selected_books)
+        if len(read) == 1:  # one file keeps the single-file fingerprint
+            book_rows, book_data = read[0]
+        else:
+            book_parts = read
     files_data = [(name, media, {**metadata, "validation_status": status_}, evidence) for name, _, media, status_, metadata, evidence in parsed]
     shas = [hashlib.sha256(evidence).hexdigest() if evidence else None for *_, evidence in files_data]
     if len(parsed) == 1:
         payload = ReconciliationInput(kind=normalized_kind, amount_tolerance=amount_tolerance, idempotency_key=idempotency_key, evidence_reference={"source_sha256": shas[0]})
-        row = _create(db, engagement, current_user, payload, source_rows=source_rows, book_rows=book_rows, source_file=files_data[0], book_file=book_data, response=response)
+        row = _create(db, engagement, current_user, payload, source_rows=source_rows, book_rows=book_rows, source_file=files_data[0], book_file=book_data, book_parts=book_parts, response=response)
     else:
         payload = ReconciliationInput(kind=normalized_kind, amount_tolerance=amount_tolerance, idempotency_key=idempotency_key, evidence_reference={"source_sha256": shas})
-        row = _create(db, engagement, current_user, payload, book_rows=book_rows, source_parts=[(rows, file_data) for (_, rows, *_), file_data in zip(parsed, files_data)], book_file=book_data, response=response)
+        row = _create(db, engagement, current_user, payload, book_rows=book_rows, source_parts=[(rows, file_data) for (_, rows, *_), file_data in zip(parsed, files_data)], book_file=book_data, book_parts=book_parts, response=response)
     return _response(row)
 
 
@@ -680,7 +718,7 @@ def _statutory_rows(row: Reconciliation) -> list[dict[str, Any]]:
 def _rematch(db: Session, row: Reconciliation) -> None:
     """Rebuild matches and exceptions from the stored sources (explanations on the old exceptions are discarded)."""
     statutory = _statutory_rows(row)
-    books = next((source.rows for source in row.sources if source.source_role == "book"), [])
+    books = [item for source in row.sources if source.source_role == "book" for item in source.rows]
     if any(source.validation_status == "evidence_only" for source in row.sources):
         row.status = "imported"
         return
@@ -722,15 +760,15 @@ def run_reconciliation(engagement_id: int, reconciliation_id: int, db: Session =
 
 
 @router.post("/engagements/{engagement_id}/reconciliations/{reconciliation_id}/books", response_model=ReconciliationResponse, dependencies=[Depends(limit_heavy)])
-def add_reconciliation_books(engagement_id: int, reconciliation_id: int, book_file: UploadFile = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Attach the books file to a reconciliation imported without one, then re-match it."""
+def add_reconciliation_books(engagement_id: int, reconciliation_id: int, book_file: list[UploadFile] = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Attach the books file(s) to a reconciliation imported without one, then re-match it."""
     engagement = _engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)
     require_role(current_user, *WRITE_ROLES)
-    rows, (filename, media_type, metadata, evidence) = _read_book_file(book_file)
-    if metadata.get("validation_status") == "evidence_only":
+    parts = _read_book_files(book_file)
+    if any(metadata.get("validation_status") == "evidence_only" for _, (_, _, metadata, _) in parts):
         raise HTTPException(status_code=422, detail="The books file must be a CSV or XLSX with rows; a PDF cannot be matched.")
-    rows = _row_payload(rows, "book")
+    parts = [(_row_payload(rows, "book"), file_data) for rows, file_data in parts]
     # Lock before the attach-once check so two concurrent uploads cannot both add a books file.
     row = lock_row(db, Reconciliation, reconciliation_id, Reconciliation.engagement_id == engagement.id)
     if row is None:
@@ -740,29 +778,34 @@ def add_reconciliation_books(engagement_id: int, reconciliation_id: int, book_fi
     _reject_discarded(row)
     if any(source.source_role == "book" for source in row.sources):
         raise HTTPException(status_code=409, detail="This reconciliation already has a books file; import a new reconciliation to use a different one")
+    if len(parts) > 1 and row.kind == "bank":
+        raise HTTPException(status_code=422, detail="Upload one books file for a bank reconciliation.")
     try:  # validate the books (e.g. numeric fields) before anything is stored
-        _match(row, _statutory_rows(row), rows, [])
+        _match(row, _statutory_rows(row), [item for rows, _ in parts for item in rows], [])
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
-    content_sha256 = _source_hash(rows, evidence)
-    row.sources.append(ReconciliationSource(
-        source_role="book",
-        original_filename=filename,
-        media_type=media_type,
-        content_sha256=content_sha256,
-        validation_status=str(metadata.get("validation_status", "validated")),
-        row_count=len(rows),
-        rows=rows,
-        evidence_reference=metadata,
-        raw_evidence=evidence,
-        imported_by_user_id=current_user.id,
-    ))
+    added = []
+    for rows, (filename, media_type, metadata, evidence) in parts:
+        content_sha256 = _source_hash(rows, evidence)
+        added.append({"filename": filename, "sha256": content_sha256})
+        row.sources.append(ReconciliationSource(
+            source_role="book",
+            original_filename=filename,
+            media_type=media_type,
+            content_sha256=content_sha256,
+            validation_status=str(metadata.get("validation_status", "validated")),
+            row_count=len(rows),
+            rows=rows,
+            evidence_reference=metadata,
+            raw_evidence=evidence,
+            imported_by_user_id=current_user.id,
+        ))
     db.flush()
     _rematch(db, row)
-    # The inputs now include the books, so the fingerprint chains the original one with the books file.
-    row.input_fingerprint = hashlib.sha256(json.dumps({"previous": row.input_fingerprint, "book_file": {"filename": filename, "sha256": content_sha256}}, sort_keys=True).encode()).hexdigest()
+    # The inputs now include the books, so the fingerprint chains the original one with the books file(s).
+    row.input_fingerprint = hashlib.sha256(json.dumps({"previous": row.input_fingerprint, "book_file": added[0] if len(added) == 1 else added}, sort_keys=True).encode()).hexdigest()
     row.updated_at = utcnow()
-    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=row.entity_id, engagement_id=row.engagement_id, action="reconciliation.books_added", object_type="reconciliation", object_id=row.id, metadata={"status": row.status, "filename": filename})
+    append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=row.entity_id, engagement_id=row.engagement_id, action="reconciliation.books_added", object_type="reconciliation", object_id=row.id, metadata={"status": row.status, "filename": ", ".join(item["filename"] for item in added)})
     db.commit()
     db.refresh(row)
     return _response(row)
