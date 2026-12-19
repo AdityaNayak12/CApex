@@ -65,3 +65,10 @@ def test_page_size_is_capped():
 def test_browser_can_read_the_total_across_origins():
     res = client.get("/health", headers={"Origin": "http://localhost:5173"})
     assert "X-Total-Count" in res.headers["access-control-expose-headers"]
+
+
+def test_json_responses_are_gzipped_when_the_client_accepts_it():
+    headers, engagement_id, _ = _seed(40)
+    big = client.get(f"/engagements/{engagement_id}/findings", headers={**headers, "Accept-Encoding": "gzip"})
+    assert big.headers.get("content-encoding") == "gzip" and len(big.json()) == 40
+    assert "content-encoding" not in client.get(f"/engagements/{engagement_id}/findings", headers={**headers, "Accept-Encoding": "identity"}).headers
