@@ -222,6 +222,8 @@ test("every kind has a guide; TDS kinds point to the TDS page; only bank gets a 
     assert.ok(g.source && g.books && g.matchedOn, value);
   }
   assert.equal(RECON_GUIDES.tds_26as.note.to, "/app/tds");
+  assert.equal(RECON_GUIDES.pf.note.to, "/app/payroll");
+  assert.equal(RECON_GUIDES.esi.note.to, "/app/payroll");
   assert.equal(RECON_GUIDES.gst_2b_purchases.note, undefined);
   assert.match(RECON_GUIDES.bank.books, /no extra file/);
 });
