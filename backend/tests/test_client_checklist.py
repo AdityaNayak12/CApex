@@ -32,11 +32,11 @@ def test_standard_items_follow_the_entity_and_its_ledgers():
     bare = {item.key for item in checklist_items(_entity(), [], None)}
     assert "std:form_26as" in bare and "std:prior_year_itr" in bare
     assert {"std:bank_statements", "std:balance_confirmations"} <= bare
-    assert not bare & {"std:gst_returns", "std:tds_returns", "std:loans", "std:partnership_deed", "std:stock", "std:msme"}
+    assert not bare & {"std:gst_returns", "std:tds_returns", "std:pf_esi", "std:loans", "std:partnership_deed", "std:stock", "std:msme"}
 
-    snapshots = [_ledger("TDS Payable", "Duties & Taxes", -500), _ledger("Closing Stock", "Stock-in-hand", 900), _ledger("Acme", "Sundry Creditors", -10), _ledger("SBI Term Loan", "Secured Loans", -100)]
+    snapshots = [_ledger("TDS Payable", "Duties & Taxes", -500), _ledger("Closing Stock", "Stock-in-hand", 900), _ledger("Acme", "Sundry Creditors", -10), _ledger("SBI Term Loan", "Secured Loans", -100), _ledger("ESIC Payable", "Duties & Taxes", -40)]
     keys = {item.key for item in checklist_items(_entity(gstin="27AAAAA0000A1Z5", constitution="Partnership"), snapshots, None)}
-    assert {"std:gst_returns", "std:tds_returns", "std:loans", "std:partnership_deed", "std:stock", "std:msme"} <= keys
+    assert {"std:gst_returns", "std:tds_returns", "std:pf_esi", "std:loans", "std:partnership_deed", "std:stock", "std:msme"} <= keys
     assert "std:company_records" not in keys
 
 
