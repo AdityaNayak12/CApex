@@ -14,7 +14,8 @@ import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Iterable, Mapping
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 from app.financials import cash_flow
 from app.financials.formatpack import FormatPack, _canon
