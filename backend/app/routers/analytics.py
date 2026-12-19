@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import OrderedDict
 from datetime import date
 from decimal import Decimal
 import functools
@@ -22,7 +23,9 @@ from app.auth.security import get_current_user
 from app.db.models import (
     AccountMapping,
     AuditException,
+    BalanceCheckpoint,
     Entity,
+    FinancialPeriod,
     ImportBatch,
     JournalEntry,
     JournalLine,
@@ -233,7 +236,6 @@ def _dataset_for_engagement(db: Session, engagement: Engagement, *, with_lines: 
             TrialBalanceSnapshot.period_end == prior_end,
         ).order_by(TrialBalanceSnapshot.id)
     ).all()
-    from app.db.models import FinancialPeriod
     prior_ids = set(db.scalars(select(ImportBatch.id).join(FinancialPeriod, FinancialPeriod.id == ImportBatch.financial_period_id).where(ImportBatch.entity_id == engagement.entity_id, ImportBatch.status == "ACTIVE", FinancialPeriod.period_start == prior_start, FinancialPeriod.period_end == prior_end)).all())
     prior = [row for row in prior if row.import_batch_id in prior_ids]
     mapping_rows = db.scalars(
@@ -297,13 +299,74 @@ def _persist_findings(db: Session, engagement: Engagement, report: dict[str, Any
         ))
 
 
+# Built reports by (engagement, inputs stamp), oldest first. A full-year report is large, so hold only a few.
+_REPORTS: OrderedDict[tuple[int, str], dict[str, Any]] = OrderedDict()
+_REPORTS_HELD = 4
+_REPORTS_LOCK = threading.Lock()
+
+
+def _inputs_stamp(db: Session, engagement: Engagement) -> str:
+    """Identity of every row the report reads, from a few small queries instead of the full-year load.
+
+    Imported rows are only ever added or deleted, never edited, so a table's count and highest id stand for
+    its rows; ledger accounts (renamed by a re-sync) and mappings (edited by reviewers) go in whole.
+    shortcut: count and highest id assume ids are never reused, as Postgres sequences guarantee; SQLite can reuse
+    the top id after a delete, so a same-size re-import there may serve the old report until the next restart.
+    """
+    entity_id = engagement.entity_id
+
+    def rows(query: Any) -> list[list[Any]]:
+        return [list(row) for row in db.execute(query).all()]
+
+    def size(model: Any) -> list[Any]:
+        return list(db.execute(select(func.count(model.id), func.max(model.id)).where(model.entity_id == entity_id)).one())
+
+    parts = [
+        engagement.id, engagement.period_start, engagement.period_end,
+        rows(
+            select(
+                ImportBatch.id, ImportBatch.status, ImportBatch.kind, ImportBatch.source_family, ImportBatch.content_sha256,
+                ImportBatch.coverage_start, ImportBatch.coverage_end, FinancialPeriod.period_start, FinancialPeriod.period_end,
+            )
+            .join(FinancialPeriod, FinancialPeriod.id == ImportBatch.financial_period_id)
+            .where(ImportBatch.entity_id == entity_id).order_by(ImportBatch.id)
+        ),
+        size(JournalEntry), size(TrialBalanceSnapshot), size(BalanceCheckpoint),
+        rows(
+            select(LedgerAccount.id, LedgerAccount.external_code, LedgerAccount.name, LedgerAccount.group_name, LedgerAccount.normal_balance)
+            .where(LedgerAccount.entity_id == entity_id).order_by(LedgerAccount.id)
+        ),
+        rows(select(AccountMapping.id, AccountMapping.updated_at).where(AccountMapping.entity_id == entity_id).order_by(AccountMapping.id)),
+    ]
+    return hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()
+
+
+def _report(db: Session, engagement: Engagement, stamp: str | None = None) -> dict[str, Any]:
+    """The cached report while its inputs are unchanged; otherwise build it. Callers must not mutate it."""
+    key = (engagement.id, stamp or _inputs_stamp(db, engagement))
+    with _REPORTS_LOCK:
+        report = _REPORTS.get(key)
+        if report is not None:
+            _REPORTS.move_to_end(key)
+            return report
+    return _build_report(db, engagement, key)
+
+
 @one_heavy_build_at_a_time
-def _report(db: Session, engagement: Engagement) -> dict[str, Any]:
+def _build_report(db: Session, engagement: Engagement, key: tuple[int, str]) -> dict[str, Any]:
+    with _REPORTS_LOCK:
+        if key in _REPORTS:  # another request built it while this one waited for the lock
+            return _REPORTS[key]
     dataset = _dataset_for_engagement(db, engagement)
     report = build_schedule_iii(dataset, entity_id=engagement.entity_id)
     _persist_findings(db, engagement, report)
     if db.new:  # a repeat visit finds nothing new, so skip the write
         db.commit()
+    # Cached only once its findings are saved: a cache hit skips the persist.
+    with _REPORTS_LOCK:
+        _REPORTS[key] = report
+        while len(_REPORTS) > _REPORTS_HELD:
+            _REPORTS.popitem(last=False)
     return report
 
 
