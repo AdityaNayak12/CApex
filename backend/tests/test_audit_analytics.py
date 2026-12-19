@@ -598,17 +598,24 @@ def test_analytics_report_is_cached_until_its_inputs_change(db_session_fixture, 
 
     first = client.get(url, headers=auth)
     assert first.status_code == 200
+    etag = first.headers["ETag"]
+    assert first.headers["Cache-Control"] == "private, no-cache"
 
-    # Unchanged inputs: nothing is rebuilt.
+    # Unchanged inputs: the browser's copy is still good, and nothing is rebuilt.
+    unchanged = client.get(url, headers={**auth, "If-None-Match": etag})
+    assert unchanged.status_code == 304
+    assert unchanged.content == b""
     again = client.get(url, headers=auth)
     assert again.json() == first.json()
     assert client.get(f"{url}/rollforward", headers=auth).status_code == 200
     assert len(builds) == 1
 
-    # A re-sync renames the ledger: the report is rebuilt.
+    # A re-sync renames the ledger: the old ETag no longer matches and the report is rebuilt.
     account.name = "Cash at bank"
     db.commit()
-    assert client.get(url, headers=auth).status_code == 200
+    changed = client.get(url, headers={**auth, "If-None-Match": etag})
+    assert changed.status_code == 200
+    assert changed.headers["ETag"] != etag
     assert len(builds) == 2
 
     # So does a newly imported balance.
@@ -618,6 +625,6 @@ def test_analytics_report_is_cached_until_its_inputs_change(db_session_fixture, 
         opening_balance=Decimal("0"), total_debits=Decimal("10"), total_credits=Decimal("0"), closing_balance=Decimal("10"),
     ))
     db.commit()
-    assert client.get(url, headers=auth).status_code == 200
+    assert client.get(url, headers={**auth, "If-None-Match": changed.headers["ETag"]}).status_code == 200
     assert len(builds) == 3
     db.close()

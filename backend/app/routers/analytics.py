@@ -6,10 +6,11 @@ from decimal import Decimal
 import functools
 import hashlib
 import json
+import secrets
 import threading
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -303,6 +304,8 @@ def _persist_findings(db: Session, engagement: Engagement, report: dict[str, Any
 _REPORTS: OrderedDict[tuple[int, str], dict[str, Any]] = OrderedDict()
 _REPORTS_HELD = 4
 _REPORTS_LOCK = threading.Lock()
+# New per process: a deploy may change how reports are built, so an ETag from the last one must not match.
+_PROCESS_TOKEN = secrets.token_hex(8)
 
 
 def _inputs_stamp(db: Session, engagement: Engagement) -> str:
@@ -322,7 +325,7 @@ def _inputs_stamp(db: Session, engagement: Engagement) -> str:
         return list(db.execute(select(func.count(model.id), func.max(model.id)).where(model.entity_id == entity_id)).one())
 
     parts = [
-        engagement.id, engagement.period_start, engagement.period_end,
+        _PROCESS_TOKEN, engagement.id, engagement.period_start, engagement.period_end,
         rows(
             select(
                 ImportBatch.id, ImportBatch.status, ImportBatch.kind, ImportBatch.source_family, ImportBatch.content_sha256,
@@ -373,12 +376,20 @@ def _build_report(db: Session, engagement: Engagement, key: tuple[int, str]) -> 
 @router.get("/engagements/{engagement_id}/analytics")
 def get_analytics(
     engagement_id: int,
+    request: Request,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     engagement = get_engagement(db, engagement_id, current_user)
     _entity(db, engagement, current_user)
-    return _report(db, engagement)
+    stamp = _inputs_stamp(db, engagement)
+    # no-cache: the browser keeps the report but asks each time; an unchanged one comes back as an empty 304.
+    headers = {"ETag": f'"{stamp}"', "Cache-Control": "private, no-cache"}
+    if stamp in request.headers.get("if-none-match", ""):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    response.headers.update(headers)
+    return _report(db, engagement, stamp)
 
 
 _TB_FINDING = {
@@ -446,8 +457,8 @@ def compare_client_trial_balance(
 
 
 @router.get("/engagements/{engagement_id}/analytics/schedule-iii")
-def get_schedule_iii(engagement_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return get_analytics(engagement_id, current_user, db)
+def get_schedule_iii(engagement_id: int, request: Request, response: Response, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return get_analytics(engagement_id, request, response, current_user, db)
 
 
 @router.get("/engagements/{engagement_id}/analytics/rollforward")
