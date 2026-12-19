@@ -160,3 +160,41 @@ def test_a_sale_is_b2b_when_only_the_voucher_carries_the_customer_gstin():
     assert [r["reference"] for r in rows] == ["4A"]
     register, _ = tally_books.sales_register([sale], ledgers)
     assert register[0]["gstin"] == "09AAKCR5540B1ZG"
+
+
+def _return_sheet(client, headers, url, body):
+    import io
+
+    from openpyxl import load_workbook
+
+    export = client.get(f"{url.rsplit('/', 1)[0]}/{body['id']}/export", headers=headers)
+    assert export.status_code == 200, export.text
+    book = load_workbook(io.BytesIO(export.content))
+    assert book.sheetnames == ["Summary", "Return vs books", "Exceptions", "Matched"]
+    rows = [row for row in book["Return vs books"].iter_rows(values_only=True) if row and row[0]]
+    header = next(row for row in rows if row[0] == "Table")
+    return {row[0]: dict(zip(header, row)) for row in rows[rows.index(header) + 1:]}
+
+
+def test_gstr1_pdf_export_lists_each_return_table_beside_the_tally_books():
+    client, headers, url = _zenith_with_books()
+    body = _import(client, headers, url, "gstr1_sales", "1.pdf", fx.gstr1_pdf(), "application/pdf")
+    table = _return_sheet(client, headers, url, body)
+    b2b = fx.figures()["gstr1"]["4A"]
+    assert table["4A"]["Value (return)"] == table["4A"]["Value (books)"] == float(b2b["value"])
+    assert table["4A"]["IGST difference"] == 0 and table["4A"]["Result"] == "Agrees"
+    assert table["5 + 7"]["Result"] == "Agrees"
+
+
+def test_gstr1_pdf_export_totals_an_uploaded_register_for_the_return_month():
+    client, headers, url = _zenith_with_books()
+    lines = ["Type,Supplier Invoice Date,Taxable Value,IGST Amount,CGST Amount,SGST Amount,Cess Amount"]
+    for sale in fx.figures()["b2b_sales"]:
+        lines.append(f"B2B,15-01-2026,{sale['taxable']},{sale['igst']},{sale['cgst']},{sale['sgst']},{sale['cess']}")
+    lines.append("B2B,15-12-2025,999,0,0,0,0")  # another month: not in this return
+    response = client.post(url, headers=headers, data={"kind": "gstr1_sales"}, files={"source_file": ("1.pdf", fx.gstr1_pdf(), "application/pdf"), "book_file": ("register.csv", "\n".join(lines).encode(), "text/csv")})
+    assert response.status_code == 201, response.text
+    table = _return_sheet(client, headers, url, response.json())
+    assert table["4A"]["Result"] == "Agrees" and table["4A"]["Value (books)"] == float(fx.figures()["gstr1"]["4A"]["value"])
+    # The register has no B2C rows in January: 0 in the books against the return's B2C figure.
+    assert table["5 + 7"]["Value (books)"] == 0 and table["5 + 7"]["Result"] == "Differs"
