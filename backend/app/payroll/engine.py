@@ -1,0 +1,182 @@
+"""PF engine: per employee-month, compare what the law requires, what payroll deducted, what the ECR returned
+and what the challans deposited; then deposit timing, interest, estimated damages and the employee-share
+tax disallowance. Pure function of its inputs and the rule pack, like app/tds/engine.py.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any, Iterable, Mapping
+
+from app.payroll.rulepack import RulePack
+
+ZERO = Decimal("0")
+DAYS_IN_YEAR = Decimal("365")
+DAYS_IN_MONTH = Decimal("30")
+OWNERS = {
+    "NOT_ENROLLED": "client", "UNDER_DEDUCTED": "client", "WAGE_50PCT_ADDBACK": "client",
+    "NO_RETURN": "client", "NOT_IN_RETURN": "client", "RETURN_VS_REGISTER": "client",
+    "NOT_DEPOSITED": "client", "LATE_DEPOSIT": "client",
+}
+
+
+def rupees(value: Decimal) -> Decimal:
+    return value.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+
+
+def _paise(value: Decimal) -> Decimal:
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _exception(code: str, *, explanation: str, period: str, amount: Decimal = ZERO, interest: Decimal = ZERO, damages: Decimal = ZERO,
+               employee: Mapping[str, Any] | None = None, uan: str | None = None, register_rows: Iterable[int] = (), ecr_rows: Iterable[int] = (),
+               trrns: Iterable[str] = ()) -> dict[str, Any]:
+    return {
+        "code": code, "owner": OWNERS[code],
+        "employee_id": employee["employee_id"] if employee else None,
+        "employee_name": employee.get("name") if employee else None,
+        "uan": uan if uan is not None else (employee or {}).get("uan"),
+        "period": period, "amount": _paise(amount), "interest": _paise(interest), "damages": _paise(damages),
+        "explanation": explanation,
+        "lineage": {"register_rows": sorted(set(register_rows)), "ecr_rows": sorted(set(ecr_rows)), "trrns": sorted(set(trrns))},
+    }
+
+
+def pf_wages(pack: RulePack, row: Mapping[str, Any]) -> Decimal:
+    """Wages under the Code: basic + DA, raised to half of gross when allowances exceed 50% of total pay."""
+    if pack.fifty_percent_rule(row["month"]):
+        return max(row["basic_da"], row["gross"] / 2)
+    return row["basic_da"]
+
+
+def _late(pack: RulePack, amount: Decimal, due: date, paid: date) -> tuple[int, Decimal, Decimal]:
+    days = (paid - due).days
+    if days <= 0 or amount <= 0:
+        return 0, ZERO, ZERO
+    months = Decimal(days) / DAYS_IN_MONTH
+    interest = amount * pack.interest_rate * Decimal(days) / DAYS_IN_YEAR
+    damages = amount * pack.damages_rate(months) * months
+    return days, interest, damages
+
+
+def compute(pack: RulePack, register: list[Mapping[str, Any]], ecrs: Mapping[str, list[Mapping[str, Any]]],
+            challans: list[Mapping[str, Any]], *, as_of: date) -> dict[str, Any]:
+    """ecrs: wage month -> ECR member rows. Returns liabilities (one per wage month), exceptions, disallowances and summary."""
+    tolerance = pack.tolerance
+    ee_rate = pack.rate("employee")
+    exceptions: list[dict[str, Any]] = []
+    by_month: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for row in register:
+        by_month[row["month"]].append(row)
+    paid_by_month: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for challan in challans:
+        paid_by_month[challan["month"]].append(challan)
+
+    liabilities, disallowances = [], []
+    for month in sorted(set(by_month) | set(ecrs) | set(paid_by_month)):
+        rows, ecr, paid = by_month.get(month, []), ecrs.get(month), paid_by_month.get(month, [])
+        ceiling = pack.ceiling(month)
+        statutory = ZERO
+        for row in rows:
+            wages = pf_wages(pack, row)
+            expected = rupees(min(wages, ceiling) * ee_rate)
+            if not row["uan"]:
+                if wages <= ceiling:
+                    exceptions.append(_exception("NOT_ENROLLED", period=month, employee=row, amount=expected, register_rows=[row["source_row_number"]],
+                                                 explanation=f"{row['employee_id']} has PF wages of {wages:,.2f} (ceiling {ceiling:,.0f}) but no UAN; PF of {expected} was due."))
+                continue  # above the ceiling without a UAN: an excluded employee
+            statutory += expected
+            shortfall = expected - row["employee_pf"]
+            if shortfall > tolerance:
+                on_basic = rupees(min(row["basic_da"], ceiling) * ee_rate)
+                addback = wages > row["basic_da"] and row["employee_pf"] + tolerance >= on_basic
+                code = "WAGE_50PCT_ADDBACK" if addback else "UNDER_DEDUCTED"
+                why = (f"PF was worked on basic + DA of {row['basic_da']:,.2f}; allowances exceed 50% of gross {row['gross']:,.2f}, so wages are {wages:,.2f}"
+                       if addback else f"PF wages {min(wages, ceiling):,.2f} at {ee_rate * 100:g}%")
+                exceptions.append(_exception(code, period=month, employee=row, amount=shortfall, register_rows=[row["source_row_number"]],
+                                             explanation=f"{row['employee_id']}: employee PF deducted {row['employee_pf']} against {expected} due. {why}."))
+
+        if ecr is None:
+            if rows:
+                exceptions.append(_exception("NO_RETURN", period=month, register_rows=[r["source_row_number"] for r in rows],
+                                             explanation=f"No ECR loaded for wage month {month}; the register has {len(rows)} employees."))
+        else:
+            in_ecr = {member["uan"]: member for member in ecr}
+            in_register = {row["uan"]: row for row in rows if row["uan"]}
+            for uan, row in in_register.items():
+                member = in_ecr.get(uan)
+                if member is None:
+                    exceptions.append(_exception("NOT_IN_RETURN", period=month, employee=row, amount=row["employee_pf"], register_rows=[row["source_row_number"]],
+                                                 explanation=f"{row['employee_id']} (UAN {uan}) is in the register for {month} but not in the ECR."))
+                elif abs(member["ee_share"] - row["employee_pf"]) > tolerance:
+                    exceptions.append(_exception("RETURN_VS_REGISTER", period=month, employee=row, amount=abs(member["ee_share"] - row["employee_pf"]),
+                                                 register_rows=[row["source_row_number"]], ecr_rows=[member["source_row_number"]],
+                                                 explanation=f"{row['employee_id']} (UAN {uan}): ECR employee share {member['ee_share']} vs {row['employee_pf']} deducted in payroll."))
+            for uan, member in in_ecr.items():
+                if uan not in in_register:
+                    exceptions.append(_exception("RETURN_VS_REGISTER", period=month, uan=uan, amount=member["ee_share"], ecr_rows=[member["source_row_number"]],
+                                                 explanation=f"UAN {uan} ({member['name']}) is in the ECR for {month} but not in the payroll register."))
+
+        employee_share = sum((m["ee_share"] for m in ecr), ZERO) if ecr is not None else sum((r["employee_pf"] for r in rows if r["uan"]), ZERO)
+        employer_share = sum((m["eps_share"] + m["er_share"] for m in ecr), ZERO) if ecr is not None else employee_share  # 12% + 12%
+        due_total = employee_share + employer_share
+        deposited = sum((c["total"] for c in paid), ZERO)
+        due_on = pack.due_date(month)
+        paid_on = max((c["paid_on"] for c in paid), default=None)
+        trrns = [c["trrn"] for c in paid]
+        short = due_total - deposited
+        if due_total > 0 and (not paid or short > tolerance):
+            # shortcut: challan totals include admin and EDLI charges, so a small shortfall can hide behind them; phase 3 splits accounts.
+            unpaid = due_total if not paid else short
+            days, interest, damages = _late(pack, unpaid, due_on, as_of)
+            exceptions.append(_exception("NOT_DEPOSITED", period=month, amount=unpaid, interest=interest, damages=damages, trrns=trrns,
+                                         explanation=f"PF of {due_total} for {month} was due by {due_on:%d %b %Y}; challans show {deposited}. {days} days outstanding at {as_of:%d %b %Y}."))
+        if paid_on and paid_on > due_on:
+            days, interest, damages = _late(pack, min(deposited, due_total), due_on, paid_on)
+            exceptions.append(_exception("LATE_DEPOSIT", period=month, amount=min(deposited, due_total), interest=interest, damages=damages, trrns=trrns,
+                                         explanation=f"PF for {month} was paid on {paid_on:%d %b %Y}, {days} days after the {due_on:%d %b %Y} due date. Damages are an estimate; EPFO levies them after notice."))
+
+        test = pack.share_test
+        test_date = due_on if test["kind"] == "labour_due_date" else date.fromisoformat(test["date"])
+        share_paid_on = paid_on if paid and short <= tolerance else None
+        if employee_share > 0 and (share_paid_on is None or share_paid_on > test_date):
+            disallowances.append({"month": month, "section": test["section"], "form": test["form"], "employee_share": employee_share,
+                                  "due_date": due_on, "test_date": test_date, "paid_on": share_paid_on, "amount": employee_share})
+        liabilities.append({
+            "month": month, "employees": len(rows), "ceiling": ceiling, "statutory_employee_share": statutory,
+            "deducted": sum((r["employee_pf"] for r in rows), ZERO), "employee_share": employee_share, "employer_share": employer_share,
+            "due_total": due_total, "deposited": deposited, "due_date": due_on, "paid_on": paid_on, "has_return": ecr is not None, "trrns": trrns,
+            "employee_share_paid_on": share_paid_on,
+        })
+
+    counts: dict[str, int] = defaultdict(int)
+    for item in exceptions:
+        counts[item["code"]] += 1
+    summary = {
+        "months": len(liabilities),
+        "employees": len({row["employee_id"] for row in register}),
+        "employee_share": sum((row["employee_share"] for row in liabilities), ZERO),
+        "employer_share": sum((row["employer_share"] for row in liabilities), ZERO),
+        "deposited": sum((row["deposited"] for row in liabilities), ZERO),
+        "interest": sum((item["interest"] for item in exceptions), ZERO),
+        "damages_estimate": sum((item["damages"] for item in exceptions), ZERO),
+        "disallowed_employee_share": sum((row["amount"] for row in disallowances), ZERO),
+        "exception_counts": dict(counts),
+        "gates": _gates(counts),
+    }
+    return {"liabilities": liabilities, "exceptions": exceptions, "disallowances": disallowances, "summary": summary}
+
+
+def _gates(counts: Mapping[str, int]) -> list[dict[str, Any]]:
+    def gate(key: str, label: str, codes: list[str], waivable: bool = True) -> dict[str, Any]:
+        found = sum(counts.get(code, 0) for code in codes)
+        return {"key": key, "label": label, "passed": not found, "detail": f"{found} exceptions" if found else "no exceptions", "codes": codes, "waivable": waivable}
+
+    return [
+        gate("returns_loaded", "Every wage month in the register has an ECR", ["NO_RETURN"], waivable=False),
+        gate("statutory_minimum", "Deductions meet the statutory minimum", ["NOT_ENROLLED", "UNDER_DEDUCTED", "WAGE_50PCT_ADDBACK"]),
+        gate("returns_vs_register", "ECR agrees with the payroll register", ["NOT_IN_RETURN", "RETURN_VS_REGISTER"]),
+        gate("deposits", "Every month deposited in full by the due date", ["NOT_DEPOSITED", "LATE_DEPOSIT"]),
+    ]
