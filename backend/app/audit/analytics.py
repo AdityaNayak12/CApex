@@ -302,12 +302,12 @@ def build_account_rollforward(dataset: Any, *, mappings: Any = None) -> list[Ana
     return sorted(rows, key=lambda row: (str(row.account_code), str(row.account_name)))
 
 
-def build_lead_schedule(dataset: Any, statement: str = "balance_sheet", *, mappings: Any = None) -> list[AnalyticsRow]:
-    """Aggregate canonical roll-forward rows by reviewed Schedule III line."""
+def build_lead_schedule(dataset: Any, statement: str = "balance_sheet", *, mappings: Any = None, rollforward: list[AnalyticsRow] | None = None) -> list[AnalyticsRow]:
+    """Aggregate canonical roll-forward rows by reviewed Schedule III line; pass `rollforward` when it is already built."""
     target = str(statement).lower().replace("&", "and")
     target = "profit_loss" if target in {"profit_loss", "profit_and_loss", "profit and loss", "p&l", "pnl"} else "balance_sheet"
     grouped: dict[str, AnalyticsRow] = {}
-    for row in build_account_rollforward(dataset, mappings=mappings):
+    for row in rollforward if rollforward is not None else build_account_rollforward(dataset, mappings=mappings):
         if row.statement_section != target or not row.line_item:
             continue
         key = str(row.line_item)
@@ -675,8 +675,8 @@ def build_schedule_iii(
     for child in (monthly_trends, quarterly_trends, receivables_ageing, payables_ageing, fixed_assets, bank_reconciliation, related_party, loans_advances, contingent_liabilities):
         unsupported.extend(child.get("unsupported", []))
         missing_inputs.extend(child.get("missing_inputs", []))
-    balance_sheet = build_lead_schedule(dataset, statement="balance_sheet", mappings=mappings)
-    profit_and_loss = build_lead_schedule(dataset, statement="profit_loss", mappings=mappings)
+    balance_sheet = build_lead_schedule(dataset, statement="balance_sheet", rollforward=rollforward)
+    profit_and_loss = build_lead_schedule(dataset, statement="profit_loss", rollforward=rollforward)
     report = AnalyticsResult({
         "status": "partial" if mapping_exceptions or comparison["status"] != "ready" or unsupported else "ready",
         "entity_id": actual_entity if actual_entity is not None else entity_id,
