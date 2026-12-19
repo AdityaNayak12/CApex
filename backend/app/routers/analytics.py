@@ -6,12 +6,11 @@ import functools
 import hashlib
 import json
 import threading
-from types import SimpleNamespace
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_role, get_engagement
@@ -126,15 +125,13 @@ def _snapshot_payload(snapshot: TrialBalanceSnapshot) -> dict[str, Any]:
     }
 
 
-def _line_due_date(line: Any) -> Any:
-    dimensions = line.dimensions or {}
-    metadata = line.source_metadata or {}
-    for values in (dimensions, metadata):
-        if isinstance(values, dict):
-            due_date = values.get("due_date") or values.get("invoice_due_date") or values.get("payment_due_date")
-            if due_date is not None:
-                return due_date
-    return None
+def _line_due_date() -> Any:
+    """The line's first due date, from its dimensions then its source metadata, read in SQL.
+
+    Decoding every line's JSON in Python took seconds on a full year, and the due date is all analytics reads from it.
+    """
+    keys = ("due_date", "invoice_due_date", "payment_due_date")
+    return func.coalesce(*(func.nullif(column[key].as_string(), "") for column in (JournalLine.dimensions, JournalLine.source_metadata) for key in keys))
 
 
 # One full-year build at a time per process: each needs ~450 MB, and two at once (the
@@ -171,7 +168,10 @@ def _dataset_for_engagement(db: Session, engagement: Engagement, *, with_lines: 
     resolution, active_ids, snapshots = _active_snapshots(db, engagement)
     year = resolution.get("financial_year") or requested_year
 
-    accounts = db.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id).order_by(LedgerAccount.id)).all()
+    accounts = db.execute(
+        select(LedgerAccount.id, LedgerAccount.external_code, LedgerAccount.name, LedgerAccount.group_name, LedgerAccount.normal_balance)
+        .where(LedgerAccount.entity_id == engagement.entity_id).order_by(LedgerAccount.id)
+    ).all()
     account_payload = [
         {
             "id": account.id,
@@ -188,7 +188,7 @@ def _dataset_for_engagement(db: Session, engagement: Engagement, *, with_lines: 
         select(
             JournalEntry.id, JournalEntry.source_document_id, JournalEntry.posting_date, JournalEntry.document_date,
             JournalLine.id, JournalLine.ledger_account_id, JournalLine.amount, JournalLine.side,
-            JournalLine.customer, JournalLine.supplier, JournalLine.dimensions, JournalLine.source_metadata,
+            JournalLine.customer, JournalLine.supplier, _line_due_date(),
         )
         .outerjoin(JournalLine, JournalLine.journal_entry_id == JournalEntry.id)
         .where(JournalEntry.entity_id == engagement.entity_id, JournalEntry.import_batch_id.in_(active_ids))
@@ -200,9 +200,9 @@ def _dataset_for_engagement(db: Session, engagement: Engagement, *, with_lines: 
         line_query = line_query.where(JournalEntry.posting_date <= engagement.period_end)
     account_by_id = {account.id: account for account in accounts}
     entries_by_id: dict[int, dict[str, Any]] = {}
-    # Stream the rows: a full year's lines with their JSON metadata, fetched at once, ran the server out of memory.
+    # Stream the rows: a full year's lines fetched at once ran the server out of memory.
     rows = db.execute(line_query, execution_options={"yield_per": 2000}) if active_ids and with_lines else ()
-    for entry_id, document_id, posting_date, document_date, line_id, account_id, amount, side, customer, supplier, dimensions, metadata in rows:
+    for entry_id, document_id, posting_date, document_date, line_id, account_id, amount, side, customer, supplier, due_date in rows:
         entry = entries_by_id.get(entry_id)
         if entry is None:
             entry = entries_by_id[entry_id] = {"id": entry_id, "source_document_id": document_id, "posting_date": posting_date, "document_date": document_date, "lines": []}
@@ -216,8 +216,7 @@ def _dataset_for_engagement(db: Session, engagement: Engagement, *, with_lines: 
             "side": side,
             "customer": customer,
             "supplier": supplier,
-            # dimensions and source_metadata stay out: the engine reads them only for the due date, taken here.
-            "due_date": _line_due_date(SimpleNamespace(dimensions=dimensions, source_metadata=metadata)),
+            "due_date": due_date,
             "account_name": getattr(account, "name", None),
             "account_group": getattr(account, "group_name", None),
             "source_ref": {"journal_entry_id": entry_id, "journal_line_id": line_id, "source_document_id": document_id},
