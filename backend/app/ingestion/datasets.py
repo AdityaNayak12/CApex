@@ -210,13 +210,22 @@ def _batch_report_state(
     return partial
 
 
+# Plain columns, not ORM objects: the resolver reads only these, and building full objects
+# (JSON columns included) for every ledger and checkpoint took seconds on a full year.
+_ACCOUNT_COLUMNS = (LedgerAccount.id, LedgerAccount.entity_id, LedgerAccount.external_code, LedgerAccount.name)
+_CHECKPOINT_COLUMNS = (
+    BalanceCheckpoint.id, BalanceCheckpoint.import_batch_id, BalanceCheckpoint.entity_id, BalanceCheckpoint.ledger_account_id,
+    BalanceCheckpoint.balance_date, BalanceCheckpoint.balance, BalanceCheckpoint.currency,
+)
+
+
 def _load_account_keys(session: Session, entity_id: int, account_ids: set[int]) -> dict[int, str]:
     accounts = session.execute(
-        select(LedgerAccount).where(
+        select(*_ACCOUNT_COLUMNS).where(
             LedgerAccount.entity_id == entity_id,
             LedgerAccount.id.in_(account_ids),
         )
-    ).scalars().all()
+    ).all()
     by_id = {account.id: account for account in accounts}
     return {account_id: _account_key(by_id.get(account_id), account_id) for account_id in account_ids}
 
@@ -240,10 +249,10 @@ def _resolve_baseline(
         and _source_family(batch.source, batch.source_family) == family
     ]
     checkpoint_rows = session.execute(
-        select(BalanceCheckpoint).where(
+        select(*_CHECKPOINT_COLUMNS).where(
             BalanceCheckpoint.import_batch_id.in_({batch.id for batch in checkpoint_batches} or {-1}),
         ).order_by(BalanceCheckpoint.id)
-    ).scalars().all()
+    ).all()
     target_checkpoint_batches = [
         batch for batch in checkpoint_batches
         if any(
@@ -271,10 +280,10 @@ def _resolve_baseline(
         row for row in checkpoint_rows
         if row.import_batch_id in checkpoint_source_ids
     ] if checkpoint_source_ids else session.execute(
-        select(BalanceCheckpoint).where(
+        select(*_CHECKPOINT_COLUMNS).where(
             BalanceCheckpoint.import_batch_id.in_(source_ids or {-1}),
         ).order_by(BalanceCheckpoint.id)
-    ).scalars().all()
+    ).all()
     target_rows = [row for row in rows if row.balance_date == target_date]
     if not target_rows and family == "tally":
         target_rows = [row for row in rows if row.balance_date == year_start]
@@ -286,8 +295,8 @@ def _resolve_baseline(
     coverage_report = dict(baseline_report.get("baseline_coverage") or {})
     row_account_ids = {row.ledger_account_id for row in rows}
     accounts = session.execute(
-        select(LedgerAccount).where(LedgerAccount.id.in_(row_account_ids or {-1}))
-    ).scalars().all()
+        select(*_ACCOUNT_COLUMNS).where(LedgerAccount.id.in_(row_account_ids or {-1}))
+    ).all()
     accounts_by_id = {account.id: account for account in accounts}
     baseline_errors = []
     for row in rows:
@@ -304,8 +313,8 @@ def _resolve_baseline(
 
     account_ids = {row.ledger_account_id for row in target_rows}
     entity_accounts = session.execute(
-        select(LedgerAccount).where(LedgerAccount.entity_id == entity_id)
-    ).scalars().all()
+        select(*_ACCOUNT_COLUMNS).where(LedgerAccount.entity_id == entity_id)
+    ).all()
     expected_codes = {
         _account_key(account, account.id): account.id
         for account in entity_accounts
@@ -512,8 +521,8 @@ def resolve_active_dataset(
                 )
         account_ids_in_journal = {line.ledger_account_id for line in lines}
         journal_accounts = session.execute(
-            select(LedgerAccount).where(LedgerAccount.id.in_(account_ids_in_journal or {-1}))
-        ).scalars().all()
+            select(*_ACCOUNT_COLUMNS).where(LedgerAccount.id.in_(account_ids_in_journal or {-1}))
+        ).all()
         journal_accounts_by_id = {account.id: account for account in journal_accounts}
         for line in lines:
             parent = entry_by_id.get(line.journal_entry_id)
