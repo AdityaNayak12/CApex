@@ -74,7 +74,7 @@ export default function ReconciliationsPage() {
   const [mode, setMode] = useState<"files" | "rows">("files");
   const [kind, setKind] = useState<ReconciliationKind>("gst_2b_purchases");
   const [sourceFiles, setSourceFiles] = useState<File[]>([]);
-  const [bookFile, setBookFile] = useState<File | null>(null);
+  const [bookFiles, setBookFiles] = useState<File[]>([]);
   const [bankLedgers, setBankLedgers] = useState<BankLedger[]>([]);
   const [bookLedgerId, setBookLedgerId] = useState<number | null>(null);
   const [amountTolerance, setAmountTolerance] = useState("0.01");
@@ -153,7 +153,7 @@ export default function ReconciliationsPage() {
       toast("Source file required", "Choose a CSV, XLSX, or PDF evidence file first.", "info");
       return;
     }
-    if (mode === "files" && !bookFile && !ledgerBooks && !fromTally && sourceFiles.some((f) => booksFileRequired(f.name))) {
+    if (mode === "files" && !bookFiles.length && !ledgerBooks && !fromTally && sourceFiles.some((f) => booksFileRequired(f.name))) {
       toast(`${bookFileLabel(kind)} required`, "Without it every source row is reported as missing. It is optional only for a PDF source.", "info");
       return;
     }
@@ -176,11 +176,11 @@ export default function ReconciliationsPage() {
     }
     setImporting(true);
     try {
-      if (mode === "files" && sourceFiles.length) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFiles, ledgerBooks ? null : bookFile, idempotencyKey, ledgerBooks ? bookLedgerId : null, { amount }, fromTally);
+      if (mode === "files" && sourceFiles.length) await importReconciliation(BASE_URL, authFetch, engagementId, kind, sourceFiles, ledgerBooks ? [] : bookFiles, idempotencyKey, ledgerBooks ? bookLedgerId : null, { amount }, fromTally);
       else await createReconciliation(BASE_URL, authFetch, engagementId, { kind, source_rows: sourceRows, book_rows: bookRows, idempotency_key: idempotencyKey });
       toast(mode === "files" ? "Reconciliation imported" : "Reconciliation created");
       setSourceFiles([]);
-      setBookFile(null);
+      setBookFiles([]);
       setSourceJson("");
       setBookJson("");
       setFileInputs((n) => n + 1);
@@ -328,10 +328,11 @@ export default function ReconciliationsPage() {
                     key={`b${fileInputs}`}
                     type="file"
                     accept=".csv,.xlsx,.pdf"
+                    multiple={kind !== "bank"}
                     disabled={ledgerBooks}
                     className={inputCls}
                     onChange={(e) => {
-                      setBookFile(e.target.files?.[0] ?? null);
+                      setBookFiles(Array.from(e.target.files ?? []));
                       setIdempotencyKey(newIdempotencyKey());
                     }}
                   />
@@ -481,7 +482,7 @@ export function ReconDetailPage() {
   const [side, setSide] = useState<"reasons" | "inputs">("reasons");
   const [explainId, setExplainId] = useState<number | null>(null);
   const [explainText, setExplainText] = useState("");
-  const [booksFile, setBooksFile] = useState<File | null>(null);
+  const [booksFiles, setBooksFiles] = useState<File[]>([]);
   const [booksInput, setBooksInput] = useState(0);
   const requestSequence = useRef(0);
 
@@ -585,11 +586,11 @@ export function ReconDetailPage() {
   const explained = row.exceptions - open;
 
   const addBooks = async () => {
-    if (engagementId === null || !booksFile) return;
+    if (engagementId === null || !booksFiles.length) return;
     if (explained > 0 && !window.confirm("Adding the books file re-matches this reconciliation and clears the explanations already given. Continue?")) return;
-    const ok = await run(() => addReconciliationBooks(BASE_URL, authFetch, engagementId, recon.id, booksFile), "Books file added and re-matched");
+    const ok = await run(() => addReconciliationBooks(BASE_URL, authFetch, engagementId, recon.id, booksFiles), booksFiles.length > 1 ? "Books files added and re-matched" : "Books file added and re-matched");
     if (ok) {
-      setBooksFile(null);
+      setBooksFiles([]);
       setBooksInput((n) => n + 1);
     }
   };
@@ -683,9 +684,9 @@ export function ReconDetailPage() {
             <div className="flex items-end gap-2">
               <label className={labelCls}>
                 {bookFileLabel(recon.kind)}
-                <input key={`books${booksInput}`} type="file" accept=".csv,.xlsx" className={inputCls} onChange={(e) => setBooksFile(e.target.files?.[0] ?? null)} />
+                <input key={`books${booksInput}`} type="file" accept=".csv,.xlsx" multiple={recon.kind !== "bank"} className={inputCls} onChange={(e) => setBooksFiles(Array.from(e.target.files ?? []))} />
               </label>
-              <button disabled={saving || !booksFile} onClick={() => void addBooks()} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">
+              <button disabled={saving || !booksFiles.length} onClick={() => void addBooks()} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">
                 <Upload className="size-4" /> Add and re-match
               </button>
             </div>
