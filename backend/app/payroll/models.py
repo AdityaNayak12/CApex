@@ -1,4 +1,4 @@
-"""Persistence for payroll statutory runs (PF now, ESI next): uploaded sources, runs and exceptions."""
+"""Persistence for payroll statutory runs (PF and ESI): uploaded sources, ledger mappings, runs and exceptions."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ class PayrollSource(Base):
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
     engagement_id: Mapped[int] = mapped_column(ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False, index=True)
     entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
-    scheme: Mapped[str] = mapped_column(String(10), nullable=False)  # pf
+    scheme: Mapped[str] = mapped_column(String(10), nullable=False)  # pf | esi | payroll (the shared register)
     kind: Mapped[str] = mapped_column(String(20), nullable=False)  # register | return | challan
     original_filename: Mapped[str] = mapped_column(String(512), nullable=False)
     content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -31,6 +31,22 @@ class PayrollSource(Base):
     raw_evidence: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
     uploaded_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+
+
+class PayrollLedgerMapping(Base):
+    """User-confirmed role of a ledger for the books tie-out; entity-scoped so it carries to the next year."""
+
+    __tablename__ = "payroll_ledger_mappings"
+    __table_args__ = (UniqueConstraint("entity_id", "ledger_account_id", name="uq_payroll_ledger_mapping_ledger"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    ledger_account_id: Mapped[int] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="CASCADE"), nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)  # pf_payable | esi_payable | none
+    rationale: Mapped[str] = mapped_column(String(2000), nullable=False)
+    confirmed_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
 
 
 class PayrollRun(Base):
