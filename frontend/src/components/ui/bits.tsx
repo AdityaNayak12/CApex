@@ -192,10 +192,10 @@ export function Td({ children, right, mono, className }: { children?: React.Reac
   return <td className={cn("px-3 py-2.5 align-middle text-[13px]", right && "text-right", mono && "mono", className)}>{children}</td>;
 }
 
-export function Avatar({ initials, size = 7 }: { initials: string; size?: number }) {
+export function Avatar({ initials, size = 7, className }: { initials: string; size?: number; className?: string }) {
   return (
     <span
-      className="inline-flex shrink-0 items-center justify-center rounded-full bg-teal/20 font-semibold text-teal"
+      className={cn("inline-flex shrink-0 items-center justify-center rounded-full bg-teal/20 font-semibold text-teal", className)}
       style={{ width: size * 4, height: size * 4, fontSize: size * 1.4 }}
     >
       {initials}
