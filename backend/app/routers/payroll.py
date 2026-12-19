@@ -8,7 +8,6 @@ on an input fingerprint and record the rule pack hash, and every change is in th
 from __future__ import annotations
 
 import hashlib
-import re
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -34,10 +33,10 @@ from app.ingestion.source_common import AdapterValidationError
 from app.payroll import rulepack, schedule
 from app.payroll.engine import OWNERS, compute, compute_esi
 from app.payroll.models import PayrollException, PayrollLedgerMapping, PayrollRun, PayrollSource
+from app.payroll.ledgers import payable_role
 from app.payroll.parsers import parse_challans, parse_ecr, parse_esi_return, parse_month, parse_register
 from app.routers.analytics import _dataset_for_engagement, one_heavy_build_at_a_time
 from app.routers.reconciliations import WRITE_ROLES, _engagement
-from app.rules.account_groups import account_in_group
 from app.routers.tds import MAX_FILES_PER_UPLOAD, _digest, _jsonable
 
 router = APIRouter(tags=["payroll"])
@@ -49,11 +48,6 @@ SCHEMES = {
 REGISTER = "payroll"  # scheme stored on register sources: one register serves PF and ESI
 BASE = "/engagements/{engagement_id}/payroll"
 PREFIX = BASE + "/{scheme}"
-LIABILITY_GROUPS = ("Current Liabilities", "Duties & Taxes", "Provisions")
-PAYABLE_NAMES = {
-    "pf_payable": re.compile(r"\b(e?pf|provident)\b", re.IGNORECASE),
-    "esi_payable": re.compile(r"\b(esic?|e\.s\.i\.?|employees'? state insurance)\b", re.IGNORECASE),
-}
 AMOUNTS = {
     "register": ("gross", "basic_da", "employee_pf", "employee_esi"),
     "return": ("gross_wages", "epf_wages", "eps_wages", "edli_wages", "ee_share", "eps_share", "er_share", "ncp_days", "refund", "wages"),
@@ -142,7 +136,7 @@ def _ledgers(db: Session, engagement: Engagement) -> list[dict[str, Any]]:
     result = []
     for account in db.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id).order_by(LedgerAccount.id)):
         mapping = mappings.get(account.id)
-        named = next((role for role, pattern in PAYABLE_NAMES.items() if pattern.search(account.name or "")), None) if account_in_group(account, *LIABILITY_GROUPS) else None
+        named = payable_role(account)
         if mapping is None and named is None:
             continue
         result.append({"ledger_account_id": account.id, "name": account.name, "group_name": account.group_name,
