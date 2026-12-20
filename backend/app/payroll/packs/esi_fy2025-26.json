@@ -1,0 +1,22 @@
+{
+  "pack": "esi",
+  "version": "2025-26.1",
+  "law": "itax1961",
+  "effective_from": "2025-04-01",
+  "effective_to": "2026-03-31",
+  "approved_by": null,
+  "notes": "ESI Act 1948 to 20 Nov 2025, Code on Social Security 2020 from 21 Nov 2025. Contributions on gross wages, rounded up to the next rupee; coverage fixed per contribution period (Apr-Sep, Oct-Mar). Interest 12% a year. Damages: graded scale of Reg 31C of the ESI (General) Regulations 1950 (5%, 10%, 15%, 25% a year for delays under 2, 4, 6 months and beyond, held here as monthly rates), capped at the arrears; an estimate, since damages are levied only after notice and a hearing. Employee share: s.36(1)(va), any deposit after the labour-law due date is disallowed (Checkmate Services).",
+  "sources": [
+    "ESI (General) Regulations 1950, Reg 31A (interest) and Reg 31C (damages); ESI Act s.85B",
+    "S.O. 2357(E), 8 May 2026: interest 12% a year under s.127 of the Code",
+    "Income-tax Act 1961 s.36(1)(va); Form 3CD clause 20(b)"
+  ],
+  "wage_ceiling": [{"from": "2025-04-01", "amount": "21000"}],
+  "rates": {"employee": "0.0075", "employer": "0.0325"},
+  "due_day": 15,
+  "interest_rate": "0.12",
+  "damages": {"cap": "arrears", "bands": [{"below_months": "2", "rate": "0.0041667"}, {"below_months": "4", "rate": "0.0083333"}, {"below_months": "6", "rate": "0.0125"}, {"below_months": null, "rate": "0.0208333"}]},
+  "employee_share_test": {"kind": "labour_due_date", "section": "36(1)(va)", "form": "Form 3CD clause 20(b)"},
+  "employer_share_test": {"date": "2026-10-31", "section": "43B(b)", "form": "Form 3CD clause 26"},
+  "tolerances": {"amount": "1"}
+}

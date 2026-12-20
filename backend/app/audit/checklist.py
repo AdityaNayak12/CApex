@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity
 from app.audit.evidence import EvidenceRequest
+from app.payroll.ledgers import payable_role
 from app.rules.account_groups import account_in_group
 
 BANK_GROUPS = ("Bank Accounts", "Bank OD A/c")
@@ -38,6 +39,7 @@ class Context(NamedTuple):
     fixed_assets: bool
     creditors: bool
     loans: bool
+    payroll: bool
 
 
 class StandardItem(NamedTuple):
@@ -47,7 +49,7 @@ class StandardItem(NamedTuple):
     applies: Callable[[Context], bool] = lambda ctx: True
 
 
-# The generic documents asked for on almost every audit: at most 15 apply to one entity (one constitution item at a time).
+# The generic documents asked for on almost every audit: at most 16 apply to one entity (one constitution item at a time).
 STANDARD: tuple[StandardItem, ...] = (
     StandardItem("prior_year_fs", "Prior-year audited financial statements", ("Audited financial statements with notes", "Tax audit report (Form 3CA/3CB and 3CD), if audited under section 44AB")),
     StandardItem("prior_year_itr", "Prior-year income tax return", ("ITR acknowledgement", "Computation of total income")),
@@ -62,6 +64,7 @@ STANDARD: tuple[StandardItem, ...] = (
     StandardItem("related_parties", "Related parties and transactions with them", ("List of related parties and the relationship", "Transactions with each during the year")),
     StandardItem("gst_returns", "GST registrations and returns", ("Registration certificate for every GSTIN", "GSTR-1 and GSTR-3B for every month or quarter", "GSTR-2B for every month", "GSTR-9 and GSTR-9C, if applicable"), lambda ctx: ctx.gstin),
     StandardItem("tds_returns", "TDS returns, certificates and challans", ("TDS returns (24Q, 26Q, 27Q) for every quarter", "Form 16 and 16A issued", "Challans for every TDS deposit"), lambda ctx: ctx.tds),
+    StandardItem("pf_esi", "PF and ESI registrations, returns and challans", ("PF and ESIC registration certificates", "ECR and ESI contribution files for every month", "PF (TRRN) and ESIC challans for every month", "Inspection or damages notices, if any", "PF and ESI compliance of contractors who supply workers"), lambda ctx: ctx.payroll),
     StandardItem("loans", "Loan statements and confirmations", ("Loan account statements for the year", "Sanction letters and repayment schedules", "Confirmation of the balance from each lender"), lambda ctx: ctx.loans),
     StandardItem("fixed_asset_register", "Fixed asset register", ("Fixed asset register", "Purchase invoices for additions during the year", "Depreciation working under the Companies Act and the Income-tax Act"), lambda ctx: ctx.fixed_assets),
     StandardItem("stock", "Year-end stock statement", ("Physical verification record as at the year end", "Stock valuation and its basis"), lambda ctx: ctx.stock),
@@ -104,6 +107,7 @@ def checklist_items(entity: Any, snapshots: list[Any], materiality: Decimal | No
         fixed_assets=any(account_in_group(a, "Fixed Assets") for a, *_ in active),
         creditors=any(account_in_group(a, "Sundry Creditors") for a, *_ in active),
         loans=any(account_in_group(a, *SECURED_GROUPS, *UNSECURED_GROUPS) for a, *_ in active),
+        payroll=any(payable_role(a) for a, *_ in active),
     )
     items = [Item(f"std:{s.code}", s.title, _docs("Standard document for the tax audit.", s.documents)) for s in STANDARD if s.applies(ctx)]
 

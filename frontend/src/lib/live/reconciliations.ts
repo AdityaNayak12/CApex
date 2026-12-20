@@ -56,6 +56,7 @@ export interface ReconGuide {
   note?: { text: string; to: string; link: string };
 }
 
+const PAYROLL_PAGE_NOTE = { text: "The PF and ESI audit (statutory minimum per employee, ECR and contribution files, challans, interest, damages and the tax-audit disallowance) runs on the PF & ESI page.", to: "/app/payroll", link: "Open PF & ESI audit" };
 const TDS_PAGE_NOTE = { text: "TDS this entity deducts (26Q, challans, 201(1A) interest, Form 3CD Clause 34) is reconciled on the TDS page.", to: "/app/tds", link: "Open TDS reconciliation" };
 
 export const RECON_GUIDES: Record<ReconciliationKind, ReconGuide> = {
@@ -86,9 +87,9 @@ export const RECON_GUIDES: Record<ReconciliationKind, ReconGuide> = {
     matchedOn: "Deduction ID, else deductee name, then TDS amount within the amount tolerance.",
     note: TDS_PAGE_NOTE,
   },
-  pf: { source: "PF payroll or ECR file (CSV / XLSX).", books: "PF challan file.", matchedOn: "Employee ID, else challan number, then amount within the amount tolerance." },
+  pf: { source: "PF payroll or ECR file (CSV / XLSX).", books: "PF challan file.", matchedOn: "Employee ID, else challan number, then amount within the amount tolerance.", note: PAYROLL_PAGE_NOTE },
   pt: { source: "PT payroll file (CSV / XLSX).", books: "PT challan file.", matchedOn: "Employee ID, else challan number, then amount within the amount tolerance." },
-  esi: { source: "ESI payroll file (CSV / XLSX).", books: "ESI challan file.", matchedOn: "Employee ID, else challan number, then amount within the amount tolerance." },
+  esi: { source: "ESI payroll file (CSV / XLSX).", books: "ESI challan file.", matchedOn: "Employee ID, else challan number, then amount within the amount tolerance.", note: PAYROLL_PAGE_NOTE },
   bank: {
     source: "Bank statement as CSV / XLSX from net banking. One statement per reconciliation.",
     books: "Pick the bank ledger already imported from Tally: no extra file needed. Upload a books file only if the ledger is not imported.",
