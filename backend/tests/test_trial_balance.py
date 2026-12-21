@@ -341,6 +341,54 @@ def test_upload_trial_balance_route_feeds_engagement_analytics(db_session_fixtur
     assert post(rows, "tb.pdf").status_code == 400
 
 
+def test_scrutiny_runs_on_a_trial_balance_alone(db_session_fixture):
+    from conftest import TestingSessionLocal
+    from fastapi.testclient import TestClient
+
+    from app.auth.security import create_access_token, hash_password
+    from app.db.models import Entity, Organization, User
+    from app.main import app
+
+    db = TestingSessionLocal()
+    organization = Organization(name="TB scrutiny firm")
+    db.add(organization)
+    db.flush()
+    user = User(organization_id=organization.id, email="tb-scrutiny@example.com", hashed_password=hash_password("password-123"), email_verified=True, role="manager")
+    entity = Entity(organization_id=organization.id, name="TB scrutiny client", materiality_threshold=Decimal("100"))
+    db.add_all([user, entity])
+    db.commit()
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {create_access_token(user.id, organization.id)}"}
+    period = {"period_start": "2025-04-01", "period_end": "2026-03-31"}
+
+    rows = [
+        ["Particulars", "Group", "Opening Balance", "Closing Balance"],
+        ["Cash", "Cash-in-Hand", "500", "-500"],
+        ["Ram Traders", "Sundry Creditors", "-500", "1000"],
+        ["Capital", "Capital Account", "0", "-500"],
+    ]
+    upload = client.post(
+        f"/entities/{entity.id}/upload-trial-balance",
+        headers=headers,
+        data={"target_period_start": period["period_start"], "target_period_end": period["period_end"]},
+        files={"file": ("tb.csv", io.BytesIO(_csv(rows)), "text/csv")},
+    )
+    assert upload.status_code == 200, upload.text
+
+    readiness = client.get(f"/entities/{entity.id}/dataset-readiness", params=period, headers=headers)
+    assert readiness.status_code == 200, readiness.text
+    assert readiness.json()["readiness"] in {"READY", "READY_WITH_WARNINGS"}
+    assert any("vouchers" in warning for warning in readiness.json()["warnings"])
+
+    run = client.post(f"/entities/{entity.id}/scrutiny-run", params=period, headers=headers)
+    assert run.status_code == 200, run.text
+    findings = client.get(f"/entities/{entity.id}/exceptions", params=period, headers=headers)
+    assert findings.status_code == 200, findings.text
+    items = findings.json()
+    rules = {item["rule_name"] for item in (items["items"] if isinstance(items, dict) else items)}
+    assert {"negative_cash_balance", "creditor_debit_balance"} <= rules
+
+
 def test_trial_balance_conflicts_with_books_for_the_same_year(baseline_session):  # noqa: F811
     from app.ingestion.batches import BatchConflictError
     from app.ingestion.trial_balance import normalize_trial_balance

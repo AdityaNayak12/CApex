@@ -19,6 +19,7 @@ from app.audit.next_steps import request_documents
 from app.db.models import AuditException, Entity, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount, ReviewAction, ScrutinyRun, TrialBalanceSnapshot, User
 from app.ingestion.datasets import resolve_active_dataset
 from app.ingestion.pipeline import _json_safe
+from app.ingestion.schema import SourceFamily
 from app.rules.engine import rule_set_version, run_scrutiny
 from app.rules.rulepack import RulePack, get_pack
 from app.audit.findings import finding_fingerprint
@@ -167,7 +168,14 @@ def _scrutiny_readiness(db: Session, entity_id: int, period_start: date) -> tupl
             ImportBatch.source == "xlsx_trial_balance",
         )
     ).all())
-    if (active_ids - canonical_ids) or legacy_snapshot_ids:
+    if dataset["source_family"] == SourceFamily.TRIAL_BALANCE.value:
+        # An uploaded trial balance has balances but no vouchers: the balance rules run, journal checks cannot.
+        dataset["warnings"].append(
+            "Scrutiny on a trial balance checks balances only; journal checks such as round amounts and weekend postings need vouchers and are skipped."
+        )
+        if dataset["readiness"] == "READY":
+            dataset["readiness"] = "READY_WITH_WARNINGS"
+    elif (active_ids - canonical_ids) or legacy_snapshot_ids:
         dataset["readiness"] = "INVALID"
         dataset["errors"].append(
             "Active scrutiny datasets require canonical journal entries; legacy trial-balance snapshots are not supported."
