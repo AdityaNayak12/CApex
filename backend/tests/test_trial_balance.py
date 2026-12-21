@@ -259,6 +259,75 @@ def test_group_column_creates_missing_ledgers_and_skips_group_subtotals(baseline
     assert (snapshot.opening_balance, snapshot.total_debits, snapshot.closing_balance) == (Decimal("50.00"), Decimal("50.00"), Decimal("100.00"))
 
 
+def test_section_headings_are_groups_and_day_totals_are_skipped(baseline_session):  # noqa: F811
+    from app.db.models import LedgerAccount
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    rule = ["_" * 40]
+    contents = _xlsx([
+        rule,
+        ["Unit : Sample Hotel"],
+        rule,
+        [],
+        ["Acc. #", "A/c Name", "Opening Balance", "Debit", "Credit", "Change", "Closing Balance"],
+        rule,
+        ["Assets"],
+        ["BANK ACCOUNTS"],
+        ["BANK01", "Sample Bank CA", 100, 50, 0, 50, 150],
+        ["CASH01", "Cash at Front Office", 20, 0, 10, -10, 10],
+        [" "],
+        rule,
+        [None, "Sub Group Day Total", 120, 50, 10, 40, 160],
+        ["Liability"],
+        ["SUNDRY CREDITORS"],
+        ["CRED01", "SUNDRY CREDITORS", -120, 0, 40, -40, -160],
+        [None, "Sub Group Day Total", -120, 0, 40, -40, -160],
+        [None, "LiabilityDay Total", -120, 0, 40, -40, -160],
+        rule,
+        [None, "Grand Day Total", 0, 50, 50, 0, 0],
+    ])
+    batch = _stage_tb(session, entity_id, contents)
+    report = normalize_trial_balance(session, batch, contents)
+
+    assert report["created_accounts"] == ["Cash at Front Office", "SUNDRY CREDITORS", "Sample Bank CA"]
+    assert report["skipped_rows"] == []
+    groups = {account.name: (account.external_code, account.group_name) for account in session.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == entity_id, LedgerAccount.external_code.in_(["BANK01", "CASH01", "CRED01"])))}
+    assert groups == {
+        "Sample Bank CA": ("BANK01", "BANK ACCOUNTS"),
+        "Cash at Front Office": ("CASH01", "BANK ACCOUNTS"),
+        "SUNDRY CREDITORS": ("CRED01", "SUNDRY CREDITORS"),  # a coded ledger named like its group is kept
+    }
+
+
+def test_group_hierarchy_columns_and_glued_balance_headers(baseline_session):  # noqa: F811
+    from app.db.models import LedgerAccount
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    header = ["Main Catagory", "Main Catagory 1", "Main Catagory 2", "Ledger", "OpbalDebit", "OpbalCredit", "Debit", "Credit", "ClosingDebit", "ClosingCredit", "ClosingBalance"]
+    rows = [
+        header,
+        ["ASSETS", "CURRENT ASSETS", "BANK BALANCES", "Axis Bank", 100, 0, 900, 850, 150, 0, 150],
+        ["INCOME", "FREIGHT INWARD", "FREIGHT INWARD", "FREIGHT INWARD", 0, 0, 0, 50, 0, 50, -50],
+        ["LIABILITIES", "CREDITORS", "", "Ever Green  Clothing", 0, 0, 0, 0, 0, 0, 0],
+        ["LIABILITIES", "CREDITORS", "", "Ever Green Clothing", 0, 100, 0, 0, 0, 100, -100],
+        [None, None, None, None, 100, 100, 900, 900, 150, 150, 0],
+    ]
+    contents = _xlsx(rows)
+    batch = _stage_tb(session, entity_id, contents)
+    report = normalize_trial_balance(session, batch, contents)
+
+    assert report["created_accounts"] == ["Axis Bank", "Ever Green Clothing", "FREIGHT INWARD"]
+    assert report["skipped_rows"] == [{"row": 4, "name": "Ever Green  Clothing"}]  # a nil copy of a name
+    accounts = {a.name: a.group_name for a in session.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == entity_id, LedgerAccount.name.in_(["Axis Bank", "FREIGHT INWARD", "Ever Green Clothing"])))}
+    assert accounts == {"Axis Bank": "BANK BALANCES", "FREIGHT INWARD": "FREIGHT INWARD", "Ever Green Clothing": "CREDITORS"}
+
+    ungrouped = _xlsx([header, ["ASSETS", "CURRENT ASSETS", "BANK BALANCES", "Axis Bank", 100, 0, 0, 0, 100, 0, 100], [None, None, None, "Audit Fee", 0, 100, 0, 0, 0, 100, -100]])
+    with pytest.raises(TrialBalanceFormatError, match=r"Rows skipped as groups: Audit Fee\."):
+        normalize_trial_balance(session, _stage_tb(session, entity_id, ungrouped, "second.xlsx"), ungrouped)
+
+
 def test_unbalanced_trial_balance_names_the_skipped_rows(baseline_session):  # noqa: F811
     from app.ingestion.trial_balance import normalize_trial_balance
 
@@ -387,6 +456,47 @@ def test_scrutiny_runs_on_a_trial_balance_alone(db_session_fixture):
     items = findings.json()
     rules = {item["rule_name"] for item in (items["items"] if isinstance(items, dict) else items)}
     assert {"negative_cash_balance", "creditor_debit_balance"} <= rules
+
+
+def test_scrutiny_runs_on_a_half_year_trial_balance(db_session_fixture):
+    from conftest import TestingSessionLocal
+    from fastapi.testclient import TestClient
+
+    from app.auth.security import create_access_token, hash_password
+    from app.db.models import Entity, Organization, User
+    from app.main import app
+
+    db = TestingSessionLocal()
+    organization = Organization(name="Half-year TB firm")
+    db.add(organization)
+    db.flush()
+    user = User(organization_id=organization.id, email="tb-half@example.com", hashed_password=hash_password("password-123"), email_verified=True, role="manager")
+    entity = Entity(organization_id=organization.id, name="Half-year TB client", materiality_threshold=Decimal("100"))
+    db.add_all([user, entity])
+    db.commit()
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {create_access_token(user.id, organization.id)}"}
+    period = {"period_start": "2026-04-01", "period_end": "2026-09-30"}
+
+    rows = [
+        ["Particulars", "Group", "Opening Balance", "Closing Balance"],
+        ["Cash", "Cash-in-Hand", "500", "-500"],
+        ["Capital", "Capital Account", "-500", "500"],
+    ]
+    upload = client.post(
+        f"/entities/{entity.id}/upload-trial-balance",
+        headers=headers,
+        data={"target_period_start": period["period_start"], "target_period_end": period["period_end"]},
+        files={"file": ("tb.csv", io.BytesIO(_csv(rows)), "text/csv")},
+    )
+    assert upload.status_code == 200, upload.text
+
+    readiness = client.get(f"/entities/{entity.id}/dataset-readiness", params=period, headers=headers).json()
+    assert readiness["readiness"] == "READY_WITH_WARNINGS"
+    assert any("2026-04-01 to 2026-09-30" in warning for warning in readiness["warnings"])
+    run = client.post(f"/entities/{entity.id}/scrutiny-run", params=period, headers=headers)
+    assert run.status_code == 200, run.text
+    assert run.json()["exceptions_count"] >= 1  # negative cash
 
 
 def test_trial_balance_conflicts_with_books_for_the_same_year(baseline_session):  # noqa: F811
