@@ -259,6 +259,47 @@ def test_group_column_creates_missing_ledgers_and_skips_group_subtotals(baseline
     assert (snapshot.opening_balance, snapshot.total_debits, snapshot.closing_balance) == (Decimal("50.00"), Decimal("50.00"), Decimal("100.00"))
 
 
+def test_section_headings_are_groups_and_day_totals_are_skipped(baseline_session):  # noqa: F811
+    from app.db.models import LedgerAccount
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    rule = ["_" * 40]
+    contents = _xlsx([
+        rule,
+        ["Unit : Sample Hotel"],
+        rule,
+        [],
+        ["Acc. #", "A/c Name", "Opening Balance", "Debit", "Credit", "Change", "Closing Balance"],
+        rule,
+        ["Assets"],
+        ["BANK ACCOUNTS"],
+        ["BANK01", "Sample Bank CA", 100, 50, 0, 50, 150],
+        ["CASH01", "Cash at Front Office", 20, 0, 10, -10, 10],
+        [" "],
+        rule,
+        [None, "Sub Group Day Total", 120, 50, 10, 40, 160],
+        ["Liability"],
+        ["SUNDRY CREDITORS"],
+        ["CRED01", "SUNDRY CREDITORS", -120, 0, 40, -40, -160],
+        [None, "Sub Group Day Total", -120, 0, 40, -40, -160],
+        [None, "LiabilityDay Total", -120, 0, 40, -40, -160],
+        rule,
+        [None, "Grand Day Total", 0, 50, 50, 0, 0],
+    ])
+    batch = _stage_tb(session, entity_id, contents)
+    report = normalize_trial_balance(session, batch, contents)
+
+    assert report["created_accounts"] == ["Cash at Front Office", "SUNDRY CREDITORS", "Sample Bank CA"]
+    assert report["skipped_rows"] == []
+    groups = {account.name: (account.external_code, account.group_name) for account in session.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == entity_id, LedgerAccount.external_code.in_(["BANK01", "CASH01", "CRED01"])))}
+    assert groups == {
+        "Sample Bank CA": ("BANK01", "BANK ACCOUNTS"),
+        "Cash at Front Office": ("CASH01", "BANK ACCOUNTS"),
+        "SUNDRY CREDITORS": ("CRED01", "SUNDRY CREDITORS"),  # a coded ledger named like its group is kept
+    }
+
+
 def test_unbalanced_trial_balance_names_the_skipped_rows(baseline_session):  # noqa: F811
     from app.ingestion.trial_balance import normalize_trial_balance
 
