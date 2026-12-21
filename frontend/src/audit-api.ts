@@ -1028,6 +1028,15 @@ export function uploadXlsxBaseline(baseUrl: string, authFetch: AuthFetch, entity
   return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-xlsx/baseline`), { method: "POST", body: form });
 }
 
+// The client's trial balance becomes the period's books when there are no vouchers (Busy, Marg, QuickBooks, hand-made).
+export function uploadTrialBalance(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string) {
+  const form = new FormData();
+  form.append("target_period_start", periodStart);
+  form.append("target_period_end", periodEnd);
+  form.append("file", file);
+  return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-trial-balance`), { method: "POST", body: form });
+}
+
 export function uploadErpExport(baseUrl: string, authFetch: AuthFetch, entityId: number, adapter: "zoho" | "sap", file: File, periodStart: string, periodEnd: string) {
   const form = new FormData();
   form.append("adapter", adapter);

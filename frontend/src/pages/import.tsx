@@ -4,7 +4,7 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Empty, FlowRail, PageHeader, Pill, Progress, Td, Th, SegTabs } from "../components/ui/bits";
-import { downloadTallyConnector, uploadErpExport, uploadTallyXml, uploadXlsxBaseline, uploadXlsxGl } from "../audit-api";
+import { downloadTallyConnector, uploadErpExport, uploadTallyXml, uploadTrialBalance, uploadXlsxBaseline, uploadXlsxGl } from "../audit-api";
 import { saveBlob } from "../lib/download";
 import { buildImportRows, defaultPeriodRange, isValidPeriodRange, periodKey, summarizeIngestion } from "../lib/live/dataset";
 import { canManageConnector, canWriteAudit } from "../permissions";
@@ -22,6 +22,7 @@ const sources = [
   { key: "tally-xml", label: "Tally XML", icon: FileText, desc: "Day book / voucher export from Tally Prime" },
   { key: "gl-xlsx", label: "Fixed-format GL XLSX", icon: FileSpreadsheet, desc: "CAPEX GL template · 11 columns" },
   { key: "baseline", label: "Opening balance baseline", icon: FileSpreadsheet, desc: "Trial balance export or the 4-column template" },
+  { key: "trial-balance", label: "Trial balance (other software)", icon: FileSpreadsheet, desc: "Busy, Marg, QuickBooks or any TB export · no vouchers needed" },
   { key: "erp", label: "Zoho / SAP export", icon: FileSpreadsheet, desc: "Validated CSV / XLSX export. No live API." },
   { key: "recon", label: "Bank statements & challans", icon: Landmark, desc: "Reconciliation inputs only, not journals" },
 ];
@@ -33,6 +34,7 @@ const fileRules: Record<string, { accept: string; caption: string; ext: RegExp }
   "tally-xml": { accept: ".xml", caption: ".xml up to 250 MB · processed as soon as you upload", ext: /\.xml$/i },
   "gl-xlsx": { accept: ".xlsx", caption: ".xlsx · headers: Document Number, G/L Account, Posting Date, Amount in local currency", ext: /\.xlsx$/i },
   baseline: { accept: ".xlsx", caption: ".xlsx · trial balance export (Tally, Busy, Zoho) or Account Code / Balance Date / Signed Balance / Currency", ext: /\.xlsx$/i },
+  "trial-balance": { accept: ".csv,.xlsx", caption: ".csv or .xlsx · Particulars, Group, and Closing Balance (or Debit / Credit) columns", ext: /\.(csv|xlsx)$/i },
   erp: { accept: ".csv,.xlsx", caption: ".csv or .xlsx · validated file export, no live API", ext: /\.(csv|xlsx)$/i },
 };
 
@@ -163,6 +165,7 @@ export default function ImportPage() {
       if (src === "tally-xml") return uploadTallyXml(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, onQueued);
       if (src === "gl-xlsx") return uploadXlsxGl(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, onQueued);
       if (src === "baseline") return uploadXlsxBaseline(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, signedPdf, balanceColumn);
+      if (src === "trial-balance") return uploadTrialBalance(BASE_URL, authFetch, entityId, file, periodStart, periodEnd);
       return uploadErpExport(BASE_URL, authFetch, entityId, erpAdapter, file, periodStart, periodEnd);
     };
     void run(file.name, meta, call, "Upload failed");
