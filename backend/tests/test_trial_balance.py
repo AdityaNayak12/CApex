@@ -300,6 +300,34 @@ def test_section_headings_are_groups_and_day_totals_are_skipped(baseline_session
     }
 
 
+def test_group_hierarchy_columns_and_glued_balance_headers(baseline_session):  # noqa: F811
+    from app.db.models import LedgerAccount
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    header = ["Main Catagory", "Main Catagory 1", "Main Catagory 2", "Ledger", "OpbalDebit", "OpbalCredit", "Debit", "Credit", "ClosingDebit", "ClosingCredit", "ClosingBalance"]
+    rows = [
+        header,
+        ["ASSETS", "CURRENT ASSETS", "BANK BALANCES", "Axis Bank", 100, 0, 900, 850, 150, 0, 150],
+        ["INCOME", "FREIGHT INWARD", "FREIGHT INWARD", "FREIGHT INWARD", 0, 0, 0, 50, 0, 50, -50],
+        ["LIABILITIES", "CREDITORS", "", "Ever Green  Clothing", 0, 0, 0, 0, 0, 0, 0],
+        ["LIABILITIES", "CREDITORS", "", "Ever Green Clothing", 0, 100, 0, 0, 0, 100, -100],
+        [None, None, None, None, 100, 100, 900, 900, 150, 150, 0],
+    ]
+    contents = _xlsx(rows)
+    batch = _stage_tb(session, entity_id, contents)
+    report = normalize_trial_balance(session, batch, contents)
+
+    assert report["created_accounts"] == ["Axis Bank", "Ever Green Clothing", "FREIGHT INWARD"]
+    assert report["skipped_rows"] == [{"row": 4, "name": "Ever Green  Clothing"}]  # a nil copy of a name
+    accounts = {a.name: a.group_name for a in session.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == entity_id, LedgerAccount.name.in_(["Axis Bank", "FREIGHT INWARD", "Ever Green Clothing"])))}
+    assert accounts == {"Axis Bank": "BANK BALANCES", "FREIGHT INWARD": "FREIGHT INWARD", "Ever Green Clothing": "CREDITORS"}
+
+    ungrouped = _xlsx([header, ["ASSETS", "CURRENT ASSETS", "BANK BALANCES", "Axis Bank", 100, 0, 0, 0, 100, 0, 100], [None, None, None, "Audit Fee", 0, 100, 0, 0, 0, 100, -100]])
+    with pytest.raises(TrialBalanceFormatError, match=r"Rows skipped as groups: Audit Fee\."):
+        normalize_trial_balance(session, _stage_tb(session, entity_id, ungrouped, "second.xlsx"), ungrouped)
+
+
 def test_unbalanced_trial_balance_names_the_skipped_rows(baseline_session):  # noqa: F811
     from app.ingestion.trial_balance import normalize_trial_balance
 

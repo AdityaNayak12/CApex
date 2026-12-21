@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import io
 import re
+from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable, Literal
@@ -56,7 +57,14 @@ def normalise_name(value: Any) -> str:
 
 
 def _label(value: Any) -> str:
-    return re.sub(r"[^a-z0-9 ]+", " ", normalise_name(value)).strip()
+    text = re.sub(r"[^a-z0-9 ]+", " ", normalise_name(value)).strip()
+    text = re.sub(r"\b(opbal|opening|closing)(debit|credit|balance)\b", r"\1 \2", text)  # 'OpbalDebit', 'ClosingBalance'
+    return re.sub(r"\bopbal\b", "opening", text)
+
+
+def _is_group_header(label: str) -> bool:
+    """'Group', 'Under', or one level of a hierarchy: 'Main Category 2', 'AcGroup3'."""
+    return label in _GROUP_HEADERS or re.fullmatch(r"(main |account |ac ?)?(category|catagory|group)( ?\d+)?", label) is not None
 
 
 def _side(label: str) -> str | None:
@@ -202,7 +210,8 @@ def _read_rows(rows: list[tuple[Any, ...]]) -> tuple[list[TrialBalanceRow], dict
     labels = _column_labels(rows, header_index, first_data)
     name_col = next(i for i, cell in enumerate(rows[header_index]) if _label(cell) in _NAME_HEADERS)
     code_col = next((i for i, cell in enumerate(rows[header_index]) if _label(cell) in _CODE_HEADERS), None)
-    group_col = next((i for i, cell in enumerate(rows[header_index]) if _label(cell) in _GROUP_HEADERS), None)
+    group_cols = [i for i, cell in enumerate(rows[header_index]) if _is_group_header(_label(cell))]
+    group_col = group_cols[-1] if group_cols else None
     opening = _balance_columns(labels, "opening")
     closing = _balance_columns(labels, "closing")
     if not closing:
@@ -231,7 +240,8 @@ def _read_rows(rows: list[tuple[Any, ...]]) -> tuple[list[TrialBalanceRow], dict
         code = values[code_col] if code_col is not None and code_col < len(values) else None
         if normalise_name(name) in _TOTAL_NAMES or (code_col is not None and code in (None, "") and _label(name).endswith(" total")):
             continue  # 'Sub Group Day Total', 'Grand Day Total': subtotal rows carry no account code
-        group = values[group_col] if group_col is not None and group_col < len(values) else section
+        levels = [values[i] for i in group_cols if i < len(values) and values[i] is not None and str(values[i]).strip()]
+        group = levels[-1] if levels else (section if group_col is None else None)  # the deepest level of a hierarchy
         if isinstance(code, float) and code.is_integer():
             code = int(code)
         result.append(TrialBalanceRow(
@@ -356,12 +366,18 @@ def normalize_trial_balance(session: Session, batch: ImportBatch, file_bytes: by
     group_names = {normalise_name(row.group) for row in rows if row.group}
 
     def is_subtotal(row: TrialBalanceRow) -> bool:
-        return not row.code and normalise_name(row.name) in group_names  # a row with an account code is a ledger
+        # A row with an account code, or under a group of its own name, is a ledger: a group is never inside itself.
+        name = normalise_name(row.name)
+        return not row.code and name in group_names and name != normalise_name(row.group)
 
     candidates = [row for row in rows if not is_subtotal(row)]
+    names = Counter(normalise_name(row.name) for row in candidates)
+    # 'EVER GREEN  CLOTHING' and 'EVER GREEN CLOTHING' are one name here; a nil copy carries nothing, so drop it.
+    nil_copies = [row for row in candidates if names[normalise_name(row.name)] > 1 and not row.opening and not row.closing]
+    candidates = [row for row in candidates if row not in nil_copies]
     accounts = {account.id: account for account in session.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == batch.entity_id))}
     matched, unmatched = match_rows(candidates, accounts.values())
-    skipped = [row for row in rows if is_subtotal(row)] + [row for row in unmatched if not row.group]
+    skipped = [row for row in rows if is_subtotal(row)] + nil_copies + [row for row in unmatched if not row.group]
     kept: list[tuple[LedgerAccount, TrialBalanceRow]] = []
     for account_id, row in matched.items():
         account = accounts[account_id]
@@ -384,10 +400,11 @@ def normalize_trial_balance(session: Session, batch: ImportBatch, file_bytes: by
     for column in ("opening", "closing"):
         total = sum((row.balance(column) or _ZERO for _account, row in kept), _ZERO)
         if layout[f"has_{column}"] and abs(total) > tolerance:
-            names = ", ".join(row.name for row in skipped[:10])
+            weighed = [row for row in skipped if row.opening or row.closing]  # a nil row cannot explain a difference
+            names = ", ".join(row.name for row in weighed[:10])
             raise TrialBalanceFormatError(
                 f"Debits and credits in the {column} balances differ by {abs(total):,.2f}."
-                + (f" Rows skipped as groups: {names}{' and more' if len(skipped) > 10 else ''}. A ledger among them needs a Group." if skipped else "")
+                + (f" Rows skipped as groups: {names}{' and more' if len(weighed) > 10 else ''}. A ledger among them needs a Group." if weighed else "")
             )
     session.flush()
     for account, row in kept:
