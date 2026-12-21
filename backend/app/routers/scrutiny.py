@@ -173,7 +173,13 @@ def _scrutiny_readiness(db: Session, entity_id: int, period_start: date) -> tupl
         dataset["warnings"].append(
             "Scrutiny on a trial balance checks balances only; journal checks such as round amounts and weekend postings need vouchers and are skipped."
         )
-        if dataset["readiness"] == "READY":
+        if dataset["readiness"] == "PARTIAL":
+            # A trial balance to 30 Sep is complete as at that date: an interim review, not a gap in the books.
+            covered = dataset["coverage"][0]
+            dataset["warnings"].append(
+                f"The trial balance covers {covered['start']} to {covered['end']}, not the whole financial year; findings are as at {covered['end']}."
+            )
+        if dataset["readiness"] in {"READY", "PARTIAL"}:
             dataset["readiness"] = "READY_WITH_WARNINGS"
     elif (active_ids - canonical_ids) or legacy_snapshot_ids:
         dataset["readiness"] = "INVALID"
