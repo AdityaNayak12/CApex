@@ -430,6 +430,47 @@ def test_scrutiny_runs_on_a_trial_balance_alone(db_session_fixture):
     assert {"negative_cash_balance", "creditor_debit_balance"} <= rules
 
 
+def test_scrutiny_runs_on_a_half_year_trial_balance(db_session_fixture):
+    from conftest import TestingSessionLocal
+    from fastapi.testclient import TestClient
+
+    from app.auth.security import create_access_token, hash_password
+    from app.db.models import Entity, Organization, User
+    from app.main import app
+
+    db = TestingSessionLocal()
+    organization = Organization(name="Half-year TB firm")
+    db.add(organization)
+    db.flush()
+    user = User(organization_id=organization.id, email="tb-half@example.com", hashed_password=hash_password("password-123"), email_verified=True, role="manager")
+    entity = Entity(organization_id=organization.id, name="Half-year TB client", materiality_threshold=Decimal("100"))
+    db.add_all([user, entity])
+    db.commit()
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {create_access_token(user.id, organization.id)}"}
+    period = {"period_start": "2026-04-01", "period_end": "2026-09-30"}
+
+    rows = [
+        ["Particulars", "Group", "Opening Balance", "Closing Balance"],
+        ["Cash", "Cash-in-Hand", "500", "-500"],
+        ["Capital", "Capital Account", "-500", "500"],
+    ]
+    upload = client.post(
+        f"/entities/{entity.id}/upload-trial-balance",
+        headers=headers,
+        data={"target_period_start": period["period_start"], "target_period_end": period["period_end"]},
+        files={"file": ("tb.csv", io.BytesIO(_csv(rows)), "text/csv")},
+    )
+    assert upload.status_code == 200, upload.text
+
+    readiness = client.get(f"/entities/{entity.id}/dataset-readiness", params=period, headers=headers).json()
+    assert readiness["readiness"] == "READY_WITH_WARNINGS"
+    assert any("2026-04-01 to 2026-09-30" in warning for warning in readiness["warnings"])
+    run = client.post(f"/entities/{entity.id}/scrutiny-run", params=period, headers=headers)
+    assert run.status_code == 200, run.text
+    assert run.json()["exceptions_count"] >= 1  # negative cash
+
+
 def test_trial_balance_conflicts_with_books_for_the_same_year(baseline_session):  # noqa: F811
     from app.ingestion.batches import BatchConflictError
     from app.ingestion.trial_balance import normalize_trial_balance
