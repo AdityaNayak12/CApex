@@ -36,8 +36,11 @@ _HEADER_SCAN_ROWS = 20
 _HEADER_DEPTH = 3
 _PREVIEW_ROWS = 30
 _SIDE_HEADERS = {"debit", "credit", "dr", "cr", "debit amount", "credit amount"}
+# 'Debit', 'Transactions Debit', 'Debit during the year': the period's turnover, not a balance.
+_MOVEMENT_WORDS = {"debit", "credit", "dr", "cr", "amount", "transactions", "transaction", "movement", "turnover", "during", "for", "the", "year", "period", "total"}
 _ZERO = Decimal("0")
 _TALLY_GUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(-[0-9a-f]+)?", re.IGNORECASE)
+_PAISA_ROUNDING = Decimal("0.02")
 
 
 class TrialBalanceFormatError(ValueError):
@@ -55,6 +58,7 @@ class TrialBalanceMapping(BaseModel):
     groups: list[NonNegativeInt] = []  # broadest first; the deepest filled one is the ledger's group
     opening: dict[Literal["net", "dr", "cr"], NonNegativeInt] = {}
     closing: dict[Literal["net", "dr", "cr"], NonNegativeInt] = {}
+    movement: dict[Literal["dr", "cr"], NonNegativeInt] = {}  # debits and credits during the period
 
     @model_validator(mode="after")
     def _check_columns(self) -> TrialBalanceMapping:
@@ -63,9 +67,11 @@ class TrialBalanceMapping(BaseModel):
                 raise ValueError(f"Choose one {label} balance column, or both a debit and a credit column.")
         if not self.opening and not self.closing:
             raise ValueError("Choose a balance column.")
-        used = [self.name, *self.opening.values(), *self.closing.values()]
+        if len(self.movement) == 1:
+            raise ValueError("Choose both a debit and a credit column for the movement during the year.")
+        used = [self.name, *self.opening.values(), *self.closing.values(), *self.movement.values()]
         if len(used) != len(set(used)):
-            raise ValueError("The ledger name and each balance need a column of their own.")
+            raise ValueError("The ledger name, each balance and the movement need columns of their own.")
         return self
 
 
@@ -77,6 +83,8 @@ class TrialBalanceRow:
     opening: Decimal | None
     closing: Decimal | None
     group: str | None = None
+    debits: Decimal | None = None  # during the period
+    credits: Decimal | None = None
 
     def balance(self, column: BalanceColumn) -> Decimal | None:
         return self.opening if column == "opening" else self.closing
@@ -191,6 +199,27 @@ def _balance_columns(labels: list[str], prefix: str) -> dict[str, int]:
     return {"net": found["net"]} if "net" in found else {}
 
 
+def _movement_columns(labels: list[str], used: Iterable[int]) -> dict[str, int]:
+    """The period's Debit and Credit columns, when the balances have columns of their own."""
+    taken = set(used)
+    found: dict[str, int] = {}
+    for index, label in enumerate(labels):
+        side = _side(label)
+        if side and index not in taken and set(label.split()) <= _MOVEMENT_WORDS:
+            found.setdefault(side, index)
+    return found if len(found) == 2 else {}
+
+
+def _read_movement(values: list[Any], columns: dict[str, int], row_number: int) -> tuple[Decimal | None, Decimal | None]:
+    if not columns:
+        return None, None
+    try:
+        debit, credit = (_amount(values[i], row_number) if i < len(values) else None for i in (columns["dr"], columns["cr"]))
+    except TrialBalanceFormatError:
+        return None, None  # the balances still import; the row is reported as not adding up
+    return abs(debit or _ZERO), abs(credit or _ZERO)
+
+
 def _read_balance(values: list[Any], columns: dict[str, int], row_number: int) -> Decimal | None:
     def cell(key: str) -> Decimal | None:
         index = columns.get(key)
@@ -263,7 +292,8 @@ def _detect_mapping(rows: list[tuple[Any, ...]]) -> TrialBalanceMapping:
         raise TrialBalanceFormatError(
             "No balance columns found: expected 'Closing Balance' / 'Opening Balance' (one signed column or Debit and Credit), or Debit and Credit."
         )
-    return TrialBalanceMapping(header_row=header_index + 1, name=name_col, code=code_col, groups=group_cols, opening=opening, closing=closing)
+    movement = _movement_columns(labels, [name_col, *opening.values(), *closing.values()])
+    return TrialBalanceMapping(header_row=header_index + 1, name=name_col, code=code_col, groups=group_cols, opening=opening, closing=closing, movement=movement)
 
 
 def _read_rows(rows: list[tuple[Any, ...]], mapping: TrialBalanceMapping | None = None) -> tuple[list[TrialBalanceRow], dict[str, Any]]:
@@ -275,7 +305,7 @@ def _read_rows(rows: list[tuple[Any, ...]], mapping: TrialBalanceMapping | None 
     first_data = _header_block(rows, mapping.header_row - 1)
 
     # Working columns added to the right of the table (a 'Difference' check) are not part of a heading row.
-    table_width = max(name_col, code_col or 0, *opening.values(), *closing.values()) + 1
+    table_width = max(name_col, code_col or 0, *opening.values(), *closing.values(), *mapping.movement.values()) + 1
     result: list[TrialBalanceRow] = []
     section: str | None = None  # without a Group column, the heading row above a ledger is its group
     for row_number, row in enumerate(rows[first_data:], first_data + 1):
@@ -292,6 +322,7 @@ def _read_rows(rows: list[tuple[Any, ...]], mapping: TrialBalanceMapping | None 
         group = levels[-1] if levels else (section if not group_cols else None)  # the deepest level of a hierarchy
         if isinstance(code, float) and code.is_integer():
             code = int(code)
+        debits, credits = _read_movement(values, mapping.movement, row_number)
         result.append(TrialBalanceRow(
             row_number=row_number,
             name=name,
@@ -299,6 +330,8 @@ def _read_rows(rows: list[tuple[Any, ...]], mapping: TrialBalanceMapping | None 
             opening=_read_balance(values, opening, row_number) if opening else None,
             closing=_read_balance(values, closing, row_number) if closing else None,
             group=str(group).strip() or None if group is not None else None,
+            debits=debits,
+            credits=credits,
         ))
     if not result:
         raise TrialBalanceFormatError("The trial balance has no ledger rows under its header.")
@@ -464,6 +497,44 @@ class _ImportPlan:
         return [*self.matched.values(), *self.new]
 
 
+def _fold_nil_copies(rows: list[TrialBalanceRow]) -> tuple[list[TrialBalanceRow], list[TrialBalanceRow]]:
+    """Rows to import, and the nil-balance copies dropped because another row is the same ledger.
+
+    'EVER GREEN  CLOTHING' and 'EVER GREEN CLOTHING' are one name here, and one ledger unless their codes differ.
+    A dropped copy's debits and credits move to the row that stays; two copies that both carry a balance are left for
+    the caller to refuse, and so is a row without a code that has debits or credits when its name has several codes.
+    """
+    codes: dict[str, set[str]] = {}
+    for row in rows:
+        if row.code:
+            codes.setdefault(normalise_name(row.name), set()).add(row.code)
+    shared = {name for name, found in codes.items() if len(found) > 1}
+    by_ledger: dict[tuple[str, str | None], list[TrialBalanceRow]] = {}
+    for row in rows:
+        name = normalise_name(row.name)
+        by_ledger.setdefault((name, row.code if name in shared else None), []).append(row)
+    kept: list[TrialBalanceRow] = []
+    dropped: list[TrialBalanceRow] = []
+    for (name, code), copies in by_ledger.items():
+        has_copy = len(copies) > 1 or (name in shared and code is None)
+        nil = [row for row in copies if not row.opening and not row.closing] if has_copy else []
+        stay = [row for row in copies if row not in nil]
+        if nil and not stay:
+            if not any(row.debits or row.credits for row in nil):
+                dropped += nil
+                continue
+            stay, nil = nil[:1], nil[1:]
+        if any(row.debits is not None for row in nil):
+            stay[0] = replace(
+                stay[0],
+                debits=sum((row.debits or _ZERO for row in nil), stay[0].debits or _ZERO),
+                credits=sum((row.credits or _ZERO for row in nil), stay[0].credits or _ZERO),
+            )
+        kept += stay
+        dropped += nil
+    return sorted(kept, key=lambda row: row.row_number), dropped
+
+
 def _plan_import(session: Session, entity_id: int, rows: list[TrialBalanceRow]) -> _ImportPlan:
     """Sort the rows into the entity's ledgers, new ledgers and skipped subtotals, without changing anything."""
     group_names = {normalise_name(row.group) for row in rows if row.group}
@@ -474,17 +545,7 @@ def _plan_import(session: Session, entity_id: int, rows: list[TrialBalanceRow]) 
         return not row.code and name in group_names and name != normalise_name(row.group)
 
     candidates = [row for row in rows if not is_subtotal(row)]
-    names = Counter(normalise_name(row.name) for row in candidates)
-    coded = Counter((normalise_name(row.name), row.code) for row in candidates)
-
-    def is_copy(row: TrialBalanceRow) -> bool:
-        """Another row has this name and no other code: a ledger with a code of its own is not a copy."""
-        name = normalise_name(row.name)
-        return (coded[name, row.code] + coded[name, None] if row.code else names[name]) > 1
-
-    # 'EVER GREEN  CLOTHING' and 'EVER GREEN CLOTHING' are one name here; a nil copy carries nothing, so drop it.
-    nil_copies = [row for row in candidates if is_copy(row) and not row.opening and not row.closing]
-    candidates = [row for row in candidates if row not in nil_copies]
+    candidates, nil_copies = _fold_nil_copies(candidates)
     accounts = {account.id: account for account in session.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == entity_id))}
     matched, unmatched = match_rows(candidates, accounts.values())
     skipped = [row for row in rows if is_subtotal(row)] + nil_copies + [row for row in unmatched if not row.group]
@@ -533,7 +594,13 @@ def _saved_mapping(session: Session, entity_id: int, rows: list[tuple[Any, ...]]
     for metadata in saved:
         headers = (metadata or {}).get("headers")
         if headers and headers in signatures:
-            return TrialBalanceMapping.model_validate({**metadata["mapping"], "header_row": signatures.index(headers) + 1})
+            header_index = signatures.index(headers)
+            mapping = TrialBalanceMapping.model_validate({**metadata["mapping"], "header_row": header_index + 1})
+            if "movement" in metadata["mapping"]:
+                return mapping
+            # Confirmed before the movement was read: find its columns now.
+            labels = _column_labels(rows, header_index, _header_block(rows, header_index))
+            return mapping.model_copy(update={"movement": _movement_columns(labels, [mapping.name, *mapping.opening.values(), *mapping.closing.values()])})
     return None
 
 
@@ -646,10 +713,18 @@ def normalize_trial_balance(
         session.add(account)
         kept.append((account, row))
     session.flush()
+    has_movement = any(row.debits is not None for row in rows)
+    untied: list[str] = []
     for account, row in kept:
         opening = row.opening or _ZERO
         closing = row.closing or _ZERO
         movement = closing - opening
+        # Without the period's own debits and credits, the net change stands on one side.
+        debits, credits = max(movement, _ZERO), max(-movement, _ZERO)
+        if row.debits is not None and row.credits is not None and abs(row.debits - row.credits - movement) <= _PAISA_ROUNDING:
+            debits, credits = row.debits, row.credits
+        elif has_movement:
+            untied.append(row.name)
         session.add(TrialBalanceSnapshot(
             import_batch_id=batch.id,
             entity_id=batch.entity_id,
@@ -657,15 +732,19 @@ def normalize_trial_balance(
             period_start=batch.coverage_start,
             period_end=batch.coverage_end,
             opening_balance=opening,
-            # shortcut: net movement on one side, not gross Dr/Cr; read the 'Transactions' columns when a rule needs turnover.
-            total_debits=max(movement, _ZERO),
-            total_credits=max(-movement, _ZERO),
+            total_debits=debits,
+            total_credits=credits,
             closing_balance=closing,
         ))
     warnings = [] if layout["has_opening"] else ["The trial balance has no opening balance column: opening balances are taken as zero."]
     if renumbered:
         warnings.append(
             f"Matched by name although the account code differs from the books: {', '.join(renumbered[:10])}{' and more' if len(renumbered) > 10 else ''}."
+        )
+    if untied:
+        warnings.append(
+            f"Opening plus debits less credits does not give the closing balance for {len(untied)} ledger(s), so their net change is used instead: "
+            + ", ".join(untied[:10]) + (" and more" if len(untied) > 10 else "") + "."
         )
     report = {
         "parser": "trial_balance",

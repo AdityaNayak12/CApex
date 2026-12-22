@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 
 from app.db.models import BalanceCheckpoint, ImportBatch
 from app.ingestion.baseline import BaselineValidationError, normalize_balance_checkpoint_xlsx
-from app.ingestion.trial_balance import TrialBalanceFormatError, compare_to_books, read_trial_balance_xlsx
+from app.ingestion.trial_balance import TrialBalanceFormatError, detect_trial_balance_mapping, compare_to_books, read_trial_balance_xlsx
 
 from tests.test_baseline_ingestion import _stage, baseline_session  # noqa: F401  (fixture)
 
@@ -657,6 +657,69 @@ def test_preview_and_mapped_upload_routes(db_session_fixture):
     db.close()
 
 
+def test_debits_and_credits_during_the_year_are_imported(baseline_session):  # noqa: F811
+    from app.audit.analytics import build_account_rollforward
+    from app.db.models import LedgerAccount, TrialBalanceSnapshot
+    from app.ingestion.datasets import resolve_active_dataset
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _csv([
+        ["Particulars", "Group", "Opening Balance", "Debit", "Credit", "Change", "Closing Balance"],
+        ["Cash", "Cash-in-hand", "50", "900", "850", "50", "100"],
+        ["Capital", "Capital Account", "-50", "0", "20", "-20", "-70"],
+        ["Clearing", "Sundry Creditors", "0", "6670", "6670", "0", "0"],
+        ["Clearing ", "Sundry Creditors", "0", "0", "0", "0", "0"],
+        ["Plant", "Fixed Assets", "0", "7", "7", "0", "0"],
+        ["Plant ", "Fixed Assets", "10", "1", "1", "0", "10"],
+        ["Loan", "Secured Loans", "-10", "0", "0", "0", "-10"],
+        ["Revenue", "Sales Accounts", "0", "5", "99", "-30", "-30"],
+    ])
+    batch = _stage_tb(session, entity_id, contents, "tb.csv")
+    report = normalize_trial_balance(session, batch, contents)
+
+    turnover = {name: (debits, credits) for name, debits, credits in session.execute(
+        select(LedgerAccount.name, TrialBalanceSnapshot.total_debits, TrialBalanceSnapshot.total_credits).join(LedgerAccount.snapshots)
+    )}
+    assert turnover == {"Cash": (900, 850), "Capital": (0, 20), "Clearing": (6670, 6670), "Plant": (8, 8), "Loan": (0, 0), "Revenue": (0, 30)}
+    assert report["warnings"] == ["Opening plus debits less credits does not give the closing balance for 1 ledger(s), so their net change is used instead: Revenue."]
+
+    dataset = resolve_active_dataset(session, entity_id, financial_year=2025)
+    rows = {row.account_code: row for row in build_account_rollforward(dataset)}
+    cash = rows["1000"]
+    assert (cash.total_debits, cash.total_credits, cash.period_movement, cash.identity_variance) == (900, 850, 50, 0)
+
+
+def test_plain_debit_and_credit_stay_the_closing_balance():
+    contents = _csv([["Particulars", "Debit", "Credit"], ["Cash", "100", ""], ["Capital", "", "100"]])
+    mapping = detect_trial_balance_mapping(contents, "tb.csv")
+    assert (mapping.closing, mapping.movement) == ({"dr": 1, "cr": 2}, {})
+
+
+def test_tally_transactions_columns_are_the_movement():
+    mapping = detect_trial_balance_mapping(_xlsx([
+        ["Particulars", "Opening Balance", None, "Transactions", None, "Closing Balance", None],
+        [None, "Debit", "Credit", "Debit", "Credit", "Debit", "Credit"],
+        ["Cash", 50, None, 900, 850, 100, None],
+    ]), "tb.xlsx")
+    assert mapping.movement == {"dr": 3, "cr": 4}
+
+
+def test_columns_saved_before_movement_was_read_still_find_it(baseline_session):  # noqa: F811
+    from app.ingestion.trial_balance import normalize_trial_balance, preview_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _csv([["Particulars", "Opening Balance", "Debit", "Credit", "Closing Balance"], ["Cash", "0", "9", "4", "5"], ["Capital", "0", "4", "9", "-5"]])
+    batch = _stage_tb(session, entity_id, contents, "tb.csv")
+    normalize_trial_balance(session, batch, contents, detect_trial_balance_mapping(contents, "tb.csv"))
+    old = {key: value for key, value in batch.source_metadata["mapping"].items() if key != "movement"}
+    batch.source_metadata = {**batch.source_metadata, "mapping": old}
+    session.flush()
+
+    preview = preview_trial_balance(session, entity_id, contents, "tb.csv")
+    assert (preview["origin"], preview["mapping"]["movement"]) == ("saved", {"dr": 2, "cr": 3})
+
+
 CODED = ["Account Code", "Particulars", "Under", "Closing Balance"]
 RENT_1, RENT_2 = ["5001", "Rent", "Indirect Expenses", "100"], ["5002", "Rent", "Indirect Expenses", "50"]
 CASH_1, CASH_2 = ["1000", "Cash", "Cash-in-Hand", "100"], ["1005", "Cash", "Cash-in-Hand", "50"]
@@ -798,3 +861,37 @@ def test_opening_baseline_does_not_give_a_ledger_its_namesakes_balance(baseline_
     batch = _stage(session, entity_id, contents)
     with pytest.raises(BaselineValidationError, match="Rows not matched to a ledger in the books: Cash"):
         normalize_balance_checkpoint_xlsx(contents, entity_id, session, import_batch_id=batch.id)
+
+
+MOVED = ["Account Code", "Particulars", "Under", "Opening Balance", "Debit During Year", "Credit During Year", "Closing Balance"]
+
+
+def test_a_nil_ledger_keeps_its_own_debits_and_credits(baseline_session):  # noqa: F811
+    from app.db.models import LedgerAccount, TrialBalanceSnapshot
+
+    session, entity_id = baseline_session
+    _import_coded(session, entity_id, [
+        ["5001", "Rent", "Indirect Expenses", "0", "100", "0", "100"],
+        ["5002", "Rent", "Indirect Expenses", "0", "70", "70", "0"],
+        ["2000", "Capital", "Capital Account", "0", "0", "100", "-100"],
+    ], MOVED)
+    moved = session.execute(
+        select(LedgerAccount.name, TrialBalanceSnapshot.total_debits, TrialBalanceSnapshot.total_credits)
+        .join(TrialBalanceSnapshot, TrialBalanceSnapshot.ledger_account_id == LedgerAccount.id).where(LedgerAccount.external_code.like("500%"))
+    )
+    assert {(name, int(debits), int(credits)) for name, debits, credits in moved} == {("Rent", 100, 0), ("Rent (5002)", 70, 70)}
+
+
+@pytest.mark.parametrize("moved, error", [("0", None), ("70", "Rows 2 and 4 are both ledger 'Rent'.")])
+def test_a_nil_row_without_a_code_is_dropped_only_when_it_carries_nothing(baseline_session, moved, error):  # noqa: F811
+    from app.ingestion.trial_balance import preview_trial_balance
+
+    session, entity_id = baseline_session
+    preview = preview_trial_balance(session, entity_id, _csv([
+        MOVED,
+        ["5001", "Rent", "Indirect Expenses", "0", "100", "0", "100"],
+        ["5002", "Rent", "Indirect Expenses", "0", "50", "0", "50"],
+        ["", "Rent", "Indirect Expenses", "0", moved, moved, "0"],
+        ["2000", "Capital", "Capital Account", "0", "0", "150", "-150"],
+    ]), "tb.csv")
+    assert preview["error"] == error

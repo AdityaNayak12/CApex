@@ -9,6 +9,7 @@ export type TrialBalanceMapping = {
   groups: number[];
   opening: BalanceColumns;
   closing: BalanceColumns;
+  movement: BalanceColumns; // debits and credits during the year
 };
 
 export type TrialBalancePreview = {
@@ -21,7 +22,7 @@ export type TrialBalancePreview = {
 };
 
 export type BalanceDraft = { layout: "none" | "net" | "split"; net: number | null; dr: number | null; cr: number | null };
-export type MappingDraft = { header_row: number; name: number | null; code: number | null; groups: number[]; opening: BalanceDraft; closing: BalanceDraft };
+export type MappingDraft = { header_row: number; name: number | null; code: number | null; groups: number[]; opening: BalanceDraft; closing: BalanceDraft; movement: BalanceDraft };
 
 const balanceDraft = (columns: BalanceColumns | undefined, empty: "none" | "net"): BalanceDraft => ({
   layout: columns?.net !== undefined ? "net" : columns?.dr !== undefined ? "split" : empty,
@@ -38,6 +39,7 @@ export function toDraft(mapping: TrialBalanceMapping | null): MappingDraft {
     groups: mapping?.groups ?? [],
     opening: balanceDraft(mapping?.opening, "none"),
     closing: balanceDraft(mapping?.closing, "net"),
+    movement: balanceDraft(mapping?.movement, "none"),
   };
 }
 
@@ -51,8 +53,9 @@ function balanceColumns(draft: BalanceDraft): BalanceColumns | null {
 export function toMapping(draft: MappingDraft): TrialBalanceMapping | null {
   const opening = balanceColumns(draft.opening);
   const closing = balanceColumns(draft.closing);
-  if (draft.name === null || opening === null || closing === null) return null;
-  return { header_row: draft.header_row, name: draft.name, code: draft.code, groups: draft.groups, opening, closing };
+  const movement = balanceColumns(draft.movement);
+  if (draft.name === null || opening === null || closing === null || movement === null) return null;
+  return { header_row: draft.header_row, name: draft.name, code: draft.code, groups: draft.groups, opening, closing, movement };
 }
 
 /** 0 is A, 26 is AA, as in Excel. */
@@ -69,7 +72,7 @@ export function columnRoles(draft: MappingDraft): Map<number, string> {
   add(draft.name, "Ledger");
   add(draft.code, "Code");
   draft.groups.forEach((index) => add(index, "Group"));
-  for (const [label, balance] of [["Opening", draft.opening], ["Closing", draft.closing]] as const) {
+  for (const [label, balance] of [["Opening", draft.opening], ["Closing", draft.closing], ["During the year", draft.movement]] as const) {
     if (balance.layout === "net") add(balance.net, label);
     if (balance.layout === "split") {
       add(balance.dr, `${label} Dr`);
