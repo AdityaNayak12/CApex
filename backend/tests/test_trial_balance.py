@@ -655,3 +655,146 @@ def test_preview_and_mapped_upload_routes(db_session_fixture):
     # The same bytes read another way must not be reported as imported.
     assert post("upload-trial-balance", {**_ODD_MAPPING, "groups": []}).status_code == 409
     db.close()
+
+
+CODED = ["Account Code", "Particulars", "Under", "Closing Balance"]
+RENT_1, RENT_2 = ["5001", "Rent", "Indirect Expenses", "100"], ["5002", "Rent", "Indirect Expenses", "50"]
+CASH_1, CASH_2 = ["1000", "Cash", "Cash-in-Hand", "100"], ["1005", "Cash", "Cash-in-Hand", "50"]
+
+
+def _capital(amount):
+    return ["2000", "Capital", "Capital Account", amount]
+
+
+def _import_coded(session, entity_id, rows, header=CODED):
+    """Import the rows; return each ledger the batch holds as (code, name, closing)."""
+    from app.db.models import LedgerAccount, TrialBalanceSnapshot
+    from app.ingestion.trial_balance import normalize_trial_balance, preview_trial_balance
+
+    contents = _csv([header, *rows])
+    preview = preview_trial_balance(session, entity_id, contents, "tb.csv")
+    batch = _stage_tb(session, entity_id, contents, "tb.csv")
+    report = normalize_trial_balance(session, batch, contents)
+    assert preview["error"] is None and preview["check"]["ledgers"] == report["imported_rows"]
+    held = session.execute(
+        select(LedgerAccount.external_code, LedgerAccount.name, TrialBalanceSnapshot.closing_balance)
+        .join(TrialBalanceSnapshot, TrialBalanceSnapshot.ledger_account_id == LedgerAccount.id)
+        .where(TrialBalanceSnapshot.import_batch_id == batch.id)
+    )
+    return {(code, name, int(closing)) for code, name, closing in held}, report
+
+
+@pytest.mark.parametrize(
+    "rows, expected",
+    [
+        ([RENT_1, RENT_2, _capital("-150")], {("5001", "Rent", 100), ("5002", "Rent (5002)", 50), ("2000", "Capital", -150)}),
+        # The books hold Cash as 1000, so 1005 is another ledger, in whichever order the sheet lists them.
+        ([CASH_1, CASH_2, _capital("-150")], {("1000", "Cash", 100), ("1005", "Cash (1005)", 50), ("2000", "Capital", -150)}),
+        ([CASH_2, CASH_1, _capital("-150")], {("1000", "Cash", 100), ("1005", "Cash (1005)", 50), ("2000", "Capital", -150)}),
+        ([CASH_2, _capital("-50")], {("1005", "Cash (1005)", 50), ("2000", "Capital", -50)}),
+        # A nil ledger with a code of its own is not a copy of its namesake.
+        ([RENT_1, ["5002", "Rent", "Indirect Expenses", "0"], _capital("-100")], {("5001", "Rent", 100), ("5002", "Rent (5002)", 0), ("2000", "Capital", -100)}),
+        # One code is one ledger, whatever the client now calls it.
+        ([["1000", "Cash at Head Office", "Cash-in-Hand", "100"], _capital("-100")], {("1000", "Cash", 100), ("2000", "Capital", -100)}),
+    ],
+)
+def test_account_code_decides_the_ledger_before_its_name(baseline_session, rows, expected):  # noqa: F811
+    session, entity_id = baseline_session
+    assert _import_coded(session, entity_id, rows)[0] == expected
+
+
+def test_ledgers_sharing_a_name_keep_their_ledgers_in_a_revised_file(baseline_session):  # noqa: F811
+    session, entity_id = baseline_session
+    _import_coded(session, entity_id, [RENT_1, RENT_2, _capital("-150")])
+    held, report = _import_coded(session, entity_id, [["5002", "Rent", "Indirect Expenses", "70"], RENT_1, _capital("-170")])
+    assert held == {("5001", "Rent", 100), ("5002", "Rent (5002)", 70), ("2000", "Capital", -170)}
+    assert report["created_accounts"] == []
+
+
+@pytest.mark.parametrize("second_name", ["Rent", "Rent Branch"])
+def test_one_account_code_on_two_rows_is_reported_before_the_import(baseline_session, second_name):  # noqa: F811
+    from app.ingestion.trial_balance import normalize_trial_balance, preview_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _csv([CODED, RENT_1, ["5001", second_name, "Indirect Expenses", "50"], _capital("-150")])
+    message = "Rows 2 and 3 both have account code '5001'."
+    assert preview_trial_balance(session, entity_id, contents, "tb.csv")["error"] == message
+    with pytest.raises(TrialBalanceFormatError, match=message):
+        normalize_trial_balance(session, _stage_tb(session, entity_id, contents, "tb.csv"), contents)
+
+
+def test_same_name_without_a_code_to_tell_them_apart_is_rejected(baseline_session):  # noqa: F811
+    from app.ingestion.trial_balance import preview_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _csv([CODED, RENT_1, ["", "Rent", "Indirect Expenses", "50"], _capital("-150")])
+    assert preview_trial_balance(session, entity_id, contents, "tb.csv")["error"] == "Rows 2 and 3 are both ledger 'Rent'."
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        [f"0f0f0f0f-1111-2222-3333-444455556666-0000000{n}" for n in (1, 2, 3)],  # Tally keeps its GUID as the code
+        ["0000001000", "0000002000", "0000003000"],  # the same accounts, padded with zeros
+    ],
+)
+def test_books_numbered_differently_still_match_by_name(baseline_session, codes):  # noqa: F811
+    from app.db.models import LedgerAccount
+
+    session, entity_id = baseline_session
+    for account, code in zip(session.scalars(select(LedgerAccount).order_by(LedgerAccount.id)), codes):
+        account.external_code = code
+    session.commit()
+    revenue = ["3000", "Revenue", "Sales Accounts", "-60"]
+    held, report = _import_coded(session, entity_id, [CASH_1, RENT_1, _capital("-140"), revenue])
+    assert held == {(codes[0], "Cash", 100), ("5001", "Rent", 100), (codes[1], "Capital", -140), (codes[2], "Revenue", -60)}
+    assert report["created_accounts"] == ["Rent"]
+    # Rent is now known by code. That must not turn the others into new ledgers when the file is revised.
+    held, report = _import_coded(session, entity_id, [CASH_1, RENT_1, _capital("-150"), ["3000", "Revenue", "Sales Accounts", "-50"]])
+    assert held == {(codes[0], "Cash", 100), ("5001", "Rent", 100), (codes[1], "Capital", -150), (codes[2], "Revenue", -50)}
+    assert report["created_accounts"] == []
+
+
+def test_tally_ledgers_stay_matched_when_most_codes_are_known(baseline_session):  # noqa: F811
+    from app.db.models import LedgerAccount
+
+    session, entity_id = baseline_session
+    cash = session.scalar(select(LedgerAccount).where(LedgerAccount.name == "Cash"))
+    cash.external_code = guid = "0f0f0f0f-1111-2222-3333-444455556666-00000001"
+    session.commit()
+    held, _ = _import_coded(session, entity_id, [CASH_1, _capital("-40"), ["3000", "Revenue", "Sales Accounts", "-60"]])
+    assert held == {(guid, "Cash", 100), ("2000", "Capital", -40), ("3000", "Revenue", -60)}
+
+
+def test_a_name_match_against_another_code_is_a_warning(baseline_session):  # noqa: F811
+    session, entity_id = baseline_session
+    held, report = _import_coded(session, entity_id, [CASH_2, ["7000", "Loan", "Unsecured Loans", "-50"]])
+    assert held == {("1000", "Cash", 50), ("7000", "Loan", -50)}
+    assert "Matched by name although the account code differs from the books: Cash (1005 in the file, 1000 in the books)." in report["warnings"]
+
+
+@pytest.mark.parametrize("label", ["Account ID", "Ledger ID", "G/L Account", "GL Account", "G/L Code"])
+def test_account_id_headers_are_read_as_the_code(label):
+    from app.ingestion.trial_balance import read_trial_balance
+
+    rows, layout = read_trial_balance(_csv([[label, "Particulars", "Closing Balance"], ["5001", "Rent", "100"]]), "tb.csv")
+    assert layout["has_code"] and rows[0].code == "5001" and rows[0].name == "Rent"
+
+
+def test_comparison_keeps_ledgers_sharing_a_name_apart():
+    accounts = [SimpleNamespace(id=1, name="Cash", external_code="1000"), SimpleNamespace(id=2, name="Capital", external_code="2000")]
+    rows, _ = read_trial_balance_xlsx(_xlsx([
+        ["Account Code", "Particulars", "Closing Balance"], ["1005", "Cash", 50], ["1006", "Cash", 50], ["1000", "Cash", 100], ["2000", "Capital", -200],
+    ]))
+    report = compare_to_books(rows, accounts, {1: Decimal("100"), 2: Decimal("-200")})
+    assert [(line["name"], line["status"]) for line in report["lines"]] == [
+        ("Capital", "agrees"), ("Cash", "agrees"), ("Cash (1005)", "not_in_books"), ("Cash (1006)", "not_in_books"),
+    ]
+
+
+def test_opening_baseline_does_not_give_a_ledger_its_namesakes_balance(baseline_session):  # noqa: F811
+    session, entity_id = baseline_session
+    contents = _xlsx([["Account Code", "Particulars", "Closing Balance"], ["1005", "Cash", 100], ["2000", "Capital", -100]])
+    batch = _stage(session, entity_id, contents)
+    with pytest.raises(BaselineValidationError, match="Rows not matched to a ledger in the books: Cash"):
+        normalize_balance_checkpoint_xlsx(contents, entity_id, session, import_batch_id=batch.id)

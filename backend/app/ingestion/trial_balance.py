@@ -9,7 +9,7 @@ import csv
 import io
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable, Literal
@@ -29,13 +29,15 @@ BalanceColumn = Literal["opening", "closing"]
 
 _NAME_HEADERS = {"particulars", "ledger", "ledger name", "ledger account", "account", "account name", "account head", "name", "description", "a c name"}
 _GROUP_HEADERS = {"group", "group name", "under", "parent", "parent group", "account group", "primary group"}
-_CODE_HEADERS = {"code", "account code", "ledger code", "gl code", "account no", "account number", "acc", "a c no", "a c code"}
+_CODE_HEADERS = {"code", "account code", "ledger code", "gl code", "account no", "account number", "acc", "a c no", "a c code",
+                 "account id", "ledger id", "gl account", "g l account", "g l code"}
 _TOTAL_NAMES = {"total", "totals", "grand total", "net total", "difference in opening balances"}
 _HEADER_SCAN_ROWS = 20
 _HEADER_DEPTH = 3
 _PREVIEW_ROWS = 30
 _SIDE_HEADERS = {"debit", "credit", "dr", "cr", "debit amount", "credit amount"}
 _ZERO = Decimal("0")
+_TALLY_GUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(-[0-9a-f]+)?", re.IGNORECASE)
 
 
 class TrialBalanceFormatError(ValueError):
@@ -310,27 +312,77 @@ def _read_rows(rows: list[tuple[Any, ...]], mapping: TrialBalanceMapping | None 
     return result, layout
 
 
+def _client_code(account: Any) -> str | None:
+    """The ledger's account code. Tally books hold Tally's own GUID there, which no client's sheet carries."""
+    code = str(account.external_code or "").strip()
+    return code if code and not _TALLY_GUID.fullmatch(code) else None
+
+
+def _codes_differ(first: TrialBalanceRow, second: TrialBalanceRow) -> bool:
+    return bool(first.code and second.code and first.code != second.code)
+
+
+def _same_ledger_error(first: TrialBalanceRow, second: TrialBalanceRow, name: str) -> TrialBalanceFormatError:
+    same_code = first.code and first.code == second.code
+    return TrialBalanceFormatError(
+        f"Rows {first.row_number} and {second.row_number} " + (f"both have account code '{first.code}'." if same_code else f"are both ledger '{name}'.")
+    )
+
+
 def match_rows(rows: Iterable[TrialBalanceRow], accounts: Iterable[Any]) -> tuple[dict[int, TrialBalanceRow], list[TrialBalanceRow]]:
     """Pair rows with ledger accounts by code, then by name; group and other unknown rows come back unmatched.
 
+    Different codes are different ledgers, even under one name. Only when more of the file's codes contradict the
+    books than agree with them are the two numbered differently, and then the names decide.
     Accounts need .id, .name and .external_code. Two rows landing on one account is an error.
     """
-    accounts = list(accounts)
+    rows, accounts = list(rows), list(accounts)
     by_code = {str(a.external_code).strip(): a for a in accounts if a.external_code not in (None, "")}
     by_name = {normalise_name(a.name): a for a in accounts if a.name}
+    found = [by_code.get(row.code) if row.code else None for row in rows]
+    claimed = {account.id for account in found if account is not None}
+    unknown = {(normalise_name(row.name), row.code) for row, account in zip(rows, found) if row.code and account is None}
+    codes_per_name = Counter(name for name, _code in unknown)
+
+    def namesake(row: TrialBalanceRow) -> Any | None:
+        """The ledger of the row's name, unless other rows show that the name alone does not identify it."""
+        name = normalise_name(row.name)
+        account = by_name.get(name)
+        if account is not None and row.code and (account.id in claimed or codes_per_name[name] > 1):
+            return None
+        return account
+
+    named = [namesake(row) if account is None else None for row, account in zip(rows, found)]
+    contradicted = [bool(row.code and account is not None and _client_code(account)) for row, account in zip(rows, named)]
+    same_numbering = len(rows) - found.count(None) >= sum(contradicted)
     matched: dict[int, TrialBalanceRow] = {}
     unmatched: list[TrialBalanceRow] = []
-    for row in rows:
-        account = (by_code.get(row.code) if row.code else None) or by_name.get(normalise_name(row.name))
+    for row, by_its_code, by_its_name, contradicts in zip(rows, found, named, contradicted):
+        account = by_its_code or (None if contradicts and same_numbering else by_its_name)
         if account is None:
             unmatched.append(row)
             continue
         if account.id in matched:
-            raise TrialBalanceFormatError(
-                f"Rows {matched[account.id].row_number} and {row.row_number} are both ledger '{account.name}'."
-            )
+            raise _same_ledger_error(matched[account.id], row, account.name)
         matched[account.id] = row
     return matched, unmatched
+
+
+def _with_distinct_names(rows: Iterable[TrialBalanceRow], accounts: Iterable[Any]) -> list[TrialBalanceRow]:
+    """The unmatched rows, a coded one whose name is taken carrying its code: a second 'Rent' is 'Rent (5002)'.
+
+    Ledger names are unique within an entity, and rules and reports tell ledgers apart by them.
+    """
+    taken = {normalise_name(account.name) for account in accounts}
+    result: list[TrialBalanceRow] = []
+    for row in rows:
+        name, copy = row.name, 1
+        while row.code and normalise_name(name) in taken:
+            name = f"{row.name} ({row.code})" + (f" ({copy})" if copy > 1 else "")
+            copy += 1
+        taken.add(normalise_name(name))
+        result.append(replace(row, name=name))
+    return result
 
 
 def compare_to_books(
@@ -347,6 +399,7 @@ def compare_to_books(
     accounts = list(accounts)
     names = {a.id: a.name for a in accounts}
     matched, unmatched = match_rows(rows, accounts)
+    unmatched = _with_distinct_names(unmatched, accounts)
     lines: list[dict[str, Any]] = []
     for account_id in sorted(set(matched) | set(book_closing), key=lambda i: normalise_name(names.get(i, ""))):
         row = matched.get(account_id)
@@ -422,23 +475,31 @@ def _plan_import(session: Session, entity_id: int, rows: list[TrialBalanceRow]) 
 
     candidates = [row for row in rows if not is_subtotal(row)]
     names = Counter(normalise_name(row.name) for row in candidates)
+    coded = Counter((normalise_name(row.name), row.code) for row in candidates)
+
+    def is_copy(row: TrialBalanceRow) -> bool:
+        """Another row has this name and no other code: a ledger with a code of its own is not a copy."""
+        name = normalise_name(row.name)
+        return (coded[name, row.code] + coded[name, None] if row.code else names[name]) > 1
+
     # 'EVER GREEN  CLOTHING' and 'EVER GREEN CLOTHING' are one name here; a nil copy carries nothing, so drop it.
-    nil_copies = [row for row in candidates if names[normalise_name(row.name)] > 1 and not row.opening and not row.closing]
+    nil_copies = [row for row in candidates if is_copy(row) and not row.opening and not row.closing]
     candidates = [row for row in candidates if row not in nil_copies]
     accounts = {account.id: account for account in session.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == entity_id))}
     matched, unmatched = match_rows(candidates, accounts.values())
     skipped = [row for row in rows if is_subtotal(row)] + nil_copies + [row for row in unmatched if not row.group]
-    new: dict[str, TrialBalanceRow] = {}
-    for row in unmatched:
-        if not row.group:
-            continue
-        key = normalise_name(row.name)
-        if key in new:
-            raise TrialBalanceFormatError(f"Rows {new[key].row_number} and {row.row_number} are both ledger '{row.name}'.")
-        new[key] = row
+    new = [row for row in unmatched if row.group]
+    first_by_code: dict[str, TrialBalanceRow] = {}
+    first_by_name: dict[str, TrialBalanceRow] = {}
+    for row in new:
+        same_code = first_by_code.setdefault(row.code, row) if row.code else row
+        same_name = first_by_name.setdefault(normalise_name(row.name), row)
+        for other in (same_code, same_name):
+            if other is not row and not _codes_differ(other, row):
+                raise _same_ledger_error(other, row, row.name)
     if not matched and not new:
         raise TrialBalanceFormatError("No ledgers to import: add a Group column, or import the books' chart of accounts first.")
-    return _ImportPlan(accounts, matched, list(new.values()), skipped)
+    return _ImportPlan(accounts, matched, _with_distinct_names(new, accounts.values()), skipped)
 
 
 def _check_balanced(plan: _ImportPlan, layout: dict[str, Any], tolerance: Decimal) -> None:
@@ -542,7 +603,8 @@ def normalize_trial_balance(
 ) -> dict[str, Any]:
     """Persist a client trial balance as its period's snapshots: the dataset when there are no vouchers.
 
-    Rows match the entity's ledgers by code, then name. A row the books lack becomes a ledger under its Group;
+    Rows match the entity's ledgers by code, then name. A row the books lack becomes a ledger under its Group,
+    named with its code when another ledger has the name;
     a row with no Group, or without an account code whose name is another row's Group, is a group subtotal and is skipped.
     The kept rows must balance, so a real ledger skipped by mistake fails the upload instead of vanishing.
     A mapping the user confirmed is kept on the batch and offered for the client's next file with the same headers.
@@ -566,6 +628,11 @@ def normalize_trial_balance(
         ImportBatch.status != BatchStatus.FAILED.value,
         ImportBatch.source_family.is_distinct_from(SourceFamily.TRIAL_BALANCE.value),
     ).limit(1)) is None and not any(account.group_path for account in accounts.values())
+    renumbered = [
+        f"{account.name} ({row.code} in the file, {code} in the books)"
+        for account, row in ((accounts[account_id], row) for account_id, row in plan.matched.items())
+        if row.code and (code := _client_code(account)) and code != row.code
+    ]
     kept: list[tuple[LedgerAccount, TrialBalanceRow]] = []
     for account_id, row in plan.matched.items():
         account = accounts[account_id]
@@ -596,6 +663,10 @@ def normalize_trial_balance(
             closing_balance=closing,
         ))
     warnings = [] if layout["has_opening"] else ["The trial balance has no opening balance column: opening balances are taken as zero."]
+    if renumbered:
+        warnings.append(
+            f"Matched by name although the account code differs from the books: {', '.join(renumbered[:10])}{' and more' if len(renumbered) > 10 else ''}."
+        )
     report = {
         "parser": "trial_balance",
         "source_family": SourceFamily.TRIAL_BALANCE.value,
