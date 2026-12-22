@@ -41,6 +41,10 @@ class MappingInput(BaseModel):
     reason: str | None = Field(default=None, max_length=2000)
 
 
+class BulkMappingInput(BaseModel):
+    mappings: list[MappingInput] = Field(min_length=1, max_length=1000)
+
+
 class BulkAcceptInput(BaseModel):
     sources: list[Literal["carry_forward", "reserved_group"]] = Field(min_length=1)
 
@@ -210,30 +214,53 @@ def get_mapping(engagement_id: int, db: Session = Depends(get_db), current_user:
     return engine.jsonable({"financial_year": year, "pack": pack.pack, "rows": rows})
 
 
-@router.put("/engagements/{engagement_id}/financials/mapping")
-def put_mapping(engagement_id: int, payload: MappingInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    engagement = _engagement(db, engagement_id, current_user)
-    require_role(current_user, *WRITE_ROLES)
+def _confirm_mappings(db: Session, engagement: Engagement, items: list[MappingInput], user: User) -> list[AccountMapping]:
+    """Save reviewed heads; every item is checked before any is written. The caller commits."""
+    require_role(user, *WRITE_ROLES)
     require_mutable_engagement(engagement)
     year = _year(engagement)
     pack = _pack(db, engagement)
-    if payload.line_code not in pack.line_items:
-        raise HTTPException(status_code=422, detail=f"'{payload.line_code}' is not a line item in {pack.pack} {pack.version}")
-    account = _accounts(db, engagement).get(payload.ledger_account_id)
-    if account is None:
-        raise HTTPException(status_code=404, detail="Ledger account not found")
-    suggested, _ = engine.suggest_line(_account_payload(account), pack, _prior_codes(db, engagement, year).get(account.id))
-    if suggested and payload.line_code != suggested and not (payload.reason or "").strip():
-        raise HTTPException(status_code=422, detail="A reason is required when the head differs from the suggestion")
-    mapping = _upsert_mapping(db, engagement, year, account, payload.line_code, "manual" if payload.line_code != suggested else "suggestion", current_user, payload.reason)
-    _log(db, current_user, engagement, "financials.mapping.confirmed", "account_mapping", mapping.id, {"ledger_account_id": account.id, "line_code": payload.line_code, "suggested": suggested, "reason": payload.reason})
+    accounts = _accounts(db, engagement)
+    prior = _prior_codes(db, engagement, year)
+    checked = []
+    for item in items:
+        if item.line_code not in pack.line_items:
+            raise HTTPException(status_code=422, detail=f"'{item.line_code}' is not a line item in {pack.pack} {pack.version}")
+        account = accounts.get(item.ledger_account_id)
+        if account is None:
+            raise HTTPException(status_code=404, detail="Ledger account not found")
+        suggested, _ = engine.suggest_line(_account_payload(account), pack, prior.get(account.id))
+        if suggested and item.line_code != suggested and not (item.reason or "").strip():
+            raise HTTPException(status_code=422, detail="A reason is required when the head differs from the suggestion")
+        checked.append((item, account, suggested))
+    saved = []
+    for item, account, suggested in checked:
+        mapping = _upsert_mapping(db, engagement, year, account, item.line_code, "manual" if item.line_code != suggested else "suggestion", user, item.reason)
+        _log(db, user, engagement, "financials.mapping.confirmed", "account_mapping", mapping.id, {"ledger_account_id": account.id, "line_code": item.line_code, "suggested": suggested, "reason": item.reason})
+        saved.append(mapping)
+    return saved
+
+
+@router.put("/engagements/{engagement_id}/financials/mapping")
+def put_mapping(engagement_id: int, payload: MappingInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    engagement = _engagement(db, engagement_id, current_user)
+    [mapping] = _confirm_mappings(db, engagement, [payload], current_user)
     db.commit()
-    return {"ledger_account_id": account.id, "line_code": mapping.line_code, "review_state": mapping.review_state}
+    return {"ledger_account_id": mapping.ledger_account_id, "line_code": mapping.line_code, "review_state": mapping.review_state}
+
+
+@router.put("/engagements/{engagement_id}/financials/mapping/bulk")
+def put_mappings(engagement_id: int, payload: BulkMappingInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Save the heads a reviewer picked for several ledgers at once, whatever the suggestion source."""
+    engagement = _engagement(db, engagement_id, current_user)
+    saved = _confirm_mappings(db, engagement, payload.mappings, current_user)
+    db.commit()
+    return {"saved": len(saved)}
 
 
 @router.post("/engagements/{engagement_id}/financials/mapping/accept")
 def accept_suggestions(engagement_id: int, payload: BulkAcceptInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Bulk-accept carry-forward and Tally-group suggestions; keyword suggestions stay row by row."""
+    """Bulk-accept carry-forward and Tally-group suggestions; the reviewer picks the ledgers for the rest."""
     engagement = _engagement(db, engagement_id, current_user)
     require_role(current_user, *WRITE_ROLES)
     require_mutable_engagement(engagement)

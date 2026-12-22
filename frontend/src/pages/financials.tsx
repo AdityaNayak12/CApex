@@ -24,6 +24,7 @@ import {
   releaseFsDraft,
   saveFsDisclosure,
   setFsMapping,
+  setFsMappings,
   updateEntityConstitution,
   updateFsAdjustment,
   withdrawFsDraftApproval,
@@ -32,7 +33,7 @@ import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
-import { CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, priorCashFlowAmount, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "../lib/live/financials";
+import { BULK_MAPPING_LIMIT, CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, bulkMappings, priorCashFlowAmount, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "../lib/live/financials";
 import type { FsAdjustment, FsAdjustmentKind, FsComparativeDifference, FsDisclosure, FsReclassOverride, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
 import { ApprovalCell } from "./financials-approval";
 import { DraftComparison } from "./financials-compare";
@@ -112,6 +113,8 @@ export default function FinancialsPage() {
   const [packs, setPacks] = useState<FsFormatPack[]>([]);
   const [mappingQuery, setMappingQuery] = useState("");
   const [mappingPage, setMappingPage] = useState(1);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [bulk, setBulk] = useState({ code: "", reason: "" });
   const sequence = useRef(0);
   const constitution = activeEntity?.constitution ?? null;
 
@@ -148,6 +151,12 @@ export default function FinancialsPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Two years of one client share ledger ids, so ticks must not follow the user to another engagement.
+  useEffect(() => {
+    setPicked(new Set());
+    setBulk({ code: "", reason: "" });
+  }, [engagementId]);
 
   // Offered only while the constitution is unset; the GSTIN and name rarely settle it, so null is normal.
   const [suggestion, setSuggestion] = useState<{ constitution: string; reason: string } | null>(null);
@@ -225,6 +234,18 @@ export default function FinancialsPage() {
       .then((ok) => ok && setChoice(({ [row.ledger_account_id]: _done, ...rest }) => rest));
   };
 
+  // Only ledgers still unmapped can be ticked, so a bulk save never overwrites a reviewed head.
+  const pickable = filteredRows.filter((r) => !r.line_code).slice(0, BULK_MAPPING_LIMIT);
+  const pickedRows = rows.filter((r) => !r.line_code && picked.has(r.ledger_account_id));
+  const pickedSuggested = bulkMappings(pickedRows, "", "");
+  const bulkNeedsReason = bulk.code !== "" && pickedRows.some((r) => r.suggested_code && r.suggested_code !== bulk.code);
+  const saveBulk = (mappings: ReturnType<typeof bulkMappings>) =>
+    void act(`${mappings.length} ledger${mappings.length === 1 ? "" : "s"} mapped`, () => setFsMappings(BASE_URL, authFetch, engagementId, mappings)).then((ok) => {
+      if (!ok) return;
+      setPicked(new Set());
+      setBulk({ code: "", reason: "" });
+    });
+
   const saveAdjustment = () => {
     const lines = adjustmentLines(form.entries);
     void act("Adjustment saved", () => createFsAdjustment(BASE_URL, authFetch, engagementId, { kind: form.kind, narration: form.narration.trim(), lines }))
@@ -245,6 +266,12 @@ export default function FinancialsPage() {
       </optgroup>
     </>
   );
+
+  const headOptions = (["balance_sheet", "profit_loss"] as const).map((statement) => (
+    <optgroup key={statement} label={statement === "balance_sheet" ? "Balance sheet" : "Profit and loss"}>
+      {(pack?.line_items ?? []).filter((l) => l.statement === statement).map((l) => <option key={l.code} value={l.code}>{l.label}</option>)}
+    </optgroup>
+  ));
 
   const supported = packForConstitution(packs, constitution);
   const general = disclosures.find((d) => d.code === "general");
@@ -328,7 +355,7 @@ export default function FinancialsPage() {
       )}
 
       <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
-        <Stat label="Ledgers to map" value={counts.unmapped} tone={counts.unmapped ? "high" : "success"} sub={`${counts.bulkReady} can be bulk-accepted`} />
+        <Stat label="Ledgers to map" value={counts.unmapped} tone={counts.unmapped ? "high" : "success"} sub={counts.bulkReady ? `${counts.bulkReady} match last year or a Tally group` : canWrite && counts.unmapped ? "Tick ledgers to map several at once" : undefined} />
         <Stat label="Profit for the year" value={statements ? amount(statements.profit.profit_for_the_year) : "—"} sub={statements?.prior_profit ? `last year ${amount(statements.prior_profit.profit_for_the_year)}` : undefined} />
         <Stat label="Adjustments" value={adjustments.length} sub={`${adjustments.filter((a) => a.kind === "proposed").length} proposed`} />
         <Stat label="Release checks" value={statements ? (statements.ready ? "All pass" : `${failing.length} failing`) : "—"} tone={statements?.ready ? "success" : "high"} sub={drafts.length ? `latest draft v${drafts[drafts.length - 1].version}` : "No draft released"} />
@@ -354,9 +381,11 @@ export default function FinancialsPage() {
           title="Ledger to statement head"
           pad={false}
           action={
-            <button onClick={() => void act("Suggestions accepted", () => acceptFsSuggestions(BASE_URL, authFetch, engagementId, ["carry_forward", "reserved_group"]))} disabled={!canWrite || busy || counts.bulkReady === 0} className="flex items-center gap-1.5 text-[12px] font-semibold text-teal disabled:opacity-50">
-              <CheckCheck className="size-4" /> Accept {counts.bulkReady} last-year and Tally-group suggestions
-            </button>
+            canWrite && counts.bulkReady > 0 && (
+              <button onClick={() => void act("Suggestions accepted", () => acceptFsSuggestions(BASE_URL, authFetch, engagementId, ["carry_forward", "reserved_group"]))} disabled={busy} className="flex items-center gap-1.5 text-[12px] font-semibold text-teal disabled:opacity-50">
+                <CheckCheck className="size-4" /> Accept {counts.bulkReady} last-year and Tally-group suggestions
+              </button>
+            )
           }
         >
           {rows.length === 0 ? (
@@ -376,6 +405,31 @@ export default function FinancialsPage() {
                 className={`${inputCls} w-full`}
               />
             </div>
+            {canWrite && pickedRows.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 border-b bg-teal/5 px-3 py-2 text-[12px]">
+                <span className="font-semibold">{pickedRows.length} selected</span>
+                {pickedSuggested.length > 0 && (
+                  <button onClick={() => saveBulk(pickedSuggested)} disabled={busy} className={btnCls}>
+                    <CheckCheck className="size-3.5" /> Accept {pickedSuggested.length} suggestion{pickedSuggested.length === 1 ? "" : "s"}
+                  </button>
+                )}
+                <select aria-label="Head for the selected ledgers" value={bulk.code} onChange={(ev) => setBulk({ ...bulk, code: ev.target.value })} className={inputCls}>
+                  <option value="">Map all to head…</option>
+                  {headOptions}
+                </select>
+                {bulkNeedsReason && (
+                  <input aria-label="Reason for the selected ledgers" value={bulk.reason} onChange={(ev) => setBulk({ ...bulk, reason: ev.target.value })} placeholder="Why this head (required)" className={inputCls} />
+                )}
+                {bulk.code && (
+                  <button onClick={() => saveBulk(bulkMappings(pickedRows, bulk.code, bulk.reason))} disabled={busy || (bulkNeedsReason && bulk.reason.trim().length < 3)} className={btnCls}>
+                    Map {pickedRows.length}
+                  </button>
+                )}
+                <button onClick={() => setPicked(new Set())} className="ml-auto text-muted-foreground hover:underline">
+                  Clear
+                </button>
+              </div>
+            )}
             {filteredRows.length === 0 ? (
               <div className="p-4 text-[12px] text-muted-foreground">No ledgers match “{mappingQuery.trim()}”.</div>
             ) : (
@@ -383,6 +437,17 @@ export default function FinancialsPage() {
               <table className="w-full">
                 <thead>
                   <tr className="border-b">
+                    {canWrite && (
+                      <Th>
+                        <input
+                          type="checkbox"
+                          aria-label="Select every unmapped ledger in this list"
+                          disabled={pickable.length === 0}
+                          checked={pickable.length > 0 && pickable.every((r) => picked.has(r.ledger_account_id))}
+                          onChange={(ev) => setPicked(ev.target.checked ? new Set([...picked, ...pickable.map((r) => r.ledger_account_id)]) : new Set())}
+                        />
+                      </Th>
+                    )}
                     <Th>Ledger</Th>
                     <Th right>Closing (Dr +)</Th>
                     <Th>Suggestion</Th>
@@ -395,6 +460,23 @@ export default function FinancialsPage() {
                     const needsReason = pick && r.suggested_code && pick.code !== r.suggested_code;
                     return (
                       <tr key={r.ledger_account_id} className="border-b align-top last:border-0">
+                        {canWrite && (
+                          <Td>
+                            {!r.line_code && (
+                              <input
+                                type="checkbox"
+                                aria-label={`Select ${r.name}`}
+                                checked={picked.has(r.ledger_account_id)}
+                                onChange={(ev) => {
+                                  const next = new Set(picked);
+                                  if (ev.target.checked) next.add(r.ledger_account_id);
+                                  else next.delete(r.ledger_account_id);
+                                  setPicked(next);
+                                }}
+                              />
+                            )}
+                          </Td>
+                        )}
                         <Td>
                           <div className="font-medium">{r.name}</div>
                           <div className="text-[11px] text-muted-foreground">
@@ -414,11 +496,7 @@ export default function FinancialsPage() {
                               <label className="sr-only" htmlFor={`head-${r.ledger_account_id}`}>Head</label>
                               <select id={`head-${r.ledger_account_id}`} value={pick.code} onChange={(ev) => setChoice({ ...choice, [r.ledger_account_id]: { ...pick, code: ev.target.value } })} className={inputCls}>
                                 <option value="">Choose head…</option>
-                                {(["balance_sheet", "profit_loss"] as const).map((statement) => (
-                                  <optgroup key={statement} label={statement === "balance_sheet" ? "Balance sheet" : "Profit and loss"}>
-                                    {(pack?.line_items ?? []).filter((l) => l.statement === statement).map((l) => <option key={l.code} value={l.code}>{l.label}</option>)}
-                                  </optgroup>
-                                ))}
+                                {headOptions}
                               </select>
                               {needsReason && (
                                 <>

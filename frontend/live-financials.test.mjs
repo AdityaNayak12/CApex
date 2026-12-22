@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adjustmentLines, blankRow, formDraft, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, ratioText, statementRows, withComparativeMark } from "./src/lib/live/financials.ts";
+import { adjustmentLines, blankRow, bulkMappings, formDraft, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, ratioText, statementRows, withComparativeMark } from "./src/lib/live/financials.ts";
 
 test("mapping counts split bulk-acceptable suggestions from row-by-row ones", () => {
   const rows = [
@@ -11,6 +11,12 @@ test("mapping counts split bulk-acceptable suggestions from row-by-row ones", ()
     { line_code: null, suggested_code: null, suggestion_source: "none" },
   ];
   assert.deepEqual(mappingCounts(rows), { unmapped: 4, bulkReady: 2, rowByRow: 2 });
+});
+
+test("ticked ledgers take one head, or their own suggestions when no head is picked", () => {
+  const rows = [{ ledger_account_id: 1, suggested_code: "PL.EX.EMP" }, { ledger_account_id: 2, suggested_code: null }];
+  assert.deepEqual(bulkMappings(rows, "", ""), [{ ledger_account_id: 1, line_code: "PL.EX.EMP", reason: undefined }]);
+  assert.deepEqual(bulkMappings(rows, "PL.EX.OEX", " Office costs ").map((m) => [m.ledger_account_id, m.line_code, m.reason]), [[1, "PL.EX.OEX", "Office costs"], [2, "PL.EX.OEX", "Office costs"]]);
 });
 
 import { defaultComparison } from "./src/lib/live/financials.ts";
