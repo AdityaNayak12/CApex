@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from app.db.models import ImportBatch, LedgerAccount, TrialBalanceSnapshot
 from app.ingestion.batches import activate_import_batch
 from app.ingestion.limits import validate_xlsx_zip
-from app.ingestion.schema import SourceFamily
+from app.ingestion.schema import BatchStatus, SourceFamily
 from app.rules.account_groups import UnrecognizedAccountGroupError, resolve_normal_balance
 
 BalanceColumn = Literal["opening", "closing"]
@@ -380,11 +380,19 @@ def normalize_trial_balance(session: Session, batch: ImportBatch, file_bytes: by
     accounts = {account.id: account for account in session.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == batch.entity_id))}
     matched, unmatched = match_rows(candidates, accounts.values())
     skipped = [row for row in rows if is_subtotal(row)] + nil_copies + [row for row in unmatched if not row.group]
+    # With no other source, the chart itself came from earlier trial balances, so a revised one corrects its groups.
+    tb_only = session.scalar(select(ImportBatch.id).where(
+        ImportBatch.entity_id == batch.entity_id,
+        ImportBatch.status != BatchStatus.FAILED.value,
+        ImportBatch.source_family.is_distinct_from(SourceFamily.TRIAL_BALANCE.value),
+    ).limit(1)) is None and not any(account.group_path for account in accounts.values())
     kept: list[tuple[LedgerAccount, TrialBalanceRow]] = []
     for account_id, row in matched.items():
         account = accounts[account_id]
-        if row.group and not account.group_name:
-            account.group_name = row.group  # fill a blank, never overwrite the books' chart
+        if row.group and (not account.group_name or (tb_only and account.group_name != row.group)):
+            account.group_name = row.group  # never overwrite the books' chart
+            if tb_only or not account.normal_balance:
+                account.normal_balance = _normal_balance(row.group)
         kept.append((account, row))
     created: dict[str, TrialBalanceRow] = {}
     for row in unmatched:
