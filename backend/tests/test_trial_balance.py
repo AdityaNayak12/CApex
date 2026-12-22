@@ -300,6 +300,19 @@ def test_section_headings_are_groups_and_day_totals_are_skipped(baseline_session
     }
 
 
+def test_working_columns_beside_the_table_do_not_hide_group_headings():
+    rows, _layout = read_trial_balance_xlsx(_xlsx([
+        ["Acc. #", "A/c Name", "Opening Balance", "Debit", "Credit", "Change", "Closing Balance"],
+        ["Assets", None, None, None, None, None, None, None, "Trial used in B/s", None, "Difference"],
+        ["BANK ACCOUNTS"],
+        ["BANK01", "Sample Bank", 100, 0, 0, 0, 100, None, 100, None, 0],
+        [None, None, None, None, None, None, None, None, 0, None, 0],
+        ["SUNDRY CREDITORS", None, None, None, None, None, None, None, 0, None, 0],
+        ["CRED01", "Sample Supplier", -100, 0, 0, 0, -100, None, -100, None, 0],
+    ]))
+    assert {row.name: row.group for row in rows} == {"Sample Bank": "BANK ACCOUNTS", "Sample Supplier": "SUNDRY CREDITORS"}
+
+
 def test_group_hierarchy_columns_and_glued_balance_headers(baseline_session):  # noqa: F811
     from app.db.models import LedgerAccount
     from app.ingestion.trial_balance import normalize_trial_balance

@@ -228,6 +228,8 @@ def _read_rows(rows: list[tuple[Any, ...]]) -> tuple[list[TrialBalanceRow], dict
             "No balance columns found: expected 'Closing Balance' / 'Opening Balance' (one signed column or Debit and Credit), or Debit and Credit."
         )
 
+    # Working columns added to the right of the table (a 'Difference' check) are not part of a heading row.
+    table_width = max(name_col, code_col or 0, *opening.values(), *closing.values()) + 1
     result: list[TrialBalanceRow] = []
     section: str | None = None  # without a Group column, the heading row above a ledger is its group
     for row_number, row in enumerate(rows[first_data:], first_data + 1):
@@ -235,7 +237,7 @@ def _read_rows(rows: list[tuple[Any, ...]]) -> tuple[list[TrialBalanceRow], dict
         name = str(values[name_col]).strip() if name_col < len(values) and values[name_col] is not None else ""
         if not name:
             if group_col is None:
-                section = _section_heading(values) or section
+                section = _section_heading(values[:table_width]) or section
             continue
         code = values[code_col] if code_col is not None and code_col < len(values) else None
         if normalise_name(name) in _TOTAL_NAMES or (code_col is not None and code in (None, "") and _label(name).endswith(" total")):
