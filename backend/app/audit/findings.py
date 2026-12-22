@@ -20,6 +20,7 @@ from app.audit.planning import Engagement
 from app.audit.workpapers import WorkpaperFindingLink
 from app.db.models import AuditException, ReviewAction, User
 from app.clock import utcnow
+from app.financials.models import Adjustment
 
 
 FINDING_STATES = ("open", "assigned", "investigating", "client_query", "resolved", "accepted_risk", "false_positive")
@@ -49,18 +50,23 @@ FINDING_TRANSITIONS = {
 }
 
 
+def worked_on_finding():
+    """Someone changed the finding's state or tied evidence, a workpaper or an adjustment to it."""
+    return or_(
+        AuditException.status.not_in(("open", "PENDING")),
+        AuditException.review_actions.any(),
+        exists().where(EvidenceLink.target_type == "exception", EvidenceLink.target_id == AuditException.id),
+        exists().where(WorkpaperFindingLink.exception_id == AuditException.id),
+        exists().where(Adjustment.finding_id == AuditException.id),
+    )
+
+
 def reviewable_finding():
     """Drop the old one-per-ledger "not mapped" rows, which nothing closed once the ledger was mapped.
 
     A mapping gap is now a count on the queue (see unmapped_ledger_count). Rows someone worked on stay visible.
     """
-    return or_(
-        func.coalesce(AuditException.rule_id, "") != "ANALYTICS-MAPPING",
-        AuditException.status.not_in(("open", "PENDING")),
-        AuditException.review_actions.any(),
-        exists().where(EvidenceLink.target_type == "exception", EvidenceLink.target_id == AuditException.id),
-        exists().where(WorkpaperFindingLink.exception_id == AuditException.id),
-    )
+    return or_(func.coalesce(AuditException.rule_id, "") != "ANALYTICS-MAPPING", worked_on_finding())
 
 
 def engagement_finding_scope(db: Session, engagement: Engagement):
@@ -201,4 +207,4 @@ def update_finding(
     return exception
 
 
-__all__ = ["FINDING_STATES", "FINDING_TRANSITIONS", "engagement_finding_scope", "finding_fingerprint", "finding_payload", "linked_evidence", "reviewable_finding", "update_finding"]
+__all__ = ["FINDING_STATES", "FINDING_TRANSITIONS", "engagement_finding_scope", "finding_fingerprint", "finding_payload", "linked_evidence", "reviewable_finding", "update_finding", "worked_on_finding"]

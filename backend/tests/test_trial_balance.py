@@ -173,9 +173,9 @@ def test_client_trial_balance_route_raises_findings_for_differences(db_session_f
     headers = {"Authorization": f"Bearer {create_access_token(user.id, organization.id)}"}
     contents = _xlsx([["Particulars", "Closing Balance"], ["Cash", 120], ["Capital", -100], ["Suspense", -20]])
 
-    def post():
+    def post(contents=contents, filename="tb.xlsx"):
         return client.post(f"/engagements/{engagement.id}/analytics/client-trial-balance", headers=headers,
-                           files={"file": ("tb.xlsx", contents, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
+                           files={"file": (filename, contents, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
 
     response = post()
     assert response.status_code == 200, response.text
@@ -188,6 +188,28 @@ def test_client_trial_balance_route_raises_findings_for_differences(db_session_f
 
     assert post().json()["finding_count"] == 1  # same file again: no duplicate finding
     assert db.scalar(select(func.count()).select_from(AuditException).where(AuditException.engagement_id == engagement.id)) == 1
+
+    def queue():
+        listed = client.get(f"/engagements/{engagement.id}/findings", headers=headers).json()
+        assert client.get(f"/engagements/{engagement.id}/findings/summary", headers=headers).json()["total"] == len(listed)
+        return {(f["id"], f["ledger_account_name"], f["status"]) for f in listed}
+
+    first_id = findings[0].id
+    assert queue() == {(first_id, "Capital", "open")}
+
+    # A revised file keeps the difference that is still there and adds the new one.
+    revised = _xlsx([["Particulars", "Closing Balance"], ["Cash", 90], ["Capital", -100]])
+    assert post(revised, "tb-v2.xlsx").json()["finding_count"] == 2
+    listed = queue()
+    assert {(name, state) for _, name, state in listed} == {("Capital", "open"), ("Cash", "open")}
+    assert (first_id, "Capital", "open") in listed
+
+    # Once the client's file agrees, untouched differences go; one an auditor worked on stays.
+    updated = client.patch(f"/engagements/{engagement.id}/findings/{first_id}", headers=headers, json={"status": "investigating"})
+    assert updated.status_code == 200, updated.text
+    agreed = _xlsx([["Particulars", "Closing Balance"], ["Cash", 120], ["Capital", -120]])
+    assert post(agreed, "tb-v3.xlsx").json()["finding_count"] == 0
+    assert queue() == {(first_id, "Capital", "investigating")}
     db.close()
 
 
