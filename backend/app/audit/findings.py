@@ -52,7 +52,7 @@ FINDING_TRANSITIONS = {
 def reviewable_finding():
     """Drop the old one-per-ledger "not mapped" rows, which nothing closed once the ledger was mapped.
 
-    Rows someone worked on stay visible.
+    A mapping gap is now a count on the queue (see unmapped_ledger_count). Rows someone worked on stay visible.
     """
     return or_(
         func.coalesce(AuditException.rule_id, "") != "ANALYTICS-MAPPING",

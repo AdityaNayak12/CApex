@@ -367,7 +367,7 @@ def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_f
     assert [row["id"] for row in findings.json() if row["rule_id"] == "ANALYTICS-MAPPING"] == [worked_id]
     assert client.get(f"/engagements/{engagement.id}/findings/{untouched_id}", headers={"Authorization": f"Bearer {token}"}).status_code == 404
     summary = client.get(f"/engagements/{engagement.id}/findings/summary", headers={"Authorization": f"Bearer {token}"}).json()
-    assert summary["total"] == 1
+    assert (summary["total"], summary["unmapped_ledgers"]) == (1, 1)
     analytics_finding = findings.json()[0]
     reviewed = client.patch(
         f"/engagements/{engagement.id}/findings/{analytics_finding['id']}",
@@ -393,6 +393,7 @@ def test_analytics_route_returns_source_backed_schedule_and_mapping(db_session_f
     )
     assert mapping.status_code == 201
     assert mapping.json()["review_state"] == "APPROVED"
+    assert client.get(f"/engagements/{engagement.id}/findings/summary", headers={"Authorization": f"Bearer {token}"}).json()["unmapped_ledgers"] == 0
     refreshed = client.get(f"/engagements/{engagement.id}/analytics", headers={"Authorization": f"Bearer {token}"})
     assert refreshed.status_code == 200
     assert refreshed.json()["balance_sheet"][0]["closing_balance"] == 120.0

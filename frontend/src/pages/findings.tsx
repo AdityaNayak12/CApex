@@ -110,6 +110,16 @@ export default function FindingsPage() {
         <Stat label="Awaiting client" value={serverSummary ? summary.awaitingClient : "—"} tone="high" sub="client_query state" />
         <Stat label="Unassigned" value={serverSummary ? summary.unassigned : "—"} sub="Assign to a preparer to start" />
       </div>
+      {serverSummary && serverSummary.unmapped_ledgers > 0 && (
+        <div role="status" className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-high/40 bg-high/5 p-3 text-[12px]">
+          <span>
+            <span className="font-medium">{`${serverSummary.unmapped_ledgers.toLocaleString("en-IN")} ledger${serverSummary.unmapped_ledgers === 1 ? "" : "s"} not mapped to Schedule III.`}</span> Map them before drafting the financial statements.
+          </span>
+          <Link to="/app/financials" className="font-medium text-teal hover:underline">
+            Map ledgers →
+          </Link>
+        </div>
+      )}
 
       <Card className="mt-4" pad={false}>
         <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
