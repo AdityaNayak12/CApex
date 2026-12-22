@@ -300,6 +300,36 @@ def test_section_headings_are_groups_and_day_totals_are_skipped(baseline_session
     }
 
 
+def test_working_columns_beside_the_table_do_not_hide_group_headings():
+    rows, _layout = read_trial_balance_xlsx(_xlsx([
+        ["Acc. #", "A/c Name", "Opening Balance", "Debit", "Credit", "Change", "Closing Balance"],
+        ["Assets", None, None, None, None, None, None, None, "Trial used in B/s", None, "Difference"],
+        ["BANK ACCOUNTS"],
+        ["BANK01", "Sample Bank", 100, 0, 0, 0, 100, None, 100, None, 0],
+        [None, None, None, None, None, None, None, None, 0, None, 0],
+        ["SUNDRY CREDITORS", None, None, None, None, None, None, None, 0, None, 0],
+        ["CRED01", "Sample Supplier", -100, 0, 0, 0, -100, None, -100, None, 0],
+    ]))
+    assert {row.name: row.group for row in rows} == {"Sample Bank": "BANK ACCOUNTS", "Sample Supplier": "SUNDRY CREDITORS"}
+
+
+@pytest.mark.parametrize("other_source", [False, True])
+def test_revised_trial_balance_corrects_groups_only_when_the_chart_came_from_one(baseline_session, other_source):  # noqa: F811
+    from app.db.models import LedgerAccount
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    if other_source:
+        _stage(session, entity_id, b"books from another source")
+    for group in ("Bank Accounts", "Sundry Creditors"):
+        contents = _csv([["Particulars", "Group", "Closing Balance"], ["Supplier", group, "-100"], ["Till", "Cash-in-hand", "100"]])
+        normalize_trial_balance(session, _stage_tb(session, entity_id, contents, "tb.csv"), contents)
+
+    supplier = session.scalar(select(LedgerAccount).where(LedgerAccount.name == "Supplier"))
+    expected = ("Bank Accounts", "debit") if other_source else ("Sundry Creditors", "credit")
+    assert (supplier.group_name, supplier.normal_balance) == expected
+
+
 def test_group_hierarchy_columns_and_glued_balance_headers(baseline_session):  # noqa: F811
     from app.db.models import LedgerAccount
     from app.ingestion.trial_balance import normalize_trial_balance
