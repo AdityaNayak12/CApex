@@ -145,17 +145,15 @@ def _pf_dues(pack: RulePack, ecr: list[Mapping[str, Any]] | None, rows: list[Map
     if ecr is None:
         wages = [min(pf_wages(pack, row), ceiling) for row in rows if row["uan"]]
         dues = {("ac1", "ac10"): due_total}
-        epf_wages = edli_wages = sum(wages, ZERO)
-        members = len(wages)
+        epf_wages, edli_wages = sum(wages, ZERO), wages
     else:
         dues = {("ac1",): sum((m["ee_share"] + m["er_share"] + m["refund"] for m in ecr), ZERO), ("ac10",): sum((m["eps_share"] for m in ecr), ZERO)}
-        epf_wages, edli_wages = sum((m["epf_wages"] for m in ecr), ZERO), sum((m["edli_wages"] for m in ecr), ZERO)
-        members = len(ecr)
+        epf_wages, edli_wages = sum((m["epf_wages"] for m in ecr), ZERO), [m["edli_wages"] for m in ecr]
     if epf_wages > 0:
         dues[("ac2",)] = max(rupees(epf_wages * pack.rate("admin")), pack.admin_minimum)
-        dues[("ac21",)] = rupees(edli_wages * pack.rate("edli"))
-    # shortcut: EPFO does not publish how it rounds charges, so they may differ by Rs 1 a member; tighten once pilot challans show the rule.
-    return dues, Decimal(members)
+        dues[("ac21",)] = sum((rupees(wages * pack.rate("edli")) for wages in edli_wages), ZERO)  # rounded per member: EDLI Scheme 2026 para 5(3)
+    # shortcut: how EPFO rounds admin charges is not published, so charges may differ by Rs 1 a member; tighten once pilot challans show the rule.
+    return dues, Decimal(len(edli_wages))
 
 
 def esi_share(wages: Decimal, rate: Decimal) -> Decimal:
