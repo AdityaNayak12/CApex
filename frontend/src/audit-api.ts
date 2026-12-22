@@ -1,3 +1,4 @@
+import type { TrialBalanceMapping, TrialBalancePreview } from "./lib/live/trial-balance";
 import type {
   BankLedger,
   AccountDetails,
@@ -1029,10 +1030,19 @@ export function uploadXlsxBaseline(baseUrl: string, authFetch: AuthFetch, entity
 }
 
 // The client's trial balance becomes the period's books when there are no vouchers (Busy, Marg, QuickBooks, hand-made).
-export function uploadTrialBalance(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string) {
+/** Reads the file without importing it. No mapping: the backend offers the client's saved columns or its own guess. */
+export function previewTrialBalance(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, mapping: TrialBalanceMapping | null): Promise<TrialBalancePreview> {
+  const form = new FormData();
+  if (mapping) form.append("mapping", JSON.stringify(mapping));
+  form.append("file", file);
+  return requestJson(authFetch, endpoint(baseUrl, `/entities/${entityId}/upload-trial-balance/preview`), { method: "POST", body: form });
+}
+
+export function uploadTrialBalance(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string, mapping: TrialBalanceMapping) {
   const form = new FormData();
   form.append("target_period_start", periodStart);
   form.append("target_period_end", periodEnd);
+  form.append("mapping", JSON.stringify(mapping));
   form.append("file", file);
   return authFetch(endpoint(baseUrl, `/entities/${entityId}/upload-trial-balance`), { method: "POST", body: form });
 }
