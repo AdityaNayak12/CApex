@@ -44,7 +44,8 @@ def test_ecr_parses_eleven_fields_and_rejects_other_layouts():
 
 def test_challans_listing():
     rows = parse_challans(challans_csv([("2026-04", "1234567890123", "14/05/2026", 1800, 3800)]), "c.csv")
-    assert rows == [{"trrn": "1234567890123", "month": "2026-04", "paid_on": date(2026, 5, 14), "employee_share": Decimal("1800"), "total": Decimal("3800"), "source_row_number": 2}]
+    assert rows == [{"trrn": "1234567890123", "month": "2026-04", "paid_on": date(2026, 5, 14), "employee_share": Decimal("1800"), "total": Decimal("3800"),
+                     "ac1": None, "ac2": None, "ac10": None, "ac21": None, "ac22": None, "source_row_number": 2}]
     with pytest.raises(AdapterValidationError, match="missing trrn"):
         parse_challans(b"Wage Month,Payment Date,Total\n2026-04,14/05/2026,10\n", "c.csv")
 
@@ -73,3 +74,12 @@ def test_esi_return_reads_the_template_and_rejects_bad_rows():
 def test_esi_challan_number_header():
     rows = parse_challans(b"Month,Challan Number,Challan Date,Amount\n2026-04,ESIC123,12/05/2026,720\n", "esi.csv")
     assert (rows[0]["trrn"], rows[0]["total"]) == ("ESIC123", Decimal("720"))
+
+
+def test_challan_accounts_are_read_and_must_add_up():
+    rows = parse_challans(challans_csv([("2026-04", "T1", "14/05/2026", "", 4175, 2350, 500, 1250, 75, 0)]), "c.csv")
+    assert [rows[0][name] for name in ("ac1", "ac2", "ac10", "ac21", "ac22")] == [Decimal(v) for v in (2350, 500, 1250, 75, 0)]
+    receipt = b"Wage Month,TRRN,Payment Date,Total,Account-1 Amount (Rs),Account-2 Amount (Rs),A/c No 10,Account 21\n2026-04,T1,14/05/2026,4175,2350,500,1250,75\n"
+    assert parse_challans(receipt, "c.csv")[0]["ac10"] == Decimal("1250") and parse_challans(receipt, "c.csv")[0]["ac22"] == Decimal("0")
+    with pytest.raises(AdapterValidationError, match="add up to 4100 but the total is 4175"):
+        parse_challans(challans_csv([("2026-04", "T1", "14/05/2026", "", 4175, 2350, 500, 1250, 0, 0)]), "c.csv")

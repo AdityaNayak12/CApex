@@ -34,7 +34,7 @@ from app.payroll import rulepack, schedule
 from app.payroll.engine import OWNERS, compute, compute_esi
 from app.payroll.models import PayrollException, PayrollLedgerMapping, PayrollRun, PayrollSource
 from app.payroll.ledgers import payable_role
-from app.payroll.parsers import parse_challans, parse_ecr, parse_esi_return, parse_month, parse_register
+from app.payroll.parsers import ACCOUNTS, parse_challans, parse_ecr, parse_esi_return, parse_month, parse_register
 from app.routers.analytics import _dataset_for_engagement, one_heavy_build_at_a_time
 from app.routers.reconciliations import WRITE_ROLES, _engagement
 from app.routers.tds import MAX_FILES_PER_UPLOAD, _digest, _jsonable
@@ -51,7 +51,7 @@ PREFIX = BASE + "/{scheme}"
 AMOUNTS = {
     "register": ("gross", "basic_da", "employee_pf", "employee_esi"),
     "return": ("gross_wages", "epf_wages", "eps_wages", "edli_wages", "ee_share", "eps_share", "er_share", "ncp_days", "refund", "wages"),
-    "challan": ("total", "employee_share"),
+    "challan": ("total", "employee_share", *ACCOUNTS),
 }
 
 
