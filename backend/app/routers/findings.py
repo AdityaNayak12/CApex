@@ -23,7 +23,7 @@ from app.routers.analytics import unmapped_ledger_count
 
 router = APIRouter(tags=["findings"])
 
-ANALYTICS_FINDING_IDS = ("ANALYTICS-MAPPING", "ANALYTICS-VARIANCE")
+ANALYTICS_FINDING_IDS = ("ANALYTICS-MAPPING", "ANALYTICS-VARIANCE", "ANALYTICS-TB-AGREEMENT")
 
 
 def _finding_scope(latest_run_id: int | None):

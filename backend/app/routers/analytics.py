@@ -12,12 +12,13 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_role, get_engagement
 from app.audit.immutability import require_mutable_engagement
 from app.audit.analytics import build_schedule_iii
+from app.audit.findings import worked_on_finding
 from app.audit.planning import Engagement
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
@@ -286,7 +287,12 @@ def _dataset_for_engagement(db: Session, engagement: Engagement, *, with_lines: 
     }
 
 
+TB_AGREEMENT = "ANALYTICS-TB-AGREEMENT"
+
+
 def _finding_fingerprint(finding: dict[str, Any]) -> str:
+    if finding.get("rule_id") == TB_AGREEMENT:  # the same difference in a revised file is the same finding
+        finding = {key: value for key, value in finding.items() if key != "source_reference"}
     payload = json.dumps(finding, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(f"analytics-v1:{payload}".encode()).hexdigest()
 
@@ -429,7 +435,7 @@ def _tb_findings(report: dict[str, Any], filename: str, sha: str) -> list[dict[s
         severity, template = _TB_FINDING[line["status"]]
         findings.append({
             "rule_name": "client_tb_agreement",
-            "rule_id": "ANALYTICS-TB-AGREEMENT",
+            "rule_id": TB_AGREEMENT,
             "severity": severity,
             "ledger_account_id": line["ledger_account_id"],
             "message": template.format(**{k: f"{v:,.2f}" if isinstance(v, Decimal) else v for k, v in line.items()}),
@@ -472,6 +478,15 @@ def compare_client_trial_balance(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error)) from error
     sha = hashlib.sha256(contents).hexdigest()
     findings = _tb_findings(report, file.filename or "trial-balance.xlsx", sha)
+    # This comparison replaces the last one: differences no longer there go, unless someone worked on them.
+    db.execute(
+        delete(AuditException).where(
+            AuditException.engagement_id == engagement.id,
+            AuditException.rule_id == TB_AGREEMENT,
+            AuditException.fingerprint.not_in([_finding_fingerprint(finding) for finding in findings]),
+            ~worked_on_finding(),
+        ).execution_options(synchronize_session=False)
+    )
     _persist_findings(db, engagement, {"tb_agreement_findings": findings})
     append_activity(db, actor_id=current_user.id, organization_id=current_user.organization_id, entity_id=engagement.entity_id, engagement_id=engagement.id, action="analytics.client_tb_compared", object_type="engagement", object_id=engagement.id, metadata={"filename": file.filename, "sha256": sha, "counts": report["counts"]})
     db.commit()
