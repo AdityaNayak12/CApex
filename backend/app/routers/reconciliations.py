@@ -26,6 +26,7 @@ from app.audit.reconciliations import (
     ReconciliationMatch,
     ReconciliationSource,
     _canonical_row,
+    mark_amended_invoices,
     normalize_kind,
     parse_reconciliation_file,
     result_for_kind,
@@ -605,6 +606,7 @@ def import_reconciliation(
             raise HTTPException(status_code=422, detail=named(name, public_detail(exc))) from exc
     if len(parsed) > 1:
         _check_portal_files(parsed)
+    mark_amended_invoices([(metadata, rows) for _, rows, _, _, metadata, _ in parsed])
     source_rows = [row for _, rows, *_ in parsed for row in rows]
     source_status = "evidence_only" if parsed[0][3] == "evidence_only" else "validated"
     book_data = None

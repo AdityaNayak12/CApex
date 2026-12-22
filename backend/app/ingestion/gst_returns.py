@@ -22,10 +22,11 @@ TAX_HEADS = ("igst", "cgst", "sgst", "cess")
 
 _SUMMARY_SHEETS = {"Read me", "ITC Available", "ITC not available", "ITC Reversal", "ITC Rejected"}
 # Detail sheets imported as reconciliation rows. Any other detail sheet that holds rows is rejected.
-_SUPPORTED_SHEETS = {"B2B": "Invoice", "B2B-CDNR": None, "B2B(Rejected)": "Invoice"}
+_SUPPORTED_SHEETS = {"B2B": "Invoice", "B2BA": "Invoice", "B2B-CDNR": None, "B2B(Rejected)": "Invoice"}
 _BASE_FIELDS = ("gstin", "invoice_number", "invoice_date", "invoice_value", "taxable_amount", *TAX_HEADS)
 _REQUIRED = {
     "B2B": (*_BASE_FIELDS, "reverse_charge", "itc"),
+    "B2BA": (*_BASE_FIELDS, "reverse_charge", "itc", "original_invoice_number", "original_invoice_date"),
     "B2B-CDNR": (*_BASE_FIELDS, "document_type", "reverse_charge", "itc"),
     "B2B(Rejected)": _BASE_FIELDS,
 }
@@ -53,7 +54,7 @@ _LABELS = {
     "irndate": "supplier_irn_date",
 }
 _TAX_LABELS = {"integratedtax": "igst", "centraltax": "cgst", "stateuttax": "sgst", "cess": "cess"}
-_TIE_OUT_HEADING = "b2binvoicesims"
+_TIE_OUT_HEADINGS = {"B2B": "b2binvoicesims", "B2BA": "b2binvoicesamendmentims"}
 
 
 def _key(value: Any) -> str:
@@ -77,12 +78,15 @@ def is_gstr2b_workbook(workbook: Any) -> bool:
     return bool(first) and "GSTR-2B" in str(first[0] or "")
 
 
-def _column_fields(sheet: str, parents: tuple, children: tuple) -> dict[int, str]:
+def _column_fields(sheet: str, parents: tuple, children: tuple, bands: tuple = ()) -> dict[int, str]:
+    """bands: the extra top header row of an amendment sheet, "Original Details" then "Revised Details"."""
     fields: dict[int, str] = {}
-    parent = ""
+    parent = band = ""
     for index in range(max(len(parents), len(children))):
         top = parents[index] if index < len(parents) else None
         sub = children[index] if index < len(children) else None
+        if index < len(bands) and bands[index] not in (None, ""):
+            band = _key(bands[index])
         if top not in (None, ""):
             parent = _key(top)
         if sub in (None, ""):
@@ -98,6 +102,8 @@ def _column_fields(sheet: str, parents: tuple, children: tuple) -> dict[int, str
             field = None  # tax columns under another heading, e.g. the taxpayer's ITC-reduction input
         else:
             field = _LABELS.get(_key(sub))
+        if field and band == "originaldetails":
+            field = f"original_{field}"
         if field and field not in fields.values():
             fields[index] = field
     missing = [name for name in _REQUIRED[sheet] if name not in fields.values()]
@@ -132,11 +138,13 @@ def _read_me(workbook: Any) -> dict[str, str]:
 
 
 def _detail_rows(sheet_name: str, rows: list[tuple], header: dict[str, str]) -> list[dict[str, Any]]:
-    if len(rows) < 6 or "gstinofsupplier" not in {_key(value) for value in rows[4]}:
-        raise ValueError(f"GSTR-2B sheet '{sheet_name}' does not have the expected header in rows 5-6")
-    fields = _column_fields(sheet_name, rows[4], rows[5])
+    top = 5 if sheet_name == "B2BA" else 4  # amendment sheets have one more header row
+    if len(rows) < top + 2 or "gstinofsupplier" not in {_key(value) for value in rows[top]}:
+        raise ValueError(f"GSTR-2B sheet '{sheet_name}' does not have the expected header in rows {top + 1}-{top + 2}")
+    fields = _column_fields(sheet_name, rows[top], rows[top + 1], rows[4] if top == 5 else ())
+    dates = [field for field in ("invoice_date", "original_invoice_date") if field in fields.values()]
     parsed = []
-    for excel_row, values in enumerate(rows[6:], start=7):
+    for excel_row, values in enumerate(rows[top + 2:], start=top + 3):
         if not _filled(values):
             continue
         where = f"GSTR-2B sheet '{sheet_name}' row {excel_row}"
@@ -151,10 +159,14 @@ def _detail_rows(sheet_name: str, rows: list[tuple], header: dict[str, str]) -> 
             item[field] = _money(item.get(field), f"{where} {field}")
         if not str(item.get("gstin") or "").strip() or not str(item.get("invoice_number") or "").strip():
             raise ValueError(f"{where}: supplier GSTIN and document number are required")
-        try:
-            datetime.strptime(str(item.get("invoice_date") or ""), "%d/%m/%Y")
-        except ValueError as exc:
-            raise ValueError(f"{where}: document date '{item.get('invoice_date')}' is not dd/mm/yyyy") from exc
+        if sheet_name == "B2BA" and not str(item.get("original_invoice_number") or "").strip():
+            raise ValueError(f"{where}: original invoice number is required")
+        for field in dates:
+            try:
+                datetime.strptime(str(item.get(field) or ""), "%d/%m/%Y")
+            except ValueError as exc:
+                label = "document date" if field == "invoice_date" else "original document date"
+                raise ValueError(f"{where}: {label} '{item.get(field)}' is not dd/mm/yyyy") from exc
         item.setdefault("document_type", _SUPPORTED_SHEETS[sheet_name])
         if sheet_name == "B2B(Rejected)":
             item["ims_status"] = "Rejected"
@@ -163,8 +175,12 @@ def _detail_rows(sheet_name: str, rows: list[tuple], header: dict[str, str]) -> 
     return parsed
 
 
-def _check_tie_out(workbook: Any, b2b_rows: list[dict[str, Any]]) -> dict[str, str]:
-    """The portal's own summary must equal the invoices it summarises; a mismatch means an edited or truncated file."""
+def _check_tie_out(workbook: Any, parsed: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    """The portal's own summary must agree with the invoices it summarises; a mismatch means an edited or truncated file.
+
+    B2B must equal its summary line. The B2BA line holds only the change in tax (amended less original), while the
+    rows hold full revised values, so that line can be lower than the rows but never higher.
+    """
     rows = _sheet_rows(workbook["ITC Available"])
     labels = next(([_key(value) for value in row] for row in rows if "heading" in {_key(value) for value in row}), None)
     if labels is None:
@@ -174,19 +190,26 @@ def _check_tie_out(workbook: Any, b2b_rows: list[dict[str, Any]]) -> dict[str, s
     if missing:
         raise ValueError(f"GSTR-2B 'ITC Available' sheet is missing tax columns for: {', '.join(missing)}")
     heading = labels.index("heading")
-    summary = next((row for row in rows if len(row) > heading and _key(row[heading]) == _TIE_OUT_HEADING), None)
-    if summary is None:
-        raise ValueError("GSTR-2B 'ITC Available' sheet has no 'B2B - Invoices (IMS)' row")
-    eligible = [row for row in b2b_rows if _key(row.get("reverse_charge")) == "no" and _key(row.get("itc")) == "yes"]
-    totals = {}
-    for head in TAX_HEADS:
-        value = summary[columns[head]] if columns[head] < len(summary) else None
-        expected = _money(value, f"GSTR-2B 'ITC Available' {head}")
-        actual = sum((row[head] for row in eligible), Decimal("0"))
-        if abs(expected - actual) > Decimal("0.01"):
-            raise ValueError(f"GSTR-2B B2B invoices ({head} {actual}) do not add up to the ITC Available summary ({expected}); the file may have been edited or truncated")
-        totals[head] = format(expected.quantize(Decimal("0.01")), "f")
-    return totals
+    result = {}
+    for section, wanted in _TIE_OUT_HEADINGS.items():
+        section_rows = [row for row in parsed if row["section"] == section]
+        summary = next((row for row in rows if len(row) > heading and _key(row[heading]) == wanted), None)
+        if summary is None:
+            if section == "B2BA" and not section_rows:
+                continue
+            raise ValueError(f"GSTR-2B 'ITC Available' sheet has no 'B2B - Invoices {'(Amendment) ' if section == 'B2BA' else ''}(IMS)' row")
+        eligible = [row for row in section_rows if _key(row.get("reverse_charge")) == "no" and _key(row.get("itc")) == "yes"]
+        totals = {}
+        for head in TAX_HEADS:
+            value = summary[columns[head]] if columns[head] < len(summary) else None
+            expected = _money(value, f"GSTR-2B 'ITC Available' {head}")
+            actual = sum((row[head] for row in eligible), Decimal("0"))
+            excess = expected - actual
+            if excess > Decimal("0.01") or (section == "B2B" and excess < Decimal("-0.01")):
+                raise ValueError(f"GSTR-2B {section} invoices ({head} {actual}) do not add up to the ITC Available summary ({expected}); the file may have been edited or truncated")
+            totals[head] = format(expected.quantize(Decimal("0.01")), "f")
+        result[f"itc_available_{section.lower()}"] = totals
+    return result
 
 
 def parse_gstr2b_workbook(workbook: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -206,8 +229,8 @@ def parse_gstr2b_workbook(workbook: Any) -> tuple[list[dict[str, Any]], dict[str
         filled = sum(1 for row in sheet_rows[7 if amended else 6:] if _filled(row))
         if filled:
             raise ValueError(f"GSTR-2B sheet '{name}' has {filled} row(s); this section is not supported yet")
-    tie_out = _check_tie_out(workbook, [row for row in rows if row["section"] == "B2B"])
-    return rows, {"source_family": "gstr2b_portal", **header, "sections": sections, "itc_available_b2b": tie_out}
+    tie_out = _check_tie_out(workbook, rows)
+    return rows, {"source_family": "gstr2b_portal", **header, "sections": sections, **tie_out}
 
 
 # GSTR-3B / GSTR-1 PDFs ---------------------------------------------------------
