@@ -17,6 +17,7 @@ from app.audit.activity import append_activity, require_role
 from app.audit.controls import Control, ControlDeficiency, ControlQuestionnaire, ControlTest, ReviewPoint
 from app.audit.evidence import EvidenceFile, EvidenceLink, EvidenceVersion
 from app.audit.exports import export_evidence_zip, export_pdf, export_xlsx
+from app.audit.findings import reviewable_finding
 from app.audit.next_steps import next_steps
 from app.audit.planning import Engagement
 from app.audit.reconciliations import Reconciliation, ReconciliationException, ReconciliationMatch, ReconciliationSource
@@ -283,7 +284,7 @@ class AuditPackService:
             for version in sorted(file.versions, key=lambda item: (item.version_number, item.id))
             if version.organization_id == engagement.organization_id and version.engagement_id == engagement.id
         ]
-        finding_query = select(AuditException).where(AuditException.engagement_id == engagement.id, AuditException.entity_id == engagement.entity_id)
+        finding_query = select(AuditException).where(AuditException.engagement_id == engagement.id, AuditException.entity_id == engagement.entity_id, reviewable_finding())
         if engagement.period_start is not None:
             finding_query = finding_query.where(AuditException.period_start == engagement.period_start)
         if engagement.period_end is not None:

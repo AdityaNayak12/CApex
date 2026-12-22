@@ -22,7 +22,7 @@ from app.ingestion.pipeline import _json_safe
 from app.ingestion.schema import SourceFamily
 from app.rules.engine import rule_set_version, run_scrutiny
 from app.rules.rulepack import RulePack, get_pack
-from app.audit.findings import finding_fingerprint
+from app.audit.findings import finding_fingerprint, reviewable_finding
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.pagination import Page, page_params, paginate
@@ -531,7 +531,7 @@ def list_exceptions(
             detail=f"Entity with ID {entity_id} not found."
         )
 
-    query = select(AuditException).options(joinedload(AuditException.ledger_account)).where(AuditException.entity_id == entity_id)
+    query = select(AuditException).options(joinedload(AuditException.ledger_account)).where(AuditException.entity_id == entity_id, reviewable_finding())
     if period_start:
         query = query.where(AuditException.period_start == period_start)
     if period_end:

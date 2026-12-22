@@ -297,7 +297,8 @@ def test_pack_findings_are_exactly_engagement_scoped(session, engagement):
     session.flush()
     first = AuditException(engagement_id=row.id, entity_id=row.entity_id, period_start=row.period_start, period_end=row.period_end, rule_name="FIRST", severity="warning", message="first")
     second = AuditException(engagement_id=other.id, entity_id=other.entity_id, period_start=other.period_start, period_end=other.period_end, rule_name="SECOND", severity="warning", message="second")
-    session.add_all([first, second])
+    unmapped = AuditException(engagement_id=row.id, entity_id=row.entity_id, period_start=row.period_start, period_end=row.period_end, rule_name="analytics_mapping", rule_id="ANALYTICS-MAPPING", severity="warning", message="not mapped", status="open")
+    session.add_all([first, second, unmapped])
     session.flush()
     pack = AuditPackService(session).build(row.id, actor=partner)
     assert [item["id"] for item in pack.sections_json["findings"]] == [first.id]

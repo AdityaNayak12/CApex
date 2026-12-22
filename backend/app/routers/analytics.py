@@ -272,7 +272,7 @@ def _finding_fingerprint(finding: dict[str, Any]) -> str:
 def _persist_findings(db: Session, engagement: Engagement, report: dict[str, Any]) -> None:
     start = engagement.period_start or date(int(report.get("financial_year") or date.today().year), 4, 1)
     end = engagement.period_end or date(start.year + 1, 3, 31)
-    findings = [*report.get("mapping_exceptions", ()), *report.get("variance_findings", ()), *report.get("tb_agreement_findings", ())]
+    findings = [*report.get("variance_findings", ()), *report.get("tb_agreement_findings", ())]
     fingerprints = [_finding_fingerprint(finding) for finding in findings]
     # One lookup for every fingerprint instead of one SELECT per finding.
     seen = set(db.scalars(select(AuditException.fingerprint).where(AuditException.engagement_id == engagement.id, AuditException.fingerprint.in_(fingerprints))).all()) if fingerprints else set()
