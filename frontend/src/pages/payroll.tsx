@@ -53,6 +53,7 @@ export default function PayrollPage() {
   const [data, setData] = useState(EMPTY);
   const [ledgers, setLedgers] = useState<PayrollLedger[]>([]);
   const [schedule, setSchedule] = useState<PayrollTaxSchedule | null>(null);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [wageMonth, setWageMonth] = useState("");
@@ -78,7 +79,6 @@ export default function PayrollPage() {
           return [sources, runs[0] ? await getPayrollRun(BASE_URL, authFetch, engagementId, scheme, runs[0].id) : null];
         }),
       ]);
-      const taxSchedule = perScheme.some(([, run]) => run) ? await getPayrollTaxSchedule(BASE_URL, authFetch, engagementId) : null;
       if (requestId !== sequence.current) return;
       const next = { ...EMPTY };
       SCHEMES.forEach((scheme, i) => {
@@ -87,7 +87,19 @@ export default function PayrollPage() {
       });
       setData(next);
       setLedgers(ledgerRows);
-      setSchedule(taxSchedule);
+      // The schedule can be refused on its own (a run used a rule pack since replaced), so it must not hold back the rest of the page.
+      let built: PayrollTaxSchedule | null = null;
+      let refused: string | null = null;
+      if (perScheme.some(([, run]) => run)) {
+        try {
+          built = await getPayrollTaxSchedule(BASE_URL, authFetch, engagementId);
+        } catch (err: unknown) {
+          refused = requestErrorMessage(err);
+        }
+      }
+      if (requestId !== sequence.current) return;
+      setSchedule(built);
+      setScheduleError(refused);
     } catch (err: unknown) {
       if (requestId === sequence.current) toast("Could not load PF and ESI data", requestErrorMessage(err), "info");
     } finally {
@@ -217,6 +229,11 @@ export default function PayrollPage() {
               <span>
                 Rule pack <span className="mono">{pack.pack} {pack.version}</span> is not signed off by a CA. Rates, ceilings and damages must be verified before results go into an issued audit.
               </span>
+            </div>
+          )}
+          {pack && run && run.pack.version !== pack.version && (
+            <div role="status" className="mb-4 rounded-md border p-3 text-[12px]">
+              These results used rule pack <span className="mono">{run.pack.version}</span>; <span className="mono">{pack.version}</span> is now installed. Run the {labels.name} audit again to update them.
             </div>
           )}
           {!pack && !loading && <Empty text={`No ${labels.name} rule pack covers this engagement's period start.`} />}
@@ -480,7 +497,7 @@ export default function PayrollPage() {
       {view === "schedule" && (
         <>
           {!schedule ? (
-            <Empty text="Run PF or ESI first: the schedule is built from the latest run of each." />
+            <Empty text={scheduleError ?? "Run PF or ESI first: the schedule is built from the latest run of each."} />
           ) : (
             <>
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
