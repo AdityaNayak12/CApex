@@ -18,6 +18,7 @@ from app.auth.security import get_current_user
 from app.db.models import AuditException, Entity, FinancialPeriod, LedgerAccount, ScrutinyRun, User
 from app.db.session import get_db
 from app.pagination import Page, page_params, paginate
+from app.routers.analytics import unmapped_ledger_count
 
 
 router = APIRouter(tags=["findings"])
@@ -85,6 +86,7 @@ class FindingSummary(BaseModel):
     total: int
     by_status: dict[str, int]
     by_severity: dict[str, int]
+    unmapped_ledgers: int = 0  # the engagement's own books; a branch's gaps show on the branch's engagement
 
 
 def _scope_clause(db: Session, engagement: Any):
@@ -261,7 +263,7 @@ def findings_summary(
         normalized = LEGACY_FINDING_STATES.get(state, state)
         by_status[normalized] = by_status.get(normalized, 0) + count
     by_severity = {sev: count for sev, count in db.execute(select(scoped.c.severity, func.count()).group_by(scoped.c.severity))}
-    return FindingSummary(total=sum(by_status.values()), by_status=by_status, by_severity=by_severity)
+    return FindingSummary(total=sum(by_status.values()), by_status=by_status, by_severity=by_severity, unmapped_ledgers=unmapped_ledger_count(db, engagement))
 
 
 @router.get("/engagements/{engagement_id}/findings/correction-request")
