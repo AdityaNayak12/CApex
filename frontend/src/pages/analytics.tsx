@@ -182,6 +182,8 @@ export default function AnalyticsPage() {
   const mappingSlice = mappingRows.slice((mappingPageSafe - 1) * MAPPING_PAGE_SIZE, mappingPageSafe * MAPPING_PAGE_SIZE);
 
   const rollAll = view?.roll ?? [];
+  // Books built from vouchers carry only the net change, on one side: nothing more to show than Movement.
+  const hasTurnover = rollAll.some((r) => r.debits && r.credits);
   const rollPages = Math.max(1, Math.ceil(rollAll.length / MAPPING_PAGE_SIZE));
   const rollPageSafe = Math.min(rollPage, rollPages);
   const rollSlice = rollAll.slice((rollPageSafe - 1) * MAPPING_PAGE_SIZE, rollPageSafe * MAPPING_PAGE_SIZE);
@@ -480,6 +482,8 @@ export default function AnalyticsPage() {
                     <Th>Account</Th>
                     <Th>Line item</Th>
                     <Th right>Opening</Th>
+                    {hasTurnover && <Th right>Debit</Th>}
+                    {hasTurnover && <Th right>Credit</Th>}
                     <Th right>Movement</Th>
                     <Th right>Closing</Th>
                     <Th>Mapping</Th>
@@ -496,6 +500,8 @@ export default function AnalyticsPage() {
                       <Td right mono className="text-muted-foreground">
                         {r.opening === null ? "—" : inr(r.opening)}
                       </Td>
+                      {hasTurnover && <Td right mono>{r.debits === null ? "—" : inr(r.debits)}</Td>}
+                      {hasTurnover && <Td right mono>{r.credits === null ? "—" : inr(r.credits)}</Td>}
                       <Td right mono>
                         {r.movement === null ? "—" : inr(r.movement)}
                       </Td>

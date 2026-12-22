@@ -104,7 +104,7 @@ export default function TrialBalanceColumns({ authFetch, entityId, file, initial
       </select>
     </label>
   );
-  const balance = (label: string, key: "opening" | "closing") => {
+  const balance = (label: string, key: "opening" | "closing" | "movement") => {
     const value = draft[key];
     const set = (patch: Partial<BalanceDraft>) => change({ [key]: { ...value, ...patch } });
     return (
@@ -113,8 +113,8 @@ export default function TrialBalanceColumns({ authFetch, entityId, file, initial
         <label className="block text-[12px]">
           <span className="caps">Shown as</span>
           <select value={value.layout} onChange={(e) => set({ layout: e.target.value as BalanceDraft["layout"] })} className={selectCls}>
-            {key === "opening" && <option value="none">Not in this file</option>}
-            <option value="net">One column (signed or Dr/Cr)</option>
+            {key !== "closing" && <option value="none">Not in this file</option>}
+            {key !== "movement" && <option value="net">One column (signed or Dr/Cr)</option>}
             <option value="split">Debit and Credit columns</option>
           </select>
         </label>
@@ -162,6 +162,7 @@ export default function TrialBalanceColumns({ authFetch, entityId, file, initial
       </div>
       {balance("Closing balance", "closing")}
       {balance("Opening balance", "opening")}
+      {balance("During the year", "movement")}
 
       <div className="max-h-80 overflow-auto rounded-md border" tabIndex={0} role="region" aria-label="First rows of the file">
         <table className="w-full text-[12px]">
