@@ -9,7 +9,7 @@ from app.payroll import rulepack
 
 def test_installed_packs_load_and_cover_both_years():
     packs = rulepack.all_packs()
-    assert [(p.pack, p.version) for p in packs] == [("esi", "2025-26.1"), ("esi", "2026-27.1"), ("pf", "2025-26.1"), ("pf", "2026-27.1")]
+    assert [(p.pack, p.version) for p in packs] == [("esi", "2025-26.1"), ("esi", "2026-27.1"), ("pf", "2025-26.2"), ("pf", "2026-27.2")]
     assert all(not p.signed_off for p in packs)
     assert rulepack.pack_for_date(date(2025, 4, 1)).law == "itax1961"
     assert rulepack.pack_for_date(date(2026, 4, 1)).law == "itax2025"
@@ -41,6 +41,8 @@ def test_validate_rejects_unknown_mechanism_and_unordered_ceiling():
         rulepack.validate({**data, "employee_share_test": {"kind": "eval"}}, "x")
     with pytest.raises(rulepack.RulePackError, match="date order"):
         rulepack.validate({**data, "wage_ceiling": [{"from": "2026-04-01", "amount": "1"}, {"from": "2026-04-01", "amount": "2"}]}, "x")
+    with pytest.raises(rulepack.RulePackError, match="admin_minimum"):
+        rulepack.validate({**data, "admin_minimum": None}, "x")
     with pytest.raises(rulepack.RulePackError, match="open band"):
         rulepack.validate({**data, "damages": {"bands": [{"below_months": "2", "rate": "0.01"}]}}, "x")
 

@@ -1,19 +1,21 @@
 {
   "pack": "pf",
-  "version": "2026-27.1",
+  "version": "2026-27.2",
   "law": "itax2025",
   "effective_from": "2026-04-01",
   "effective_to": "2027-03-31",
   "approved_by": null,
   "notes": "Code on Social Security 2020. Wage ceiling Rs 25,000 from 17 Sep 2026 (S.O. 5109(E)). Damages per EPF Scheme 2026 para 23(1) (G.S.R. 525(E)), bands from secondary sources; an estimate, since damages are levied only after notice. Employee share: s.29(1)(e) of the 2025 Act as substituted by s.39 of the Finance Act 2026, deductible if credited by the s.263(1) return due date.",
   "sources": [
+    "EPF admin charges (A/c 2) 0.5% of EPF wages, minimum Rs 500 a month, since 1 Jun 2018; EDLI (A/c 21) 0.5% of EDLI wages; EDLI admin (A/c 22) nil: rates from secondary sources; the 2026 schemes leave them to separate notifications, not yet read",
     "S.O. 5109(E), 17 Sep 2026: wage ceiling Rs 25,000 for Chapter III of the Code",
     "S.O. 2357(E), 8 May 2026: interest 12% a year under s.127 of the Code",
     "Finance Act 2026 s.39: Income-tax Act 2025 s.29(1)(e); Form 26 clause 27(b)"
   ],
   "wage_ceiling": [{"from": "2026-04-01", "amount": "15000"}, {"from": "2026-09-17", "amount": "25000"}],
   "wages_50pct_rule_from": "2025-11-21",
-  "rates": {"employee": "0.12", "employer": "0.12", "employer_eps": "0.0833"},
+  "rates": {"employee": "0.12", "employer": "0.12", "employer_eps": "0.0833", "edli": "0.005", "admin": "0.005"},
+  "admin_minimum": "500",
   "due_day": 15,
   "interest_rate": "0.12",
   "damages": {"bands": [{"below_months": "2", "rate": "0.0025"}, {"below_months": "4", "rate": "0.005"}, {"below_months": null, "rate": "0.01"}]},

@@ -567,3 +567,91 @@ def test_trial_balance_conflicts_with_books_for_the_same_year(baseline_session):
     batch = _stage_tb(session, entity_id, contents, "tb.csv")
     with pytest.raises(BatchConflictError, match="source family conflict"):
         normalize_trial_balance(session, batch, contents)
+
+
+# Headers the reader does not know: 'Head of A/c' and 'Net 31.03.2026'.
+_ODD_ROWS = [["Odd Traders", "", ""], ["Head of A/c", "Sits in", "Net 31.03.2026"], ["Cash", "Current Assets", 100], ["Capital", "Capital Account", -60], ["Revenue", "Sales Accounts", -40]]
+_ODD_MAPPING = {"header_row": 2, "name": 0, "groups": [1], "closing": {"net": 2}}
+
+
+def test_mapping_reads_a_sheet_whose_headers_are_unknown(baseline_session):  # noqa: F811
+    from app.db.models import TrialBalanceSnapshot
+    from app.ingestion.trial_balance import TrialBalanceMapping, normalize_trial_balance, preview_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _csv(_ODD_ROWS)
+    blind = preview_trial_balance(session, entity_id, contents, "tb.csv")
+    assert (blind["origin"], blind["mapping"], blind["check"]) == ("none", None, None)
+    assert blind["rows"][1] == ["Head of A/c", "Sits in", "Net 31.03.2026"] and "No trial balance header" in blind["error"]
+
+    mapping = TrialBalanceMapping.model_validate(_ODD_MAPPING)
+    shown = preview_trial_balance(session, entity_id, contents, "tb.csv", mapping)
+    assert shown["origin"] == "chosen" and shown["error"] is None
+    assert (shown["check"]["ledgers"], shown["check"]["debit"], shown["check"]["credit"]) == (3, "100.00", "100.00")
+    assert session.scalar(select(func.count(TrialBalanceSnapshot.id))) == 0  # a preview writes nothing
+
+    batch = _stage_tb(session, entity_id, contents, "tb.csv")
+    assert normalize_trial_balance(session, batch, contents, mapping)["imported_rows"] == 3
+
+    # Next year's file: one more title row and another date in the header, same columns.
+    later = _csv([["Odd Traders", "", ""], ["Trial Balance", "", ""], ["Head of A/c", "Sits in", "Net 31.03.2027"], *_ODD_ROWS[2:]])
+    again = preview_trial_balance(session, entity_id, later, "tb.csv")
+    assert (again["origin"], again["mapping"]["header_row"], again["error"]) == ("saved", 3, None)
+
+
+def test_preview_shows_totals_beside_the_balance_error(baseline_session):  # noqa: F811
+    from app.ingestion.trial_balance import preview_trial_balance
+
+    session, entity_id = baseline_session
+    shown = preview_trial_balance(session, entity_id, _csv([["Particulars", "Group", "Debit", "Credit"], ["Cash", "Current Assets", 100, ""], ["Capital", "Capital Account", "", 60]]), "tb.csv")
+    assert shown["origin"] == "detected" and shown["mapping"]["closing"] == {"dr": 2, "cr": 3}
+    assert (shown["check"]["debit"], shown["check"]["credit"]) == ("100.00", "60.00")
+    assert "differ by 40.00" in shown["error"]
+
+
+@pytest.mark.parametrize("change", [{"closing": {"dr": 2}}, {"closing": {"dr": 2, "cr": 2}}, {"closing": {}}, {"name": 2}, {"name": -1}, {"header_row": 0}])
+def test_mapping_rejects_choices_that_cannot_be_read(change):
+    from app.ingestion.trial_balance import TrialBalanceMapping
+
+    with pytest.raises(ValueError):
+        TrialBalanceMapping.model_validate({**_ODD_MAPPING, **change})
+
+
+def test_preview_and_mapped_upload_routes(db_session_fixture):
+    import json
+
+    from conftest import TestingSessionLocal
+    from fastapi.testclient import TestClient
+
+    from app.auth.security import create_access_token, hash_password
+    from app.db.models import Entity, Organization, User
+    from app.main import app
+
+    db = TestingSessionLocal()
+    organization, stranger = Organization(name="Mapping firm"), Organization(name="Other firm")
+    db.add_all([organization, stranger])
+    db.flush()
+    user = User(organization_id=organization.id, email="mapping@example.com", hashed_password=hash_password("password-123"), email_verified=True, role="manager")
+    entity = Entity(organization_id=organization.id, name="Odd Traders", materiality_threshold=Decimal("100"))
+    other = Entity(organization_id=stranger.id, name="Not yours", materiality_threshold=Decimal("100"))
+    db.add_all([user, entity, other])
+    db.commit()
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {create_access_token(user.id, organization.id)}"}
+
+    def post(path, mapping=None, entity_id=entity.id):
+        data = {"target_period_start": "2025-04-01", "target_period_end": "2026-03-31"} | ({"mapping": json.dumps(mapping)} if mapping else {})
+        return client.post(f"/entities/{entity_id}/{path}", headers=headers, data=data, files={"file": ("tb.csv", io.BytesIO(_csv(_ODD_ROWS)), "text/csv")})
+
+    assert post("upload-trial-balance/preview", entity_id=other.id).status_code == 404
+    assert post("upload-trial-balance/preview").json()["origin"] == "none"
+    refused = post("upload-trial-balance/preview", {**_ODD_MAPPING, "closing": {"dr": 2}})
+    assert refused.status_code == 422 and "both a debit and a credit column" in refused.json()["detail"]
+    assert post("upload-trial-balance/preview", _ODD_MAPPING).json()["check"]["new_ledgers"] == 3
+
+    assert post("upload-trial-balance").status_code == 422  # headers alone cannot be read; the failed batch is retried below
+    assert post("upload-trial-balance", _ODD_MAPPING).status_code == 200
+    assert post("upload-trial-balance", _ODD_MAPPING).json()["message"] == "Trial balance already imported"
+    # The same bytes read another way must not be reported as imported.
+    assert post("upload-trial-balance", {**_ODD_MAPPING, "groups": []}).status_code == 409
+    db.close()

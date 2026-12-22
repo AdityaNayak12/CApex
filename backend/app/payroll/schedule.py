@@ -42,19 +42,20 @@ def build(runs: Mapping[str, Mapping[str, Any]], packs: Mapping[str, RulePack]) 
             if paid_in_full or not due:
                 paid = share if paid_in_full else Decimal("0")
             else:
-                # shortcut: a part payment is split between the shares pro rata; use the challan's A/c 1 split once challans carry it.
-                paid = min(share, deposited * share / due)
-                partial = partial or deposited > 0
+                stated = item.get("employee_share_deposited")  # missing in runs stored before challans carried accounts
+                paid = _d(stated) if stated is not None else min(share, deposited * share / due)
+                partial = partial or item.get("employee_share_prorated", deposited > 0)
             employee.append({
                 "fund": fund, "scheme": scheme, "month": month, "sum_received": share.quantize(CENT), "due_date": item["due_date"],
                 "amount_paid": paid.quantize(CENT), "date_of_payment": item.get("paid_on"), "disallowed": disallowed.get(month, Decimal("0")).quantize(CENT),
             })
             totals[fund]["employee"] += disallowed.get(month, Decimal("0"))
             share_er = _d(item["employer_share"])
-            late = share_er > 0 and (not paid_in_full or date.fromisoformat(paid_in_full) > test_date)
+            all_paid_on = item.get("contributions_paid_on", paid_in_full)
+            late = share_er > 0 and (not all_paid_on or date.fromisoformat(all_paid_on) > test_date)
             employer.append({
                 "fund": fund, "scheme": scheme, "month": month, "employer_share": share_er.quantize(CENT), "test_date": test_date.isoformat(),
-                "date_of_payment": paid_in_full, "disallowed": (share_er if late else Decimal("0")).quantize(CENT),
+                "date_of_payment": all_paid_on, "disallowed": (share_er if late else Decimal("0")).quantize(CENT),
             })
             totals[fund]["employer"] += share_er if late else Decimal("0")
         if partial:

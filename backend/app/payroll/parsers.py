@@ -33,6 +33,9 @@ CHALLAN_ALIASES = {
     "employee_share": ("employee share", "ee share", "a/c 1 ee share", "ac 1 ee share", "a/c 1 employee share"),
     "total": ("total", "total amount", "amount", "amount paid"),
 }
+# "A/C.01 (Rs.)", "Account-1 Amount (Rs)", "A/c No 10": the account columns of an EPFO challan or payment receipt.
+ACCOUNT_HEADER = re.compile(r"(?:a/?c|account)[\s.\-]*(?:no[\s.\-]*)?0?(1|2|10|21|22)(?: amount)?(?: ?\(?(?:rs\.?|inr|₹)\)?)?")
+ACCOUNTS = ("ac1", "ac2", "ac10", "ac21", "ac22")
 # ESIC monthly contribution template headers carry instructions, e.g. "IP Number (10 Digits)": match on the start.
 ESI_RETURN_PREFIXES = {
     "ip_number": ("ip number", "ip no", "insurance number"),
@@ -238,8 +241,23 @@ def parse_esi_return(content: bytes, filename: str | None = None) -> list[dict[s
     return result
 
 
+def _accounts(row: dict[str, Any], total: Decimal, row_number: int) -> dict[str, Decimal | None]:
+    """The challan's A/c 1, 2, 10, 21 and 22 amounts, or all None when the listing gives only a total."""
+    found: dict[str, Decimal] = {}
+    for header, value in row.items():
+        match = ACCOUNT_HEADER.fullmatch(_key(header)) if header is not None else None
+        if match and value not in (None, ""):
+            found[f"ac{match[1]}"] = _amount(value, f"A/c {match[1]}", row_number)
+    if not found:
+        return dict.fromkeys(ACCOUNTS)
+    if sum(found.values()) != total:
+        raise AdapterValidationError(f"Row {row_number}: the account columns add up to {sum(found.values())} but the total is {total}. "
+                                     "Give A/c 1, 2, 10, 21 and 22 amounts that add up to the total, or only the total.", row_number=row_number)
+    return {name: found.get(name, Decimal("0")) for name in ACCOUNTS}
+
+
 def parse_challans(content: bytes, filename: str | None = None) -> list[dict[str, Any]]:
-    """Challan listing: wage month, TRRN (PF) or challan number (ESI), payment date, total and (optionally) the employee share."""
+    """Challan listing: wage month, TRRN (PF) or challan number (ESI), payment date, total and (optionally) the employee share and the PF account split."""
     rows, _, _, _ = read_tabular(content, filename)
     if not rows:
         raise AdapterValidationError("Challan file has no rows.")
@@ -253,12 +271,14 @@ def parse_challans(content: bytes, filename: str | None = None) -> list[dict[str
         if trrn in seen:
             raise AdapterValidationError(f"Row {row_number}: TRRN {trrn} appears twice.", row_number=row_number)
         seen.add(trrn)
+        total = _amount(values["total"], "total", row_number)
         result.append({
             "trrn": trrn,
             "month": parse_month(values["month"], row_number),
             "paid_on": _date(values["paid_on"], row_number),
             "employee_share": None if values["employee_share"] is None else _amount(values["employee_share"], "employee share", row_number),
-            "total": _amount(values["total"], "total", row_number),
+            "total": total,
+            **_accounts(row, total, row_number),
             "source_row_number": row_number,
         })
     return result

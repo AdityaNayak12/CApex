@@ -19,7 +19,7 @@ from typing import Any
 PACK_DIR = Path(__file__).parent / "packs"
 SHARE_TESTS = {"labour_due_date", "return_due_date"}
 REQUIRED = ("pack", "version", "law", "effective_from", "effective_to", "wage_ceiling", "rates", "due_day", "interest_rate", "damages", "employee_share_test", "employer_share_test", "tolerances")
-RATES = {"pf": ("employee", "employer", "employer_eps"), "esi": ("employee", "employer")}
+RATES = {"pf": ("employee", "employer", "employer_eps", "edli", "admin"), "esi": ("employee", "employer")}
 DAMAGES_CAPS = {None, "arrears"}
 
 
@@ -70,6 +70,11 @@ class RulePack:
 
     def rate(self, name: str) -> Decimal:
         return Decimal(self.data["rates"][name])
+
+    @property
+    def admin_minimum(self) -> Decimal:
+        """Least EPF admin charge (A/c 2) for a month; PF packs only."""
+        return Decimal(self.data["admin_minimum"])
 
     @property
     def interest_rate(self) -> Decimal:
@@ -146,6 +151,7 @@ def validate(data: dict[str, Any], sha256: str) -> RulePack:
         raise RulePackError(f"pack '{data['pack']}' is not a registered scheme")
     if data["pack"] == "pf":
         _date(data.get("wages_50pct_rule_from"), "wages_50pct_rule_from")
+        _decimal(data.get("admin_minimum"), "admin_minimum")
     for name in RATES[data["pack"]]:
         _decimal(data["rates"].get(name), f"rates.{name}")
     if not 1 <= int(data["due_day"]) <= 28:

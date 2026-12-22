@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { exceptionTotals, monthsWithoutReturn, packFor, payrollCodeLabel, splitSources } from "./src/lib/live/payroll.ts";
+import { accountLines, exceptionTotals, monthsWithoutReturn, packFor, payrollCodeLabel, splitSources } from "./src/lib/live/payroll.ts";
 
 const source = (id, kind, extra = {}) => ({ id, scheme: kind === "register" ? "payroll" : "pf", kind, original_filename: `${kind}-${id}.csv`, content_sha256: "x", row_count: 0, rows: [], meta: {}, created_at: "", ...extra });
 
@@ -29,4 +29,11 @@ test("exception totals count open items and sum interest and damages over all", 
   assert.deepEqual(exceptionTotals([e("open", "100.00", "1.20", "0.25"), e("accepted", "50", "2", "1"), e("open", "10", "0", "0")]), { open: 2, openAmount: 110, interest: 3.2, damages: 1.25 });
   assert.equal(payrollCodeLabel("LATE_DEPOSIT"), "Late deposit");
   assert.equal(payrollCodeLabel("NEW_CODE"), "NEW_CODE");
+});
+
+test("account lines show paid against due, or only what was due when the listing has no split", () => {
+  const accounts = [{ accounts: ["1"], due: "2350", deposited: "1950", short: true }, { accounts: ["2"], due: "500", deposited: "493", short: false }];
+  assert.deepEqual(accountLines({ accounts }, String), [{ label: "A/c 1", text: "1950 of 2350", short: true }, { label: "A/c 2", text: "493 of 500", short: false }]);
+  assert.deepEqual(accountLines({ accounts: [{ accounts: ["1", "10"], due: "3600", deposited: null }] }, String), [{ label: "A/c 1 and 10", text: "3600 due", short: false }]);
+  assert.deepEqual(accountLines({}, String), []);
 });

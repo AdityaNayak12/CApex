@@ -10,10 +10,12 @@ import io
 import re
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable, Literal
 
 import openpyxl
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -31,12 +33,38 @@ _CODE_HEADERS = {"code", "account code", "ledger code", "gl code", "account no",
 _TOTAL_NAMES = {"total", "totals", "grand total", "net total", "difference in opening balances"}
 _HEADER_SCAN_ROWS = 20
 _HEADER_DEPTH = 3
+_PREVIEW_ROWS = 30
 _SIDE_HEADERS = {"debit", "credit", "dr", "cr", "debit amount", "credit amount"}
 _ZERO = Decimal("0")
 
 
 class TrialBalanceFormatError(ValueError):
     """The workbook is not a trial balance this reader understands."""
+
+
+class TrialBalanceMapping(BaseModel):
+    """Which columns (0-based) of the sheet hold what: guessed from the headers, or chosen by the user."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    header_row: int = Field(ge=1)  # 1-based, as the sheet shows it
+    name: NonNegativeInt
+    code: NonNegativeInt | None = None
+    groups: list[NonNegativeInt] = []  # broadest first; the deepest filled one is the ledger's group
+    opening: dict[Literal["net", "dr", "cr"], NonNegativeInt] = {}
+    closing: dict[Literal["net", "dr", "cr"], NonNegativeInt] = {}
+
+    @model_validator(mode="after")
+    def _check_columns(self) -> TrialBalanceMapping:
+        for label, columns in (("opening", self.opening), ("closing", self.closing)):
+            if set(columns) not in (set(), {"net"}, {"dr", "cr"}):
+                raise ValueError(f"Choose one {label} balance column, or both a debit and a credit column.")
+        if not self.opening and not self.closing:
+            raise ValueError("Choose a balance column.")
+        used = [self.name, *self.opening.values(), *self.closing.values()]
+        if len(used) != len(set(used)):
+            raise ValueError("The ledger name and each balance need a column of their own.")
+        return self
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,17 +204,25 @@ def _read_balance(values: list[Any], columns: dict[str, int], row_number: int) -
 
 def read_trial_balance(file_bytes: bytes, filename: str | None = None) -> tuple[list[TrialBalanceRow], dict[str, Any]]:
     """A trial balance from an .xlsx workbook, or a .csv when the filename says so."""
+    return _read_rows(_load_rows(file_bytes, filename))
+
+
+def _load_rows(file_bytes: bytes, filename: str | None = None) -> list[tuple[Any, ...]]:
     if not (filename or "").lower().endswith(".csv"):
-        return read_trial_balance_xlsx(file_bytes)
+        return _load_xlsx_rows(file_bytes)
     try:
         text = bytes(file_bytes).decode("utf-8-sig")
     except UnicodeDecodeError:
         text = bytes(file_bytes).decode("cp1252", errors="replace")
-    return _read_rows([tuple(row) for row in csv.reader(io.StringIO(text))])
+    return [tuple(row) for row in csv.reader(io.StringIO(text))]
 
 
 def read_trial_balance_xlsx(file_bytes: bytes) -> tuple[list[TrialBalanceRow], dict[str, Any]]:
     """Ledger rows of the active sheet, plus a note of which columns were read."""
+    return _read_rows(_load_xlsx_rows(file_bytes))
+
+
+def _load_xlsx_rows(file_bytes: bytes) -> list[tuple[Any, ...]]:
     file_bytes = bytes(file_bytes)
     validate_xlsx_zip(file_bytes)
     try:
@@ -195,23 +231,21 @@ def read_trial_balance_xlsx(file_bytes: bytes) -> tuple[list[TrialBalanceRow], d
         raise TrialBalanceFormatError(f"Failed to open the trial balance workbook: {error}") from error
     try:
         sheet = workbook.active
-        rows = [tuple(row) for row in sheet.iter_rows(values_only=True)] if sheet is not None else []
+        return [tuple(row) for row in sheet.iter_rows(values_only=True)] if sheet is not None else []
     finally:
         workbook.close()
-    return _read_rows(rows)
 
 
-def _read_rows(rows: list[tuple[Any, ...]]) -> tuple[list[TrialBalanceRow], dict[str, Any]]:
+def _detect_mapping(rows: list[tuple[Any, ...]]) -> TrialBalanceMapping:
+    """The columns the headers name."""
     if not rows:
         raise TrialBalanceFormatError("The trial balance sheet is empty.")
 
     header_index = _find_header(rows)
-    first_data = _header_block(rows, header_index)
-    labels = _column_labels(rows, header_index, first_data)
+    labels = _column_labels(rows, header_index, _header_block(rows, header_index))
     name_col = next(i for i, cell in enumerate(rows[header_index]) if _label(cell) in _NAME_HEADERS)
     code_col = next((i for i, cell in enumerate(rows[header_index]) if _label(cell) in _CODE_HEADERS), None)
     group_cols = [i for i, cell in enumerate(rows[header_index]) if _is_group_header(_label(cell))]
-    group_col = group_cols[-1] if group_cols else None
     opening = _balance_columns(labels, "opening")
     closing = _balance_columns(labels, "closing")
     if not closing:
@@ -227,6 +261,16 @@ def _read_rows(rows: list[tuple[Any, ...]]) -> tuple[list[TrialBalanceRow], dict
         raise TrialBalanceFormatError(
             "No balance columns found: expected 'Closing Balance' / 'Opening Balance' (one signed column or Debit and Credit), or Debit and Credit."
         )
+    return TrialBalanceMapping(header_row=header_index + 1, name=name_col, code=code_col, groups=group_cols, opening=opening, closing=closing)
+
+
+def _read_rows(rows: list[tuple[Any, ...]], mapping: TrialBalanceMapping | None = None) -> tuple[list[TrialBalanceRow], dict[str, Any]]:
+    """Ledger rows read with the given columns, or with the detected ones."""
+    mapping = mapping or _detect_mapping(rows)
+    if mapping.header_row > len(rows):
+        raise TrialBalanceFormatError(f"The sheet has {len(rows)} rows, so row {mapping.header_row} cannot be its header.")
+    name_col, code_col, group_cols, opening, closing = mapping.name, mapping.code, mapping.groups, mapping.opening, mapping.closing
+    first_data = _header_block(rows, mapping.header_row - 1)
 
     # Working columns added to the right of the table (a 'Difference' check) are not part of a heading row.
     table_width = max(name_col, code_col or 0, *opening.values(), *closing.values()) + 1
@@ -236,14 +280,14 @@ def _read_rows(rows: list[tuple[Any, ...]]) -> tuple[list[TrialBalanceRow], dict
         values = list(row)
         name = str(values[name_col]).strip() if name_col < len(values) and values[name_col] is not None else ""
         if not name:
-            if group_col is None:
+            if not group_cols:
                 section = _section_heading(values[:table_width]) or section
             continue
         code = values[code_col] if code_col is not None and code_col < len(values) else None
         if normalise_name(name) in _TOTAL_NAMES or (code_col is not None and code in (None, "") and _label(name).endswith(" total")):
             continue  # 'Sub Group Day Total', 'Grand Day Total': subtotal rows carry no account code
         levels = [values[i] for i in group_cols if i < len(values) and values[i] is not None and str(values[i]).strip()]
-        group = levels[-1] if levels else (section if group_col is None else None)  # the deepest level of a hierarchy
+        group = levels[-1] if levels else (section if not group_cols else None)  # the deepest level of a hierarchy
         if isinstance(code, float) and code.is_integer():
             code = int(code)
         result.append(TrialBalanceRow(
@@ -257,11 +301,11 @@ def _read_rows(rows: list[tuple[Any, ...]]) -> tuple[list[TrialBalanceRow], dict
     if not result:
         raise TrialBalanceFormatError("The trial balance has no ledger rows under its header.")
     layout = {
-        "header_row": header_index + 1,
+        "header_row": mapping.header_row,
         "has_opening": bool(opening),
         "has_closing": bool(closing),
         "has_code": code_col is not None,
-        "has_group": group_col is not None or any(row.group for row in result),
+        "has_group": bool(group_cols) or any(row.group for row in result),
     }
     return result, layout
 
@@ -355,16 +399,20 @@ def _normal_balance(group: str) -> str | None:
         return None
 
 
-def normalize_trial_balance(session: Session, batch: ImportBatch, file_bytes: bytes, *, tolerance: Decimal = Decimal("1.00")) -> dict[str, Any]:
-    """Persist a client trial balance as its period's snapshots: the dataset when there are no vouchers.
+@dataclass(frozen=True, slots=True)
+class _ImportPlan:
+    accounts: dict[int, LedgerAccount]
+    matched: dict[int, TrialBalanceRow]  # by ledger account id
+    new: list[TrialBalanceRow]
+    skipped: list[TrialBalanceRow]
 
-    Rows match the entity's ledgers by code, then name. A row the books lack becomes a ledger under its Group;
-    a row with no Group, or without an account code whose name is another row's Group, is a group subtotal and is skipped.
-    The kept rows must balance, so a real ledger skipped by mistake fails the upload instead of vanishing.
-    """
-    rows, layout = read_trial_balance(file_bytes, batch.original_filename)
-    if not layout["has_closing"]:
-        raise TrialBalanceFormatError("The trial balance has no closing balance column.")
+    @property
+    def kept(self) -> list[TrialBalanceRow]:
+        return [*self.matched.values(), *self.new]
+
+
+def _plan_import(session: Session, entity_id: int, rows: list[TrialBalanceRow]) -> _ImportPlan:
+    """Sort the rows into the entity's ledgers, new ledgers and skipped subtotals, without changing anything."""
     group_names = {normalise_name(row.group) for row in rows if row.group}
 
     def is_subtotal(row: TrialBalanceRow) -> bool:
@@ -377,9 +425,141 @@ def normalize_trial_balance(session: Session, batch: ImportBatch, file_bytes: by
     # 'EVER GREEN  CLOTHING' and 'EVER GREEN CLOTHING' are one name here; a nil copy carries nothing, so drop it.
     nil_copies = [row for row in candidates if names[normalise_name(row.name)] > 1 and not row.opening and not row.closing]
     candidates = [row for row in candidates if row not in nil_copies]
-    accounts = {account.id: account for account in session.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == batch.entity_id))}
+    accounts = {account.id: account for account in session.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == entity_id))}
     matched, unmatched = match_rows(candidates, accounts.values())
     skipped = [row for row in rows if is_subtotal(row)] + nil_copies + [row for row in unmatched if not row.group]
+    new: dict[str, TrialBalanceRow] = {}
+    for row in unmatched:
+        if not row.group:
+            continue
+        key = normalise_name(row.name)
+        if key in new:
+            raise TrialBalanceFormatError(f"Rows {new[key].row_number} and {row.row_number} are both ledger '{row.name}'.")
+        new[key] = row
+    if not matched and not new:
+        raise TrialBalanceFormatError("No ledgers to import: add a Group column, or import the books' chart of accounts first.")
+    return _ImportPlan(accounts, matched, list(new.values()), skipped)
+
+
+def _check_balanced(plan: _ImportPlan, layout: dict[str, Any], tolerance: Decimal) -> None:
+    for column in ("opening", "closing"):
+        total = sum((row.balance(column) or _ZERO for row in plan.kept), _ZERO)
+        if layout[f"has_{column}"] and abs(total) > tolerance:
+            weighed = [row for row in plan.skipped if row.opening or row.closing]  # a nil row cannot explain a difference
+            names = ", ".join(row.name for row in weighed[:10])
+            raise TrialBalanceFormatError(
+                f"Debits and credits in the {column} balances differ by {abs(total):,.2f}."
+                + (f" Rows skipped as groups: {names}{' and more' if len(weighed) > 10 else ''}. A ledger among them needs a Group." if weighed else "")
+            )
+
+
+def _header_signature(rows: list[tuple[Any, ...]], header_index: int) -> list[str]:
+    """The header's labels with numbers masked, so 'Balance 31.03.2025' and 'Balance 31.03.2026' are one layout."""
+    labels = [re.sub(r"\d+", "#", label) for label in _column_labels(rows, header_index, _header_block(rows, header_index))]
+    while labels and not labels[-1]:
+        labels.pop()
+    return labels
+
+
+def _saved_mapping(session: Session, entity_id: int, rows: list[tuple[Any, ...]]) -> TrialBalanceMapping | None:
+    """The columns confirmed for this client's last trial balance with the same headers, wherever the header row now sits."""
+    saved = session.scalars(select(ImportBatch.source_metadata).where(
+        ImportBatch.entity_id == entity_id,
+        ImportBatch.source_family == SourceFamily.TRIAL_BALANCE.value,
+        ImportBatch.status != BatchStatus.FAILED.value,
+    ).order_by(ImportBatch.id.desc()))
+    signatures = [_header_signature(rows, index) for index in range(min(len(rows), _PREVIEW_ROWS))]
+    for metadata in saved:
+        headers = (metadata or {}).get("headers")
+        if headers and headers in signatures:
+            return TrialBalanceMapping.model_validate({**metadata["mapping"], "header_row": signatures.index(headers) + 1})
+    return None
+
+
+def detect_trial_balance_mapping(file_bytes: bytes, filename: str | None) -> TrialBalanceMapping:
+    return _detect_mapping(_load_rows(file_bytes, filename))
+
+
+def _cell_text(value: Any) -> str:
+    text = value.date().isoformat() if isinstance(value, datetime) else str(value if value is not None else "")
+    return text.strip()[:80]
+
+
+def preview_trial_balance(
+    session: Session,
+    entity_id: int,
+    file_bytes: bytes,
+    filename: str | None,
+    mapping: TrialBalanceMapping | None = None,
+    *,
+    tolerance: Decimal = Decimal("1.00"),
+) -> dict[str, Any]:
+    """The top of the sheet, the columns to read, and what importing with them would do. Writes nothing."""
+    rows = _load_rows(file_bytes, filename)
+    if not rows:
+        raise TrialBalanceFormatError("The trial balance sheet is empty.")
+    origin, error = "chosen", None
+    if mapping is None:
+        origin, mapping = "saved", _saved_mapping(session, entity_id, rows)
+    if mapping is None:
+        try:
+            origin, mapping = "detected", _detect_mapping(rows)
+        except TrialBalanceFormatError as failure:
+            origin, error = "none", str(failure)
+    check: dict[str, Any] | None = None
+    if mapping is not None:
+        try:
+            parsed, layout = _read_rows(rows, mapping)
+            if not layout["has_closing"]:
+                raise TrialBalanceFormatError("The trial balance has no closing balance column.")
+            plan = _plan_import(session, entity_id, parsed)
+            balances = [row.closing or _ZERO for row in plan.kept]
+            check = {
+                "ledgers": len(plan.kept),
+                "new_ledgers": len(plan.new),
+                "debit": str(sum((b for b in balances if b > 0), _ZERO)),
+                "credit": str(-sum((b for b in balances if b < 0), _ZERO)),
+                "skipped": [{"row": row.row_number, "name": row.name} for row in plan.skipped],
+            }
+            _check_balanced(plan, layout, tolerance)
+        except TrialBalanceFormatError as failure:
+            error = str(failure)
+    top = [[_cell_text(value) for value in row] for row in rows[:_PREVIEW_ROWS]]
+    width = max((index + 1 for row in top for index, text in enumerate(row) if text), default=0)
+    return {
+        "rows": [(row + [""] * width)[:width] for row in top],
+        # The column labels if that row were the header, so the screen can name columns when the user moves it.
+        "labels": [(_column_labels(rows, index, _header_block(rows, index)) + [""] * width)[:width] for index in range(len(top))],
+        "mapping": mapping.model_dump() if mapping else None,
+        "origin": origin,
+        "check": check,
+        "error": error,
+    }
+
+
+def normalize_trial_balance(
+    session: Session, batch: ImportBatch, file_bytes: bytes, mapping: TrialBalanceMapping | None = None, *, tolerance: Decimal = Decimal("1.00")
+) -> dict[str, Any]:
+    """Persist a client trial balance as its period's snapshots: the dataset when there are no vouchers.
+
+    Rows match the entity's ledgers by code, then name. A row the books lack becomes a ledger under its Group;
+    a row with no Group, or without an account code whose name is another row's Group, is a group subtotal and is skipped.
+    The kept rows must balance, so a real ledger skipped by mistake fails the upload instead of vanishing.
+    A mapping the user confirmed is kept on the batch and offered for the client's next file with the same headers.
+    """
+    sheet = _load_rows(file_bytes, batch.original_filename)
+    rows, layout = _read_rows(sheet, mapping)
+    if not layout["has_closing"]:
+        raise TrialBalanceFormatError("The trial balance has no closing balance column.")
+    if mapping is not None:
+        batch.source_metadata = {
+            **(batch.source_metadata or {}),
+            "mapping": mapping.model_dump(),
+            "headers": _header_signature(sheet, mapping.header_row - 1),
+        }
+    plan = _plan_import(session, batch.entity_id, rows)
+    _check_balanced(plan, layout, tolerance)
+    accounts, skipped = plan.accounts, plan.skipped
     # With no other source, the chart itself came from earlier trial balances, so a revised one corrects its groups.
     tb_only = session.scalar(select(ImportBatch.id).where(
         ImportBatch.entity_id == batch.entity_id,
@@ -387,35 +567,17 @@ def normalize_trial_balance(session: Session, batch: ImportBatch, file_bytes: by
         ImportBatch.source_family.is_distinct_from(SourceFamily.TRIAL_BALANCE.value),
     ).limit(1)) is None and not any(account.group_path for account in accounts.values())
     kept: list[tuple[LedgerAccount, TrialBalanceRow]] = []
-    for account_id, row in matched.items():
+    for account_id, row in plan.matched.items():
         account = accounts[account_id]
         if row.group and (not account.group_name or (tb_only and account.group_name != row.group)):
             account.group_name = row.group  # never overwrite the books' chart
             if tb_only or not account.normal_balance:
                 account.normal_balance = _normal_balance(row.group)
         kept.append((account, row))
-    created: dict[str, TrialBalanceRow] = {}
-    for row in unmatched:
-        if not row.group:
-            continue
-        key = normalise_name(row.name)
-        if key in created:
-            raise TrialBalanceFormatError(f"Rows {created[key].row_number} and {row.row_number} are both ledger '{row.name}'.")
-        created[key] = row
+    for row in plan.new:
         account = LedgerAccount(entity_id=batch.entity_id, name=row.name, external_code=row.code, group_name=row.group, normal_balance=_normal_balance(row.group))
         session.add(account)
         kept.append((account, row))
-    if not kept:
-        raise TrialBalanceFormatError("No ledgers to import: add a Group column, or import the books' chart of accounts first.")
-    for column in ("opening", "closing"):
-        total = sum((row.balance(column) or _ZERO for _account, row in kept), _ZERO)
-        if layout[f"has_{column}"] and abs(total) > tolerance:
-            weighed = [row for row in skipped if row.opening or row.closing]  # a nil row cannot explain a difference
-            names = ", ".join(row.name for row in weighed[:10])
-            raise TrialBalanceFormatError(
-                f"Debits and credits in the {column} balances differ by {abs(total):,.2f}."
-                + (f" Rows skipped as groups: {names}{' and more' if len(weighed) > 10 else ''}. A ledger among them needs a Group." if weighed else "")
-            )
     session.flush()
     for account, row in kept:
         opening = row.opening or _ZERO
@@ -440,7 +602,7 @@ def normalize_trial_balance(session: Session, batch: ImportBatch, file_bytes: by
         "layout": layout,
         "input_rows": len(rows),
         "imported_rows": len(kept),
-        "created_accounts": sorted(row.name for row in created.values()),
+        "created_accounts": sorted(row.name for row in plan.new),
         "skipped_rows": [{"row": row.row_number, "name": row.name} for row in skipped],
         "warnings": warnings,
         "errors": [],
