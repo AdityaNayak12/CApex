@@ -28,7 +28,7 @@ import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
 import { plural } from "../lib/files";
-import { SCHEME_LABELS, accountLines, exceptionTotals, gatePill, money, monthsWithoutReturn, packFor, payrollCodeLabel, splitSources } from "../lib/live/payroll";
+import { SCHEME_LABELS, accountLines, booksRows, exceptionTotals, gatePill, money, monthsWithoutReturn, packFor, payrollCodeLabel, splitSources } from "../lib/live/payroll";
 import type { PayrollException, PayrollExceptionState, PayrollLedger, PayrollRulePack, PayrollRun, PayrollScheme, PayrollSource, PayrollTaxSchedule } from "../lib/live/payroll";
 
 const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
@@ -36,7 +36,10 @@ const STATES: PayrollExceptionState[] = ["open", "reviewed", "resolved", "accept
 const ROLES: Array<{ value: PayrollLedger["role"]; label: string }> = [
   { value: "pf_payable", label: "PF payable" },
   { value: "esi_payable", label: "ESI payable" },
-  { value: "none", label: "Not a PF/ESI payable" },
+  { value: "pf_expense", label: "PF expense (employer)" },
+  { value: "esi_expense", label: "ESI expense (employer)" },
+  { value: "salary", label: "Salaries and wages" },
+  { value: "none", label: "Not a payroll ledger" },
 ];
 const SCHEMES: PayrollScheme[] = ["pf", "esi"];
 type View = PayrollScheme | "ledgers" | "schedule";
@@ -150,6 +153,8 @@ export default function PayrollPage() {
   const { pack, sources, run } = data[scheme];
   const { register, returns, challans } = splitSources(sources);
   const missingReturns = monthsWithoutReturn(sources);
+  const canRun = register.length > 0 || returns.length > 0 || ledgers.some((l) => l.role === `${scheme}_payable`);
+  const books = booksRows(run?.summary.books);
   const exceptions = run?.exceptions ?? [];
   const totals = exceptionTotals(exceptions);
   const openIn = (s: PayrollScheme) => exceptionTotals(data[s].run?.exceptions ?? []).open;
@@ -157,6 +162,16 @@ export default function PayrollPage() {
   const upload = (what: string, files: File[], skipped: string[], fn: () => Promise<unknown>) => {
     if (skipped.length) toast(`${plural(skipped.length, "file")} skipped`, `Not a supported type: ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? " …" : ""}`, "info");
     if (files.length) void act(`${plural(files.length, what)} uploaded`, fn);
+  };
+
+  // One request per file; reload even when a later file fails, so the ones already stored show.
+  const uploadReturns = async (files: File[]) => {
+    try {
+      for (const file of files) await uploadPayrollReturn(BASE_URL, authFetch, engagementId, scheme, file, file.name.toLowerCase().endsWith(".pdf") ? "" : wageMonth);
+    } catch (err: unknown) {
+      await load();
+      throw err;
+    }
   };
 
   const remove = (row: SourceRow) => {
@@ -195,8 +210,8 @@ export default function PayrollPage() {
           (view === "pf" || view === "esi") && (
             <button
               onClick={() => void act(`${labels.name} run complete`, () => createPayrollRun(BASE_URL, authFetch, engagementId, scheme))}
-              disabled={!canWrite || busy || !pack || register.length === 0}
-              title={!canWrite ? `This role has read-only access to ${labels.name}` : register.length === 0 ? "Upload the payroll register first" : undefined}
+              disabled={!canWrite || busy || !pack || !canRun}
+              title={!canWrite ? `This role has read-only access to ${labels.name}` : !canRun ? `Upload the payroll register or an ${labels.returnName}, or import books with a ${labels.name} payable ledger` : undefined}
               className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Play className="size-4" /> Run {labels.name} audit
@@ -210,7 +225,7 @@ export default function PayrollPage() {
           tabs={[
             { key: "pf" as View, label: "PF", count: data.pf.run ? openIn("pf") : undefined },
             { key: "esi" as View, label: "ESI", count: data.esi.run ? openIn("esi") : undefined },
-            { key: "ledgers" as View, label: "Payable ledgers", count: ledgers.length || undefined },
+            { key: "ledgers" as View, label: "Payroll ledgers", count: ledgers.length || undefined },
             { key: "schedule" as View, label: "Tax-audit schedule" },
           ]}
           cur={view}
@@ -236,10 +251,16 @@ export default function PayrollPage() {
               These results used rule pack <span className="mono">{run.pack.version}</span>; <span className="mono">{pack.version}</span> is now installed. Run the {labels.name} audit again to update them.
             </div>
           )}
+          {run?.summary.has_register === false && (
+            <div role="status" className="mb-4 rounded-md border p-3 text-[12px]">
+              No payroll register was used. The payroll comes from the {labels.returnName}, and from the books for months without one.{" "}
+              {scheme === "pf" ? "Deductions were tested on the wages in the ECR, so employees left out of the ECR are not seen." : "Deductions per employee were not tested."}
+            </div>
+          )}
           {!pack && !loading && <Empty text={`No ${labels.name} rule pack covers this engagement's period start.`} />}
 
           <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
-            <Stat label="Contributions due" value={run ? inr(money(run.summary.employee_share) + money(run.summary.employer_share)) : "—"} sub={run ? `${plural(run.summary.employees, "employee")} · ${plural(run.summary.months, "month")}` : "Run to compute"} />
+            <Stat label="Contributions due" value={run ? inr(money(run.summary.employee_share) + money(run.summary.employer_share)) : "—"} sub={run ? `${run.summary.employees ? `${plural(run.summary.employees, "employee")} · ` : ""}${plural(run.summary.months, "month")}` : "Run to compute"} />
             <Stat label={view === "pf" ? "Contributions deposited" : "Deposited"} value={run ? inr(money(run.summary.deposited)) : "—"} sub={`${plural(challans.reduce((n, c) => n + c.row_count, 0), "challan")}`} />
             <Stat label="Interest and damages" value={run ? inr(money(run.summary.interest) + money(run.summary.damages_estimate)) : "—"} tone="high" sub={run ? `damages ${inr(money(run.summary.damages_estimate))} (estimate)` : undefined} />
             <Stat label="Employee share disallowed" value={run ? inr(money(run.summary.disallowed_employee_share)) : "—"} tone="high" sub={run ? `${totals.open} open exceptions` : undefined} />
@@ -358,8 +379,8 @@ export default function PayrollPage() {
                     {run.liabilities.map((row) => (
                       <tr key={row.month} className="border-b last:border-0">
                         <Td mono>{row.month}</Td>
-                        <Td right mono>{row.employees}</Td>
-                        <Td right mono>{inr(money(row.employee_share))}</Td>
+                        <Td right mono>{row.source === "books" || row.source === "challan" ? "—" : row.employees}</Td>
+                        <Td right mono>{inr(money(row.employee_share))}{row.employee_share_estimated && " (est.)"}</Td>
                         <Td right mono>{inr(money(row.employer_share))}</Td>
                         <Td right mono>{inr(money(row.deposited))}</Td>
                         {view === "pf" && (
@@ -373,7 +394,7 @@ export default function PayrollPage() {
                         )}
                         <Td mono>{row.due_date}</Td>
                         <Td mono>{row.paid_on ?? "—"}</Td>
-                        <Td>{row.has_return ? "Loaded" : "Missing"}</Td>
+                        <Td>{row.has_return ? "Loaded" : row.source === "books" ? "Missing: dues are from the books" : "Missing"}</Td>
                       </tr>
                     ))}
                   </tbody>
@@ -382,14 +403,60 @@ export default function PayrollPage() {
             </Card>
           )}
 
+          {books.length > 0 && (
+            <Card className="mt-4" title="Books against challans" action={<Chip>{run?.summary.books?.basis === "trial_balance" ? "trial balance: year only" : "from vouchers"}</Chip>} pad={false}>
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b">
+                      <Th>Month</Th>
+                      <Th right>Salaries</Th>
+                      <Th right>{labels.name} credited</Th>
+                      <Th right>Employee share</Th>
+                      <Th right>Employer share</Th>
+                      <Th right>Paid in the books</Th>
+                      <Th right>Challans paid</Th>
+                      <Th right>Difference</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {books.map((row) => {
+                      const difference = money(row.paid) - money(row.challans);
+                      return (
+                        <tr key={row.month} className={`border-b last:border-0 ${row.month === "Total" ? "font-medium" : ""}`}>
+                          <Td mono className="whitespace-nowrap">{row.month}</Td>
+                          <Td right mono>{inr(money(row.salary))}</Td>
+                          <Td right mono>{inr(money(row.credited))}</Td>
+                          <Td right mono>{inr(money(row.employee_share))}{row.estimated && " (est.)"}</Td>
+                          <Td right mono>{inr(money(row.employer_share))}</Td>
+                          <Td right mono>{inr(money(row.paid))}</Td>
+                          <Td right mono>{inr(money(row.challans))}</Td>
+                          <Td right mono className={Math.abs(difference) >= 1 ? "text-high" : undefined}>{inr(difference)}</Td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {run?.summary.books?.closing_payable != null && run.summary.books.expected_payable != null && (
+                <p className="border-t px-4 py-2 text-[12px]">
+                  Payable at year end: <span className="mono">{inr(money(run.summary.books.closing_payable))}</span> in the books, <span className="mono">{inr(money(run.summary.books.expected_payable))}</span> due and not yet paid per the challans.
+                </p>
+              )}
+              <p className="border-t px-4 py-2 text-[11px] text-muted-foreground">
+                Payments and challans are placed in the month they were paid, whatever their wage month. The employee share is what was credited less the employer's expense; "est." means the books have no usable employer expense, so it is split by the statutory rates.
+              </p>
+            </Card>
+          )}
+
           <div className="mt-4 grid gap-4 @5xl:grid-cols-3">
             <Card title="Payroll register" action={<span className="text-[11px] text-muted-foreground">shared by PF and ESI</span>}>
               <div className="space-y-3">
                 {canWrite && (
                   <FileDrop
-                    accept=".csv,.xlsx"
+                    accept=".csv,.xlsx,.pdf"
                     disabled={busy}
-                    hint="One row per employee per month: employee code, month, gross, basic + DA, UAN, PF deducted, IP number, ESI deducted."
+                    hint="Optional. One row per employee per month: employee code, month, gross, basic + DA, UAN, PF deducted, IP number, ESI deducted. A PDF must be a plain table with one line per employee."
                     onFiles={(files, skipped) => upload("register file", files, skipped, () => uploadPayrollRegister(BASE_URL, authFetch, engagementId, files))}
                   />
                 )}
@@ -405,15 +472,14 @@ export default function PayrollPage() {
                 {canWrite && (
                   <div className="space-y-2">
                     <label className="flex items-center gap-2 text-[12px] text-muted-foreground">
-                      Wage month
+                      Wage month (not needed for a PDF)
                       <input type="month" value={wageMonth} onChange={(ev) => setWageMonth(ev.target.value)} className={inputCls} />
                     </label>
                     <FileDrop
-                      accept={scheme === "pf" ? ".txt" : ".csv,.xlsx"}
-                      multiple={false}
-                      disabled={busy || !wageMonth}
-                      hint={!wageMonth ? "Set the wage month first." : scheme === "pf" ? "ECR 2.0 text file (#~# separated) for that month." : "ESIC monthly contribution file (XLSX or CSV); save an old .xls as .xlsx first."}
-                      onFiles={(files, skipped) => upload(labels.returnName, files, skipped, () => uploadPayrollReturn(BASE_URL, authFetch, engagementId, scheme, files[0], wageMonth))}
+                      accept={wageMonth ? (scheme === "pf" ? ".pdf,.txt" : ".pdf,.csv,.xlsx") : ".pdf"}
+                      disabled={busy}
+                      hint={scheme === "pf" ? "ECR statements from the EPFO portal (PDF), any number at once. For an ECR 2.0 text file, set its wage month first." : "ESIC contribution history (PDF), any number at once. For a monthly contribution file (XLSX, CSV), set its wage month first."}
+                      onFiles={(files, skipped) => upload(labels.returnName, files, skipped, () => uploadReturns(files))}
                     />
                   </div>
                 )}
@@ -429,7 +495,7 @@ export default function PayrollPage() {
               <div className="space-y-3">
                 {canWrite && (
                   <FileDrop
-                    accept=".csv,.xlsx"
+                    accept=".pdf,.csv,.xlsx"
                     disabled={busy}
                     hint={labels.challanHint}
                     onFiles={(files, skipped) => upload("challan file", files, skipped, () => uploadPayrollChallans(BASE_URL, authFetch, engagementId, scheme, files))}
@@ -447,12 +513,12 @@ export default function PayrollPage() {
       )}
 
       {view === "ledgers" && (
-        <Card title="PF and ESI payable ledgers" pad={false}>
+        <Card title="Payroll ledgers" pad={false}>
           <div className="border-b px-4 py-2 text-[12px] text-muted-foreground">
-            Liability ledgers named for PF or ESI are picked up from the books. Map a ledger yourself if the name does not say so, or set it to "not a PF/ESI payable". Mappings apply to the whole entity.
+            The payroll is built from these ledgers: PF and ESI payables, the employer's PF and ESI expense, and salaries. They are found by name and group. Change a role if the name does not say it, or set it to "Not a payroll ledger". Mappings apply to the whole entity.
           </div>
           {ledgers.length === 0 ? (
-            <div className="p-4 text-[12px] text-muted-foreground">No PF or ESI payable ledger found. Import the books from Tally first.</div>
+            <div className="p-4 text-[12px] text-muted-foreground">No payroll ledger found. Import the books first.</div>
           ) : (
             <table className="w-full">
               <thead>

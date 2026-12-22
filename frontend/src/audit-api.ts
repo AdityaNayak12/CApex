@@ -580,7 +580,7 @@ export function uploadPayrollRegister(baseUrl: string, authFetch: AuthFetch, eng
 export function uploadPayrollReturn(baseUrl: string, authFetch: AuthFetch, engagementId: number, scheme: PayrollScheme, file: File, wageMonth: string) {
   const form = new FormData();
   form.append("file", file);
-  form.append("wage_month", wageMonth);
+  if (wageMonth) form.append("wage_month", wageMonth); // a portal PDF names its own month
   return requestJson<PayrollSource[]>(authFetch, payrollUrl(baseUrl, engagementId, `/${scheme}/returns`), { method: "POST", body: form });
 }
 
