@@ -13,8 +13,10 @@ import type { IngestionResult } from "../types";
 import { cn } from "@/lib/utils";
 import EntityTallyBinding from "../components/EntityTallyBinding";
 import TallyRollforwardReview from "../components/TallyRollforwardReview";
+import TrialBalanceColumns from "../components/TrialBalanceColumns";
 import ConnectorSettings from "../components/ConnectorSettings";
 import { setupSteps } from "../lib/live/connector";
+import type { TrialBalanceMapping } from "../lib/live/trial-balance";
 import { AlertTriangle, ArrowRight, CheckCircle2, Download, FileSpreadsheet, FileText, Landmark, Laptop, RefreshCw, UploadCloud, X } from "lucide-react";
 
 const sources = [
@@ -34,7 +36,7 @@ const fileRules: Record<string, { accept: string; caption: string; ext: RegExp }
   "tally-xml": { accept: ".xml", caption: ".xml up to 250 MB · processed as soon as you upload", ext: /\.xml$/i },
   "gl-xlsx": { accept: ".xlsx", caption: ".xlsx · headers: Document Number, G/L Account, Posting Date, Amount in local currency", ext: /\.xlsx$/i },
   baseline: { accept: ".xlsx", caption: ".xlsx · trial balance export (Tally, Busy, Zoho) or Account Code / Balance Date / Signed Balance / Currency", ext: /\.xlsx$/i },
-  "trial-balance": { accept: ".csv,.xlsx", caption: ".csv or .xlsx · Particulars, Group, and Closing Balance (or Debit / Credit) columns", ext: /\.(csv|xlsx)$/i },
+  "trial-balance": { accept: ".csv,.xlsx", caption: ".csv or .xlsx · any column layout; you confirm the columns before importing", ext: /\.(csv|xlsx)$/i },
   erp: { accept: ".csv,.xlsx", caption: ".csv or .xlsx · validated file export, no live API", ext: /\.(csv|xlsx)$/i },
 };
 
@@ -52,6 +54,8 @@ export default function ImportPage() {
   const [erpAdapter, setErpAdapter] = useState<"zoho" | "sap">("zoho");
   const [signedPdf, setSignedPdf] = useState<File | null>(null);
   const [balanceColumn, setBalanceColumn] = useState<"closing" | "opening">("closing");
+  // A trial balance waits here while the user confirms its columns; a failed import keeps the choice.
+  const [tb, setTb] = useState<{ file: File; mapping: TrialBalanceMapping | null } | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [fileInfo, setFileInfo] = useState<{ name: string; meta: string } | null>(null);
   const [uploadMeta, setUploadMeta] = useState<UploadMeta | null>(null);
@@ -74,6 +78,7 @@ export default function ImportPage() {
     setUploadMeta(null);
     setSel(null);
     setSignedPdf(null);
+    setTb(null);
   }, [entityId]);
   const canUpload = canWriteAudit(user?.role ?? null) && entityId !== null;
 
@@ -121,6 +126,7 @@ export default function ImportPage() {
     setSel(key);
     setUploadMeta({ key, file: name, by: user?.email ?? "—", at: new Date().toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) });
     setFileInfo({ name, meta });
+    setTb(null);
     setPct(100);
     setPhase("done");
     await refreshPeriods();
@@ -147,6 +153,18 @@ export default function ImportPage() {
     }
   };
 
+  const fileMeta = (file: File) => `${(file.size / 1048576).toFixed(1)} MB · ${srcMeta?.label}`;
+
+  const importTrialBalance = (file: File, mapping: TrialBalanceMapping) => {
+    if (entityId === null) return;
+    if (!rangeOk) {
+      toast("Check the period", "Period start must be on or before period end.", "info");
+      return;
+    }
+    setTb({ file, mapping });
+    void run(file.name, fileMeta(file), () => uploadTrialBalance(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, mapping), "Upload failed");
+  };
+
   const onPick = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -155,17 +173,20 @@ export default function ImportPage() {
       toast("Unsupported file", `Expected ${rule?.accept ?? "a supported file"} for ${srcMeta?.label}.`, "info");
       return;
     }
+    if (src === "trial-balance") {
+      setTb({ file, mapping: null });
+      return;
+    }
     if (!rangeOk) {
       toast("Check the period", "Period start must be on or before period end.", "info");
       return;
     }
-    const meta = `${(file.size / 1048576).toFixed(1)} MB · ${srcMeta?.label}`;
+    const meta = fileMeta(file);
     const call = () => {
       const onQueued = () => setPct(70); // the backend queued it; the worker is parsing
       if (src === "tally-xml") return uploadTallyXml(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, onQueued);
       if (src === "gl-xlsx") return uploadXlsxGl(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, onQueued);
       if (src === "baseline") return uploadXlsxBaseline(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, signedPdf, balanceColumn);
-      if (src === "trial-balance") return uploadTrialBalance(BASE_URL, authFetch, entityId, file, periodStart, periodEnd);
       return uploadErpExport(BASE_URL, authFetch, entityId, erpAdapter, file, periodStart, periodEnd);
     };
     void run(file.name, meta, call, "Upload failed");
@@ -173,6 +194,7 @@ export default function ImportPage() {
 
   const selectSource = (key: string) => {
     setSrc(key);
+    if (key !== src) setTb(null);
     if (phase !== "uploading") {
       setPhase("idle");
       setPct(0);
@@ -313,6 +335,9 @@ export default function ImportPage() {
                         />
                       </div>
                     )}
+                    {src === "trial-balance" && tb && entityId !== null ? (
+                      <TrialBalanceColumns key={entityId} authFetch={authFetch} entityId={entityId} file={tb.file} initial={tb.mapping} onImport={(mapping) => importTrialBalance(tb.file, mapping)} onCancel={() => setTb(null)} />
+                    ) : (
                     <button
                       onClick={() => inputRef.current?.click()}
                       disabled={!canUpload}
@@ -322,6 +347,7 @@ export default function ImportPage() {
                       <div className="text-sm font-semibold">Drop file here or click to browse</div>
                       <div className="text-[12px] text-muted-foreground">{canUpload ? rule?.caption : "Your role cannot import data, or no client is selected."}</div>
                     </button>
+                    )}
                     <input ref={inputRef} type="file" accept={rule?.accept} className="hidden" onChange={onPick} />
                   </>
               </div>
