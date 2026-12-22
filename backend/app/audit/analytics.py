@@ -109,6 +109,7 @@ def _snapshot_rows(dataset: Any) -> list[Any]:
     opening = _field(dataset, "opening_balances", {}) or {}
     closing = _field(dataset, "closing_balances", {}) or {}
     movement = _field(dataset, "account_movements", {}) or {}
+    turnover = _field(dataset, "account_turnover", {}) or {}  # gross debits and credits; only a trial balance carries them
     if not isinstance(opening, Mapping):
         return []
     return [
@@ -116,8 +117,8 @@ def _snapshot_rows(dataset: Any) -> list[Any]:
             "ledger_account_id": key,
             "account_key": key,
             "opening_balance": opening.get(key),
-            "total_debits": max(_decimal(movement.get(key)), Decimal("0")),
-            "total_credits": max(-_decimal(movement.get(key)), Decimal("0")),
+            "total_debits": turnover[key]["debits"] if key in turnover else max(_decimal(movement.get(key)), Decimal("0")),
+            "total_credits": turnover[key]["credits"] if key in turnover else max(-_decimal(movement.get(key)), Decimal("0")),
             "closing_balance": closing.get(key),
         }
         for key in sorted(opening, key=str)

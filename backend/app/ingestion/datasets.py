@@ -395,6 +395,9 @@ def _resolve_trial_balance(
     result["account_movements"] = {
         keys[row.ledger_account_id]: _money(row.closing_balance - row.opening_balance) for row in snapshots
     }
+    result["account_turnover"] = {
+        keys[row.ledger_account_id]: {"debits": _money(row.total_debits), "credits": _money(row.total_credits)} for row in snapshots
+    }
     result["baseline_coverage"] = {
         "present": True,
         "complete": True,

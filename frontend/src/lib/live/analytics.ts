@@ -96,6 +96,8 @@ export interface RollforwardRow {
   name: string;
   lineItem: string | null;
   opening: number | null;
+  debits: number | null;
+  credits: number | null;
   movement: number | null;
   closing: number | null;
   state: string;
@@ -108,6 +110,8 @@ export function rollforwardRows(report: AnalyticsReport): RollforwardRow[] {
     name: String(row.account_name ?? row.account_id ?? "Account"),
     lineItem: row.line_item ? String(row.line_item) : null,
     opening: num(row.opening_balance),
+    debits: num(row.total_debits),
+    credits: num(row.total_credits),
     movement: num(row.period_movement),
     closing: num(row.closing_balance),
     state: String(row.mapping_review_state ?? "unmapped"),
