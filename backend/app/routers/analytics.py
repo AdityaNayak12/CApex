@@ -166,6 +166,28 @@ def _active_snapshots(db: Session, engagement: Engagement) -> tuple[dict[str, An
     return resolution, active_ids, snapshots
 
 
+def unmapped_ledger_count(db: Session, engagement: Engagement) -> int:
+    """Ledgers in the engagement's active books with no reviewed Schedule III mapping for its year."""
+    resolution = resolve_active_dataset(db, engagement.entity_id, _financial_year(engagement))
+    active_ids = set(resolution.get("active_batch_ids", ())) | set(resolution.get("baseline_batch_ids", ()))
+    query = select(TrialBalanceSnapshot.ledger_account_id).where(
+        TrialBalanceSnapshot.entity_id == engagement.entity_id, TrialBalanceSnapshot.import_batch_id.in_(active_ids),
+    )
+    if engagement.period_start is not None:
+        query = query.where(TrialBalanceSnapshot.period_start == engagement.period_start)
+    if engagement.period_end is not None:
+        query = query.where(TrialBalanceSnapshot.period_end == engagement.period_end)
+    rows = db.execute(
+        select(AccountMapping.ledger_account_id, AccountMapping.line_item, AccountMapping.review_state).where(
+            AccountMapping.entity_id == engagement.entity_id,
+            AccountMapping.financial_year == (resolution.get("financial_year") or _financial_year(engagement)),
+            or_(AccountMapping.engagement_id == engagement.id, AccountMapping.engagement_id.is_(None)),
+        ).order_by(AccountMapping.engagement_id.is_(None).desc(), AccountMapping.id)  # the engagement's own mapping wins
+    )
+    mapped = {ledger_id: bool(line_item) and str(state).strip().upper() in {"APPROVED", "REVIEWED"} for ledger_id, line_item, state in rows}
+    return sum(not mapped.get(ledger_id, False) for ledger_id in set(db.scalars(query)))
+
+
 def _dataset_for_engagement(db: Session, engagement: Engagement, *, with_lines: bool = True) -> dict[str, Any]:
     """with_lines=False leaves journal_entries empty, for callers that only need the trial balance."""
     requested_year = _financial_year(engagement)
@@ -272,7 +294,7 @@ def _finding_fingerprint(finding: dict[str, Any]) -> str:
 def _persist_findings(db: Session, engagement: Engagement, report: dict[str, Any]) -> None:
     start = engagement.period_start or date(int(report.get("financial_year") or date.today().year), 4, 1)
     end = engagement.period_end or date(start.year + 1, 3, 31)
-    findings = [*report.get("mapping_exceptions", ()), *report.get("variance_findings", ()), *report.get("tb_agreement_findings", ())]
+    findings = [*report.get("variance_findings", ()), *report.get("tb_agreement_findings", ())]
     fingerprints = [_finding_fingerprint(finding) for finding in findings]
     # One lookup for every fingerprint instead of one SELECT per finding.
     seen = set(db.scalars(select(AuditException.fingerprint).where(AuditException.engagement_id == engagement.id, AuditException.fingerprint.in_(fingerprints))).all()) if fingerprints else set()

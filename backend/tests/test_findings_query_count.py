@@ -88,7 +88,7 @@ def test_summary_counts_every_finding_and_maps_legacy_status():
     client, engagement_id, headers = _client(5)
     summary = client.get(f"/engagements/{engagement_id}/findings/summary", headers=headers)
     assert summary.status_code == 200
-    assert summary.json() == {"total": 5, "by_status": {"open": 5}, "by_severity": {"warning": 5}}
+    assert summary.json() == {"total": 5, "by_status": {"open": 5}, "by_severity": {"warning": 5}, "unmapped_ledgers": 0}
 
 
 def _mixed_findings():

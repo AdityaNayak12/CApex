@@ -52,8 +52,8 @@ def _seed(org: int, engagement: int, entity: int, tag: str):
             ReviewPoint(organization_id=org, engagement_id=engagement, title=f"Check {tag} cut-off"),
             Reconciliation(organization_id=org, engagement_id=engagement, entity_id=entity, kind=f"{tag}_gstr"),
             AuditException(
-                engagement_id=engagement, entity_id=entity, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31), rule_name="analytics_mapping",
-                rule_id="ANALYTICS-MAPPING", rule_version="analytics-v1", severity="warning", message=f"Account {tag} Traders has no reviewed Schedule III mapping.",
+                engagement_id=engagement, entity_id=entity, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31), rule_name="analytics_variance",
+                rule_id="ANALYTICS-VARIANCE", rule_version="analytics-v1", severity="warning", message=f"Account {tag} Traders variance exceeds the configured threshold.",
             ),
         ])
         db.commit()

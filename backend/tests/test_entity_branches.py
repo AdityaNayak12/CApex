@@ -87,7 +87,7 @@ def test_first_branch_sets_the_pan_when_the_group_has_none():
     assert _entity(headers, name="Depot", parent_entity_id=group).json()["pan"] == "AAPFU0939F"
 
 def _finding(db, entity, code):
-    row = AuditException(entity_id=entity.id, period_start=FY[0], period_end=FY[1], rule_name=code, rule_id="ANALYTICS-MAPPING",
+    row = AuditException(entity_id=entity.id, period_start=FY[0], period_end=FY[1], rule_name=code, rule_id="ANALYTICS-VARIANCE",
                          rule_version="analytics-v1", severity="warning", message=code, status="open")
     db.add(row)
     return row

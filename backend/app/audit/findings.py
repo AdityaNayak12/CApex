@@ -8,7 +8,7 @@ import re
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_role
@@ -17,6 +17,7 @@ from app.audit.lineage import scoped_to_engagement, unambiguous_legacy_engagemen
 from app.audit.next_steps import next_steps
 from app.audit.evidence import EvidenceFile, EvidenceLink
 from app.audit.planning import Engagement
+from app.audit.workpapers import WorkpaperFindingLink
 from app.db.models import AuditException, ReviewAction, User
 from app.clock import utcnow
 
@@ -48,9 +49,23 @@ FINDING_TRANSITIONS = {
 }
 
 
+def reviewable_finding():
+    """Drop the old one-per-ledger "not mapped" rows, which nothing closed once the ledger was mapped.
+
+    A mapping gap is now a count on the queue (see unmapped_ledger_count). Rows someone worked on stay visible.
+    """
+    return or_(
+        func.coalesce(AuditException.rule_id, "") != "ANALYTICS-MAPPING",
+        AuditException.status.not_in(("open", "PENDING")),
+        AuditException.review_actions.any(),
+        exists().where(EvidenceLink.target_type == "exception", EvidenceLink.target_id == AuditException.id),
+        exists().where(WorkpaperFindingLink.exception_id == AuditException.id),
+    )
+
+
 def engagement_finding_scope(db: Session, engagement: Engagement):
-    """Return an exact engagement predicate, with safe legacy backfill support."""
-    explicit = AuditException.engagement_id == engagement.id
+    """Return the engagement's reviewable findings, with safe legacy backfill support."""
+    explicit = and_(AuditException.engagement_id == engagement.id, reviewable_finding())
     if engagement.period_start is None or engagement.period_end is None:
         return explicit
     period_start = Engagement.period_start.is_(None) if engagement.period_start is None else Engagement.period_start == engagement.period_start
@@ -59,7 +74,7 @@ def engagement_finding_scope(db: Session, engagement: Engagement):
     count = db.scalar(select(func.count(Engagement.id)).where(Engagement.entity_id == engagement.entity_id, or_(same_period, Engagement.period_start.is_(None), Engagement.period_end.is_(None)))) or 0
     # A NULL engagement_id is only safe to derive while this entity/period has
     # one engagement. Once it is ambiguous, legacy rows stay out of every pack.
-    return explicit if count != 1 else or_(explicit, AuditException.engagement_id.is_(None))
+    return explicit if count != 1 else or_(explicit, and_(AuditException.engagement_id.is_(None), reviewable_finding()))
 
 
 def linked_evidence(db: Session, engagement_id: int, exception_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
@@ -186,4 +201,4 @@ def update_finding(
     return exception
 
 
-__all__ = ["FINDING_STATES", "FINDING_TRANSITIONS", "engagement_finding_scope", "finding_fingerprint", "finding_payload", "linked_evidence", "update_finding"]
+__all__ = ["FINDING_STATES", "FINDING_TRANSITIONS", "engagement_finding_scope", "finding_fingerprint", "finding_payload", "linked_evidence", "reviewable_finding", "update_finding"]

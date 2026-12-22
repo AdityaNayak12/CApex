@@ -68,6 +68,7 @@ export type Finding = Exception;
 // Counts over every finding in scope; the list itself is capped.
 export interface FindingsSummary {
   total: number;
+  unmapped_ledgers: number;
   by_status: Record<string, number>;
   by_severity: Record<string, number>;
 }

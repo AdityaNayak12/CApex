@@ -110,7 +110,7 @@ def test_correction_request_lists_only_unresolved_and_exports_xlsx(db_session_fi
         db.flush()
         return row
 
-    open_row = finding("ANALYTICS-MAPPING", "open", "Map the ledger")
+    open_row = finding("ANALYTICS-VARIANCE", "open", "Explain the movement")
     finding("ANALYTICS-VARIANCE", "resolved", "Already done")
     db.commit()
 
@@ -119,7 +119,7 @@ def test_correction_request_lists_only_unresolved_and_exports_xlsx(db_session_fi
     listed = http.get(f"/engagements/{engagement.id}/findings/correction-request?format=json", headers=auth)
     assert listed.status_code == 200
     assert [item["finding_id"] for item in listed.json()] == [open_row.id]
-    assert listed.json()[0]["correction"] == "Map the ledger" and listed.json()[0]["vouchers"] == "41, 42"
+    assert listed.json()[0]["correction"] == "Explain the movement" and listed.json()[0]["vouchers"] == "41, 42"
 
     none = http.get(f"/engagements/{engagement.id}/findings/correction-request?format=json&ids=999999", headers=auth)
     assert none.json() == []
@@ -128,7 +128,7 @@ def test_correction_request_lists_only_unresolved_and_exports_xlsx(db_session_fi
     assert exported.status_code == 200 and "spreadsheetml" in exported.headers["content-type"]
     sheet = openpyxl.load_workbook(io.BytesIO(exported.content)).active
     assert "Client CR" in sheet["A1"].value and sheet["B5"].value == f"F-{open_row.id}" and sheet.max_row == 5
-    assert sheet["I4"].value == "Documents to provide" and sheet["H5"].value == "Map the ledger"
+    assert sheet["I4"].value == "Documents to provide" and sheet["H5"].value == "Explain the movement"
 
     denied = http.get(f"/engagements/{engagement.id}/findings/correction-request", headers={"Authorization": f"Bearer {create_access_token(client_user.id, org.id)}"})
     assert denied.status_code == 403
