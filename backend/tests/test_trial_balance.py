@@ -615,3 +615,43 @@ def test_mapping_rejects_choices_that_cannot_be_read(change):
 
     with pytest.raises(ValueError):
         TrialBalanceMapping.model_validate({**_ODD_MAPPING, **change})
+
+
+def test_preview_and_mapped_upload_routes(db_session_fixture):
+    import json
+
+    from conftest import TestingSessionLocal
+    from fastapi.testclient import TestClient
+
+    from app.auth.security import create_access_token, hash_password
+    from app.db.models import Entity, Organization, User
+    from app.main import app
+
+    db = TestingSessionLocal()
+    organization, stranger = Organization(name="Mapping firm"), Organization(name="Other firm")
+    db.add_all([organization, stranger])
+    db.flush()
+    user = User(organization_id=organization.id, email="mapping@example.com", hashed_password=hash_password("password-123"), email_verified=True, role="manager")
+    entity = Entity(organization_id=organization.id, name="Odd Traders", materiality_threshold=Decimal("100"))
+    other = Entity(organization_id=stranger.id, name="Not yours", materiality_threshold=Decimal("100"))
+    db.add_all([user, entity, other])
+    db.commit()
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {create_access_token(user.id, organization.id)}"}
+
+    def post(path, mapping=None, entity_id=entity.id):
+        data = {"target_period_start": "2025-04-01", "target_period_end": "2026-03-31"} | ({"mapping": json.dumps(mapping)} if mapping else {})
+        return client.post(f"/entities/{entity_id}/{path}", headers=headers, data=data, files={"file": ("tb.csv", io.BytesIO(_csv(_ODD_ROWS)), "text/csv")})
+
+    assert post("upload-trial-balance/preview", entity_id=other.id).status_code == 404
+    assert post("upload-trial-balance/preview").json()["origin"] == "none"
+    refused = post("upload-trial-balance/preview", {**_ODD_MAPPING, "closing": {"dr": 2}})
+    assert refused.status_code == 422 and "both a debit and a credit column" in refused.json()["detail"]
+    assert post("upload-trial-balance/preview", _ODD_MAPPING).json()["check"]["new_ledgers"] == 3
+
+    assert post("upload-trial-balance").status_code == 422  # headers alone cannot be read; the failed batch is retried below
+    assert post("upload-trial-balance", _ODD_MAPPING).status_code == 200
+    assert post("upload-trial-balance", _ODD_MAPPING).json()["message"] == "Trial balance already imported"
+    # The same bytes read another way must not be reported as imported.
+    assert post("upload-trial-balance", {**_ODD_MAPPING, "groups": []}).status_code == 409
+    db.close()

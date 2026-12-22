@@ -6,6 +6,7 @@ from typing import Literal, Optional
 from datetime import date
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Query, Form, status
 from sqlalchemy.orm import Session
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.db.session import get_db
@@ -45,7 +46,13 @@ from app.ingestion.pipeline import (
 from app.ingestion.sap import parse_sap
 from app.ingestion.zoho import AdapterValidationError, parse_zoho, persist_journal_result
 from app.ingestion.tally_parser import TallyConnectorError, parse_tally_xml
-from app.ingestion.trial_balance import TrialBalanceFormatError, normalize_trial_balance
+from app.ingestion.trial_balance import (
+    TrialBalanceFormatError,
+    TrialBalanceMapping,
+    detect_trial_balance_mapping,
+    normalize_trial_balance,
+    preview_trial_balance,
+)
 from app.ingestion.xlsx_normalizer import (
     materialize_trial_balance_snapshots,
     normalize_xlsx_confirm,
@@ -972,12 +979,64 @@ def upload_xlsx_baseline(
         )
 
 
+def _trial_balance_filename(file: UploadFile) -> str:
+    filename = file.filename or "trial-balance.xlsx"
+    if not filename.lower().endswith((".xlsx", ".csv")):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Upload the trial balance as an .xlsx or .csv file.")
+    return filename
+
+
+def _trial_balance_mapping(mapping: str | None) -> TrialBalanceMapping | None:
+    if not mapping:
+        return None
+    try:
+        return TrialBalanceMapping.model_validate_json(mapping)
+    except ValidationError as error:
+        reason = error.errors()[0]["msg"].removeprefix("Value error, ")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"Column choices are not valid. {reason}") from None
+
+
+def _imported_mapping(batch: ImportBatch, contents: bytes, filename: str) -> TrialBalanceMapping | None:
+    """The columns an active trial balance was read with; imports without a confirmed choice used the detected ones."""
+    saved = (batch.source_metadata or {}).get("mapping")
+    if saved:
+        return TrialBalanceMapping.model_validate(saved)
+    try:
+        return detect_trial_balance_mapping(contents, filename)
+    except TrialBalanceFormatError:
+        return None
+
+
+@router.post("/entities/{entity_id}/upload-trial-balance/preview", dependencies=[Depends(limit_heavy)])
+def preview_trial_balance_upload(
+    entity_id: int,
+    file: UploadFile = File(...),
+    mapping: Optional[str] = Form(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """The first rows of a trial balance, its column mapping (chosen, saved for the client, or detected) and a dry-run check."""
+    require_auditor(current_user)
+    filename = _trial_balance_filename(file)
+    columns = _trial_balance_mapping(mapping)
+    entity = db.scalar(select(Entity).where(Entity.id == entity_id, Entity.organization_id == current_user.organization_id))
+    if entity is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Entity with ID {entity_id} not found.")
+    try:
+        return preview_trial_balance(db, entity.id, read_upload_limited(file, MAX_UPLOAD_BYTES), filename, columns)
+    except UploadTooLargeError as error:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(error)) from None
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=_failure_error(error, SourceFamily.TRIAL_BALANCE.value)) from None
+
+
 @router.post("/entities/{entity_id}/upload-trial-balance", response_model=IngestionResponse, dependencies=[Depends(limit_heavy)])
 def upload_trial_balance(
     entity_id: int,
     target_period_start: date = Form(...),
     target_period_end: date = Form(...),
     file: UploadFile = File(...),
+    mapping: Optional[str] = Form(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -985,12 +1044,12 @@ def upload_trial_balance(
 
     Ledgers match the entity's chart by code or name; a ledger the chart lacks is created from the Group column.
     A revised trial balance for the same period supersedes the last one; journal data for the year is a conflict.
+    mapping is the JSON column choice confirmed on the preview; without it the headers decide.
     """
     require_auditor(current_user)
     family = SourceFamily.TRIAL_BALANCE.value
-    filename = file.filename or "trial-balance.xlsx"
-    if not filename.lower().endswith((".xlsx", ".csv")):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Upload the trial balance as an .xlsx or .csv file.")
+    filename = _trial_balance_filename(file)
+    columns = _trial_balance_mapping(mapping)
     if target_period_start > target_period_end:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Target period start must be on or before end.")
     entity = db.scalar(select(Entity).where(Entity.id == entity_id, Entity.organization_id == current_user.organization_id))
@@ -1015,6 +1074,11 @@ def upload_trial_balance(
     existing = _existing_import_batch(db, entity.id, contents)
     same_scope = existing is not None and (existing.source_family, existing.coverage_start, existing.coverage_end) == (family, target_period_start, target_period_end)
     if existing is not None and existing.status == "ACTIVE" and same_scope:
+        if columns is not None and columns != _imported_mapping(existing, contents, filename):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This exact file is already imported with other columns. Save it again in Excel, then upload the new copy to replace that import.",
+            )
         return _ingestion_response(db, entity, existing, message="Trial balance already imported")
     if existing is not None and existing.status == "FAILED" and existing.source_family == family:
         batch = retry_failed_import_batch(db, existing, **scope)
@@ -1027,7 +1091,7 @@ def upload_trial_balance(
 
     savepoint = db.begin_nested()
     try:
-        normalize_trial_balance(db, batch, contents)
+        normalize_trial_balance(db, batch, contents, columns)
     except Exception as error:
         savepoint.rollback()
         known = isinstance(error, (TrialBalanceFormatError, BatchLifecycleError))
