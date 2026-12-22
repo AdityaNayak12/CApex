@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 
 from app.db.models import BalanceCheckpoint, ImportBatch
 from app.ingestion.baseline import BaselineValidationError, normalize_balance_checkpoint_xlsx
-from app.ingestion.trial_balance import TrialBalanceFormatError, compare_to_books, read_trial_balance_xlsx
+from app.ingestion.trial_balance import TrialBalanceFormatError, detect_trial_balance_mapping, compare_to_books, read_trial_balance_xlsx
 
 from tests.test_baseline_ingestion import _stage, baseline_session  # noqa: F401  (fixture)
 
@@ -655,3 +655,66 @@ def test_preview_and_mapped_upload_routes(db_session_fixture):
     # The same bytes read another way must not be reported as imported.
     assert post("upload-trial-balance", {**_ODD_MAPPING, "groups": []}).status_code == 409
     db.close()
+
+
+def test_debits_and_credits_during_the_year_are_imported(baseline_session):  # noqa: F811
+    from app.audit.analytics import build_account_rollforward
+    from app.db.models import LedgerAccount, TrialBalanceSnapshot
+    from app.ingestion.datasets import resolve_active_dataset
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _csv([
+        ["Particulars", "Group", "Opening Balance", "Debit", "Credit", "Change", "Closing Balance"],
+        ["Cash", "Cash-in-hand", "50", "900", "850", "50", "100"],
+        ["Capital", "Capital Account", "-50", "0", "20", "-20", "-70"],
+        ["Clearing", "Sundry Creditors", "0", "6670", "6670", "0", "0"],
+        ["Clearing ", "Sundry Creditors", "0", "0", "0", "0", "0"],
+        ["Plant", "Fixed Assets", "0", "7", "7", "0", "0"],
+        ["Plant ", "Fixed Assets", "10", "1", "1", "0", "10"],
+        ["Loan", "Secured Loans", "-10", "0", "0", "0", "-10"],
+        ["Revenue", "Sales Accounts", "0", "5", "99", "-30", "-30"],
+    ])
+    batch = _stage_tb(session, entity_id, contents, "tb.csv")
+    report = normalize_trial_balance(session, batch, contents)
+
+    turnover = {name: (debits, credits) for name, debits, credits in session.execute(
+        select(LedgerAccount.name, TrialBalanceSnapshot.total_debits, TrialBalanceSnapshot.total_credits).join(LedgerAccount.snapshots)
+    )}
+    assert turnover == {"Cash": (900, 850), "Capital": (0, 20), "Clearing": (6670, 6670), "Plant": (8, 8), "Loan": (0, 0), "Revenue": (0, 30)}
+    assert report["warnings"] == ["Opening plus debits less credits does not give the closing balance for 1 ledger(s), so their net change is used instead: Revenue."]
+
+    dataset = resolve_active_dataset(session, entity_id, financial_year=2025)
+    rows = {row.account_code: row for row in build_account_rollforward(dataset)}
+    cash = rows["1000"]
+    assert (cash.total_debits, cash.total_credits, cash.period_movement, cash.identity_variance) == (900, 850, 50, 0)
+
+
+def test_plain_debit_and_credit_stay_the_closing_balance():
+    contents = _csv([["Particulars", "Debit", "Credit"], ["Cash", "100", ""], ["Capital", "", "100"]])
+    mapping = detect_trial_balance_mapping(contents, "tb.csv")
+    assert (mapping.closing, mapping.movement) == ({"dr": 1, "cr": 2}, {})
+
+
+def test_tally_transactions_columns_are_the_movement():
+    mapping = detect_trial_balance_mapping(_xlsx([
+        ["Particulars", "Opening Balance", None, "Transactions", None, "Closing Balance", None],
+        [None, "Debit", "Credit", "Debit", "Credit", "Debit", "Credit"],
+        ["Cash", 50, None, 900, 850, 100, None],
+    ]), "tb.xlsx")
+    assert mapping.movement == {"dr": 3, "cr": 4}
+
+
+def test_columns_saved_before_movement_was_read_still_find_it(baseline_session):  # noqa: F811
+    from app.ingestion.trial_balance import normalize_trial_balance, preview_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _csv([["Particulars", "Opening Balance", "Debit", "Credit", "Closing Balance"], ["Cash", "0", "9", "4", "5"], ["Capital", "0", "4", "9", "-5"]])
+    batch = _stage_tb(session, entity_id, contents, "tb.csv")
+    normalize_trial_balance(session, batch, contents, detect_trial_balance_mapping(contents, "tb.csv"))
+    old = {key: value for key, value in batch.source_metadata["mapping"].items() if key != "movement"}
+    batch.source_metadata = {**batch.source_metadata, "mapping": old}
+    session.flush()
+
+    preview = preview_trial_balance(session, entity_id, contents, "tb.csv")
+    assert (preview["origin"], preview["mapping"]["movement"]) == ("saved", {"dr": 2, "cr": 3})
