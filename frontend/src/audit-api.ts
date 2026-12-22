@@ -1068,6 +1068,10 @@ export function setFsMapping(baseUrl: string, authFetch: AuthFetch, engagementId
   return requestJson<{ ledger_account_id: number; line_code: string }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping`), { ...json(payload), method: "PUT" });
 }
 
+export function setFsMappings(baseUrl: string, authFetch: AuthFetch, engagementId: number, mappings: Array<{ ledger_account_id: number; line_code: string; reason?: string }>) {
+  return requestJson<{ saved: number }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping/bulk`), { ...json({ mappings }), method: "PUT" });
+}
+
 export function acceptFsSuggestions(baseUrl: string, authFetch: AuthFetch, engagementId: number, sources: Array<"carry_forward" | "reserved_group">) {
   return requestJson<{ accepted: unknown[] }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping/accept`), json({ sources }));
 }

@@ -208,8 +208,9 @@ Rules for confirmation:
 
 - Every suggestion carries its source and a confidence class: carry-forward,
   reserved group, keyword, or none.
-- Bulk-accept is allowed for carry-forward and reserved-group suggestions.
-  Keyword suggestions need a row-by-row accept.
+- One-click bulk-accept is allowed for carry-forward and reserved-group
+  suggestions. For keyword and no-match ledgers the reviewer ticks the ledgers,
+  then accepts their suggestions or maps them all to one head.
 - The mapping review screen opens on what changed: new ledgers, changed
   groups, and ledgers whose sign flipped since last year. Unchanged
   carry-forwards come last.

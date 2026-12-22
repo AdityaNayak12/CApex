@@ -345,6 +345,46 @@ def test_pack_rejects_lines_outside_notes():
         formatpack._build(json.dumps(data).encode())
 
 
+def test_bulk_mapping_saves_ledgers_the_one_click_accept_leaves_behind():
+    headers = _register()
+    engagement_id, ids = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    with TestingSessionLocal() as db:
+        entity_id = db.get(Engagement, engagement_id).entity_id
+        batch_id = db.query(ImportBatch).filter_by(entity_id=entity_id, original_filename="current.xml").one().id
+        # 60 ledgers matched on their name and 60 with no match at all.
+        extra = [LedgerAccount(entity_id=entity_id, name=f"{label} {n}", group_name=group) for label, group in (("Salaries", "Indirect Expenses"), ("Zzz", "Primary")) for n in range(60)]
+        db.add_all(extra)
+        db.flush()
+        batch = db.get(ImportBatch, batch_id)
+        db.add_all(_snapshot(batch, entity_id, account.id, date(2025, 4, 1), date(2026, 3, 31), 0, 0) for account in extra)
+        db.commit()
+    client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["carry_forward", "reserved_group"]})
+
+    def left():
+        return [row for row in client.get(f"{base}/mapping", headers=headers).json()["rows"] if not row["line_code"]]
+
+    open_rows = left()
+    # The 60 salaries plus the demo's own Salaries and Profit & Loss A/c.
+    assert [row["suggestion_source"] for row in open_rows].count("keyword") == 62 and len(open_rows) == 122
+    bulk = lambda mappings, who=headers: client.put(f"{base}/mapping/bulk", headers=who, json={"mappings": mappings})
+    everything = [{"ledger_account_id": row["ledger_account_id"], "line_code": row["suggested_code"] or "PL.EX.OEX"} for row in open_rows]
+
+    # One bad row saves nothing.
+    assert bulk([*everything, {"ledger_account_id": ids["Salaries"], "line_code": "BS.XX"}]).status_code == 422
+    assert bulk([*everything, {"ledger_account_id": ids["Salaries"], "line_code": "PL.EX.FIN"}]).status_code == 422  # no reason
+    assert bulk([*everything, {"ledger_account_id": 999999, "line_code": "PL.EX.OEX"}]).status_code == 404
+    assert bulk([]).status_code == 422
+    assert bulk(everything, _register()).status_code == 404  # another firm
+    assert len(left()) == 122
+
+    saved = bulk(everything)
+    assert saved.status_code == 200, saved.text
+    assert saved.json() == {"saved": 122} and left() == []
+    _set_role(headers["X-Test-Email"], "client")
+    assert bulk(everything[:1]).status_code == 403
+
+
 def _map_all(base, headers):
     client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["carry_forward", "reserved_group"]})
     for row in client.get(f"{base}/mapping", headers=headers).json()["rows"]:
