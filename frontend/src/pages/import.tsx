@@ -236,7 +236,7 @@ export default function ImportPage() {
           </div>
         </div>
 
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <Card title={`Upload · ${srcMeta?.label}`}>
             {phase === "idle" && src === "recon" && (
               <div className="rounded-lg border border-dashed p-6 text-center text-[13px] text-muted-foreground">
