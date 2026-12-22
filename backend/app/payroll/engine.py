@@ -126,8 +126,9 @@ def compute(pack: RulePack, register: list[Mapping[str, Any]], ecrs: Mapping[str
         employee_share = sum((m["ee_share"] for m in ecr), ZERO) if ecr is not None else sum((r["employee_pf"] for r in rows if r["uan"]), ZERO)
         employer_share = sum((m["eps_share"] + m["er_share"] for m in ecr), ZERO) if ecr is not None else employee_share  # 12% + 12%
         due_total = employee_share + employer_share
+        dues, rounding = _pf_dues(pack, ecr, rows, ceiling, due_total)
         deposit = _deposits(pack, month, due_total=due_total, employee_share=employee_share, paid=paid, as_of=as_of,
-                            exceptions=exceptions, disallowances=disallowances)
+                            exceptions=exceptions, disallowances=disallowances, dues=dues, rounding=rounding)
         liabilities.append({
             "month": month, "employees": len(rows), "ceiling": ceiling, "statutory_employee_share": statutory,
             "deducted": sum((r["employee_pf"] for r in rows), ZERO), "employee_share": employee_share, "employer_share": employer_share,
@@ -135,6 +136,26 @@ def compute(pack: RulePack, register: list[Mapping[str, Any]], ecrs: Mapping[str
         })
 
     return _result(pack, register, liabilities, exceptions, disallowances, _books(pack, liabilities, challans, books, period_end, exceptions))
+
+
+def _pf_dues(pack: RulePack, ecr: list[Mapping[str, Any]] | None, rows: list[Mapping[str, Any]], ceiling: Decimal,
+             due_total: Decimal) -> tuple[dict[tuple[str, ...], Decimal], Decimal]:
+    """What the month's PF challans should carry in each account, and the rounding allowance on the charges.
+    Without an ECR the pension part is unknown, so A/c 1 and A/c 10 are checked together."""
+    if ecr is None:
+        wages = [min(pf_wages(pack, row), ceiling) for row in rows if row["uan"]]
+        dues = {("ac1", "ac10"): due_total}
+        epf_wages = edli_wages = sum(wages, ZERO)
+        members = len(wages)
+    else:
+        dues = {("ac1",): sum((m["ee_share"] + m["er_share"] + m["refund"] for m in ecr), ZERO), ("ac10",): sum((m["eps_share"] for m in ecr), ZERO)}
+        epf_wages, edli_wages = sum((m["epf_wages"] for m in ecr), ZERO), sum((m["edli_wages"] for m in ecr), ZERO)
+        members = len(ecr)
+    if epf_wages > 0:
+        dues[("ac2",)] = max(rupees(epf_wages * pack.rate("admin")), pack.admin_minimum)
+        dues[("ac21",)] = rupees(edli_wages * pack.rate("edli"))
+    # shortcut: EPFO does not publish how it rounds charges, so they may differ by Rs 1 a member; tighten once pilot challans show the rule.
+    return dues, Decimal(members)
 
 
 def esi_share(wages: Decimal, rate: Decimal) -> Decimal:
@@ -233,34 +254,83 @@ def compute_esi(pack: RulePack, register: list[Mapping[str, Any]], returns: Mapp
     return _result(pack, register, liabilities, exceptions, disallowances, _books(pack, liabilities, challans, books, period_end, exceptions))
 
 
+def _contributions(challan: Mapping[str, Any], due_total: Decimal, charges: Decimal) -> Decimal:
+    """The contribution part of a challan: A/c 1 and A/c 10 when the listing has the accounts, else the total less its share of the charges due."""
+    if not charges:
+        return challan["total"]
+    if challan.get("ac1") is not None:
+        return challan["ac1"] + challan["ac10"]
+    return _paise(challan["total"] * due_total / (due_total + charges))
+
+
 def _deposits(pack: RulePack, month: str, *, due_total: Decimal, employee_share: Decimal, paid: list[Mapping[str, Any]], as_of: date,
-              exceptions: list[dict[str, Any]], disallowances: list[dict[str, Any]]) -> dict[str, Any]:
-    """Deposit checks, interest, estimated damages and the employee-share disallowance for one wage month."""
+              exceptions: list[dict[str, Any]], disallowances: list[dict[str, Any]], dues: Mapping[tuple[str, ...], Decimal] | None = None,
+              rounding: Decimal = ZERO) -> dict[str, Any]:
+    """Deposit checks, interest, estimated damages and the employee-share disallowance for one wage month.
+    dues (PF): amount due by challan account, so that admin and EDLI charges cannot cover for unpaid contributions."""
     name, authority, _ = LABELS[pack.pack]
     tolerance = pack.tolerance
-    deposited = sum((c["total"] for c in paid), ZERO)
+    dues = dues or {}
+    charges = sum(dues.values(), ZERO) - due_total if dues else ZERO  # admin, EDLI and refunds of advances
+    total = sum((c["total"] for c in paid), ZERO)
+    deposited = sum((_contributions(c, due_total, charges) for c in paid), ZERO)
     due_on = pack.due_date(month)
     paid_on = max((c["paid_on"] for c in paid), default=None)
     trrns = [c["trrn"] for c in paid]
-    short = due_total - deposited
-    if due_total > 0 and (not paid or short > tolerance):
-        # shortcut: PF challan totals include admin and EDLI charges, so a small shortfall can hide behind them; phase 3 splits accounts.
-        unpaid = due_total if not paid else short
+
+    split = bool(dues and paid) and all(c.get("ac1") is not None for c in paid)
+    accounts = [{"accounts": [a.removeprefix("ac") for a in group], "due": due, "deposited": sum((c[a] for c in paid for a in group), ZERO) if split else None}
+                for group, due in dues.items()]
+    if split:
+        gaps = {group: row["due"] - row["deposited"] for group, row in zip(dues, accounts)}
+        gaps = {group: gap for group, gap in gaps.items() if gap > tolerance + (ZERO if "ac1" in group or "ac10" in group else rounding)}
+        unpaid = sum(gaps.values(), ZERO)
+        short = bool(gaps)
+        contributions_paid = not any("ac1" in group or "ac10" in group for group in gaps)
+        for group, row in zip(dues, accounts):
+            row["short"] = group in gaps
+    else:
+        gaps = {}
+        unpaid = due_total + charges - total
+        short = not paid or unpaid > tolerance + rounding
+        contributions_paid = not short
+
+    if due_total > 0 and short:
         days, interest, damages = _late(pack, unpaid, due_on, as_of)
+        parts = f" (contributions {due_total}, charges and refunds of advances {charges})" if charges else ""
+        where = "".join(f" A/c {' and '.join(a.removeprefix('ac') for a in group)} is short by {gap}." for group, gap in gaps.items())
+        if charges and paid and not split:
+            where = " The challan listing has no account columns, so the shortfall cannot be placed in an account; the charges are worked out from wages."
         exceptions.append(_exception("NOT_DEPOSITED", period=month, amount=unpaid, interest=interest, damages=damages, trrns=trrns,
-                                     explanation=f"{name} of {due_total} for {month} was due by {due_on:%d %b %Y}; challans show {deposited}. {days} days outstanding at {as_of:%d %b %Y}."))
+                                     explanation=f"{name} of {due_total + charges} for {month}{parts} was due by {due_on:%d %b %Y}; challans show {total}.{where} {days} days outstanding at {as_of:%d %b %Y}."))
     if paid_on and paid_on > due_on:
-        days, interest, damages = _late(pack, min(deposited, due_total), due_on, paid_on)
-        exceptions.append(_exception("LATE_DEPOSIT", period=month, amount=min(deposited, due_total), interest=interest, damages=damages, trrns=trrns,
+        late = min(total, due_total + charges)
+        days, interest, damages = _late(pack, late, due_on, paid_on)
+        exceptions.append(_exception("LATE_DEPOSIT", period=month, amount=late, interest=interest, damages=damages, trrns=trrns,
                                      explanation=f"{name} for {month} was paid on {paid_on:%d %b %Y}, {days} days after the {due_on:%d %b %Y} due date. Damages are an estimate; {authority} levies them after notice."))
+
+    # The employee share is proven paid when all contributions are, when the challans state it, or when A/c 1 is full; else it is a pro rata estimate.
+    stated = [c.get("employee_share") for c in paid]
+    prorated = False
+    if contributions_paid or (split and not any("ac1" in group for group in gaps)):
+        share_in = employee_share
+    elif dues and paid and None not in stated:
+        share_in = min(employee_share, sum(stated, ZERO))
+    else:
+        prorated = True
+        got, base = (accounts[0]["deposited"], accounts[0]["due"]) if split else (deposited, due_total)
+        share_in = min(employee_share, _paise(got * employee_share / base)) if base else ZERO
+    share_paid_on = paid_on if paid and not prorated and employee_share - share_in <= tolerance else None
 
     test = pack.share_test
     test_date = due_on if test["kind"] == "labour_due_date" else date.fromisoformat(test["date"])
-    share_paid_on = paid_on if paid and short <= tolerance else None
     if employee_share > 0 and (share_paid_on is None or share_paid_on > test_date):
         disallowances.append({"month": month, "section": test["section"], "form": test["form"], "employee_share": employee_share,
                               "due_date": due_on, "test_date": test_date, "paid_on": share_paid_on, "amount": employee_share})
-    return {"deposited": deposited, "due_date": due_on, "paid_on": paid_on, "trrns": trrns, "employee_share_paid_on": share_paid_on}
+    return {"deposited": deposited, "due_date": due_on, "paid_on": paid_on, "trrns": trrns,
+            "accounts": accounts, "charges_due": charges, "charges_rounding": rounding,
+            "contributions_paid_on": paid_on if paid and contributions_paid else None,
+            "employee_share_paid_on": share_paid_on, "employee_share_deposited": share_in, "employee_share_prorated": prorated and deposited > 0}
 
 
 def _books(pack: RulePack, liabilities: list[dict[str, Any]], challans: list[Mapping[str, Any]], books: Mapping[str, Any] | None,
@@ -272,20 +342,31 @@ def _books(pack: RulePack, liabilities: list[dict[str, Any]], challans: list[Map
         return None
     name, _, return_name = LABELS[pack.pack]
     tolerance = pack.tolerance
-    due = {row["month"]: row["due_total"] for row in liabilities}
+    # Clients book admin and EDLI charges either in the payable ledger or straight to expense: use the basis the year's credits are nearer to.
+    credited = sum((amounts.get("credits", ZERO) for amounts in books["months"].values()), ZERO)
+    contributions, charges = sum((row["due_total"] for row in liabilities), ZERO), sum((row["charges_due"] for row in liabilities), ZERO)
+    with_charges = abs(credited - contributions - charges) < abs(credited - contributions)
+    due = {row["month"]: row["due_total"] + (row["charges_due"] if with_charges else ZERO) for row in liabilities}
+    rounding = {row["month"]: row["charges_rounding"] for row in liabilities}
+    basis = " including admin and EDLI charges" if with_charges else ""
     for month in sorted(set(due) | set(books["months"])):
         booked = books["months"].get(month, {}).get("credits", ZERO)
-        if abs(booked - due.get(month, ZERO)) > tolerance:
+        if abs(booked - due.get(month, ZERO)) > tolerance + (rounding.get(month, ZERO) if with_charges else ZERO):
             exceptions.append(_exception("BOOKS_VS_RETURN", period=month, amount=abs(booked - due.get(month, ZERO)),
-                                         explanation=f"{name} payable ledgers were credited {booked:,.2f} for {month} against {due.get(month, ZERO):,.2f} due per the {return_name}."))
+                                         explanation=f"{name} payable ledgers were credited {booked:,.2f} for {month} against {due.get(month, ZERO):,.2f} due per the {return_name}{basis}."))
     closing, expected = books.get("closing_payable"), None
     if closing is not None and period_end is not None:
-        paid = sum((c["total"] for c in challans if c["paid_on"] <= period_end), ZERO)
-        expected = sum(due.values(), ZERO) - paid
-        if abs(closing - expected) > tolerance:
+        expected, margin = ZERO, tolerance
+        for row in liabilities:
+            paid = [c for c in challans if c["month"] == row["month"] and c["paid_on"] <= period_end]
+            left = due[row["month"]] - sum((c["total"] if with_charges else _contributions(c, row["due_total"], row["charges_due"]) for c in paid), ZERO)
+            if abs(left) > row["charges_rounding"]:
+                expected += left
+                margin += row["charges_rounding"]
+        if abs(closing - expected) > margin:
             exceptions.append(_exception("YEAR_END_PAYABLE", period="year-end", amount=abs(closing - expected),
-                                         explanation=f"{name} payable is {closing:,.2f} in the books at {period_end:%d %b %Y}; contributions due less challans paid by then leave {expected:,.2f}."))
-    return {"ledgers": list(books["ledgers"]), "closing_payable": closing, "expected_payable": expected}
+                                         explanation=f"{name} payable is {closing:,.2f} in the books at {period_end:%d %b %Y}; contributions due{basis} less challans paid by then leave {expected:,.2f}."))
+    return {"ledgers": list(books["ledgers"]), "closing_payable": closing, "expected_payable": expected, "includes_charges": with_charges}
 
 
 def _result(pack: RulePack, register: list[Mapping[str, Any]], liabilities: list[dict[str, Any]], exceptions: list[dict[str, Any]],
@@ -299,6 +380,7 @@ def _result(pack: RulePack, register: list[Mapping[str, Any]], liabilities: list
         "employee_share": sum((row["employee_share"] for row in liabilities), ZERO),
         "employer_share": sum((row["employer_share"] for row in liabilities), ZERO),
         "deposited": sum((row["deposited"] for row in liabilities), ZERO),
+        "charges_due": sum((row["charges_due"] for row in liabilities), ZERO),
         "interest": sum((item["interest"] for item in exceptions), ZERO),
         "damages_estimate": sum((item["damages"] for item in exceptions), ZERO),
         "disallowed_employee_share": sum((row["amount"] for row in disallowances), ZERO),
