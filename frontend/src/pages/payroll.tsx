@@ -28,7 +28,7 @@ import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
 import { plural } from "../lib/files";
-import { SCHEME_LABELS, exceptionTotals, gatePill, money, monthsWithoutReturn, packFor, payrollCodeLabel, splitSources } from "../lib/live/payroll";
+import { SCHEME_LABELS, accountLines, exceptionTotals, gatePill, money, monthsWithoutReturn, packFor, payrollCodeLabel, splitSources } from "../lib/live/payroll";
 import type { PayrollException, PayrollExceptionState, PayrollLedger, PayrollRulePack, PayrollRun, PayrollScheme, PayrollSource, PayrollTaxSchedule } from "../lib/live/payroll";
 
 const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
@@ -240,7 +240,7 @@ export default function PayrollPage() {
 
           <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
             <Stat label="Contributions due" value={run ? inr(money(run.summary.employee_share) + money(run.summary.employer_share)) : "—"} sub={run ? `${plural(run.summary.employees, "employee")} · ${plural(run.summary.months, "month")}` : "Run to compute"} />
-            <Stat label="Deposited" value={run ? inr(money(run.summary.deposited)) : "—"} sub={`${plural(challans.reduce((n, c) => n + c.row_count, 0), "challan")}`} />
+            <Stat label={view === "pf" ? "Contributions deposited" : "Deposited"} value={run ? inr(money(run.summary.deposited)) : "—"} sub={`${plural(challans.reduce((n, c) => n + c.row_count, 0), "challan")}`} />
             <Stat label="Interest and damages" value={run ? inr(money(run.summary.interest) + money(run.summary.damages_estimate)) : "—"} tone="high" sub={run ? `damages ${inr(money(run.summary.damages_estimate))} (estimate)` : undefined} />
             <Stat label="Employee share disallowed" value={run ? inr(money(run.summary.disallowed_employee_share)) : "—"} tone="high" sub={run ? `${totals.open} open exceptions` : undefined} />
           </div>
@@ -348,6 +348,7 @@ export default function PayrollPage() {
                       <Th right>Employee share</Th>
                       <Th right>Employer share</Th>
                       <Th right>Deposited</Th>
+                      {view === "pf" && <Th>By challan account</Th>}
                       <Th>Due</Th>
                       <Th>Paid</Th>
                       <Th>{labels.returnName}</Th>
@@ -361,6 +362,15 @@ export default function PayrollPage() {
                         <Td right mono>{inr(money(row.employee_share))}</Td>
                         <Td right mono>{inr(money(row.employer_share))}</Td>
                         <Td right mono>{inr(money(row.deposited))}</Td>
+                        {view === "pf" && (
+                          <Td>
+                            {accountLines(row, inr).map((line) => (
+                              <div key={line.label} className={`mono whitespace-nowrap text-[11px] ${line.short ? "font-medium text-high" : "text-muted-foreground"}`}>
+                                {line.label}: {line.text}{line.short && " (short)"}
+                              </div>
+                            ))}
+                          </Td>
+                        )}
                         <Td mono>{row.due_date}</Td>
                         <Td mono>{row.paid_on ?? "—"}</Td>
                         <Td>{row.has_return ? "Loaded" : "Missing"}</Td>
