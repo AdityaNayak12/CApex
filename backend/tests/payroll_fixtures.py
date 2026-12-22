@@ -26,8 +26,9 @@ def ecr_text(members):
 
 
 def challans_csv(rows):
-    """rows: (wage_month, trrn, paid_on dd/mm/yyyy, employee_share, total)."""
-    lines = ["Wage Month,TRRN,Payment Date,Employee Share,Total"]
+    """rows: (wage_month, trrn, paid_on dd/mm/yyyy, employee_share, total[, ac1, ac2, ac10, ac21, ac22]); headers as on an EPFO challan."""
+    accounts = ",A/C.01 (Rs.),A/C.02 (Rs.),A/C.10 (Rs.),A/C.21 (Rs.),A/C.22 (Rs.)" if rows and len(rows[0]) == 10 else ""
+    lines = ["Wage Month,TRRN,Payment Date,Employee Share,Total" + accounts]
     lines += [",".join(str(value) for value in row) for row in rows]
     return ("\n".join(lines) + "\n").encode()
 
