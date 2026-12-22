@@ -567,3 +567,51 @@ def test_trial_balance_conflicts_with_books_for_the_same_year(baseline_session):
     batch = _stage_tb(session, entity_id, contents, "tb.csv")
     with pytest.raises(BatchConflictError, match="source family conflict"):
         normalize_trial_balance(session, batch, contents)
+
+
+# Headers the reader does not know: 'Head of A/c' and 'Net 31.03.2026'.
+_ODD_ROWS = [["Odd Traders", "", ""], ["Head of A/c", "Sits in", "Net 31.03.2026"], ["Cash", "Current Assets", 100], ["Capital", "Capital Account", -60], ["Revenue", "Sales Accounts", -40]]
+_ODD_MAPPING = {"header_row": 2, "name": 0, "groups": [1], "closing": {"net": 2}}
+
+
+def test_mapping_reads_a_sheet_whose_headers_are_unknown(baseline_session):  # noqa: F811
+    from app.db.models import TrialBalanceSnapshot
+    from app.ingestion.trial_balance import TrialBalanceMapping, normalize_trial_balance, preview_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _csv(_ODD_ROWS)
+    blind = preview_trial_balance(session, entity_id, contents, "tb.csv")
+    assert (blind["origin"], blind["mapping"], blind["check"]) == ("none", None, None)
+    assert blind["rows"][1] == ["Head of A/c", "Sits in", "Net 31.03.2026"] and "No trial balance header" in blind["error"]
+
+    mapping = TrialBalanceMapping.model_validate(_ODD_MAPPING)
+    shown = preview_trial_balance(session, entity_id, contents, "tb.csv", mapping)
+    assert shown["origin"] == "chosen" and shown["error"] is None
+    assert (shown["check"]["ledgers"], shown["check"]["debit"], shown["check"]["credit"]) == (3, "100.00", "100.00")
+    assert session.scalar(select(func.count(TrialBalanceSnapshot.id))) == 0  # a preview writes nothing
+
+    batch = _stage_tb(session, entity_id, contents, "tb.csv")
+    assert normalize_trial_balance(session, batch, contents, mapping)["imported_rows"] == 3
+
+    # Next year's file: one more title row and another date in the header, same columns.
+    later = _csv([["Odd Traders", "", ""], ["Trial Balance", "", ""], ["Head of A/c", "Sits in", "Net 31.03.2027"], *_ODD_ROWS[2:]])
+    again = preview_trial_balance(session, entity_id, later, "tb.csv")
+    assert (again["origin"], again["mapping"]["header_row"], again["error"]) == ("saved", 3, None)
+
+
+def test_preview_shows_totals_beside_the_balance_error(baseline_session):  # noqa: F811
+    from app.ingestion.trial_balance import preview_trial_balance
+
+    session, entity_id = baseline_session
+    shown = preview_trial_balance(session, entity_id, _csv([["Particulars", "Group", "Debit", "Credit"], ["Cash", "Current Assets", 100, ""], ["Capital", "Capital Account", "", 60]]), "tb.csv")
+    assert shown["origin"] == "detected" and shown["mapping"]["closing"] == {"dr": 2, "cr": 3}
+    assert (shown["check"]["debit"], shown["check"]["credit"]) == ("100.00", "60.00")
+    assert "differ by 40.00" in shown["error"]
+
+
+@pytest.mark.parametrize("change", [{"closing": {"dr": 2}}, {"closing": {"dr": 2, "cr": 2}}, {"closing": {}}, {"name": 2}, {"name": -1}, {"header_row": 0}])
+def test_mapping_rejects_choices_that_cannot_be_read(change):
+    from app.ingestion.trial_balance import TrialBalanceMapping
+
+    with pytest.raises(ValueError):
+        TrialBalanceMapping.model_validate({**_ODD_MAPPING, **change})
