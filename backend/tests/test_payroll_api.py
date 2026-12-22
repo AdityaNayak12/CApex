@@ -34,7 +34,7 @@ REGISTER = register_csv([
     ("E9", "Old Year", U2, "2026-03", 20000, 15000, 1800),  # outside the engagement period: ignored
 ])
 ECR = ecr_text([(U1, "ASHA", 30000, 12000, 1440), (U2, "RAVI", 20000, 15000, 1800)])
-CHALLANS = challans_csv([("2026-04", "1000000000001", "20/05/2026", 3240, 6480)])
+CHALLANS = challans_csv([("2026-04", "1000000000001", "20/05/2026", 3240, 7115)])  # 6,480 contributions, 500 admin, 135 EDLI
 
 
 def test_pf_flow_is_scoped_idempotent_and_logged():
@@ -44,7 +44,7 @@ def test_pf_flow_is_scoped_idempotent_and_logged():
     register_url = f"/engagements/{engagement_id}/payroll/register"
 
     packs = client.get("/payroll/rule-packs", headers=headers).json()
-    assert [(p["pack"], p["version"]) for p in packs] == [("esi", "2025-26.1"), ("esi", "2026-27.1"), ("pf", "2025-26.1"), ("pf", "2026-27.1")]
+    assert [(p["pack"], p["version"]) for p in packs] == [("esi", "2025-26.1"), ("esi", "2026-27.1"), ("pf", "2025-26.2"), ("pf", "2026-27.2")]
     assert not any(p["signed_off"] for p in packs)
 
     assert client.post(base + "/runs", headers=headers, json={}).status_code == 422  # no register yet
@@ -65,7 +65,7 @@ def test_pf_flow_is_scoped_idempotent_and_logged():
     run = client.post(base + "/runs", headers=headers, json={"as_of": "2027-03-31"})
     assert run.status_code == 201, run.text
     body = run.json()
-    assert body["pack"]["version"] == "2026-27.1" and body["reconciled"] is False
+    assert body["pack"]["version"] == "2026-27.2" and body["reconciled"] is False
     assert sorted(e["code"] for e in body["exceptions"]) == ["LATE_DEPOSIT", "WAGE_50PCT_ADDBACK"]
     assert [row["month"] for row in body["liabilities"]] == ["2026-04"]  # March 2026 is outside the period
     assert body["disallowances"] == []
@@ -187,14 +187,14 @@ def test_books_tie_out_uses_named_or_mapped_payable_ledgers():
 
     client.post(root + "/register", headers=headers, files={"files": ("register.csv", REGISTER, "text/csv")})
     client.post(root + "/pf/returns", headers=headers, files={"file": ("ecr.txt", ECR, "text/plain")}, data={"wage_month": "2026-04"})
-    client.post(root + "/pf/challans", headers=headers, files={"files": ("challans.csv", challans_csv([("2026-04", "1000000000001", "20/05/2026", 3240, 6480)]), "text/csv")})
+    client.post(root + "/pf/challans", headers=headers, files={"files": ("challans.csv", CHALLANS, "text/csv")})
     run = client.post(root + "/pf/runs", headers=headers, json={})
     assert run.status_code == 201, run.text
     body = run.json()
     books = {e["code"]: e for e in body["exceptions"] if e["code"] in {"BOOKS_VS_RETURN", "YEAR_END_PAYABLE"}}
     assert (books["BOOKS_VS_RETURN"]["period"], books["BOOKS_VS_RETURN"]["amount"]) == ("2026-04", "80.00")
     assert books["YEAR_END_PAYABLE"]["amount"] == "80.00"
-    assert body["summary"]["books"] == {"ledgers": ["PF Payable"], "closing_payable": "80.00", "expected_payable": "0"}
+    assert body["summary"]["books"] == {"ledgers": ["PF Payable"], "closing_payable": "80.00", "expected_payable": "0", "includes_charges": False}
     assert next(g for g in body["gates"] if g["key"] == "books")["status"] == "failed"
     esi = client.post(root + "/esi/runs", headers=headers, json={})
     assert esi.status_code == 201 and esi.json()["summary"]["books"] is None  # the ESIC ledger is mapped out

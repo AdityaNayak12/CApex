@@ -1,18 +1,20 @@
 {
   "pack": "pf",
-  "version": "2025-26.1",
+  "version": "2025-26.2",
   "law": "itax1961",
   "effective_from": "2025-04-01",
   "effective_to": "2026-03-31",
   "approved_by": null,
   "notes": "EPF Act 1952 to 20 Nov 2025, Code on Social Security 2020 from 21 Nov 2025. Damages: flat 1% a month (para 32A of the 1952 Scheme as amended 14 Jun 2024); an estimate, since damages are levied only after notice. Employee share: s.36(1)(va), any deposit after the labour-law due date is disallowed (Checkmate Services).",
   "sources": [
+    "EPF admin charges (A/c 2) 0.5% of EPF wages, minimum Rs 500 a month, since 1 Jun 2018; EDLI (A/c 21) 0.5% of EDLI wages; EDLI admin (A/c 22) nil: from secondary sources, check against the notifications",
     "S.O. 2357(E), 8 May 2026: interest 12% a year under s.127 of the Code",
     "Income-tax Act 1961 s.36(1)(va); Form 3CD clause 20(b)"
   ],
   "wage_ceiling": [{"from": "2025-04-01", "amount": "15000"}],
   "wages_50pct_rule_from": "2025-11-21",
-  "rates": {"employee": "0.12", "employer": "0.12", "employer_eps": "0.0833"},
+  "rates": {"employee": "0.12", "employer": "0.12", "employer_eps": "0.0833", "edli": "0.005", "admin": "0.005"},
+  "admin_minimum": "500",
   "due_day": 15,
   "interest_rate": "0.12",
   "damages": {"bands": [{"below_months": null, "rate": "0.01"}]},

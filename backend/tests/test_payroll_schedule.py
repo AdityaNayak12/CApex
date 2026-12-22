@@ -25,7 +25,7 @@ def test_fy2025_26_clause_20b_and_26():
         ("E1", "Asha", U1, "2025-05", 20000, 15000, 1800, IP1, 150),
     ]), "r.csv")
     ecr = parse_ecr(ecr_text([(U1, "ASHA", 20000, 15000, 1800)]))
-    pf = compute(pf_pack, register, {"2025-04": ecr, "2025-05": ecr}, parse_challans(challans_csv([("2025-04", "T1", "20/05/2025", "", 3600)]), "c.csv"), as_of=date(2026, 3, 31))
+    pf = compute(pf_pack, register, {"2025-04": ecr, "2025-05": ecr}, parse_challans(challans_csv([("2025-04", "T1", "20/05/2025", "", 4175)]), "c.csv"), as_of=date(2026, 3, 31))
     mc = parse_esi_return(esi_return_csv([(IP1, "Asha", 26, 20000, 0)]), "mc.csv")
     esi = compute_esi(esi_pack, [r for r in register if r["month"] == "2025-04"], {"2025-04": mc},
                       parse_challans(challans_csv([("2025-04", "E1", "10/05/2025", "", 400)]), "e.csv"), as_of=date(2026, 3, 31))
@@ -52,3 +52,15 @@ def test_fy2026_27_uses_form_26_and_notes_a_missing_scheme():
     built = schedule.build({"pf": {"liabilities": [], "disallowances": []}}, {"pf": pack})
     assert (built["law"], built["employee_form"], built["employer_form"]) == ("itax2025", "Form 26 clause 27(b)", "Form 26 clause 32(a)")
     assert any("No ESI run yet" in note for note in built["notes"]) and any("unofficial copy" in note for note in built["notes"])
+
+
+def test_account_split_separates_the_employee_and_employer_disallowance():
+    pack = rulepack.pack_for_date(date(2025, 4, 1), "pf")
+    register = parse_register(register_csv([("E1", "Asha", U1, "2025-04", 20000, 15000, 1800)]), "r.csv")
+    # A/c 10 is 400 short: the employee share in A/c 1 was paid on time, the employer share was not paid in full.
+    challans = parse_challans(challans_csv([("2025-04", "T1", "15/05/2025", "", 3775, 2350, 500, 850, 75, 0)]), "c.csv")
+    result = compute(pack, register, {"2025-04": parse_ecr(ecr_text([(U1, "ASHA", 20000, 15000, 1800)]))}, challans, as_of=date(2026, 3, 31))
+    built = schedule.build({"pf": _payload(result)}, {"pf": pack})
+    assert (built["employee"][0]["amount_paid"], built["employee"][0]["disallowed"]) == (Decimal("1800.00"), Decimal("0.00"))
+    assert (built["employer"][0]["date_of_payment"], built["employer"][0]["disallowed"]) == (None, Decimal("1800.00"))
+    assert not any("pro rata" in note for note in built["notes"])
