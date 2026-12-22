@@ -225,6 +225,17 @@ export function mappingCounts(rows: Pick<FsMappingRow, "line_code" | "suggested_
   };
 }
 
+// The bulk endpoint's cap per request.
+export const BULK_MAPPING_LIMIT = 1000;
+
+// Payload for the ticked ledgers: one head for all, or each ledger's own suggestion when head is "".
+export function bulkMappings(rows: Pick<FsMappingRow, "ledger_account_id" | "suggested_code">[], head: string, reason: string) {
+  return rows.flatMap((r) => {
+    const code = head || r.suggested_code;
+    return code ? [{ ledger_account_id: r.ledger_account_id, line_code: code, reason: reason.trim() || undefined }] : [];
+  });
+}
+
 export type FsRow = { kind: "section" | "group" | "line" | "total"; code: string; label: string; current: number | null; prior: number | null };
 
 const num = (value: string | null | undefined) => (value === null || value === undefined ? null : Number(value));
