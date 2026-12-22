@@ -61,7 +61,9 @@ export type PayrollLiability = {
   employee_share: string;
   employer_share: string;
   due_total: string;
-  deposited: string;
+  deposited: string; // contributions only: for PF, A/c 1 and A/c 10
+  // PF challan accounts; `deposited` is null when a challan listing gives only totals. Missing on runs stored before the split.
+  accounts?: Array<{ accounts: string[]; due: string; deposited: string | null; short?: boolean }>;
   due_date: string;
   paid_on: string | null;
   has_return: boolean;
@@ -105,9 +107,18 @@ export type PayrollTaxSchedule = {
 };
 
 export const SCHEME_LABELS: Record<PayrollScheme, { name: string; returnName: string; member: string; challanHint: string }> = {
-  pf: { name: "PF", returnName: "ECR", member: "UAN", challanHint: "Wage month, TRRN, payment date and total (CSV, XLSX)." },
+  pf: { name: "PF", returnName: "ECR", member: "UAN", challanHint: "Wage month, TRRN, payment date, total, and the A/c 1, 2, 10, 21 and 22 amounts (CSV, XLSX). With only a total, a shortfall cannot be placed in an account." },
   esi: { name: "ESI", returnName: "ESI contribution file", member: "IP number", challanHint: "Wage month, challan number, challan date and amount (CSV, XLSX)." },
 };
+
+/** What each PF challan account received against what was due; empty for ESI and for runs stored before the split. */
+export function accountLines(row: Pick<PayrollLiability, "accounts">, format: (value: number) => string): Array<{ label: string; text: string; short: boolean }> {
+  return (row.accounts ?? []).map(({ accounts, due, deposited, short }) => ({
+    label: `A/c ${accounts.join(" and ")}`,
+    text: deposited === null ? `${format(Number(due))} due` : `${format(Number(deposited))} of ${format(Number(due))}`,
+    short: short ?? false,
+  }));
+}
 
 export const PAYROLL_CODE_LABELS: Record<string, string> = {
   NOT_ENROLLED: "Not enrolled",
