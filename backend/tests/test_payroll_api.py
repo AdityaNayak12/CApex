@@ -8,7 +8,7 @@ from app.audit.planning import Engagement
 from app.db.models import AuditActivity, AuditException, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount, TrialBalanceSnapshot
 from app.main import app
 from conftest import TestingSessionLocal, sign_up
-from payroll_fixtures import challans_csv, ecr_text, esi_return_csv, register_csv
+from payroll_fixtures import challans_csv, ecr_statement_pdf, ecr_text, esi_challan_pdf, esi_history_pdf, esi_return_csv, pf_provisional_pdf, pf_receipt_pdf, register_csv
 
 client = TestClient(app)
 U1, U2 = "100000000001", "100000000002"
@@ -47,7 +47,8 @@ def test_pf_flow_is_scoped_idempotent_and_logged():
     assert [(p["pack"], p["version"]) for p in packs] == [("esi", "2025-26.1"), ("esi", "2026-27.1"), ("pf", "2025-26.2"), ("pf", "2026-27.2")]
     assert not any(p["signed_off"] for p in packs)
 
-    assert client.post(base + "/runs", headers=headers, json={}).status_code == 422  # no register yet
+    empty = client.post(base + "/runs", headers=headers, json={})
+    assert empty.status_code == 422 and "payroll register or the ECR" in empty.text and "PF payable ledger" in empty.text
     upload = client.post(register_url, headers=headers, files={"files": ("register.csv", REGISTER, "text/csv")})
     assert upload.status_code == 201, upload.text
     again = client.post(register_url, headers=headers, files={"files": ("register.csv", REGISTER, "text/csv")})
@@ -138,7 +139,8 @@ def test_esi_shares_the_register_and_keeps_its_own_returns_and_runs():
         assert workpaper.status_code == 201 and f"payroll_{kind}" in workpaper.text, workpaper.text
 
     assert client.delete(f"{root}/esi/sources/{upload.json()[0]['id']}", headers=headers).status_code == 204  # the shared register
-    assert client.post(root + "/esi/runs", headers=headers, json={"as_of": "2027-04-30"}).status_code == 422
+    without = client.post(root + "/esi/runs", headers=headers, json={"as_of": "2027-04-30"})  # the contribution file is still there
+    assert without.status_code == 201 and without.json()["summary"]["has_register"] is False and without.json()["exceptions"] == []
     with TestingSessionLocal() as db:
         actions = {row.action for row in db.query(AuditActivity).filter_by(engagement_id=engagement_id)}
     assert {"payroll.register.uploaded", "payroll.esi.return.uploaded", "payroll.esi.challan.uploaded", "payroll.esi.run.created", "payroll.esi.source.deleted"} <= actions
@@ -180,7 +182,8 @@ def test_books_tie_out_uses_named_or_mapped_payable_ledgers():
     ids = _seed_payables(engagement_id)
     root = f"/engagements/{engagement_id}/payroll"
     ledgers = client.get(root + "/ledgers", headers=headers).json()
-    assert [(row["name"], row["role"], row["mapping_source"]) for row in ledgers] == [("PF Payable", "pf_payable", "name"), ("ESIC Payable", "esi_payable", "name")]
+    assert [(row["name"], row["role"], row["mapping_source"]) for row in ledgers] == [
+        ("PF Payable", "pf_payable", "name"), ("ESIC Payable", "esi_payable", "name"), ("Salaries and PF Contribution", "salary", "name")]
     mapped = client.put(root + "/ledger-mappings", headers=headers, json={"ledger_account_id": ids["esi"], "role": "none", "rationale": "Closed ledger, not used"})
     assert mapped.status_code == 200 and mapped.json()["role"] == "none"
     assert {row["name"]: row["role"] for row in client.get(root + "/ledgers", headers=headers).json()}["ESIC Payable"] == "none"
@@ -194,7 +197,10 @@ def test_books_tie_out_uses_named_or_mapped_payable_ledgers():
     books = {e["code"]: e for e in body["exceptions"] if e["code"] in {"BOOKS_VS_RETURN", "YEAR_END_PAYABLE"}}
     assert (books["BOOKS_VS_RETURN"]["period"], books["BOOKS_VS_RETURN"]["amount"]) == ("2026-04", "80.00")
     assert books["YEAR_END_PAYABLE"]["amount"] == "80.00"
-    assert body["summary"]["books"] == {"ledgers": ["PF Payable"], "closing_payable": "80.00", "expected_payable": "0", "includes_charges": False}
+    tied = body["summary"]["books"]
+    assert (tied["ledgers"], tied["basis"], tied["closing_payable"], tied["expected_payable"], tied["includes_charges"]) == (["PF Payable"], "vouchers", "80.00", "0", False)
+    assert [(r["month"], r["salary"], r["credited"], r["paid"], r["challans"]) for r in tied["months"]] == [("2026-04", "6400.00", "6400.00", "0.00", "0"), ("2026-05", "0", "0.00", "6480.00", "6480.00")]
+    assert "BOOKS_VS_CHALLANS" not in {e["code"] for e in body["exceptions"]}  # 6,480 of the 7,115 challan is contributions
     assert next(g for g in body["gates"] if g["key"] == "books")["status"] == "failed"
     esi = client.post(root + "/esi/runs", headers=headers, json={})
     assert esi.status_code == 201 and esi.json()["summary"]["books"] is None  # the ESIC ledger is mapped out
@@ -211,3 +217,81 @@ def test_same_ecr_loads_for_two_wage_months():
     assert april.json()[0]["id"] != may.json()[0]["id"] == again.json()[0]["id"]
     months = sorted(s["meta"]["wage_month"] for s in client.get(base + "/sources", headers=headers).json() if s["kind"] == "return")
     assert months == ["2026-04", "2026-05"]
+
+
+def _pdf(root, headers, path, content, name="file.pdf", **data):
+    field = "file" if path.endswith("returns") else "files"
+    return client.post(root + path, headers=headers, files={field: (name, content, "application/pdf")}, data=data)
+
+
+def test_portal_pdfs_run_without_a_register():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    root = f"/engagements/{engagement_id}/payroll"
+    statement = ecr_statement_pdf([(U2, "RAVI", 20000, 15000, 1800)])
+    wrong = _pdf(root, headers, "/pf/returns", statement, wage_month="2026-04")
+    assert wrong.status_code == 422 and "is for 2026-05, not 2026-04" in wrong.text
+    no_month = client.post(root + "/pf/returns", headers=headers, files={"file": ("ecr.txt", ECR, "text/plain")})
+    assert no_month.status_code == 422 and "Set the wage month" in no_month.text
+    loaded = _pdf(root, headers, "/pf/returns", statement)
+    assert loaded.status_code == 201 and loaded.json()[0]["meta"] == {"wage_month": "2026-05"}, loaded.text
+    assert _pdf(root, headers, "/pf/returns", statement).status_code == 200
+    assert _pdf(root, headers, "/esi/challans", pf_receipt_pdf()).status_code == 422
+
+    assert _pdf(root, headers, "/pf/challans", pf_provisional_pdf()).status_code == 201
+    unpaid = client.post(root + "/pf/runs", headers=headers, json={}).json()
+    assert [e["code"] for e in unpaid["exceptions"]] == ["NOT_DEPOSITED"]
+    assert _pdf(root, headers, "/pf/challans", pf_receipt_pdf()).status_code == 201  # the same TRRN, now paid
+    clash = _pdf(root, headers, "/pf/challans", pf_receipt_pdf(paid_on="16-JUN-2026"))
+    assert clash.status_code == 409 and "challan 1000000000003 is already loaded" in clash.text
+    paid = client.post(root + "/pf/runs", headers=headers, json={}).json()
+    assert paid["exceptions"] == [] and paid["reconciled"] is True and paid["liabilities"][0]["paid_on"] == "2026-06-15"
+
+    history = esi_history_pdf([("1100000001", "ASHA K", 31, 18000, 135, "-")])
+    assert _pdf(root, headers, "/esi/returns", history).json()[0]["meta"] == {"wage_month": "2026-05"}
+    assert _pdf(root, headers, "/esi/challans", esi_challan_pdf()).status_code == 201
+    esi = client.post(root + "/esi/runs", headers=headers, json={}).json()
+    assert esi["exceptions"] == [] and esi["liabilities"][0]["due_total"] == "720"
+
+
+def test_payroll_is_built_from_the_imported_books():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    ids = _seed_payables(engagement_id)
+    root = f"/engagements/{engagement_id}/payroll"
+    run = client.post(root + "/pf/runs", headers=headers, json={})
+    assert run.status_code == 201, run.text
+    body = run.json()
+    [april] = body["liabilities"]
+    assert (april["month"], april["source"], april["due_total"], april["employee_share_estimated"]) == ("2026-04", "books", "6400.00", True)
+    assert sorted(e["code"] for e in body["exceptions"]) == ["BOOKS_VS_CHALLANS", "NOT_DEPOSITED", "NO_RETURN", "YEAR_END_PAYABLE"]
+    assert client.post(root + "/esi/runs", headers=headers, json={}).status_code == 422  # salaries are booked, but the ESIC ledger has no entries
+    schedule = client.get(root + "/tax-schedule", headers=headers).json()
+    assert any("no return is loaded for 2026-04" in note for note in schedule["notes"]), schedule["notes"]
+    mapped = client.put(root + "/ledger-mappings", headers=headers, json={"ledger_account_id": ids["salary"], "role": "pf_expense", "rationale": "Only the employer contribution"})
+    assert mapped.status_code == 200, mapped.text
+
+
+def test_payroll_from_a_trial_balance_with_turnover():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    with TestingSessionLocal() as db:
+        engagement = db.get(Engagement, engagement_id)
+        period = db.query(FinancialPeriod).filter_by(entity_id=engagement.entity_id, period_start=date(2026, 4, 1)).one()
+        batch = ImportBatch(entity_id=engagement.entity_id, financial_period_id=period.id, source="trial_balance", source_family="trial_balance", original_filename="tb.xlsx", content_sha256="e" * 64,
+                            status="ACTIVE", coverage_start=date(2026, 4, 1), coverage_end=date(2027, 3, 31))
+        db.add(batch)
+        db.flush()
+        for name, group, opening, debits, credits in (("EPF PAYABLE", "STATUTORY LIABILITY", -4000, 8175, 8350), ("PROVIDENT FUND", "STAFF COST", 0, 4750, 0), ("BASIC SALARY", "PAYROLL EXPENSES", 0, 40000, 0)):
+            account = LedgerAccount(entity_id=engagement.entity_id, name=name, group_name=group)
+            db.add(account)
+            db.flush()
+            db.add(TrialBalanceSnapshot(import_batch_id=batch.id, entity_id=engagement.entity_id, ledger_account_id=account.id, period_start=date(2026, 4, 1), period_end=date(2027, 3, 31),
+                                        opening_balance=opening, total_debits=debits, total_credits=credits, closing_balance=opening + debits - credits))
+        db.commit()
+    run = client.post(f"/engagements/{engagement_id}/payroll/pf/runs", headers=headers, json={})
+    assert run.status_code == 201, run.text
+    body = run.json()
+    assert [(e["code"], e["period"]) for e in body["exceptions"]] == [("NO_RETURN", "year"), ("BOOKS_VS_CHALLANS", "year")]
+    total = body["summary"]["books"]["total"]
+    assert (total["salary"], total["credited"], total["employee_share"], total["employer_share"], total["paid"]) == ("40000.00", "8350.00", "3600.00", "4750.00", "8175.00")

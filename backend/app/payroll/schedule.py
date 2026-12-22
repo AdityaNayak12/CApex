@@ -60,6 +60,9 @@ def build(runs: Mapping[str, Mapping[str, Any]], packs: Mapping[str, RulePack]) 
             totals[fund]["employer"] += share_er if late else Decimal("0")
         if partial:
             notes.append(f"{fund}: part payments are split between employee and employer shares pro rata.")
+        from_books = [item["month"] for item in run["liabilities"] if item.get("source") == "books"]
+        if from_books:
+            notes.append(f"{fund}: no return is loaded for {', '.join(from_books)}, so those shares are taken from the books. Load the returns before relying on them.")
         if not pack.signed_off:
             notes.append(f"{fund}: rule pack {pack.version} is not signed off.")
     first = packs[sorted(runs)[0]]
