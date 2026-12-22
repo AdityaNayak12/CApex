@@ -129,6 +129,13 @@ def test_a_shortfall_outside_account_1_leaves_the_employee_share_paid():
     assert _one(("", 2425, 2350, 0, 0, 75, 0), ("", 1750, 0, 500, 1250, 0, 0))["exceptions"] == []
 
 
+def test_edli_is_rounded_for_each_member():
+    # 0.5% of 10,100 is 50.50, so two members owe 51 + 51, not 101.
+    rows = [("E1", "Asha", U1, "2026-05", 20200, 10100, 1212), ("E2", "Ravi", U2, "2026-05", 20200, 10100, 1212)]
+    result = _run(date(2026, 4, 1), rows, {"2026-05": [(U1, "ASHA", 20200, 10100, 1212), (U2, "RAVI", 20200, 10100, 1212)]}, [], date(2026, 5, 31))
+    assert {row["accounts"][0]: row["due"] for row in result["liabilities"][0]["accounts"]}["21"] == Decimal("102")
+
+
 def test_refund_of_an_advance_does_not_cover_account_1():
     pack = rulepack.pack_for_date(date(2026, 4, 1))
     ecr = [{**member, "refund": Decimal("400")} for member in parse_ecr(ecr_text(ONE_ECR["2026-05"]))]
