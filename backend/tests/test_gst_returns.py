@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 from openpyxl import load_workbook
 
-from app.audit.reconciliations import parse_reconciliation_file, result_for_kind
+from app.audit.reconciliations import mark_amended_invoices, parse_reconciliation_file, result_for_kind
 from app.ingestion import gst_returns
 from app.ingestion.tally_parser import parse_tally_xml
 from tests import gst_fixtures as fx
@@ -30,7 +30,7 @@ def test_gstr2b_portal_workbook_becomes_canonical_reconciliation_rows():
     assert status == "validated" and media.endswith("spreadsheetml.sheet")
     assert meta["source_family"] == "gstr2b_portal"
     assert (meta["gstin"], meta["tax_period"], meta["financial_year"]) == (fx.COMPANY["gstin"], "January", "2025-26")
-    assert meta["sections"] == {"B2B": 10, "B2B-CDNR": 1, "B2B(Rejected)": 1}
+    assert meta["sections"] == {"B2B": 10, "B2BA": 0, "B2B-CDNR": 1, "B2B(Rejected)": 1}
     assert meta["itc_available_b2b"] == {h: format(v, "f") for h, v in fx.figures()["itc_b2b_ims"].items()}
 
     by_number = defaultdict(list)
@@ -67,10 +67,79 @@ def test_gstr2b_renamed_column_is_rejected_by_name():
 
 def test_gstr2b_unsupported_section_with_rows_is_rejected_not_skipped():
     workbook = fx.gstr2b_workbook()
-    workbook["B2BA"]["A8"] = "INV-OLD-1"
+    workbook["B2B-CDNRA"]["A8"] = "CN-OLD-1"
 
-    with pytest.raises(ValueError, match="sheet 'B2BA' has 1 row"):
+    with pytest.raises(ValueError, match="sheet 'B2B-CDNRA' has 1 row"):
         _parse_2b(workbook)
+
+
+def _amend(workbook, original=("INV-014", "28/01/2026"), revised=("INV-014", "28/01/2026"), taxable=2000, cgst=50, summary_cgst=-15):
+    """Add a B2BA row for supplier S2; the summary line holds the change in tax, as the portal reports it."""
+    name, _, gstin = fx.SUPPLIERS["S2"]
+    sheet = workbook["B2BA"]
+    values = [*original, gstin, name, revised[0], "Regular", revised[1], taxable + 2 * cgst, "Uttar Pradesh", "No", taxable, 0, cgst, cgst, 0,
+              "NA", "NA", "NA", "NA", "NA", None, "Jan'26", "11/03/2026", "Yes", None, "100%"]
+    for column, value in enumerate(values, start=1):
+        sheet.cell(8, column).value = value
+    summary = next(row for row in workbook["ITC Available"].iter_rows() if row[1].value == "B2B - Invoices (Amendment) (IMS)")
+    summary[4].value = summary[5].value = summary_cgst
+    return workbook
+
+
+def test_gstr2b_amended_invoice_uses_revised_values_and_keeps_the_original_reference():
+    rows, _, _, meta, _ = _parse_2b(_amend(fx.gstr2b_workbook(), revised=("INV-014A", "29/01/2026")))
+
+    [row] = [row for row in rows if row["section"] == "B2BA"]
+    assert (row["invoice_number"], row["invoice_date"]) == ("INV-014A", "29/01/2026")
+    assert (row["original_invoice_number"], row["original_invoice_date"]) == ("INV-014", "28/01/2026")
+    assert (row["gstin"], row["document_type"], row["itc"]) == (fx.SUPPLIERS["S2"][2], "Invoice", "Yes")
+    assert [_money(row[f]) for f in ("invoice_value", "taxable_amount", "igst", "cgst", "sgst", "tax_amount")] == [2100, 2000, 0, 50, 50, 100]
+    assert meta["sections"]["B2BA"] == 1
+    assert meta["itc_available_b2ba"]["cgst"] == "-15.00"
+
+
+@pytest.mark.parametrize("summary_cgst, accepted", [(50, True), (0, True), (-15, True), (50.02, False)])
+def test_gstr2b_amendment_summary_may_be_below_the_full_values_but_not_above(summary_cgst, accepted):
+    workbook = _amend(fx.gstr2b_workbook(), summary_cgst=summary_cgst)
+    if accepted:
+        _parse_2b(workbook)
+    else:
+        with pytest.raises(ValueError, match="B2BA invoices .* do not add up"):
+            _parse_2b(workbook)
+
+
+def test_gstr2b_deleted_amendment_rows_are_rejected():
+    workbook = _amend(fx.gstr2b_workbook(), summary_cgst=50)
+    for cell in workbook["B2BA"][8]:
+        cell.value = None
+
+    with pytest.raises(ValueError, match="B2BA invoices .* do not add up"):
+        _parse_2b(workbook)
+
+
+@pytest.mark.parametrize("cell, message", [("A8", "original invoice number is required"), ("B8", "original document date"), ("G8", "document date")])
+def test_gstr2b_amendment_without_its_references_names_the_row(cell, message):
+    workbook = _amend(fx.gstr2b_workbook())
+    workbook["B2BA"][cell] = None
+
+    with pytest.raises(ValueError, match=f"'B2BA' row 8: {message}"):
+        _parse_2b(workbook)
+
+
+def test_a_later_amendment_replaces_the_invoice_and_any_earlier_amendment():
+    def row(row_id, section, number, original=None, gstin="G1", document_type="Invoice"):
+        extra = {"original_invoice_number": original, "original_invoice_date": "01/01/2026"} if original else {}
+        return {"row_id": row_id, "section": section, "gstin": gstin, "document_type": document_type, "invoice_number": number, "invoice_date": "01/01/2026", **extra}
+
+    def month(name, *rows):
+        return {"source_family": "gstr2b_portal", "tax_period": name, "financial_year": "2025-26"}, list(rows)
+
+    dec = month("December", row("d1", "B2B", "A"), row("d2", "B2B", "A", gstin="G2"), row("d3", "B2B-CDNR", "A", document_type="Credit Note"))
+    jan = month("January", row("j1", "B2BA", "B", original="A"))
+    feb = month("February", row("f1", "B2BA", "C", original="A"))
+    mark_amended_invoices([feb, jan, dec])  # upload order must not matter
+
+    assert {r["row_id"]: r["superseded_by_row"] for _, rows in (dec, jan, feb) for r in rows if "superseded_by_row" in r} == {"d1": "j1", "j1": "f1"}
 
 
 def test_gstr2b_reordered_columns_still_parse_by_label():
@@ -368,6 +437,37 @@ def test_import_takes_one_2b_per_month_as_one_reconciliation():
 
     rerun = client_post_run(headers, engagement_id, body["id"])
     assert rerun.status_code == 200 and len(rerun.json()["matches"]) == 9  # re-match reads both files
+
+
+def test_import_matches_the_amendment_and_not_the_original_from_an_earlier_month():
+    from test_reconciliation_api import _entity_and_engagement, _register
+
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    # February amends January's INV-009 (books: 6000 + 12%) without changing its value, and has no other invoices.
+    february = _amend(load_workbook(io.BytesIO(_2b_xlsx("February"))), original=("INV-009", "10/01/2026"), revised=("INV-009", "10/01/2026"), taxable=6000, cgst=360, summary_cgst=0)
+    for name in ("B2B", "B2B-CDNR", "B2B(Rejected)"):
+        for row in february[name].iter_rows(min_row=7):
+            for cell in row:
+                cell.value = None
+    for row in february["ITC Available"].iter_rows(min_row=7, min_col=4, max_col=7):
+        for cell in row:
+            if type(cell).__name__ != "MergedCell":
+                cell.value = 0
+    output = io.BytesIO()
+    february.save(output)
+
+    response = _import(headers, engagement_id, [("files", ("2B_feb.xlsx", output.getvalue(), XLSX)), ("files", ("2B_jan.xlsx", _2b_xlsx(), XLSX))])
+    assert response.status_code == 201, response.text
+    body = response.json()
+    rerun = client_post_run(headers, engagement_id, body["id"])
+    assert rerun.status_code == 200, rerun.text
+    for result in (body, rerun.json()):
+        assert len(result["matches"]) == 9
+        assert "F1:2B:B2BA:8" in {i for match in result["matches"] for i in match["source_row_ids"]}
+        assert {e["code"] for e in result["exceptions"]} == set().union(*fx.PLANTED.values())  # the replaced original is not MISSING
+    original = [r for s in body["sources"] if s["source_role"] == "statutory" for r in s["rows"] if r.get("superseded_by_row")]
+    assert [(r["row_id"][:3], r["invoice_number"], r["superseded_by_row"]) for r in original] == [("F2:", "INV-009", "F1:2B:B2BA:8")]
 
 
 def client_post_run(headers, engagement_id, reconciliation_id):
