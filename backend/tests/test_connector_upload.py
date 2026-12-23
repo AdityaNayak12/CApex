@@ -921,6 +921,24 @@ def test_sync_set_whose_ledgers_do_not_roll_forward_lists_them():
     assert _batches(ctx["entity_id"]) == []
 
 
+def test_sync_ledger_name_with_a_tab_or_newline_still_matches_its_vouchers():
+    # XML turns a literal tab or newline into a space in the master's NAME attribute, but not in LEDGERNAME text.
+    for gap in (b"\t", b"\r\n", b"&#9;"):
+        ctx = _setup()
+        parts = [part.replace(b'NAME="Petty Cash"', b'NAME="Petty' + gap + b'Cash"')
+                     .replace(b">Petty Cash<", b">Petty" + gap + b"Cash<") for part in _sync_parts((4, 3))]
+        response = _sync_upload(ctx, parts)
+        assert response.status_code == 200, (gap, response.text)
+
+
+def test_sync_rejection_names_the_voucher_ledgers_that_match_no_ledger():
+    ctx = _setup()
+    parts = [part.replace(b">Petty Cash<", b">Petty Csh<") for part in _sync_parts((4, 3))]
+    response = _sync_upload(ctx, parts)
+    assert response.status_code == 422, response.text
+    assert _entity_row(ctx["entity_id"]).tally_rollforward_rejection["unmatched_names"] == ["Petty Csh"]
+
+
 def test_sync_set_skips_cancelled_and_optional_vouchers_but_counts_them():
     ctx = _setup()
     parts = _sync_parts((4, 3))
