@@ -234,7 +234,7 @@ test("PDF returns show the figures read, the read error, or that the PDF is not 
     kind: "gstr3b_books",
     status: "imported",
     sources: [
-      pdf("3b-apr.pdf", { extraction: "gstr3b", return_summary: { form: "gstr3b", gstin: "27AAA", period: "April", tables: { "3.1(a)": { taxable_value: "1000.00", igst: "180.00", cgst: null, sgst: null, cess: "0.00" }, "4C": { igst: "50.00", cgst: "0.00", sgst: "0.00", cess: "0.00" } } } }),
+      pdf("3b-apr.pdf", { extraction: "gstr3b", return_summary: { form: "gstr3b", gstin: "27AAA", period: "April", not_read: ["3.2", "5"], tables: { "3.1(a)": { taxable_value: "1000.00", igst: "180.00", cgst: null, sgst: null, cess: "0.00" }, "4C": { igst: "50.00", cgst: "0.00", sgst: "0.00", cess: "0.00" } } } }),
       pdf("bad.pdf", { extraction: "failed", extraction_error: "table 3.1(a) not found" }),
       pdf("letter.pdf", { extraction: "not_performed" }),
     ],
@@ -244,6 +244,8 @@ test("PDF returns show the figures read, the read error, or that the PDF is not 
   const [threeB, bad, letter] = returnSummaries(r);
   assert.equal(threeB.form, "GSTR-3B");
   assert.equal(threeB.error, null);
+  assert.equal(threeB.notRead, "Tables not read from this PDF: 3.2, 5. Check them on the return itself.");
+  assert.equal(bad.notRead, null);
   assert.deepEqual(threeB.columns.map((c) => c.key), ["taxable_value", "igst", "cgst", "sgst", "cess"]);
   assert.equal(threeB.rows[0].label, "Outward taxable supplies");
   assert.equal(threeB.rows[0].values.igst, "180.00");

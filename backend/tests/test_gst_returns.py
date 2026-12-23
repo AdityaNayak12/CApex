@@ -340,6 +340,45 @@ def test_gstr1_pdf_figures_are_extracted_including_indian_digit_grouping():
     assert _money(summary["total_liability"]["value"]) == expected["4A"]["value"] + expected["7"]["value"] + expected["8"]["value"]
 
 
+def _pdf_text(content):
+    from pypdf import PdfReader
+
+    return "\n".join(page.extract_text() for page in PdfReader(io.BytesIO(content)).pages)
+
+
+def test_gstr3b_ecommerce_and_other_itc_tables_are_read_when_the_form_has_them():
+    text = _pdf_text(fx.gstr3b_pdf())
+    summary = gst_returns.parse_gstr3b_text(text)
+    assert summary["tables"]["3.1.1(i)"] == {"taxable_value": "0.00", **{h: "0.00" for h in HEADS}}
+    assert summary["tables"]["4D(1)"] == summary["tables"]["4D(2)"] == {h: "0.00" for h in HEADS}
+    assert summary["not_read"] == ["3.1.1(ii)", "3.2", "5", "5.1", "6.1"]
+
+    seller = "(ii) Taxable supplies made by registered person through electronic commerce operator, on which electronic commerce operator is required to pay tax u/s 9(5) [to be furnished by the registered person making supplies through electronic commerce operator] 5,000.00 - - - -"
+    filled = gst_returns.parse_gstr3b_text(text.replace("3.2 Out of", seller + "\n3.2 Out of"))
+    assert filled["tables"]["3.1.1(ii)"] == {"taxable_value": "5000.00", **dict.fromkeys(HEADS)}
+    assert filled["not_read"] == ["3.2", "5", "5.1", "6.1"]
+
+
+def test_gstr1_amendment_tables_are_added_up_and_unread_tables_with_amounts_are_named():
+    text = _pdf_text(fx.gstr1_pdf())
+    plain = gst_returns.parse_gstr1_text(text)
+    assert plain["tables"]["9A"] == {"value": "0.00", **{h: "0.00" for h in HEADS}} and plain["not_read"] == []
+
+    extra = """9A - Amendment to inter-state supplies made to unregistered person in returns of earlier tax periods in table 5 - B2CL (Large)
+Amended amount - Total 1 Invoice 9,000.00 1,620.00 0.00
+Net differential amount (Amended - Original) -1,000.00 -180.00 0.00
+11A(1), 11A(2) - Advances received for which invoice has not been issued
+Total 1 Net Value 700.00 126.00 0.00 0.00 0.00
+9B - Credit/Debit Notes (Registered)"""
+    changed = text.replace("Net differential amount (Amended - Original) 0.00 0.00 0.00 0.00 0.00", "Net differential amount (Amended - Original) 5,000.00 0.00 450.00 450.00 0.00").replace("9B - Credit/Debit Notes (Registered)", extra)
+    assert changed.count("Net differential amount") == 2
+    summary = gst_returns.parse_gstr1_text(changed)
+
+    assert summary["tables"]["9A"] == {"value": "4000.00", "igst": "-180.00", "cgst": "450.00", "sgst": "450.00", "cess": "0.00"}
+    assert summary["not_read"] == ["11A"]
+    assert {code: values for code, values in summary["tables"].items() if code != "9A"} == {code: values for code, values in plain["tables"].items() if code != "9A"}
+
+
 def test_returns_tie_to_each_other():
     """The same cross-checks an auditor runs: GSTR-1 against 3B outward, 2B against 3B ITC."""
     gstr1 = gst_returns.read_return_pdf(fx.gstr1_pdf())["tables"]

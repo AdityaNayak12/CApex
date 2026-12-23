@@ -127,6 +127,15 @@ const TABLE_LABELS: Record<string, string> = {
   "8": "Nil-rated, exempted and non-GST",
   "9B-CDNR": "Credit / debit notes (registered)",
   "9B-CDNUR": "Credit / debit notes (unregistered)",
+  "3.1.1(i)": "E-commerce supplies taxed on the operator, s.9(5)",
+  "3.1.1(ii)": "Supplies through an e-commerce operator, s.9(5)",
+  "4D(1)": "ITC reclaimed after earlier reversal",
+  "4D(2)": "Ineligible ITC: s.16(4) and place of supply",
+  "9A": "Amended invoices: change in value and tax",
+  "9C": "Amended credit / debit notes: change in value and tax",
+  "10": "Amended B2C others: change in value and tax",
+  "11A": "Advances received, amended: change in value and tax",
+  "11B": "Advances adjusted, amended: change in value and tax",
 };
 const COLUMN_ORDER = ["taxable_value", "value", "igst", "cgst", "sgst", "cess", "nil", "exempted", "non_gst"] as const;
 const COLUMN_LABELS: Record<string, string> = { taxable_value: "Taxable value", value: "Value", igst: "IGST", cgst: "CGST", sgst: "SGST", cess: "Cess", nil: "Nil", exempted: "Exempted", non_gst: "Non-GST" };
@@ -143,6 +152,8 @@ export interface ReturnSummaryView {
   // Where the books figures come from, and why there are none when an uploaded register does not cover the return's month.
   booksFrom: string;
   booksNote: string | null;
+  // Tables the PDF has but the reader does not take figures from.
+  notRead: string | null;
   rows: Array<{ code: string; label: string; values: Record<string, string | null>; books: Record<string, string | null> | null; differs: string[] }>;
 }
 
@@ -280,7 +291,9 @@ export function returnSummaries(r: Reconciliation): ReturnSummaryView[] {
       const booksFrom = register ? `totals of ${registerName} for ${month ? monthLabel(month) : "this month"}` : `worked out from the imported Tally vouchers${tallyCodes.size && month ? ` for ${monthLabel(month)}` : ""}`;
       const covered = register ? [...register.keys()].sort().map(monthLabel).join(", ") : "";
       const booksNote = register && summary && !monthTotals ? `${registerName} has no rows for ${month ? monthLabel(month) : str(summary.period) ?? "this period"}; its rows are dated ${covered}. Upload the register for this month to compare.` : null;
-      return { file: s.original_filename, form: summary ? String(summary.form ?? "").toUpperCase().replace("GSTR", "GSTR-") : null, period: str(summary?.period), gstin: str(summary?.gstin), error, columns, rows, hasBooks: rows.some((row) => row.books !== null), booksFrom, booksNote };
+      const skipped = Array.isArray(summary?.not_read) ? summary.not_read : [];
+      const notRead = skipped.length ? `Tables not read from this PDF: ${skipped.join(", ")}. Check them on the return itself.` : null;
+      return { file: s.original_filename, form: summary ? String(summary.form ?? "").toUpperCase().replace("GSTR", "GSTR-") : null, period: str(summary?.period), gstin: str(summary?.gstin), error, columns, rows, hasBooks: rows.some((row) => row.books !== null), booksFrom, booksNote, notRead };
     });
 }
 

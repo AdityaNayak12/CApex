@@ -340,6 +340,8 @@ _GSTR3B_TABLES = (
     ("3.1(c)", r"\(c ?\) Other outward supplies \(nil rated, exempted\)", ("taxable_value", *TAX_HEADS)),
     ("3.1(d)", r"\(d\) Inward supplies \(liable to reverse charge\)", ("taxable_value", *TAX_HEADS)),
     ("3.1(e)", r"\(e\) Non-GST outward supplies", ("taxable_value", *TAX_HEADS)),
+    ("3.1.1(i)", r"\(i\) Taxable supplies on which electronic commerce operator pays tax u/s 9\(5\) \[[^\]]*\]", ("taxable_value", *TAX_HEADS)),
+    ("3.1.1(ii)", r"\(ii\) Taxable supplies made by (?:the )?registered person through electronic commerce operator,? on which electronic commerce operator is required to pay tax u/s 9\(5\) \[[^\]]*\]", ("taxable_value", *TAX_HEADS)),
     ("4A(1)", r"\(1\) Import of goods", TAX_HEADS),
     ("4A(2)", r"\(2\) Import of services", TAX_HEADS),
     ("4A(3)", r"\(3\) Inward supplies liable to reverse charge \(other than 1 & 2 above\)", TAX_HEADS),
@@ -348,7 +350,12 @@ _GSTR3B_TABLES = (
     ("4B(1)", r"\(1\) As per rules 38,42 & 43 of CGST Rules and section 17\(5\)", TAX_HEADS),
     ("4B(2)", r"\(2\) Others", TAX_HEADS),
     ("4C", r"C\. Net ITC available \(A-B\)", TAX_HEADS),
+    ("4D(1)", r"\(1\) ITC reclaimed which was reversed under Table 4\(B\)\(2\) in earlier tax period", TAX_HEADS),
+    ("4D(2)", r"\(2\) Ineligible ITC under section 16\(4\) & ITC restricted due to PoS rules", TAX_HEADS),
 )
+# Tables added to the form later: older returns do not have them, so their absence is reported, not an error.
+_GSTR3B_OPTIONAL = {"3.1.1(i)", "3.1.1(ii)", "4D(1)", "4D(2)"}
+_GSTR3B_NOT_READ = ("3.2", "5", "5.1", "6.1")
 
 
 def parse_gstr3b_text(text: str) -> dict[str, Any]:
@@ -365,15 +372,19 @@ def parse_gstr3b_text(text: str) -> dict[str, Any]:
         "GSTR-3B",
     )
     tables: dict[str, dict[str, str | None]] = {}
+    not_read = []
     position = 0
     for code, label, columns in _GSTR3B_TABLES:
         pattern = re.compile(label + r"\s+" + r"\s+".join([_AMOUNT] * len(columns)))
         match = pattern.search(flat, position)  # tables appear in form order, which separates the repeated "(1)"/"(2)" labels
         if match is None:
+            if code in _GSTR3B_OPTIONAL:
+                not_read.append(code)
+                continue
             raise ValueError(f"GSTR-3B PDF layout not recognised: table {code} not found")
         tables[code] = {column: _amount(value) for column, value in zip(columns, match.groups())}
         position = match.end()
-    return {"form": "gstr3b", **header, "tables": tables}
+    return {"form": "gstr3b", **header, "tables": tables, "not_read": [*not_read, *_GSTR3B_NOT_READ]}
 
 
 _GSTR1_SECTIONS = {
@@ -389,6 +400,7 @@ _GSTR1_SECTIONS = {
     "9B-CDNUR": r"^9B\s*[-–].*\bCDNUR\b",
 }
 _GSTR1_COLUMNS = {5: ("value", *TAX_HEADS), 3: ("value", "igst", "cess"), 1: ("value",)}
+_GSTR1_DETAIL_ONLY = {"12", "13"}  # HSN summary and list of documents issued: they repeat the supplies of the other tables
 _ANY_SECTION = re.compile(r"^\d{1,2}[A-C]?(\s*\(\w+\))?(,\s*\d{1,2}[A-C]?\(\d\))?\s*[-–]")
 
 
@@ -409,14 +421,29 @@ def parse_gstr1_text(text: str) -> dict[str, Any]:
         "GSTR-1",
     )
     sections: dict[str, dict[str, Any]] = {}
-    current = None
+    current = other = None
+    amendments: dict[str, list[Decimal]] = {}  # table 9A repeats for each kind of supply; its blocks are added up
+    with_amounts: set[str] = set()
     for line in _clean_lines(text):
+        if line.startswith("Total Liability"):
+            current = other = None
+            continue
         if _ANY_SECTION.match(line):
+            other = re.match(r"\d{1,2}[A-C]?", line)[0]
             current = next((code for code, pattern in _GSTR1_SECTIONS.items() if re.match(pattern, line)), None)
             if current in sections:
-                current = None  # only the first block for a section (later 9A/9C amendment blocks reuse wording)
+                current = other = None  # only the first block for a section (later 9A/9C amendment blocks reuse wording)
             continue
         if current is None:
+            values = [Decimal(value.replace(",", "")) for value in _amounts(line)]
+            if other is None or other in _GSTR1_DETAIL_ONLY or not values:
+                continue
+            if line.lower().startswith("net differential amount") and len(values) in _GSTR1_COLUMNS:
+                total = amendments.setdefault(other, [Decimal("0.00")] * 5)
+                for column, value in zip(_GSTR1_COLUMNS[len(values)], values):
+                    total[("value", *TAX_HEADS).index(column)] += value
+            elif any(values):
+                with_amounts.add(other)
             continue
         if current == "8" and line.startswith("-"):
             match = re.match(r"^-\s*(Nil|Exempted|Non-GST)\s+(-?[\d,]+\.\d{2})$", line)
@@ -431,7 +458,7 @@ def parse_gstr1_text(text: str) -> dict[str, Any]:
             count = re.search(r"\s(\d+)\s+(?:Invoice|Note|Net Value|NA|Document)\b", line)
             sections[current] = {"records": int(count.group(1)) if count else None, **{c: _amount(v) for c, v in zip(columns, values)}}
             if current != "8":
-                current = None
+                current = other = None  # the lines after a table's total only break it down
     missing = [code for code in _GSTR1_SECTIONS if code not in sections]
     if missing:
         raise ValueError(f"GSTR-1 PDF layout not recognised: table(s) {', '.join(missing)} not found")
@@ -439,7 +466,9 @@ def parse_gstr1_text(text: str) -> dict[str, Any]:
     if liability is None:
         raise ValueError("GSTR-1 PDF layout not recognised: total liability line not found")
     total = dict(zip(("value", *TAX_HEADS), (_amount(v) for v in liability.groups())))
-    return {"form": "gstr1", **header, "tables": sections, "total_liability": total}
+    for code, values in amendments.items():
+        sections[code] = dict(zip(("value", *TAX_HEADS), (str(value) for value in values)))
+    return {"form": "gstr1", **header, "tables": sections, "total_liability": total, "not_read": sorted(with_amounts - amendments.keys())}
 
 
 def read_return_pdf(content: bytes) -> dict[str, Any] | None:

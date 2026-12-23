@@ -860,6 +860,15 @@ _RETURN_TABLE_LABELS = {
     "4A": "B2B supplies", "4B": "B2B supplies under reverse charge", "5": "B2C large invoices", "6A": "Exports",
     "6B": "Supplies to SEZ", "6C": "Deemed exports", "7": "B2C others", "8": "Nil-rated, exempted and non-GST",
     "9B-CDNR": "Credit / debit notes (registered)", "9B-CDNUR": "Credit / debit notes (unregistered)", "5 + 7": "B2C supplies",
+    "3.1.1(i)": "E-commerce supplies taxed on the operator, s.9(5)",
+    "3.1.1(ii)": "Supplies through an e-commerce operator, s.9(5)",
+    "4D(1)": "ITC reclaimed after earlier reversal",
+    "4D(2)": "Ineligible ITC: s.16(4) and place of supply",
+    "9A": "Amended invoices: change in value and tax",
+    "9C": "Amended credit / debit notes: change in value and tax",
+    "10": "Amended B2C others: change in value and tax",
+    "11A": "Advances received, amended: change in value and tax",
+    "11B": "Advances adjusted, amended: change in value and tax",
 }
 _RETURN_COLUMNS = (("taxable_value", "Taxable value"), ("value", "Value"), ("igst", "IGST"), ("cgst", "CGST"), ("sgst", "SGST"), ("cess", "Cess"), ("nil", "Nil"), ("exempted", "Exempted"), ("non_gst", "Non-GST"))
 _MONTH_NAMES = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
@@ -1014,7 +1023,7 @@ def return_summaries(reconciliation: Any) -> list[dict[str, Any]]:
             covered = ", ".join(_month_label(m) for m in sorted(register))
             books_note = f"{register_name} has no rows for {_month_label(month) if month else _str(summary.get('period')) or 'this period'}; its rows are dated {covered}. Upload the register for this month to compare."
         form = str(summary.get("form") or "").upper().replace("GSTR", "GSTR-") if summary else None
-        out.append({"file": source.original_filename, "form": form, "period": _str((summary or {}).get("period")), "gstin": _str((summary or {}).get("gstin")), "error": error, "columns": columns, "rows": rows, "has_books": any(row["books"] is not None for row in rows), "books_from": books_from, "books_note": books_note})
+        out.append({"file": source.original_filename, "form": form, "period": _str((summary or {}).get("period")), "gstin": _str((summary or {}).get("gstin")), "error": error, "columns": columns, "rows": rows, "has_books": any(row["books"] is not None for row in rows), "books_from": books_from, "books_note": books_note, "not_read": f"Tables not read from this PDF: {', '.join(summary['not_read'])}. Check them on the return itself." if summary and summary.get("not_read") else None})
     return out
 
 
@@ -1031,8 +1040,9 @@ def _return_sheet(book: Any, summaries: list[dict[str, Any]]) -> None:
             _append(sheet, ("Note", item["error"]))
             continue
         _append(sheet, ("Books figures", item["books_from"] if item["has_books"] else "none: add the books to compare"))
-        if item["books_note"]:
-            _append(sheet, ("Note", item["books_note"]))
+        for note in (item["books_note"], item["not_read"]):
+            if note:
+                _append(sheet, ("Note", note))
         _append(sheet, ())
         header = ["Table", "Description"]
         for _, label in item["columns"]:

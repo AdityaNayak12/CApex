@@ -172,6 +172,7 @@ def _return_sheet(client, headers, url, body):
     book = load_workbook(io.BytesIO(export.content))
     assert book.sheetnames == ["Summary", "Return vs books", "Exceptions", "Matched"]
     rows = [row for row in book["Return vs books"].iter_rows(values_only=True) if row and row[0]]
+    assert any(row[0] == "Note" and row[1].startswith("Tables not read") for row in rows) == (body["kind"] == "gstr3b_books")
     header = next(row for row in rows if row[0] == "Table")
     return {row[0]: dict(zip(header, row)) for row in rows[rows.index(header) + 1:]}
 
