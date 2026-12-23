@@ -29,6 +29,8 @@ export interface TallyRollforwardRejection {
   period_end: string;
   ledger_count: number;
   ledgers: { ledger: string; opening: string; vouchers: string; closing: string; difference: string }[];
+  /** Ledger names used on vouchers that no ledger has; absent on refusals saved before this was recorded. */
+  unmatched_names?: string[];
 }
 
 export interface Exception {

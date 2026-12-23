@@ -427,9 +427,10 @@ def _assemble_parts(db: Session, entity: Entity, meta: UploadMetadata) -> Option
 class RollForwardError(TallyConnectorError):
     """Ledger balances that the vouchers don't explain: a voucher, a line or a period is missing."""
 
-    def __init__(self, ledgers: list[dict]):
+    def __init__(self, ledgers: list[dict], unmatched_names: list[str]):
         super().__init__(f"{len(ledgers)} ledgers do not roll forward: opening + vouchers differs from closing.")
         self.ledgers = ledgers
+        self.unmatched_names = unmatched_names
 
 
 ROLL_FORWARD_TOLERANCE = Decimal("0.01")
@@ -469,7 +470,8 @@ def _check_sync(masters: dict, meta: UploadMetadata, received: int, movements: D
         )
     differences = roll_forward_differences(masters["ledgers"], movements)
     if differences and not allow_rollforward:
-        raise RollForwardError(differences)
+        unmatched = sorted(set(movements) - {ledger["name"] for ledger in masters["ledgers"]})
+        raise RollForwardError(differences, unmatched)
     return differences
 
 
@@ -641,6 +643,7 @@ def _import(db: Session, *, token_id: int, entity: Entity, uploader: User, meta:
             "at": utcnow().isoformat(), "period_start": meta.period_start.isoformat(),
             "period_end": meta.period_end.isoformat(), "ledger_count": len(exc.ledgers),
             "ledgers": exc.ledgers[:ROLL_FORWARD_LISTED],
+            "unmatched_names": exc.unmatched_names[:ROLL_FORWARD_LISTED],
         }
         db.commit()
         raise error(422, "rollforward_mismatch", _safe_tally_error(exc), ledger_count=len(exc.ledgers),
