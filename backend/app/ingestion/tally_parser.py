@@ -48,6 +48,9 @@ _GROUP_FLAGS = {
 }
 
 
+_NAME_BREAKS = str.maketrans("\t\r\n", "   ")
+
+
 def _local_name(value: Any) -> str:
     return str(value).rsplit("}", 1)[-1].upper()
 
@@ -159,6 +162,11 @@ def _tax_details(ledger: etree._Element) -> dict[str, Any]:
             details.pop("pan")
             details["pan_invalid"] = True
     return details
+
+
+def _ledger_name(value: str | None) -> str | None:
+    # XML turns a literal tab/newline into a space in the NAME attribute but not in LEDGERNAME text: match them up.
+    return value.translate(_NAME_BREAKS) if value else value
 
 
 def _ledger_balance(value: str, balance_sign: BalanceSign) -> Decimal:
@@ -321,7 +329,7 @@ def _parse_ledgers(
     external_ids: dict[str, str] = {}
     require_closing = "TRIAL BALANCE" in report_name.upper()
     for ledger in ledger_nodes:
-        name = _attribute(ledger, "NAME") or _text(ledger, "NAME")
+        name = _ledger_name(_attribute(ledger, "NAME") or _text(ledger, "NAME"))
         group_name = _text(ledger, "PARENT", "PARENTGROUP", "GROUP")
         if not name:
             raise TallyConnectorError("Tally response contains a ledger without a name.")
@@ -433,7 +441,7 @@ def _parse_vouchers(
 
         entries: list[dict[str, Any]] = []
         for row_number, entry in enumerate(entry_nodes, 1):
-            ledger_name = _text(entry, "LEDGERNAME", "LEDGER")
+            ledger_name = _ledger_name(_text(entry, "LEDGERNAME", "LEDGER"))
             if not ledger_name:
                 raise TallyConnectorError(f"Voucher on {voucher_date} contains a ledger entry without a ledger name.")
             amount_text = _text(entry, "AMOUNT")

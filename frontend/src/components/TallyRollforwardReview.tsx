@@ -58,6 +58,14 @@ export default function TallyRollforwardReview() {
           </tbody>
         </table>
       </div>
+      {rejection.unmatched_names?.length ? (
+        <div>
+          <p className="text-muted-foreground">Vouchers also use these names, which match no ledger:</p>
+          <ul className="mono max-h-32 overflow-auto whitespace-pre">
+            {rejection.unmatched_names.map((name) => <li key={name}>"{name}"</li>)}
+          </ul>
+        </div>
+      ) : null}
       {rejection.ledger_count > rejection.ledgers.length && <p className="text-muted-foreground">Showing the {rejection.ledgers.length} largest differences.</p>}
       {override ? (
         <div className="flex flex-wrap items-center gap-2">
