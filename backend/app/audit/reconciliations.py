@@ -498,7 +498,7 @@ def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *,
 
 
 def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[Mapping[str, Any]], kind: str, *, amount_tolerance: Decimal = Decimal("0.01"), evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
-    source = tuple(_canonical_row(row, index, "source") for index, row in enumerate(source_rows))
+    source = tuple(_canonical_row(row, index, "source") for index, row in enumerate(source_rows) if not row.get("superseded_by_row"))
     target = tuple(_canonical_row(row, index, "book") for index, row in enumerate(target_rows))
     for row in (*source, *target):
         _validate_numeric_fields(row)
@@ -772,6 +772,26 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
         raise ValueError("Only CSV, XLSX, and PDF evidence files are supported")
     normalized = [_canonical_row(row, index, "source") for index, row in enumerate(rows)]
     return normalized, media_type, "validated", {"row_count": len(normalized), "content_sha256": digest}, content
+
+
+def mark_amended_invoices(files: Sequence[tuple[Mapping[str, Any], list[dict[str, Any]]]]) -> None:
+    """Point each GSTR-2B invoice at the B2BA row that amends it, across all (metadata, rows) files of one import.
+
+    Both rows hold full values, so matching skips the original; it stays in the stored source rows.
+    """
+    live: dict[tuple[str, str, str], dict[str, Any]] = {}
+    portal = [item for item in files if item[0].get("source_family") == "gstr2b_portal"]
+    for _, rows in sorted(portal, key=lambda item: _return_month(item[0].get("tax_period"), item[0].get("financial_year")) or ""):
+        for row in sorted(rows, key=lambda item: item.get("section") == "B2BA"):  # a month's own invoices before its amendments
+            if row.get("document_type") != "Invoice":
+                continue
+            gstin = _norm(row.get("gstin"))
+            if row.get("section") == "B2BA":
+                original = (gstin, _norm(row["original_invoice_number"]), row["original_invoice_date"])
+                if original in live:
+                    live[original]["superseded_by_row"] = row["row_id"]
+                live[original] = row  # a later amendment may name either the first or the revised number
+            live[(gstin, _norm(row["invoice_number"]), row["invoice_date"])] = row
 
 
 def result_for_kind(kind: str, source_rows: Iterable[Mapping[str, Any]], book_rows: Iterable[Mapping[str, Any]], **options: Any) -> ReconciliationResult:
