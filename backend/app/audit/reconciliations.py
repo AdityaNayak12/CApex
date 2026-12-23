@@ -497,8 +497,17 @@ def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *,
     return differences
 
 
+# GSTR-2B rows that are reported for review instead of being matched to the books.
+_REPORT_ONLY = {
+    "ITC_REVERSAL": "GSTR-2B lists this document for ITC reversal under Rule 37A (supplier's GSTR-3B not filed). Check that the credit was reversed.",
+    "AMENDMENT_REJECTED": "This amendment was rejected on the IMS dashboard, so it was not matched to the books.",
+    "BOE_GSTIN_AMENDED": "The GSTIN on this bill of entry was amended. Check whether the credit moved to or away from this GSTIN.",
+}
+
+
 def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[Mapping[str, Any]], kind: str, *, amount_tolerance: Decimal = Decimal("0.01"), evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
-    source = tuple(_canonical_row(row, index, "source") for index, row in enumerate(source_rows) if not row.get("superseded_by_row"))
+    listed = [_canonical_row(row, index, "source") for index, row in enumerate(source_rows) if not row.get("superseded_by_row")]
+    source = tuple(row for row in listed if row.get("report_as") not in _REPORT_ONLY)
     target = tuple(_canonical_row(row, index, "book") for index, row in enumerate(target_rows))
     for row in (*source, *target):
         _validate_numeric_fields(row)
@@ -543,6 +552,9 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
     for index, row in enumerate(target):
         if index not in consumed:
             exceptions.append(ExceptionItem("EXTRA_BOOK_ROW", (), (row["row_id"],), Decimal("0"), "Book row has no corresponding statutory/source row.", dict(evidence_reference or {}), journal_line_id=_journal_line_id(row)))
+    for row in listed:
+        if row.get("report_as") in _REPORT_ONLY:
+            exceptions.append(ExceptionItem(row["report_as"], (row["row_id"],), (), Decimal("0"), _REPORT_ONLY[row["report_as"]], dict(evidence_reference or {})))
     status = "exceptions" if exceptions else "matched"
     return ReconciliationResult(normalize_kind(kind), source_total, matched_total, exception_total, "source_row_amount", tuple(matches), tuple(exceptions), status)
 
@@ -775,23 +787,25 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
 
 
 def mark_amended_invoices(files: Sequence[tuple[Mapping[str, Any], list[dict[str, Any]]]]) -> None:
-    """Point each GSTR-2B invoice at the B2BA row that amends it, across all (metadata, rows) files of one import.
+    """Point each GSTR-2B document at the row that amends it, across all (metadata, rows) files of one import.
 
     Both rows hold full values, so matching skips the original; it stays in the stored source rows.
     """
-    live: dict[tuple[str, str, str], dict[str, Any]] = {}
+    live: dict[tuple[str, ...], dict[str, Any]] = {}
     portal = [item for item in files if item[0].get("source_family") == "gstr2b_portal"]
     for _, rows in sorted(portal, key=lambda item: _return_month(item[0].get("tax_period"), item[0].get("financial_year")) or ""):
-        for row in sorted(rows, key=lambda item: item.get("section") == "B2BA"):  # a month's own invoices before its amendments
-            if row.get("document_type") != "Invoice":
-                continue
-            gstin = _norm(row.get("gstin"))
-            if row.get("section") == "B2BA":
-                original = (gstin, _norm(row["original_invoice_number"]), row["original_invoice_date"])
+        documents = [(row["section"].removesuffix("(Rejected)"), row) for row in rows if not row.get("report_as")]
+        for section, row in sorted(documents, key=lambda item: item[0].endswith("A")):  # a month's own documents before its amendments
+            # Sheet names pair up: B2B and B2BA, ISD and ISDA, IMPG and IMPGA.
+            family = (section.removesuffix("A"), _norm(row.get("gstin")), _norm(row.get("port_code")))
+            revised = (*family, _norm(row["invoice_number"]), row["invoice_date"])
+            if section.endswith("A"):
+                # An amended bill of entry keeps its number and date.
+                original = (*family, _norm(row["original_invoice_number"]), row["original_invoice_date"]) if "original_invoice_number" in row else revised
                 if original in live:
                     live[original]["superseded_by_row"] = row["row_id"]
                 live[original] = row  # a later amendment may name either the first or the revised number
-            live[(gstin, _norm(row["invoice_number"]), row["invoice_date"])] = row
+            live[revised] = row
 
 
 def result_for_kind(kind: str, source_rows: Iterable[Mapping[str, Any]], book_rows: Iterable[Mapping[str, Any]], **options: Any) -> ReconciliationResult:
@@ -846,6 +860,15 @@ _RETURN_TABLE_LABELS = {
     "4A": "B2B supplies", "4B": "B2B supplies under reverse charge", "5": "B2C large invoices", "6A": "Exports",
     "6B": "Supplies to SEZ", "6C": "Deemed exports", "7": "B2C others", "8": "Nil-rated, exempted and non-GST",
     "9B-CDNR": "Credit / debit notes (registered)", "9B-CDNUR": "Credit / debit notes (unregistered)", "5 + 7": "B2C supplies",
+    "3.1.1(i)": "E-commerce supplies taxed on the operator, s.9(5)",
+    "3.1.1(ii)": "Supplies through an e-commerce operator, s.9(5)",
+    "4D(1)": "ITC reclaimed after earlier reversal",
+    "4D(2)": "Ineligible ITC: s.16(4) and place of supply",
+    "9A": "Amended invoices: change in value and tax",
+    "9C": "Amended credit / debit notes: change in value and tax",
+    "10": "Amended B2C others: change in value and tax",
+    "11A": "Advances received, amended: change in value and tax",
+    "11B": "Advances adjusted, amended: change in value and tax",
 }
 _RETURN_COLUMNS = (("taxable_value", "Taxable value"), ("value", "Value"), ("igst", "IGST"), ("cgst", "CGST"), ("sgst", "SGST"), ("cess", "Cess"), ("nil", "Nil"), ("exempted", "Exempted"), ("non_gst", "Non-GST"))
 _MONTH_NAMES = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
@@ -1000,7 +1023,7 @@ def return_summaries(reconciliation: Any) -> list[dict[str, Any]]:
             covered = ", ".join(_month_label(m) for m in sorted(register))
             books_note = f"{register_name} has no rows for {_month_label(month) if month else _str(summary.get('period')) or 'this period'}; its rows are dated {covered}. Upload the register for this month to compare."
         form = str(summary.get("form") or "").upper().replace("GSTR", "GSTR-") if summary else None
-        out.append({"file": source.original_filename, "form": form, "period": _str((summary or {}).get("period")), "gstin": _str((summary or {}).get("gstin")), "error": error, "columns": columns, "rows": rows, "has_books": any(row["books"] is not None for row in rows), "books_from": books_from, "books_note": books_note})
+        out.append({"file": source.original_filename, "form": form, "period": _str((summary or {}).get("period")), "gstin": _str((summary or {}).get("gstin")), "error": error, "columns": columns, "rows": rows, "has_books": any(row["books"] is not None for row in rows), "books_from": books_from, "books_note": books_note, "not_read": f"Tables not read from this PDF: {', '.join(summary['not_read'])}. Check them on the return itself." if summary and summary.get("not_read") else None})
     return out
 
 
@@ -1017,8 +1040,9 @@ def _return_sheet(book: Any, summaries: list[dict[str, Any]]) -> None:
             _append(sheet, ("Note", item["error"]))
             continue
         _append(sheet, ("Books figures", item["books_from"] if item["has_books"] else "none: add the books to compare"))
-        if item["books_note"]:
-            _append(sheet, ("Note", item["books_note"]))
+        for note in (item["books_note"], item["not_read"]):
+            if note:
+                _append(sheet, ("Note", note))
         _append(sheet, ())
         header = ["Table", "Description"]
         for _, label in item["columns"]:

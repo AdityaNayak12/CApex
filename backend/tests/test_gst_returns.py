@@ -30,7 +30,7 @@ def test_gstr2b_portal_workbook_becomes_canonical_reconciliation_rows():
     assert status == "validated" and media.endswith("spreadsheetml.sheet")
     assert meta["source_family"] == "gstr2b_portal"
     assert (meta["gstin"], meta["tax_period"], meta["financial_year"]) == (fx.COMPANY["gstin"], "January", "2025-26")
-    assert meta["sections"] == {"B2B": 10, "B2BA": 0, "B2B-CDNR": 1, "B2B(Rejected)": 1}
+    assert meta["sections"] == {name: {"B2B": 10, "B2B-CDNR": 1, "B2B(Rejected)": 1}.get(name, 0) for name in gst_returns._REQUIRED}
     assert meta["itc_available_b2b"] == {h: format(v, "f") for h, v in fx.figures()["itc_b2b_ims"].items()}
 
     by_number = defaultdict(list)
@@ -67,9 +67,9 @@ def test_gstr2b_renamed_column_is_rejected_by_name():
 
 def test_gstr2b_unsupported_section_with_rows_is_rejected_not_skipped():
     workbook = fx.gstr2b_workbook()
-    workbook["B2B-CDNRA"]["A8"] = "CN-OLD-1"
+    workbook["B2B-DNRA"]["A8"] = "DN-OLD-1"
 
-    with pytest.raises(ValueError, match="sheet 'B2B-CDNRA' has 1 row"):
+    with pytest.raises(ValueError, match="sheet 'B2B-DNRA' has 1 row"):
         _parse_2b(workbook)
 
 
@@ -124,6 +124,132 @@ def test_gstr2b_amendment_without_its_references_names_the_row(cell, message):
 
     with pytest.raises(ValueError, match=f"'B2BA' row 8: {message}"):
         _parse_2b(workbook)
+
+
+# Column numbers (1-based) in the portal layout: GSTIN, document number, date, document value, taxable value, first tax column
+# (IGST), original number, plus the document type or type of amendment to write.
+SHEETS = {
+    "B2B-CDNRA": (4, 6, 9, 10, 13, 14, 2, {1: "Credit Note", 3: "01/12/2025", 7: "Credit Note", 12: "No", 26: "Yes"}),
+    "ECO": (1, 3, 5, 6, 8, 9, None, {4: "Invoice", 15: "Yes"}),
+    "ECOA": (3, 5, 7, 8, 10, 11, 1, {2: "01/12/2025", 6: "Invoice", 23: "Yes"}),
+    "ISD": (1, 4, 5, None, None, 8, None, {3: "ISD Invoice", 14: "Yes"}),
+    "ISDA": (4, 7, 8, None, None, 11, 2, {1: "ISD Invoice", 3: "01/12/2025", 6: "ISD Invoice", 17: "Yes"}),
+    "IMPG": (None, 3, 4, None, 5, 6, None, {1: "02/01/2026", 2: "INDEL4"}),
+    "IMPGA": (None, 3, 4, None, 5, 6, None, {1: "02/01/2026", 2: "INDEL4", 8: "Value"}),
+    "IMPGSEZ": (1, 5, 6, None, 7, 8, None, {3: "02/01/2026", 4: "INDEL4"}),
+    "IMPGSEZA": (1, 5, 6, None, 7, 8, None, {3: "02/01/2026", 4: "INDEL4", 10: "GSTIN"}),
+    "B2B (ITC Reversal)": (1, 3, 5, 6, 9, 10, None, {8: "No"}),
+    "B2BA (ITC Reversal)": (3, 5, 7, 8, 11, 12, 1, {2: "01/12/2025", 10: "No"}),
+    "B2B-DNR": (1, 3, 6, 7, 10, 11, None, {4: "Debit Note", 9: "No"}),
+    "B2BA(Rejected)": (3, 5, 7, 8, 10, 11, 1, {2: "01/12/2025"}),
+    "B2B-CDNR(Rejected)": (1, 3, 6, 7, 9, 10, None, {4: "Credit Note"}),
+    "B2B-CDNRA(Rejected)": (4, 6, 9, 10, 12, 13, 2, {1: "Credit Note", 3: "01/12/2025", 7: "Credit Note"}),
+    "ECO(Rejected)": (1, 3, 5, 6, 8, 9, None, {4: "Invoice"}),
+    "ECOA(Rejected)": (3, 5, 7, 8, 10, 11, 1, {2: "01/12/2025", 6: "Invoice"}),
+    "ISD(Rejected)": (1, 4, 5, None, None, 8, None, {3: "ISD Invoice"}),
+    "ISDA(Rejected)": (4, 7, 8, None, None, 11, 2, {1: "ISD Invoice", 3: "01/12/2025", 6: "ISD Invoice"}),
+}
+REPORTED = {"B2B (ITC Reversal)": "ITC_REVERSAL", "B2BA (ITC Reversal)": "ITC_REVERSAL", "B2B-DNR": "ITC_REVERSAL", "IMPGSEZA": "BOE_GSTIN_AMENDED",
+            "B2BA(Rejected)": "AMENDMENT_REJECTED", "B2B-CDNRA(Rejected)": "AMENDMENT_REJECTED", "ECOA(Rejected)": "AMENDMENT_REJECTED", "ISDA(Rejected)": "AMENDMENT_REJECTED"}
+
+
+def _add_row(workbook, name, number="DOC-1"):
+    """One document of taxable value 1000 with IGST 180 (cess 7 on every sheet)."""
+    gstin, number_col, date, value, taxable, tax, original, extra = SHEETS[name]
+    imports = name.startswith("IMPG")
+    cells = {gstin: fx.SUPPLIERS["S3"][2], number_col: number, date: "05/01/2026", value: 1187, taxable: 1000, tax: 180, tax + (1 if imports else 3): 7, original: "OLD-1", **extra}
+    sheet = workbook[name]
+    row = 8 if sheet["A5"].value == "Original Details" else 7
+    for column, cell in cells.items():
+        if column:
+            sheet.cell(row, column).value = cell
+    return workbook
+
+
+def test_every_detail_sheet_but_one_is_covered():
+    layout = {sheet["title"] for sheet in json.loads(fx.LAYOUT.read_text())} - gst_returns._SUMMARY_SHEETS
+    assert layout - set(gst_returns._REQUIRED) == {"B2B-DNRA"}
+    assert set(SHEETS) | {"B2B", "B2BA", "B2B-CDNR", "B2B(Rejected)"} == set(gst_returns._REQUIRED)
+
+
+@pytest.mark.parametrize("name", SHEETS)
+def test_gstr2b_reads_each_remaining_sheet(name):
+    rows, _, _, meta, _ = _parse_2b(_add_row(fx.gstr2b_workbook(), name))
+
+    [row] = [row for row in rows if row["section"] == name]
+    gstin, _, _, _, taxable, _, original, _ = SHEETS[name]
+    assert (row["invoice_number"], row["invoice_date"]) == ("DOC-1", "05/01/2026")
+    assert [_money(row[f]) for f in ("igst", "cgst", "sgst", "cess", "tax_amount")] == [180, 0, 0, 7, 187]
+    assert _money(row["invoice_value"]) == (1187 if taxable else 187)
+    assert ("taxable_amount" in row) == bool(taxable)
+    assert row.get("gstin") == (fx.SUPPLIERS["S3"][2] if gstin else None)
+    assert row.get("original_invoice_number") == ("OLD-1" if original else None)
+    assert row.get("report_as") == REPORTED.get(name)
+    assert row.get("ims_status") == ("Rejected" if name.endswith("(Rejected)") else None)
+    assert meta["sections"][name] == 1
+
+
+@pytest.mark.parametrize("name", REPORTED)
+def test_reversals_and_rejected_amendments_are_reported_and_leave_the_book_row_alone(name):
+    source, *_ = _parse_2b(_add_row(fx.gstr2b_workbook(), name, number="BPA-7781"))  # an invoice that is in B2B and in the books
+    books, *_ = parse_reconciliation_file("register.xlsx", fx.purchase_register_xlsx())
+
+    result = result_for_kind("gst_2b_purchases", source, books)
+
+    assert len(result.matches) == 9
+    [reported] = [item for item in result.exceptions if item.code == REPORTED[name]]
+    assert reported.source_row_ids[0].startswith(f"2B:{name}:") and reported.source_amount == 0
+    assert result.source_total == result.matched_total + result.exception_total
+
+
+def test_gstr2b_from_before_ims_with_one_row_per_rate():
+    workbook = fx.gstr2b_workbook()
+    for row in workbook["ITC Available"].iter_rows():
+        for cell in row:
+            if isinstance(cell.value, str):
+                cell.value = cell.value.replace(" (IMS)", "")
+    sheet = workbook["B2B"]
+    sheet["T5"] = "Rate(%)"  # stands in for the IRN column, which older files lack
+    first = [cell.value for cell in sheet[7]]
+    last = sheet.max_row + 1
+    for column, value in enumerate(first, start=1):
+        sheet.cell(last, column).value = value
+    for column in (9, 10):  # split taxable value and IGST of the first invoice over two rate rows
+        sheet.cell(7, column).value = first[column - 1] / 4
+        sheet.cell(last, column).value = first[column - 1] * 3 / 4
+
+    rows, _, _, meta, _ = _parse_2b(workbook)
+
+    [invoice] = [row for row in rows if row["invoice_number"] == first[2]]
+    assert (_money(invoice["taxable_amount"]), _money(invoice["igst"]), _money(invoice["invoice_value"])) == (Decimal(str(first[8])), Decimal(str(first[9])), Decimal(str(first[5])))
+    assert meta["sections"]["B2B"] == 10
+
+
+def test_a_changed_header_on_an_empty_sheet_does_not_block_the_file():
+    workbook = fx.gstr2b_workbook()
+    workbook["ISD"]["A5"] = "Something else"
+    _parse_2b(workbook)
+
+    _add_row(workbook, "ISD")
+    with pytest.raises(ValueError, match="'ISD' is missing expected columns for: gstin"):
+        _parse_2b(workbook)
+
+
+def test_amended_notes_and_bills_of_entry_replace_their_originals():
+    def row(row_id, section, number, **extra):
+        return {"row_id": row_id, "section": section, "gstin": "G1", "invoice_number": number, "invoice_date": "01/01/2026", **extra}
+
+    january = [row("i", "B2B", "7"), row("n", "B2B-CDNR", "7"), row("b", "IMPG", "7", port_code="INDEL4"), row("p", "IMPG", "7", port_code="INBOM4"), row("r", "B2B-CDNR(Rejected)", "8")]
+    february = [
+        row("na", "B2B-CDNRA", "7A", original_invoice_number="7", original_invoice_date="01/01/2026"),
+        row("ba", "IMPGA", "7", port_code="INDEL4"),
+        row("ra", "B2BA(Rejected)", "7B", original_invoice_number="7", original_invoice_date="01/01/2026", report_as="AMENDMENT_REJECTED"),
+        row("rn", "B2B-CDNRA", "8", original_invoice_number="8", original_invoice_date="01/01/2026"),
+    ]
+    mark_amended_invoices([({"source_family": "gstr2b_portal", "tax_period": month, "financial_year": "2025-26"}, rows) for month, rows in (("January", january), ("February", february))])
+
+    # Invoice 7 stays: its amendment was rejected, and note 7 and the other port's bill of entry only share its number.
+    assert {r["row_id"]: r["superseded_by_row"] for r in (*january, *february) if "superseded_by_row" in r} == {"n": "na", "b": "ba", "r": "rn"}
 
 
 def test_a_later_amendment_replaces_the_invoice_and_any_earlier_amendment():
@@ -212,6 +338,45 @@ def test_gstr1_pdf_figures_are_extracted_including_indian_digit_grouping():
     assert _money(summary["tables"]["8"]["exempted"]) == expected["8"]["exempted"]
     assert summary["tables"]["9B-CDNR"]["records"] == 0
     assert _money(summary["total_liability"]["value"]) == expected["4A"]["value"] + expected["7"]["value"] + expected["8"]["value"]
+
+
+def _pdf_text(content):
+    from pypdf import PdfReader
+
+    return "\n".join(page.extract_text() for page in PdfReader(io.BytesIO(content)).pages)
+
+
+def test_gstr3b_ecommerce_and_other_itc_tables_are_read_when_the_form_has_them():
+    text = _pdf_text(fx.gstr3b_pdf())
+    summary = gst_returns.parse_gstr3b_text(text)
+    assert summary["tables"]["3.1.1(i)"] == {"taxable_value": "0.00", **{h: "0.00" for h in HEADS}}
+    assert summary["tables"]["4D(1)"] == summary["tables"]["4D(2)"] == {h: "0.00" for h in HEADS}
+    assert summary["not_read"] == ["3.1.1(ii)", "3.2", "5", "5.1", "6.1"]
+
+    seller = "(ii) Taxable supplies made by registered person through electronic commerce operator, on which electronic commerce operator is required to pay tax u/s 9(5) [to be furnished by the registered person making supplies through electronic commerce operator] 5,000.00 - - - -"
+    filled = gst_returns.parse_gstr3b_text(text.replace("3.2 Out of", seller + "\n3.2 Out of"))
+    assert filled["tables"]["3.1.1(ii)"] == {"taxable_value": "5000.00", **dict.fromkeys(HEADS)}
+    assert filled["not_read"] == ["3.2", "5", "5.1", "6.1"]
+
+
+def test_gstr1_amendment_tables_are_added_up_and_unread_tables_with_amounts_are_named():
+    text = _pdf_text(fx.gstr1_pdf())
+    plain = gst_returns.parse_gstr1_text(text)
+    assert plain["tables"]["9A"] == {"value": "0.00", **{h: "0.00" for h in HEADS}} and plain["not_read"] == []
+
+    extra = """9A - Amendment to inter-state supplies made to unregistered person in returns of earlier tax periods in table 5 - B2CL (Large)
+Amended amount - Total 1 Invoice 9,000.00 1,620.00 0.00
+Net differential amount (Amended - Original) -1,000.00 -180.00 0.00
+11A(1), 11A(2) - Advances received for which invoice has not been issued
+Total 1 Net Value 700.00 126.00 0.00 0.00 0.00
+9B - Credit/Debit Notes (Registered)"""
+    changed = text.replace("Net differential amount (Amended - Original) 0.00 0.00 0.00 0.00 0.00", "Net differential amount (Amended - Original) 5,000.00 0.00 450.00 450.00 0.00").replace("9B - Credit/Debit Notes (Registered)", extra)
+    assert changed.count("Net differential amount") == 2
+    summary = gst_returns.parse_gstr1_text(changed)
+
+    assert summary["tables"]["9A"] == {"value": "4000.00", "igst": "-180.00", "cgst": "450.00", "sgst": "450.00", "cess": "0.00"}
+    assert summary["not_read"] == ["11A"]
+    assert {code: values for code, values in summary["tables"].items() if code != "9A"} == {code: values for code, values in plain["tables"].items() if code != "9A"}
 
 
 def test_returns_tie_to_each_other():

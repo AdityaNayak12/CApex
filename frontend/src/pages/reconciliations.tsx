@@ -707,6 +707,7 @@ export function ReconDetailPage() {
             {sum.error ??
               `${sum.gstin ?? "GSTIN not read"} · ${sum.period ?? "period not read"}. A PDF is not matched line by line: ${sum.hasBooks ? `the books figures under each table are ${sum.booksFrom}; figures in red differ. Review them` : "compare these totals with the books"}, then record the outcome above. To match invoice by invoice, upload the portal Excel export as its own reconciliation.`}
             {sum.booksNote && <div className="mt-1 text-high">{sum.booksNote}</div>}
+            {sum.notRead && <div className="mt-1">{sum.notRead}</div>}
           </div>
           {sum.rows.length > 0 && (
             <table className="w-full">
