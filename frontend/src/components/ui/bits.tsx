@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import { Check, ChevronRight, X } from "lucide-react";
+import { X } from "lucide-react";
 import { useRef } from "react";
 import { Link } from "wouter";
 
@@ -151,34 +151,25 @@ const flowSteps = [
   { key: "pack", label: "Audit pack", to: "/app/audit-pack" },
 ];
 
+// Shows where this page sits in the audit, never what is finished: the rail has no data to know that.
 export function FlowRail({ active }: { active: string }) {
-  const idx = flowSteps.findIndex((s) => s.key === active);
   return (
-    <div className="mb-5 flex items-center gap-1 overflow-x-auto rounded-[10px] border bg-card px-3 py-2">
+    <div className="mb-5 flex flex-wrap items-center justify-between gap-y-1 rounded-[10px] border bg-card p-2">
       {flowSteps.map((s, i) => {
-        const done = i < idx;
-        const cur = i === idx;
+        const cur = s.key === active;
         return (
-          <div key={s.key} className="flex items-center gap-1">
-            <Link
-              to={s.to}
-              className={cn(
-                "flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] whitespace-nowrap transition-colors hover:bg-elevated",
-                cur ? "bg-teal/15 font-semibold text-teal" : done ? "text-foreground" : "text-muted-foreground",
-              )}
-            >
-              <span
-                className={cn(
-                  "mono flex size-4 items-center justify-center rounded-full text-[9px]",
-                  cur ? "bg-teal text-ink-900" : done ? "bg-success/20 text-success" : "bg-muted text-muted-foreground",
-                )}
-              >
-                {done ? <Check className="size-2.5" /> : i + 1}
-              </span>
-              {s.label}
-            </Link>
-            {i < flowSteps.length - 1 && <ChevronRight className="size-3 shrink-0 text-muted-foreground/50" />}
-          </div>
+          <Link
+            key={s.key}
+            to={s.to}
+            aria-current={cur ? "step" : undefined}
+            className={cn(
+              "flex items-center gap-1 rounded-md p-1 text-[11px] whitespace-nowrap transition-colors hover:bg-elevated @7xl:text-[12px]",
+              cur ? "bg-teal/15 font-semibold text-teal" : "text-muted-foreground",
+            )}
+          >
+            <span className={cn("mono flex size-4 items-center justify-center rounded-full text-[9px]", cur ? "bg-teal text-ink-900" : "bg-muted text-muted-foreground")}>{i + 1}</span>
+            {s.label}
+          </Link>
         );
       })}
     </div>
