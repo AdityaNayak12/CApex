@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import OrderedDict
 from datetime import date
 from decimal import Decimal
 import functools
@@ -16,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import String, cast, delete, func, or_, select
 from sqlalchemy.orm import Session
 
+from app import build_process
 from app.audit.activity import append_activity, require_role, get_engagement
 from app.audit.immutability import require_mutable_engagement
 from app.audit.analytics import build_schedule_iii
@@ -41,7 +41,7 @@ from app.errors import public_detail
 from app.financials import formatpack
 from app.ingestion.datasets import dataset_summary
 from app.ingestion.limits import MAX_UPLOAD_BYTES, UploadTooLargeError, read_upload_limited
-from app.rendered_json import cached_json
+from app.rendered_json import cached_json, cached_value, encode
 from app.ingestion.trial_balance import TrialBalanceFormatError, compare_to_books, read_trial_balance_xlsx
 
 
@@ -143,6 +143,7 @@ def _line_due_date() -> Any:
 
 # One full-year build at a time per process: each needs ~450 MB, and two at once (the
 # Analytics page asks for analytics and statements together) ran the 1 GB container out of memory.
+# Reports and exports run in the build process (app/build_process.py), so at most two run at once in all.
 _HEAVY_BUILD = threading.RLock()
 
 
@@ -330,10 +331,6 @@ def _persist_findings(db: Session, engagement: Engagement, report: dict[str, Any
         ))
 
 
-# Built reports by (engagement, inputs stamp), oldest first. A full-year report is large, so hold only a few.
-_REPORTS: OrderedDict[tuple[int, str], dict[str, Any]] = OrderedDict()
-_REPORTS_HELD = 4
-_REPORTS_LOCK = threading.Lock()
 # New per process: a deploy may change how reports are built, so an ETag from the last one must not match.
 _PROCESS_TOKEN = secrets.token_hex(8)
 
@@ -355,7 +352,8 @@ def _inputs_stamp(db: Session, engagement: Engagement) -> str:
         return list(db.execute(select(func.count(model.id), func.max(model.id)).where(model.entity_id == entity_id)).one())
 
     parts = [
-        _PROCESS_TOKEN, engagement.id, engagement.period_start, engagement.period_end,
+        _PROCESS_TOKEN, engagement.id,
+        rows(select(Engagement.period_start, Engagement.period_end).where(Engagement.id == engagement.id)),  # not the loaded object, which may be older than the build
         rows(
             select(
                 ImportBatch.id, ImportBatch.status, ImportBatch.kind, ImportBatch.source_family, ImportBatch.content_sha256,
@@ -375,32 +373,19 @@ def _inputs_stamp(db: Session, engagement: Engagement) -> str:
 
 
 def _report(db: Session, engagement: Engagement) -> dict[str, Any]:
-    """The cached report while its inputs are unchanged; otherwise build it. Callers must not mutate it."""
-    key = (engagement.id, _inputs_stamp(db, engagement))
-    with _REPORTS_LOCK:
-        report = _REPORTS.get(key)
-        if report is not None:
-            _REPORTS.move_to_end(key)
-            return report
-    return _build_report(db, engagement, key)
+    """The report as /analytics sends it, for the routes that answer with one part of it."""
+    return cached_value(lambda: _inputs_stamp(db, engagement), lambda: build_process.run(db, analytics_body, engagement.id))
 
 
 @one_heavy_build_at_a_time
-def _build_report(db: Session, engagement: Engagement, key: tuple[int, str]) -> dict[str, Any]:
-    with _REPORTS_LOCK:
-        if key in _REPORTS:  # another request built it while this one waited for the lock
-            return _REPORTS[key]
-    dataset = _dataset_for_engagement(db, engagement)
-    report = build_schedule_iii(dataset, entity_id=engagement.entity_id)
+def analytics_body(db: Session, engagement_id: int) -> bytes:
+    """Build and encode the report, and save its findings. Runs in the build process."""
+    engagement = db.get(Engagement, engagement_id)
+    report = build_schedule_iii(_dataset_for_engagement(db, engagement), entity_id=engagement.entity_id)
     _persist_findings(db, engagement, report)
     if db.new:  # a repeat visit finds nothing new, so skip the write
         db.commit()
-    # Cached only once its findings are saved: a cache hit skips the persist.
-    with _REPORTS_LOCK:
-        _REPORTS[key] = report
-        while len(_REPORTS) > _REPORTS_HELD:
-            _REPORTS.popitem(last=False)
-    return report
+    return encode(jsonable_encoder(report))
 
 
 @router.get("/engagements/{engagement_id}/analytics")
@@ -412,7 +397,7 @@ def get_analytics(
 ):
     engagement = get_engagement(db, engagement_id, current_user)
     _entity(db, engagement, current_user)
-    return cached_json(request, lambda: _inputs_stamp(db, engagement), lambda: jsonable_encoder(_report(db, engagement)))
+    return cached_json(request, lambda: _inputs_stamp(db, engagement), lambda: build_process.run(db, analytics_body, engagement.id))
 
 
 _TB_FINDING = {

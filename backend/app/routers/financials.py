@@ -6,11 +6,11 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, defer
 
+from app import build_process
 from app.audit.activity import append_activity, require_role
 from app.audit.immutability import require_mutable_engagement
 from app.audit.planning import Engagement
@@ -23,7 +23,7 @@ from app.financials.models import Adjustment, Disclosure, FinancialStatementDraf
 from app.financials.pdf import to_pdf
 from app.financials.render import to_xlsx
 from app.ingestion.datasets import dataset_summary
-from app.rendered_json import cached_json
+from app.rendered_json import cached_json, encode
 from app.routers.analytics import _dataset_for_engagement, _financial_year, _inputs_stamp, one_heavy_build_at_a_time
 from app.routers.reconciliations import WRITE_ROLES, _engagement
 from app.errors import public_detail
@@ -184,7 +184,7 @@ def get_mapping(engagement_id: int, request: Request, db: Session = Depends(get_
     """Every ledger in this year's trial balance with its mapping and the engine's suggestion."""
     engagement = _engagement(db, engagement_id, current_user)
     pack = _pack(db, engagement)
-    return cached_json(request, lambda: engine.digest(["mapping", _books_stamp(db, engagement, pack)]), lambda: _mapping_rows(db, engagement, pack))
+    return cached_json(request, lambda: engine.digest(["mapping", _books_stamp(db, engagement, pack)]), lambda: encode(_mapping_rows(db, engagement, pack)))
 
 
 def _books_stamp(db: Session, engagement: Engagement, pack: formatpack.FormatPack) -> list[Any]:
@@ -587,19 +587,16 @@ def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[
     )
 
 
-def _respond(db: Session, engagement: Engagement, statements: dict[str, Any], format: str, filename: str, version: str | None = None):
-    if format in ("xlsx", "pdf"):
-        entity = db.get(Entity, engagement.entity_id)
-        try:
-            forms = formatpack.load(statements["pack"]["pack"]).forms
-        except formatpack.FormatPackError:
-            forms = {}
-        meta = {"entity": entity.name, "constitution": entity.constitution, "period_end": (statements.get("period") or {}).get("end") or engagement.period_end, "version": version}
+def _file(db: Session, engagement: Engagement, statements: dict[str, Any], format: str, filename: str, version: str | None = None) -> Response:
+    entity = db.get(Entity, engagement.entity_id)
+    try:
+        forms = formatpack.load(statements["pack"]["pack"]).forms
+    except formatpack.FormatPackError:
+        forms = {}
+    meta = {"entity": entity.name, "constitution": entity.constitution, "period_end": (statements.get("period") or {}).get("end") or engagement.period_end, "version": version}
     if format == "xlsx":
         return Response(content=to_xlsx(statements, meta, forms), media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"'})
-    if format == "pdf":
-        return Response(content=to_pdf(engine.jsonable(statements), meta, forms), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"'})
-    return JSONResponse(_statements_json(statements))
+    return Response(content=to_pdf(engine.jsonable(statements), meta, forms), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"'})
 
 
 def _statements_json(statements: dict[str, Any]) -> dict[str, Any]:
@@ -611,8 +608,19 @@ def _statements_json(statements: dict[str, Any]) -> dict[str, Any]:
 def get_statements(engagement_id: int, request: Request, include_proposed: bool = False, format: Format = "json", db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     if format == "json":
-        return cached_json(request, lambda: _statements_stamp(db, engagement, include_proposed), lambda: _statements_json(_build(db, engagement, include_proposed)))
-    return _respond(db, engagement, _build(db, engagement, include_proposed), format, f"financial-statements-draft-{engagement.id}")
+        return cached_json(request, lambda: _statements_stamp(db, engagement, include_proposed), lambda: build_process.run(db, statements_body, engagement.id, include_proposed))
+    return build_process.run(db, statements_file, engagement.id, include_proposed, format)
+
+
+def statements_body(db: Session, engagement_id: int, include_proposed: bool) -> bytes:
+    """Runs in the build process."""
+    return encode(_statements_json(_build(db, db.get(Engagement, engagement_id), include_proposed)))
+
+
+def statements_file(db: Session, engagement_id: int, include_proposed: bool, format: str) -> Response:
+    """Runs in the build process."""
+    engagement = db.get(Engagement, engagement_id)
+    return _file(db, engagement, _build(db, engagement, include_proposed), format, f"financial-statements-draft-{engagement.id}")
 
 
 def _draft_summary(row: FinancialStatementDraft) -> dict[str, Any]:
@@ -663,9 +671,15 @@ def compare_drafts(engagement_id: int, from_id: int = Query(alias="from"), to_id
 @router.get("/engagements/{engagement_id}/financials/drafts/{draft_id}")
 def get_draft(engagement_id: int, draft_id: int, format: Format = "json", db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
-    row = db.scalar(select(FinancialStatementDraft).where(FinancialStatementDraft.id == draft_id, FinancialStatementDraft.engagement_id == engagement.id))
+    row = db.scalar(select(FinancialStatementDraft).options(defer(FinancialStatementDraft.statements)).where(FinancialStatementDraft.id == draft_id, FinancialStatementDraft.engagement_id == engagement.id))
     if row is None:
         raise HTTPException(status_code=404, detail="Draft not found")
     if format != "json":
-        return _respond(db, engagement, row.statements, format, f"financial-statements-v{row.version}-{engagement.id}", f"v{row.version}")
+        return build_process.run(db, draft_file, row.id, format)
     return {**_draft_summary(row), "statements": row.statements}
+
+
+def draft_file(db: Session, draft_id: int, format: str) -> Response:
+    """Runs in the build process."""
+    row = db.get(FinancialStatementDraft, draft_id)
+    return _file(db, db.get(Engagement, row.engagement_id), row.statements, format, f"financial-statements-v{row.version}-{row.engagement_id}", f"v{row.version}")
