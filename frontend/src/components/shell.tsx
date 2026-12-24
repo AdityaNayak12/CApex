@@ -9,6 +9,7 @@ import { NotificationBell } from "./NotificationBell";
 import { datasetPillState } from "../lib/live/dataset";
 import { ChevronDown, FileCheck2, Moon, PanelLeftClose, PanelLeftOpen, Search, Sun, UserRound } from "lucide-react";
 import { navGroups as groups } from "./nav";
+import { PageGuide } from "./PageGuide";
 import { CommandPalette } from "./CommandPalette";
 import { UserMenu } from "./UserMenu";
 import { isMacPlatform } from "../lib/platform";
@@ -98,6 +99,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const { theme, toggle } = useTheme();
   const { user: authUser, activeEngagement, activeEntity, activePeriod, lastIngestion, periodsLoading, periodsError } = useSession();
   const firmName = authUser?.organization_name ?? "";
+  const role = authUser?.role ?? null;
   const fy = fiscalYearLabel(activeEngagement?.period_start, activeEngagement?.period_end);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -249,7 +251,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
         {/* Capped, centred column: hiding the sidebar adds margin instead of stretching the page.
             @container lets page grids break on this column's width, not the window's. */}
         <main className="@container flex-1 overflow-y-auto p-6">
-          <div className="mx-auto w-full max-w-[1440px]">{children}</div>
+          <div className="mx-auto w-full max-w-[1440px]">
+            <PageGuide path={loc} role={role} />
+            {children}
+          </div>
         </main>
       </div>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
