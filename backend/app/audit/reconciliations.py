@@ -1057,6 +1057,10 @@ def _return_sheet(book: Any, summaries: list[dict[str, Any]]) -> None:
             _append(sheet, (*cells, result))
 
 
+# The field each rule compares, where it is not the row's total: showing the total there reads as a zero difference.
+_COMPARED_FIELDS = {"TAXABLE_MISMATCH": "taxable_amount", "TAX_MISMATCH": "tax_amount", "BASE_MISMATCH": "base"}
+
+
 def to_xlsx(reconciliation: Any) -> bytes:
     from openpyxl import Workbook
 
@@ -1096,6 +1100,8 @@ def to_xlsx(reconciliation: Any) -> bytes:
             # One side only: a books-only item carries its signed books amount in source_amount.
             books_only = item.code == BOOKS_ONLY
             books_amount, source_amount = (_number(item.source_amount), None) if books_only else (None, _number(item.source_amount))
+        elif field := _COMPARED_FIELDS.get(item.code):
+            books_amount, source_amount = _number((book_row or {}).get(field)), _number((source_row or {}).get(field))
         else:
             # source_amount is the row's amount on its first exception only (0 on the rest, so totals add up): show each row's own amount.
             books_amount = _number(_amount(book_row, reconciliation.kind)) if book_row else None
