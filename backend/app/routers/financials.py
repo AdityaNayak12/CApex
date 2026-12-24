@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.audit.activity import append_activity, require_role
 from app.audit.immutability import require_mutable_engagement
@@ -542,9 +542,10 @@ def delete_reclass_override(engagement_id: int, override_id: int, db: Session = 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-def _prior_release(db: Session, engagement: Engagement) -> FinancialStatementDraft | None:
+def _prior_release(db: Session, engagement: Engagement, *columns: Any) -> Any:
+    """These columns of last year's latest released draft; `statements` alone can be 13 MB, so ask only for what is used."""
     prior = _prior_engagement(db, engagement)
-    return db.scalar(select(FinancialStatementDraft).where(FinancialStatementDraft.engagement_id == prior.id).order_by(FinancialStatementDraft.version.desc())) if prior else None
+    return db.execute(select(*columns).where(FinancialStatementDraft.engagement_id == prior.id).order_by(FinancialStatementDraft.version.desc()).limit(1)).first() if prior else None
 
 
 def _statements_stamp(db: Session, engagement: Engagement, include_proposed: bool) -> str:
@@ -553,13 +554,13 @@ def _statements_stamp(db: Session, engagement: Engagement, include_proposed: boo
         model = columns[0].class_
         return [list(row) for row in db.execute(select(*columns).where(model.engagement_id == engagement.id).order_by(model.id)).all()]
 
-    prior_release = _prior_release(db, engagement)
+    prior_release = _prior_release(db, engagement, FinancialStatementDraft.id, FinancialStatementDraft.result_fingerprint)
     return engine.digest([
         "statements", include_proposed, _books_stamp(db, engagement, _pack(db, engagement)),
         rows(Adjustment.id, Adjustment.kind, Adjustment.narration, Adjustment.lines),
         rows(Disclosure.form_code, Disclosure.status, Disclosure.payload, Disclosure.reason),
         rows(ReclassOverride.rule, ReclassOverride.ledger_account_id, ReclassOverride.reason),
-        [prior_release.id, prior_release.result_fingerprint] if prior_release else None,
+        list(prior_release) if prior_release else None,
     ])
 
 
@@ -569,7 +570,7 @@ def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[
     pack = _pack(db, engagement)
     dataset = _dataset_for_engagement(db, engagement)
     adjustments = db.scalars(select(Adjustment).where(Adjustment.engagement_id == engagement.id).order_by(Adjustment.id)).all()
-    prior_release = _prior_release(db, engagement)
+    prior_release = _prior_release(db, engagement, FinancialStatementDraft.statements, FinancialStatementDraft.result_fingerprint)
     return engine.build(
         accounts=[_account_payload(a) for a in _accounts(db, engagement).values()],
         snapshots=dataset["snapshots"],
@@ -644,7 +645,7 @@ def release_draft(engagement_id: int, response: Response, db: Session = Depends(
 @router.get("/engagements/{engagement_id}/financials/drafts")
 def list_drafts(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
-    rows = db.scalars(select(FinancialStatementDraft).where(FinancialStatementDraft.engagement_id == engagement.id).order_by(FinancialStatementDraft.version)).all()
+    rows = db.scalars(select(FinancialStatementDraft).options(defer(FinancialStatementDraft.statements)).where(FinancialStatementDraft.engagement_id == engagement.id).order_by(FinancialStatementDraft.version)).all()
     return [_draft_summary(row) for row in rows]
 
 
