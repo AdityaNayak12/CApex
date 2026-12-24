@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -21,7 +22,9 @@ from app.financials import compare, disclosures, engine, formatpack
 from app.financials.models import Adjustment, Disclosure, FinancialStatementDraft, ReclassOverride
 from app.financials.pdf import to_pdf
 from app.financials.render import to_xlsx
-from app.routers.analytics import _dataset_for_engagement, _financial_year, one_heavy_build_at_a_time
+from app.ingestion.datasets import dataset_summary
+from app.rendered_json import cached_json
+from app.routers.analytics import _dataset_for_engagement, _financial_year, _inputs_stamp, one_heavy_build_at_a_time
 from app.routers.reconciliations import WRITE_ROLES, _engagement
 from app.errors import public_detail
 from app.clock import utcnow
@@ -177,11 +180,20 @@ def list_format_packs(current_user: User = Depends(get_current_user)):
 
 
 @router.get("/engagements/{engagement_id}/financials/mapping")
-def get_mapping(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def get_mapping(engagement_id: int, request: Request, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Every ledger in this year's trial balance with its mapping and the engine's suggestion."""
     engagement = _engagement(db, engagement_id, current_user)
-    year = _year(engagement)
     pack = _pack(db, engagement)
+    return cached_json(request, lambda: engine.digest(["mapping", _books_stamp(db, engagement, pack)]), lambda: _mapping_rows(db, engagement, pack))
+
+
+def _books_stamp(db: Session, engagement: Engagement, pack: formatpack.FormatPack) -> list[Any]:
+    """Identity of the books, ledgers and mappings, how the year resolved, and the statement format."""
+    return [_inputs_stamp(db, engagement), dataset_summary(db, engagement.entity_id, _year(engagement)), pack.sha256]
+
+
+def _mapping_rows(db: Session, engagement: Engagement, pack: formatpack.FormatPack) -> dict[str, Any]:
+    year = _year(engagement)
     accounts = _accounts(db, engagement)
     dataset = _dataset_for_engagement(db, engagement, with_lines=False)
     closing: dict[int, Any] = {}
@@ -530,14 +542,34 @@ def delete_reclass_override(engagement_id: int, override_id: int, db: Session = 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+def _prior_release(db: Session, engagement: Engagement) -> FinancialStatementDraft | None:
+    prior = _prior_engagement(db, engagement)
+    return db.scalar(select(FinancialStatementDraft).where(FinancialStatementDraft.engagement_id == prior.id).order_by(FinancialStatementDraft.version.desc())) if prior else None
+
+
+def _statements_stamp(db: Session, engagement: Engagement, include_proposed: bool) -> str:
+    """Identity of everything `_build` reads. Give `_build` a new input and it must be added here too."""
+    def rows(*columns: Any) -> list[list[Any]]:  # columns, not objects: the session would hand back objects it already read
+        model = columns[0].class_
+        return [list(row) for row in db.execute(select(*columns).where(model.engagement_id == engagement.id).order_by(model.id)).all()]
+
+    prior_release = _prior_release(db, engagement)
+    return engine.digest([
+        "statements", include_proposed, _books_stamp(db, engagement, _pack(db, engagement)),
+        rows(Adjustment.id, Adjustment.kind, Adjustment.narration, Adjustment.lines),
+        rows(Disclosure.form_code, Disclosure.status, Disclosure.payload, Disclosure.reason),
+        rows(ReclassOverride.rule, ReclassOverride.ledger_account_id, ReclassOverride.reason),
+        [prior_release.id, prior_release.result_fingerprint] if prior_release else None,
+    ])
+
+
 @one_heavy_build_at_a_time
 def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[str, Any]:
     year = _year(engagement)
     pack = _pack(db, engagement)
     dataset = _dataset_for_engagement(db, engagement)
     adjustments = db.scalars(select(Adjustment).where(Adjustment.engagement_id == engagement.id).order_by(Adjustment.id)).all()
-    prior_engagement = _prior_engagement(db, engagement)
-    prior_release = db.scalar(select(FinancialStatementDraft).where(FinancialStatementDraft.engagement_id == prior_engagement.id).order_by(FinancialStatementDraft.version.desc())) if prior_engagement else None
+    prior_release = _prior_release(db, engagement)
     return engine.build(
         accounts=[_account_payload(a) for a in _accounts(db, engagement).values()],
         snapshots=dataset["snapshots"],
@@ -566,12 +598,19 @@ def _respond(db: Session, engagement: Engagement, statements: dict[str, Any], fo
         return Response(content=to_xlsx(statements, meta, forms), media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"'})
     if format == "pdf":
         return Response(content=to_pdf(engine.jsonable(statements), meta, forms), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"'})
-    return engine.jsonable(statements)
+    return JSONResponse(_statements_json(statements))
+
+
+def _statements_json(statements: dict[str, Any]) -> dict[str, Any]:
+    """Without the adjusted trial balance: a third of the size, and only the Excel, PDF and saved drafts use it."""
+    return engine.jsonable({key: value for key, value in statements.items() if key != "adjusted_trial_balance"})
 
 
 @router.get("/engagements/{engagement_id}/financials/statements", dependencies=[Depends(limit_heavy)])
-def get_statements(engagement_id: int, include_proposed: bool = False, format: Format = "json", db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def get_statements(engagement_id: int, request: Request, include_proposed: bool = False, format: Format = "json", db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
+    if format == "json":
+        return cached_json(request, lambda: _statements_stamp(db, engagement, include_proposed), lambda: _statements_json(_build(db, engagement, include_proposed)))
     return _respond(db, engagement, _build(db, engagement, include_proposed), format, f"financial-statements-draft-{engagement.id}")
 
 

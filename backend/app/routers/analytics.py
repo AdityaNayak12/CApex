@@ -11,8 +11,9 @@ import threading
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import String, cast, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_role, get_engagement
@@ -40,6 +41,7 @@ from app.errors import public_detail
 from app.financials import formatpack
 from app.ingestion.datasets import dataset_summary
 from app.ingestion.limits import MAX_UPLOAD_BYTES, UploadTooLargeError, read_upload_limited
+from app.rendered_json import cached_json
 from app.ingestion.trial_balance import TrialBalanceFormatError, compare_to_books, read_trial_balance_xlsx
 
 
@@ -364,17 +366,17 @@ def _inputs_stamp(db: Session, engagement: Engagement) -> str:
         ),
         size(JournalEntry), size(TrialBalanceSnapshot), size(BalanceCheckpoint),
         rows(
-            select(LedgerAccount.id, LedgerAccount.external_code, LedgerAccount.name, LedgerAccount.group_name, LedgerAccount.normal_balance)
+            select(LedgerAccount.id, LedgerAccount.external_code, LedgerAccount.name, LedgerAccount.group_name, LedgerAccount.normal_balance, cast(LedgerAccount.group_path, String))
             .where(LedgerAccount.entity_id == entity_id).order_by(LedgerAccount.id)
         ),
-        rows(select(AccountMapping.id, AccountMapping.updated_at).where(AccountMapping.entity_id == entity_id).order_by(AccountMapping.id)),
+        rows(select(AccountMapping.id, AccountMapping.updated_at, AccountMapping.line_code, AccountMapping.review_state, AccountMapping.reviewer_notes).where(AccountMapping.entity_id == entity_id).order_by(AccountMapping.id)),
     ]
     return hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()
 
 
-def _report(db: Session, engagement: Engagement, stamp: str | None = None) -> dict[str, Any]:
+def _report(db: Session, engagement: Engagement) -> dict[str, Any]:
     """The cached report while its inputs are unchanged; otherwise build it. Callers must not mutate it."""
-    key = (engagement.id, stamp or _inputs_stamp(db, engagement))
+    key = (engagement.id, _inputs_stamp(db, engagement))
     with _REPORTS_LOCK:
         report = _REPORTS.get(key)
         if report is not None:
@@ -405,19 +407,12 @@ def _build_report(db: Session, engagement: Engagement, key: tuple[int, str]) -> 
 def get_analytics(
     engagement_id: int,
     request: Request,
-    response: Response,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     engagement = get_engagement(db, engagement_id, current_user)
     _entity(db, engagement, current_user)
-    stamp = _inputs_stamp(db, engagement)
-    # no-cache: the browser keeps the report but asks each time; an unchanged one comes back as an empty 304.
-    headers = {"ETag": f'"{stamp}"', "Cache-Control": "private, no-cache"}
-    if stamp in request.headers.get("if-none-match", ""):
-        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
-    response.headers.update(headers)
-    return _report(db, engagement, stamp)
+    return cached_json(request, lambda: _inputs_stamp(db, engagement), lambda: jsonable_encoder(_report(db, engagement)))
 
 
 _TB_FINDING = {
@@ -494,8 +489,8 @@ def compare_client_trial_balance(
 
 
 @router.get("/engagements/{engagement_id}/analytics/schedule-iii")
-def get_schedule_iii(engagement_id: int, request: Request, response: Response, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return get_analytics(engagement_id, request, response, current_user, db)
+def get_schedule_iii(engagement_id: int, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return get_analytics(engagement_id, request, current_user, db)
 
 
 @router.get("/engagements/{engagement_id}/analytics/rollforward")

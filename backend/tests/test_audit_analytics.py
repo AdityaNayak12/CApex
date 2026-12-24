@@ -624,6 +624,7 @@ def test_analytics_report_is_cached_until_its_inputs_change(db_session_fixture, 
     again = client.get(url, headers=auth)
     assert again.json() == first.json()
     assert client.get(f"{url}/rollforward", headers=auth).status_code == 200
+    assert client.get(f"{url}/schedule-iii", headers=auth).json() == first.json()
     assert len(builds) == 1
 
     # A re-sync renames the ledger: the old ETag no longer matches and the report is rebuilt.
