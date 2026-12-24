@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import case, extract, func, select
 from sqlalchemy.orm import Session
 
 from app.audit.activity import append_activity, require_role
@@ -25,7 +25,7 @@ from app.audit.planning import Engagement
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.clock import utcnow
-from app.db.models import AuditException, LedgerAccount, User
+from app.db.models import AuditException, JournalEntry, JournalLine, LedgerAccount, User
 from app.db.session import get_db
 from app.errors import public_detail
 from app.ingestion.limits import MAX_UPLOAD_BYTES, read_upload_limited
@@ -33,25 +33,26 @@ from app.ingestion.source_common import AdapterValidationError
 from app.payroll import rulepack, schedule
 from app.payroll.engine import OWNERS, compute, compute_esi
 from app.payroll.models import PayrollException, PayrollLedgerMapping, PayrollRun, PayrollSource
-from app.payroll.ledgers import payable_role
-from app.payroll.parsers import ACCOUNTS, parse_challans, parse_ecr, parse_esi_return, parse_month, parse_register
-from app.routers.analytics import _dataset_for_engagement, one_heavy_build_at_a_time
+from app.payroll.ledgers import payroll_role
+from app.payroll.parsers import ACCOUNTS, parse_challans, parse_ecr, parse_ecr_pdf, parse_esi_history_pdf, parse_esi_return, parse_month, parse_register
+from app.payroll.pdf import is_pdf
+from app.routers.analytics import _active_snapshots
 from app.routers.reconciliations import WRITE_ROLES, _engagement
 from app.routers.tds import MAX_FILES_PER_UPLOAD, _digest, _jsonable
 
 router = APIRouter(tags=["payroll"])
 Scheme = Literal["pf", "esi"]
 SCHEMES = {
-    "pf": {"name": "PF", "return": "ECR", "parse_return": parse_ecr, "compute": compute},
-    "esi": {"name": "ESI", "return": "ESI contribution file", "parse_return": parse_esi_return, "compute": compute_esi},
+    "pf": {"name": "PF", "return": "ECR", "parse_return": parse_ecr, "parse_return_pdf": parse_ecr_pdf, "compute": compute},
+    "esi": {"name": "ESI", "return": "ESI contribution file", "parse_return": parse_esi_return, "parse_return_pdf": parse_esi_history_pdf, "compute": compute_esi},
 }
 REGISTER = "payroll"  # scheme stored on register sources: one register serves PF and ESI
 BASE = "/engagements/{engagement_id}/payroll"
 PREFIX = BASE + "/{scheme}"
 AMOUNTS = {
     "register": ("gross", "basic_da", "employee_pf", "employee_esi"),
-    "return": ("gross_wages", "epf_wages", "eps_wages", "edli_wages", "ee_share", "eps_share", "er_share", "ncp_days", "refund", "wages"),
-    "challan": ("total", "employee_share", *ACCOUNTS),
+    "return": ("gross_wages", "epf_wages", "eps_wages", "edli_wages", "ee_share", "eps_share", "er_share", "ncp_days", "refund", "wages", "ip_contribution"),
+    "challan": ("total", "employee_share", "penal", *ACCOUNTS),
 }
 
 
@@ -79,13 +80,12 @@ def _source_payload(row: PayrollSource) -> dict[str, Any]:
     return {"id": row.id, "scheme": row.scheme, "kind": row.kind, "original_filename": row.original_filename, "content_sha256": row.content_sha256, "row_count": row.row_count, "rows": row.rows, "meta": row.meta or {}, "created_at": row.created_at}
 
 
-def _store(db: Session, engagement: Engagement, user: User, response: Response, *, scheme: str, kind: str, files: list[UploadFile], parse, key, meta: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """All files stored or none; idempotent on content hash; rejects rows (by `key`) already loaded from another file."""
+def _store(db: Session, engagement: Engagement, user: User, response: Response, *, scheme: str, kind: str, files: list[UploadFile], parse, key) -> list[dict[str, Any]]:
+    """All files stored or none; idempotent on content hash; rejects rows (by `key`) already loaded from another file. `parse` gives (meta, rows)."""
     require_role(user, *WRITE_ROLES)
     require_mutable_engagement(engagement)
     if len(files) > MAX_FILES_PER_UPLOAD:
         raise HTTPException(status_code=413, detail=f"Upload at most {MAX_FILES_PER_UPLOAD} files at a time.")
-    meta = meta or {}
     stored = _sources(db, engagement, scheme, kind)
     loaded = {key(source.meta or {}, row): source.original_filename for source in stored for row in source.rows}
     results, new, seen, total = [], [], set(), 0
@@ -100,15 +100,16 @@ def _store(db: Session, engagement: Engagement, user: User, response: Response, 
         if sha in seen:
             continue
         seen.add(sha)
-        # An ECR names no month, so the same bytes can be two months' return when salaries did not change.
+        try:
+            meta, rows = parse(content, name)
+        except AdapterValidationError as exc:
+            raise HTTPException(status_code=422, detail=f"{name}: {public_detail(exc)}") from exc
+        # An ECR text file names no month, so the same bytes can be two months' return when salaries did not change.
         existing = next((source for source in stored if source.content_sha256 == sha and (source.meta or {}) == meta), None)
         if existing is not None:
             results.append(existing)
             continue
-        try:
-            rows = _jsonable(parse(content, name))
-        except AdapterValidationError as exc:
-            raise HTTPException(status_code=422, detail=f"{name}: {public_detail(exc)}") from exc
+        rows = _jsonable(rows)
         keys = [key(meta, row) for row in rows]
         clash = next((k for k in keys if k in loaded), None)
         if clash is not None:
@@ -131,12 +132,12 @@ def _store(db: Session, engagement: Engagement, user: User, response: Response, 
 
 
 def _ledgers(db: Session, engagement: Engagement) -> list[dict[str, Any]]:
-    """Liability ledgers named for PF or ESI, plus any ledger the user mapped, with the effective role."""
+    """Ledgers that carry the payroll by name (payables, employer expense, salaries), plus any the user mapped, with the effective role."""
     mappings = {row.ledger_account_id: row for row in db.scalars(select(PayrollLedgerMapping).where(PayrollLedgerMapping.entity_id == engagement.entity_id))}
     result = []
     for account in db.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id).order_by(LedgerAccount.id)):
         mapping = mappings.get(account.id)
-        named = payable_role(account)
+        named = payroll_role(account)
         if mapping is None and named is None:
             continue
         result.append({"ledger_account_id": account.id, "name": account.name, "group_name": account.group_name,
@@ -144,24 +145,58 @@ def _ledgers(db: Session, engagement: Engagement) -> list[dict[str, Any]]:
     return result
 
 
-def _books(db: Session, engagement: Engagement, scheme: str, in_period) -> dict[str, Any] | None:
-    """Monthly credits and debits on the scheme's payable ledgers and their year-end credit balance, from the imported books."""
-    ledgers = {row["ledger_account_id"]: row["name"] for row in _ledgers(db, engagement) if row["role"] == f"{scheme}_payable"}
-    if not ledgers:
+def _books(db: Session, engagement: Engagement, scheme: str, payments: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The scheme's payroll as the imported books show it, in the shape app/payroll/engine.py _books takes: by month from
+    vouchers, or for the period from a trial balance. None when the books have no payable ledger for the scheme."""
+    by_role: dict[str, dict[int, str]] = defaultdict(dict)
+    for row in _ledgers(db, engagement):
+        by_role[row["role"]][row["ledger_account_id"]] = row["name"]
+    payable, expense, salary = by_role[f"{scheme}_payable"], by_role[f"{scheme}_expense"], by_role["salary"]
+    if not payable:
         return None
-    dataset = _dataset_for_engagement(db, engagement)
-    months: dict[str, dict[str, Decimal]] = defaultdict(lambda: {"credits": Decimal("0"), "debits": Decimal("0")})
-    for entry in dataset["journal_entries"]:
-        month = f"{entry['posting_date']:%Y-%m}"
-        if not in_period(month):
-            continue
-        for line in entry["lines"]:
-            if line["ledger_account_id"] in ledgers:
-                amount = Decimal(str(line["amount"]))
-                months[month]["debits" if amount > 0 else "credits"] += abs(amount)
-    balances = [row["closing_balance"] for row in dataset["snapshots"] if row["ledger_account_id"] in ledgers]
-    closing = None if not balances or any(b is None for b in balances) else -sum((Decimal(str(b)) for b in balances), Decimal("0"))
-    return {"ledgers": sorted(ledgers.values()), "months": dict(months), "closing_payable": closing}
+    _, active_ids, snapshots = _active_snapshots(db, engagement)
+    in_books = [JournalEntry.entity_id == engagement.entity_id, JournalEntry.import_batch_id.in_(active_ids)]
+    if engagement.period_start is not None:
+        in_books.append(JournalEntry.posting_date >= engagement.period_start)
+    if engagement.period_end is not None:
+        in_books.append(JournalEntry.posting_date <= engagement.period_end)
+    has_vouchers = db.scalar(select(JournalEntry.id).where(*in_books).limit(1)) is not None
+
+    def add(amounts: dict[str, Decimal], ledger_id: int, debits: Any, credits: Any) -> None:
+        debits, credits = (Decimal(str(value or 0)).quantize(Decimal("0.01")) for value in (debits, credits))
+        if ledger_id in payable:
+            amounts["debits"] += debits
+            amounts["credits"] += credits
+        else:
+            amounts["expense" if ledger_id in expense else "salary"] += debits - credits
+
+    def empty() -> dict[str, Decimal]:
+        return dict.fromkeys(("credits", "debits", "expense", "salary"), Decimal("0"))
+
+    months: dict[str, dict[str, Decimal]] = defaultdict(empty)
+    wanted = [*payable, *expense, *salary]
+    if has_vouchers:
+        year, month = extract("year", JournalEntry.posting_date), extract("month", JournalEntry.posting_date)
+        debits, credits = (func.sum(case((JournalLine.amount * sign > 0, JournalLine.amount * sign), else_=0)) for sign in (1, -1))
+        for ledger_id, y, m, dr, cr in db.execute(select(JournalLine.ledger_account_id, year, month, debits, credits).join(JournalEntry, JournalLine.journal_entry_id == JournalEntry.id)
+                                                  .where(*in_books, JournalLine.ledger_account_id.in_(wanted)).group_by(JournalLine.ledger_account_id, year, month)):
+            add(months[f"{int(y):04d}-{int(m):02d}"], ledger_id, dr, cr)
+    totals = empty()
+    for row in snapshots:
+        if row.ledger_account_id in wanted:
+            add(totals, row.ledger_account_id, row.total_debits, row.total_credits)
+
+    def balance(field: str) -> Decimal | None:
+        found = [getattr(row, field) for row in snapshots if row.ledger_account_id in payable]
+        return -sum(map(Decimal, found), Decimal("0")) if found and None not in found else None
+
+    return {
+        "ledgers": sorted(payable.values()), "expense_ledgers": sorted(expense.values()), "salary_ledgers": sorted(salary.values()),
+        "basis": "vouchers" if has_vouchers else "trial_balance", "months": dict(months),
+        # A trial balance without Debit and Credit columns is stored as a net movement on one side, which is no turnover.
+        "totals": totals if totals["debits"] and totals["credits"] else None,
+        "opening_payable": balance("opening_balance"), "closing_payable": balance("closing_balance"), "payments": payments,
+    }
 
 
 @router.get("/payroll/rule-packs")
@@ -171,13 +206,13 @@ def list_rule_packs(current_user: User = Depends(get_current_user)):
 
 @router.get(BASE + "/ledgers")
 def list_ledgers(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """PF and ESI payable ledgers for the books tie-out: found by name in liability groups, or mapped by a user."""
+    """Ledgers the payroll is built from and tied out to: found by name and group, or mapped by a user."""
     return _ledgers(db, _engagement(db, engagement_id, current_user))
 
 
 class LedgerMappingInput(BaseModel):
     ledger_account_id: int
-    role: Literal["pf_payable", "esi_payable", "none"]
+    role: Literal["pf_payable", "esi_payable", "pf_expense", "esi_expense", "salary", "none"]
     rationale: str = Field(min_length=3, max_length=2000)
 
 
@@ -204,30 +239,44 @@ def put_ledger_mapping(engagement_id: int, payload: LedgerMappingInput, db: Sess
 
 @router.post(BASE + "/register", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
 def upload_register(engagement_id: int, response: Response, files: list[UploadFile] = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Payroll register (CSV/XLSX), one row per employee per wage month, used by PF and ESI; several files (e.g. one per month) at once."""
+    """Payroll register (CSV, XLSX or a PDF table), one row per employee per wage month, used by PF and ESI; several files (e.g. one per month) at once."""
     engagement = _engagement(db, engagement_id, current_user)
-    return _store(db, engagement, current_user, response, scheme=REGISTER, kind="register", files=files, parse=parse_register,
+    return _store(db, engagement, current_user, response, scheme=REGISTER, kind="register", files=files, parse=lambda content, name: ({}, parse_register(content, name)),
                   key=lambda _meta, row: ("employee", row["employee_id"], "for", row["month"]))
 
 
 @router.post(PREFIX + "/returns", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
-def upload_return(engagement_id: int, scheme: Scheme, response: Response, file: UploadFile = File(...), wage_month: str = Form(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """One return plus its wage month, which the file does not carry: an ECR 2.0 text file (PF) or an ESIC contribution file (ESI)."""
+def upload_return(engagement_id: int, scheme: Scheme, response: Response, file: UploadFile = File(...), wage_month: str | None = Form(None), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """One month's return. The portal PDF (ECR return statement or ESIC contribution history) names its wage month;
+    an ECR 2.0 text file or an ESIC contribution file does not, so wage_month is required with those."""
     engagement = _engagement(db, engagement_id, current_user)
     try:
-        month = parse_month(wage_month)
+        month = parse_month(wage_month) if wage_month else None
     except AdapterValidationError as exc:
         raise HTTPException(status_code=422, detail=public_detail(exc)) from exc
-    return _store(db, engagement, current_user, response, scheme=scheme, kind="return", files=[file], parse=SCHEMES[scheme]["parse_return"],
-                  key=lambda meta, _row: (f"the {SCHEMES[scheme]['return']}", "for", meta["wage_month"]), meta={"wage_month": month})
+
+    def parse(content: bytes, name: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        if is_pdf(content):
+            printed, rows = SCHEMES[scheme]["parse_return_pdf"](content)
+            if month not in (None, printed):
+                raise AdapterValidationError(f"This {SCHEMES[scheme]['return']} is for {printed}, not {month}.")
+            return {"wage_month": printed}, rows
+        if month is None:
+            raise AdapterValidationError("Set the wage month: this file does not name it.")
+        return {"wage_month": month}, SCHEMES[scheme]["parse_return"](content, name)
+
+    return _store(db, engagement, current_user, response, scheme=scheme, kind="return", files=[file], parse=parse,
+                  key=lambda meta, _row: (f"the {SCHEMES[scheme]['return']}", "for", meta["wage_month"]))
 
 
 @router.post(PREFIX + "/challans", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
 def upload_challans(engagement_id: int, scheme: Scheme, response: Response, files: list[UploadFile] = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Challan listing (CSV/XLSX): wage month, TRRN or challan number, payment date, total and the employee share."""
+    """Challan listings (CSV, XLSX or a PDF table: wage month, TRRN or challan number, payment date, total, employee share),
+    or challan PDFs from the portal. A provisional PF challan is kept next to the payment receipt with the same TRRN."""
     engagement = _engagement(db, engagement_id, current_user)
-    return _store(db, engagement, current_user, response, scheme=scheme, kind="challan", files=files, parse=parse_challans,
-                  key=lambda _meta, row: ("challan", row["trrn"]))
+    return _store(db, engagement, current_user, response, scheme=scheme, kind="challan", files=files,
+                  parse=lambda content, name: ({}, parse_challans(content, name, scheme)),
+                  key=lambda _meta, row: ("challan" if row["paid_on"] else "provisional challan", row["trrn"]))
 
 
 @router.get(PREFIX + "/sources")
@@ -255,7 +304,7 @@ def delete_source(engagement_id: int, scheme: Scheme, source_id: int, db: Sessio
 
 def _typed(kind: str, row: dict[str, Any]) -> dict[str, Any]:
     typed = {**row, **{name: Decimal(row[name]) for name in AMOUNTS[kind] if row.get(name) is not None}}
-    if kind == "challan":
+    if kind == "challan" and row["paid_on"]:
         typed["paid_on"] = date.fromisoformat(row["paid_on"])
     return typed
 
@@ -293,7 +342,6 @@ class RunInput(BaseModel):
 
 
 @router.post(PREFIX + "/runs", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
-@one_heavy_build_at_a_time
 def create_run(engagement_id: int, scheme: Scheme, payload: RunInput, response: Response, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     require_role(current_user, *WRITE_ROLES)
@@ -309,11 +357,17 @@ def create_run(engagement_id: int, scheme: Scheme, payload: RunInput, response: 
         return start <= rulepack.month_end(month) <= end
 
     register = [_typed("register", row) for source in _sources(db, engagement, REGISTER, "register") for row in source.rows if in_period(row["month"])]
-    if not register:
-        raise HTTPException(status_code=422, detail=f"Upload the payroll register for this period before running {name}")
     returns = {source.meta["wage_month"]: [_typed("return", row) for row in source.rows] for source in _sources(db, engagement, scheme, "return") if in_period(source.meta["wage_month"])}
-    challans = [_typed("challan", row) for source in _sources(db, engagement, scheme, "challan") for row in source.rows if in_period(row["month"])]
-    books = _books(db, engagement, scheme, in_period)
+    loaded = [_typed("challan", row) for source in _sources(db, engagement, scheme, "challan") for row in source.rows]
+    challans = [row for row in loaded if in_period(row["month"])]
+    books = _books(db, engagement, scheme, [row for row in loaded if row["paid_on"] and start <= row["paid_on"] <= end])
+    if books:
+        first = start.year * 12 + start.month - 1
+        books["period_months"] = [f"{n // 12:04d}-{n % 12 + 1:02d}" for n in range(first, end.year * 12 + end.month) if in_period(f"{n // 12:04d}-{n % 12 + 1:02d}")]
+    # Salaries alone are not enough: with an empty payable ledger every check would pass with nothing tested.
+    in_payable = books and (books["closing_payable"] or any(row["credits"] or row["debits"] for row in (*books["months"].values(), books["totals"] or {"credits": 0, "debits": 0})))
+    if not register and not returns and not in_payable:
+        raise HTTPException(status_code=422, detail=f"Upload the payroll register or the {SCHEMES[scheme]['return']}, or import books with a {name} payable ledger, before running {name}")
     config = {"as_of": as_of.isoformat(), "period_start": start.isoformat(), "period_end": end.isoformat()}
     fingerprint = _digest({"pack": pack.sha256, "config": config, "register": register, "returns": returns, "challans": challans, "books": _jsonable(books)})
     existing = db.scalar(select(PayrollRun).where(PayrollRun.engagement_id == engagement.id, PayrollRun.scheme == scheme, PayrollRun.input_fingerprint == fingerprint))

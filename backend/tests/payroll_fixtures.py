@@ -1,6 +1,10 @@
-"""Builders for synthetic PF and ESI inputs: a payroll register CSV, ECR 2.0 text, an ESIC contribution file and challan listings."""
+"""Builders for synthetic PF and ESI inputs: a payroll register CSV, ECR 2.0 text, an ESIC contribution file, challan
+listings, and PDFs laid out like the EPFO and ESIC portal downloads."""
 
+import io
 from decimal import ROUND_HALF_UP, Decimal
+
+from reportlab.pdfgen import canvas
 
 
 def rupee(value):
@@ -39,3 +43,75 @@ def esi_return_csv(rows):
              "Total Monthly Wages,Reason Code for Zero workings days(numeric only),Last Working Day( Format DD/MM/YYYY )"]
     lines += [",".join(str(value) for value in row) + "," for row in rows]
     return ("\n".join(lines) + "\n").encode()
+
+
+def cells_pdf(pages):
+    """pages: lists of lines; a line is a list of (x, text) cells, drawn in the order given."""
+    out = io.BytesIO()
+    pdf = canvas.Canvas(out, pagesize=(1000, 800))
+    for lines in pages:
+        pdf.setFont("Helvetica", 8)
+        for number, line in enumerate(lines):
+            for x, text in line:
+                pdf.drawString(x, 770 - 14 * number, str(text))
+        pdf.showPage()
+    pdf.save()
+    return out.getvalue()
+
+
+def table_pdf(rows):
+    return cells_pdf([[[(30 + 120 * i, cell) for i, cell in enumerate(row)] for row in rows]])
+
+
+def pf_receipt_pdf(accounts=(2350, 500, 1250, 75, 0), *, month="MAY-2026", trrn="1000000000003", paid_on="15-JUN-2026", total=None, status="Payment Confirmed", penal=(0, 0)):
+    """The EPFO payment confirmation receipt; penal is the 7Q and 14B amount on A/c 1."""
+    fields = [("TRRN :", trrn), ("Challan Status :", status), ("Challan Generated On :", "09-JUN-2026 18:50:44"), ("Establishment ID :", "XXTST0000001000"),
+              ("Challan Type :", "Monthly Contribution"), ("Wage Month :", month), ("Total Amount (Rs) :", f"{total if total is not None else sum(accounts) + sum(penal):,}")]
+    lines = [[(400, "Payment Confirmation Receipt")], *([(60, label), (300, value)] for label, value in fields), [(60, "Accounts"), (350, "Amount (Rs)"), (560, "7Q"), (760, "14B")]]
+    for name, amount in zip((1, 2, 10, 21, 22), accounts):
+        lines.append([(60, f"Account-{name} Amount (Rs) :"), (420, f"{amount:,}"), *zip((600, 800), penal if name == 1 else (0, 0))])
+    lines += [[(60, "Payment Confirmation Bank"), (300, "TEST BANK")], [(60, ":")], [(60, "Payment Confirmation Date"), (300, paid_on)], [(60, ":")], [(60, "Payment type :"), (300, "Full")]]
+    return cells_pdf([lines])
+
+
+def pf_provisional_pdf(employee=1800, employer=(550, 1250, 75), admin=500, *, month="MAY 2026", trrn="1000000000003", grand_total=None):
+    er, eps, edli = employer
+    columns = (60, 90, 400, 500, 600, 700, 800, 900)
+    rows = [("SL.", "PARTICULARS", "A/C.01 (Rs.)", "A/C.02 (Rs.)", "A/C.10 (Rs.)", "A/C.21 (Rs.)", "A/C.22 (Rs.)", "TOTAL"),
+            (1, "Employee's Share Of Contribution", employee, "NA", "NA", "NA", "NA", employee), (2, "Employer's Share Of Contribution", er, "NA", eps, edli, "NA", sum(employer)),
+            (3, "Admin/ Insp. Charges", "NA", admin, "NA", "NA", 0, admin), (4, "7Q", 0, 0, 0, 0, 0, 0), (5, "14B", 0, 0, 0, 0, 0, 0)]
+    lines = [[(300, f"PROVISIONAL CHALLAN FOR WAGE MONTH : {month}")], [(300, "EMPLOYEES' PROVIDENT FUND ORGANISATION"), (700, "TRRN :"), (760, trrn)]]
+    lines += [list(zip(columns, row)) for row in rows]
+    lines += [[(60, "Grand Total :"), (900, grand_total or employee + sum(employer) + admin)], [(60, "2) This should not be considered as payment confirmation receipt.")]]
+    return cells_pdf([lines])
+
+
+def ecr_statement_pdf(members, *, month="May 2026", kind="Regular Return", count=None):
+    """The EPFO return statement; members as in ecr_text. Header values are drawn away from their labels and the name
+    comes before its serial number, as in the text of the real file; '|' in a name wraps it."""
+    rows = [line.split("#~#") for line in ecr_text(members).decode().splitlines()]
+    ee, eps, er = (sum(int(row[i]) for row in rows) for i in (6, 7, 8))
+    lines = [[(300, "EMPLOYEE'S PROVIDENT FUND ORGANISATION")], [(300, f"RETURN STATEMENT ( {kind} ) : {month}")], [(30, "Total Members")], [(30, 0)], [(30, "Total EPF Contribution Total EPS Contribution")]]
+    for serial, (uan, name, gross, epf, eps_wages, edli, *shares, ncp, refund) in enumerate(rows, 1):
+        first, *rest = name.split("|")
+        lines += [[(180, first)]] if rest else []
+        lines.append([(60, f"{rest[0] if rest else first}{serial} {uan} {' '.join([first, *rest])} {gross} {epf} {eps_wages} {edli} {' '.join(shares)} {refund} {ncp}")])
+    lines += [[(900, count or len(rows))], [(900, eps)], [(900, er)], [(900, ee)], [(30, f"XXTST0000001000 / {month} / 09-JUN-2026 18:37 Page 1 of 1")]]
+    return cells_pdf([lines])
+
+
+def esi_history_pdf(rows, *, month="May2026", wages=None):
+    """rows: (ip_number, name, days, wages, ip_contribution, reason); columns as in the ESIC contribution history."""
+    totals = [f"{value:,.2f}" for value in (sum(row[4] for row in rows), 0, 0, 0, wages if wages is not None else sum(row[3] for row in rows))]
+    columns = (30, 80, 150, 260, 450, 550, 650, 750)
+    lines = [[(300, "Employees' State Insurance Corporation")], [(300, f"Contribution History Of 10000000000000001 for {month}")],
+             list(zip((30, 200, 400, 600, 800), ("Total IP Contribution", "Total Employer Contribution", "Total Contribution", "Total Government Contribution", "Total Monthly Wages"))),
+             list(zip((30, 200, 400, 600, 800), totals)), list(zip(columns, ("SNo.", "Is Disable", "IP Number", "IP Name", "No. Of Days", "Total Wages", "IP Contribution", "Reason")))]
+    lines += [list(zip(columns, (serial, "-", ip, name, days, f"{amount:.2f}", f"{share:.2f}", reason))) for serial, (ip, name, days, amount, share, reason) in enumerate(rows, 1)]
+    return cells_pdf([[*lines, [(30, "Printed On: 6/17/2026")]]])
+
+
+def esi_challan_pdf(amount="720.00", *, month="May-2026", number="04226100000001", submitted="10-06-2026 14:24:34", status="Transaction Completed Successfully"):
+    fields = [("Transaction status:", status), ("Employer's Code No:", "10000000000000001"), ("Challan Period:", month), ("Challan Number :", number),
+              ("Challan Created Date", "10-06-2026 13:11:27"), ("Challan Submitted Date", submitted), ("Amount Paid:", amount), ("Transaction Number:", "TESTTXN01")]
+    return cells_pdf([[[(300, "Transaction Details")], *([(60, label), (300, value)] for label, value in fields)]])

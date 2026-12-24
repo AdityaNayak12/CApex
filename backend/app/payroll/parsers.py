@@ -1,5 +1,6 @@
-"""Parsers for PF and ESI inputs: the payroll register (CSV/XLSX), the EPFO ECR text file, the ESIC monthly
-contribution file (CSV/XLSX), and a PF or ESI challan listing (CSV/XLSX).
+"""Parsers for PF and ESI inputs: the payroll register, the EPFO ECR (text file or return statement PDF), the ESIC
+monthly contribution file or contribution history PDF, and PF or ESI challans (a listing, or one challan PDF).
+Tables can be CSV, XLSX or PDF; app/payroll/pdf.py reads the PDFs.
 
 Each returns canonical rows with Decimal amounts and the source row number; any bad row rejects the whole file.
 """
@@ -12,6 +13,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.ingestion.source_common import AdapterValidationError, read_tabular
+from app.payroll.pdf import is_pdf, read_challan, read_ecr, read_esi_history, read_table
 
 REGISTER_ALIASES = {
     "employee_id": ("employee id", "emp id", "employee code", "emp code", "employee no", "emp no"),
@@ -59,6 +61,13 @@ def _pick(row: dict[str, Any], aliases: tuple[str, ...]) -> Any:
         if keyed.get(alias) not in (None, ""):
             return keyed[alias]
     return None
+
+
+def _table(content: bytes, filename: str | None, aliases: dict[str, tuple[str, ...]]) -> list[tuple[int, dict[str, Any]]]:
+    if not is_pdf(content):
+        return read_tabular(content, filename)[0]
+    names = {alias for field in aliases.values() for alias in field}
+    return read_table(content, lambda cell: _key(cell) in names)
 
 
 def _amount(value: Any, label: str, row_number: int) -> Decimal:
@@ -128,7 +137,7 @@ def _date(value: Any, row_number: int) -> date:
 
 def parse_register(content: bytes, filename: str | None = None) -> list[dict[str, Any]]:
     """One row per employee per wage month."""
-    rows, _, _, _ = read_tabular(content, filename)
+    rows = _table(content, filename, REGISTER_ALIASES)
     if not rows:
         raise AdapterValidationError("Payroll register has no rows.")
     result, seen = [], set()
@@ -200,6 +209,14 @@ def parse_ecr(content: bytes, filename: str | None = None) -> list[dict[str, Any
     return result
 
 
+def parse_ecr_pdf(content: bytes) -> tuple[str, list[dict[str, Any]]]:
+    """The wage month and member rows of the EPFO return statement PDF, shaped like parse_ecr's rows."""
+    month, rows = read_ecr(content)
+    if len({row["uan"] for row in rows}) != len(rows):
+        raise AdapterValidationError("A UAN appears twice in this return statement.")
+    return parse_month(month), rows
+
+
 def _pick_prefix(row: dict[str, Any], prefixes: tuple[str, ...]) -> Any:
     keyed = [(_key(header), value) for header, value in row.items() if header is not None]
     for prefix in prefixes:
@@ -241,6 +258,14 @@ def parse_esi_return(content: bytes, filename: str | None = None) -> list[dict[s
     return result
 
 
+def parse_esi_history_pdf(content: bytes) -> tuple[str, list[dict[str, Any]]]:
+    """The wage month and insured-person rows of the ESIC contribution history PDF, shaped like parse_esi_return's rows."""
+    month, rows = read_esi_history(content)
+    if len({row["ip_number"] for row in rows}) != len(rows):
+        raise AdapterValidationError("An IP number appears twice in this contribution history.")
+    return parse_month(month), [{**row, "days": int(row["days"])} for row in rows]
+
+
 def _accounts(row: dict[str, Any], total: Decimal, row_number: int) -> dict[str, Decimal | None]:
     """The challan's A/c 1, 2, 10, 21 and 22 amounts, or all None when the listing gives only a total."""
     found: dict[str, Decimal] = {}
@@ -256,9 +281,12 @@ def _accounts(row: dict[str, Any], total: Decimal, row_number: int) -> dict[str,
     return {name: found.get(name, Decimal("0")) for name in ACCOUNTS}
 
 
-def parse_challans(content: bytes, filename: str | None = None) -> list[dict[str, Any]]:
-    """Challan listing: wage month, TRRN (PF) or challan number (ESI), payment date, total and (optionally) the employee share and the PF account split."""
-    rows, _, _, _ = read_tabular(content, filename)
+def parse_challans(content: bytes, filename: str | None = None, scheme: str | None = None) -> list[dict[str, Any]]:
+    """Challan listing: wage month, TRRN (PF) or challan number (ESI), payment date, total and (optionally) the employee share and the PF account split.
+    Or one challan PDF from the portal; a provisional PF challan has paid_on None, as it is not a payment receipt."""
+    if is_pdf(content) and (challan := read_challan(content, scheme)):
+        return [{**challan, "month": parse_month(challan["month"], 1), "paid_on": challan["paid_on"] and _date(challan["paid_on"], 1), "source_row_number": 1}]
+    rows = _table(content, filename, CHALLAN_ALIASES)
     if not rows:
         raise AdapterValidationError("Challan file has no rows.")
     result, seen = [], set()

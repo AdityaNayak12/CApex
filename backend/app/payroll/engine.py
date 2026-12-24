@@ -1,6 +1,7 @@
 """PF and ESI engines: per employee-month, compare what the law requires, what payroll deducted, what the return
 (ECR or ESIC contribution file) shows and what the challans deposited; then deposit timing, interest, estimated
-damages and the employee-share tax disallowance. Pure functions of their inputs and the rule pack, like app/tds/engine.py.
+damages and the employee-share tax disallowance. Without a payroll register the payroll is built from the ECR, and for
+months with no return from the imported books. Pure functions of their inputs and the rule pack, like app/tds/engine.py.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ OWNERS = {
     "NOT_ENROLLED": "client", "UNDER_DEDUCTED": "client", "WAGE_50PCT_ADDBACK": "client",
     "NO_RETURN": "client", "NOT_IN_RETURN": "client", "RETURN_VS_REGISTER": "client",
     "NOT_DEPOSITED": "client", "LATE_DEPOSIT": "client", "BOOKS_VS_RETURN": "client", "YEAR_END_PAYABLE": "client",
+    "BOOKS_VS_CHALLANS": "client",
 }
 # scheme -> (name, authority, return)
 LABELS = {"pf": ("PF", "EPFO", "ECR"), "esi": ("ESI", "ESIC", "ESI contribution file")}
@@ -65,21 +67,65 @@ def _late(pack: RulePack, amount: Decimal, due: date, paid: date) -> tuple[int, 
     return days, interest, damages
 
 
+def _paid(challans: Iterable[Mapping[str, Any]]) -> tuple[dict[str, list[Mapping[str, Any]]], dict[str, list[str]]]:
+    """Paid challans by wage month, and the TRRNs of provisional challans with no payment. A provisional challan has no
+    payment date and proves no deposit, but it states the employee share for the payment receipt with the same TRRN."""
+    drafts = {c["trrn"]: c for c in challans if c["paid_on"] is None}
+    paid: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for challan in challans:
+        if challan["paid_on"] is not None:
+            draft = drafts.pop(challan["trrn"], None)
+            stated = challan["employee_share"] if draft is None or challan["employee_share"] is not None else draft["employee_share"]
+            paid[challan["month"]].append({**challan, "employee_share": stated})
+    unpaid: dict[str, list[str]] = defaultdict(list)
+    for draft in drafts.values():
+        unpaid[draft["month"]].append(draft["trrn"])
+    return paid, unpaid
+
+
+def _booked(books: Mapping[str, Any] | None) -> dict[str, Mapping[str, Any]]:
+    """The months in which the books credited the scheme's payable ledgers."""
+    return {month: amounts for month, amounts in books["months"].items() if amounts["credits"] > 0} if books else {}
+
+
+def _book_shares(pack: RulePack, amounts: Mapping[str, Any]) -> tuple[Decimal, Decimal, bool]:
+    """Employee and employer share of what the books credited, and whether the split is only an estimate. What was not
+    charged to the employer's expense was deducted from pay.
+    shortcut: charges booked to that expense but never credited to the payable lower the employee share; the ECR settles it."""
+    credited, expense = amounts["credits"], amounts.get("expense", ZERO)
+    if ZERO < expense < credited:
+        return credited - expense, expense, False
+    rates = [pack.rate(name) for name in (("employee", "employer", "admin", "edli") if pack.pack == "pf" else ("employee", "employer"))]
+    employee = rupees(credited * rates[0] / sum(rates))
+    return employee, credited - employee, True
+
+
+def _no_return(pack: RulePack, month: str, amounts: Mapping[str, Any] | None, exceptions: list[dict[str, Any]]) -> tuple[Decimal, Decimal, bool]:
+    """A month known only from the books or a challan: ask for the return, and take what the books credited as due."""
+    name, _, return_name = LABELS[pack.pack]
+    seen = f"the books credit {amounts['credits']:,.2f} to {name} payable" if amounts else "there is a challan"
+    exceptions.append(_exception("NO_RETURN", period=month, amount=amounts["credits"] if amounts else ZERO, explanation=f"No {return_name} loaded for wage month {month}; {seen}."))
+    return _book_shares(pack, amounts) if amounts else (ZERO, ZERO, False)
+
+
 def compute(pack: RulePack, register: list[Mapping[str, Any]], ecrs: Mapping[str, list[Mapping[str, Any]]],
             challans: list[Mapping[str, Any]], *, as_of: date, books: Mapping[str, Any] | None = None, period_end: date | None = None) -> dict[str, Any]:
     """ecrs: wage month -> ECR member rows; books: see _books. Returns liabilities (one per wage month), exceptions, disallowances and summary."""
     tolerance = pack.tolerance
     ee_rate = pack.rate("employee")
     exceptions: list[dict[str, Any]] = []
+    has_register = bool(register)
+    if not has_register:
+        register = [{"employee_id": m["uan"], "name": m["name"], "uan": m["uan"], "month": month, "gross": m["gross_wages"], "basic_da": m["epf_wages"],
+                     "employee_pf": m["ee_share"], "source_row_number": m["source_row_number"]} for month, ecr in ecrs.items() for m in ecr]
+    booked = {} if has_register else _booked(books)
     by_month: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row in register:
         by_month[row["month"]].append(row)
-    paid_by_month: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    for challan in challans:
-        paid_by_month[challan["month"]].append(challan)
+    paid_by_month, provisional = _paid(challans)
 
     liabilities, disallowances = [], []
-    for month in sorted(set(by_month) | set(ecrs) | set(paid_by_month)):
+    for month in sorted(set(by_month) | set(ecrs) | set(paid_by_month) | set(provisional) | set(booked)):
         rows, ecr, paid = by_month.get(month, []), ecrs.get(month), paid_by_month.get(month, [])
         ceiling = pack.ceiling(month)
         statutory = ZERO
@@ -99,11 +145,14 @@ def compute(pack: RulePack, register: list[Mapping[str, Any]], ecrs: Mapping[str
                 code = "WAGE_50PCT_ADDBACK" if addback else "UNDER_DEDUCTED"
                 why = (f"PF was worked on basic + DA of {row['basic_da']:,.2f}; allowances exceed 50% of gross {row['gross']:,.2f}, so wages are {wages:,.2f}"
                        if addback else f"PF wages {min(wages, ceiling):,.2f} at {ee_rate * 100:g}%")
-                exceptions.append(_exception(code, period=month, employee=row, amount=shortfall, register_rows=[row["source_row_number"]],
+                exceptions.append(_exception(code, period=month, employee=row, amount=shortfall, **{"register_rows" if has_register else "ecr_rows": [row["source_row_number"]]},
                                              explanation=f"{row['employee_id']}: employee PF deducted {row['employee_pf']} against {expected} due. {why}."))
 
+        from_books, estimated = (ZERO, ZERO), False
         if ecr is None:
-            if rows:
+            if not has_register:
+                *from_books, estimated = _no_return(pack, month, booked.get(month), exceptions)
+            elif rows:
                 exceptions.append(_exception("NO_RETURN", period=month, register_rows=[r["source_row_number"] for r in rows],
                                              explanation=f"No ECR loaded for wage month {month}; the register has {len(rows)} employees."))
         else:
@@ -123,19 +172,27 @@ def compute(pack: RulePack, register: list[Mapping[str, Any]], ecrs: Mapping[str
                     exceptions.append(_exception("RETURN_VS_REGISTER", period=month, uan=uan, amount=member["ee_share"], ecr_rows=[member["source_row_number"]],
                                                  explanation=f"UAN {uan} ({member['name']}) is in the ECR for {month} but not in the payroll register."))
 
-        employee_share = sum((m["ee_share"] for m in ecr), ZERO) if ecr is not None else sum((r["employee_pf"] for r in rows if r["uan"]), ZERO)
-        employer_share = sum((m["eps_share"] + m["er_share"] for m in ecr), ZERO) if ecr is not None else employee_share  # 12% + 12%
+        if ecr is None and not has_register:
+            employee_share, employer_share = from_books  # the credits include any admin and EDLI charges booked with them
+        else:
+            employee_share = sum((m["ee_share"] for m in ecr), ZERO) if ecr is not None else sum((r["employee_pf"] for r in rows if r["uan"]), ZERO)
+            employer_share = sum((m["eps_share"] + m["er_share"] for m in ecr), ZERO) if ecr is not None else employee_share  # 12% + 12%
         due_total = employee_share + employer_share
-        dues, rounding = _pf_dues(pack, ecr, rows, ceiling, due_total)
+        dues, rounding = _pf_dues(pack, ecr, rows, ceiling, due_total) if ecr is not None or has_register else ({}, ZERO)
         deposit = _deposits(pack, month, due_total=due_total, employee_share=employee_share, paid=paid, as_of=as_of,
-                            exceptions=exceptions, disallowances=disallowances, dues=dues, rounding=rounding)
+                            exceptions=exceptions, disallowances=disallowances, dues=dues, rounding=rounding, provisional=provisional.get(month, ()))
         liabilities.append({
             "month": month, "employees": len(rows), "ceiling": ceiling, "statutory_employee_share": statutory,
             "deducted": sum((r["employee_pf"] for r in rows), ZERO), "employee_share": employee_share, "employer_share": employer_share,
-            "due_total": due_total, "has_return": ecr is not None, **deposit,
+            "due_total": due_total, "has_return": ecr is not None, "source": _source(ecr, rows, booked.get(month)), "employee_share_estimated": estimated, **deposit,
         })
 
-    return _result(pack, register, liabilities, exceptions, disallowances, _books(pack, liabilities, challans, books, period_end, exceptions))
+    return _result(pack, register, liabilities, exceptions, disallowances, _books(pack, liabilities, paid_by_month, books, period_end, exceptions), has_register=has_register)
+
+
+def _source(filed: Any, rows: Any, amounts: Any) -> str:
+    """Where a month's contributions due come from."""
+    return "return" if filed is not None else "register" if rows else "books" if amounts else "challan"
 
 
 def _pf_dues(pack: RulePack, ecr: list[Mapping[str, Any]] | None, rows: list[Mapping[str, Any]], ceiling: Decimal,
@@ -183,15 +240,15 @@ def compute_esi(pack: RulePack, register: list[Mapping[str, Any]], returns: Mapp
             covered_from[key] = row["month"]
 
     exceptions: list[dict[str, Any]] = []
+    has_register = bool(register)
+    booked = {} if has_register else _booked(books)
     by_month: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row in register:
         by_month[row["month"]].append(row)
-    paid_by_month: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    for challan in challans:
-        paid_by_month[challan["month"]].append(challan)
+    paid_by_month, provisional = _paid(challans)
 
     liabilities, disallowances = [], []
-    for month in sorted(set(by_month) | set(returns) | set(paid_by_month)):
+    for month in sorted(set(by_month) | set(returns) | set(paid_by_month) | set(provisional) | set(booked)):
         rows, filed, paid = by_month.get(month, []), returns.get(month), paid_by_month.get(month, [])
         ceiling = pack.ceiling(month)
         statutory = ZERO
@@ -214,11 +271,14 @@ def compute_esi(pack: RulePack, register: list[Mapping[str, Any]], returns: Mapp
                 exceptions.append(_exception("UNDER_DEDUCTED", period=month, employee=row, amount=shortfall, uan=row["ip_number"], register_rows=[row["source_row_number"]],
                                              explanation=f"{row['employee_id']}: employee ESI deducted {row['employee_esi']} against {expected} due on gross {row['gross']:,.2f} at {ee_rate * 100:g}%.{carried}"))
 
+        from_books, estimated = (ZERO, ZERO), False
         if filed is None:
-            if covered:
+            if not has_register:
+                *from_books, estimated = _no_return(pack, month, booked.get(month), exceptions)
+            elif covered:
                 exceptions.append(_exception("NO_RETURN", period=month, register_rows=[r["source_row_number"] for r in covered],
                                              explanation=f"No ESI contribution file loaded for wage month {month}; the register has {len(covered)} covered employees."))
-        else:
+        elif has_register:
             in_return = {member["ip_number"]: member for member in filed}
             in_register = {row["ip_number"]: row for row in covered}
             for ip_number, row in in_register.items():
@@ -238,18 +298,21 @@ def compute_esi(pack: RulePack, register: list[Mapping[str, Any]], returns: Mapp
         if filed is not None:
             employee_share = sum((esi_share(m["wages"], ee_rate) for m in filed), ZERO)
             employer_share = sum((esi_share(m["wages"], er_rate) for m in filed), ZERO)
+        elif not has_register:
+            employee_share, employer_share = from_books
         else:
             employee_share = sum((r["employee_esi"] for r in covered), ZERO)
             employer_share = sum((esi_share(r["gross"], er_rate) for r in covered), ZERO)
         due_total = employee_share + employer_share
         deposit = _deposits(pack, month, due_total=due_total, employee_share=employee_share, paid=paid, as_of=as_of,
-                            exceptions=exceptions, disallowances=disallowances)
+                            exceptions=exceptions, disallowances=disallowances, provisional=provisional.get(month, ()))
         liabilities.append({
-            "month": month, "employees": len(covered), "ceiling": ceiling, "statutory_employee_share": statutory,
+            "month": month, "employees": len(covered) if has_register else len(filed or ()), "ceiling": ceiling, "statutory_employee_share": statutory,
             "deducted": sum((r["employee_esi"] for r in covered), ZERO), "employee_share": employee_share, "employer_share": employer_share,
-            "due_total": due_total, "has_return": filed is not None, **deposit,
+            "due_total": due_total, "has_return": filed is not None, "source": _source(filed, covered, booked.get(month)), "employee_share_estimated": estimated, **deposit,
         })
-    return _result(pack, register, liabilities, exceptions, disallowances, _books(pack, liabilities, challans, books, period_end, exceptions))
+    people = register or [{"employee_id": member["ip_number"]} for filed in returns.values() for member in filed]
+    return _result(pack, people, liabilities, exceptions, disallowances, _books(pack, liabilities, paid_by_month, books, period_end, exceptions), has_register=has_register)
 
 
 def _contributions(challan: Mapping[str, Any], due_total: Decimal, charges: Decimal) -> Decimal:
@@ -263,7 +326,7 @@ def _contributions(challan: Mapping[str, Any], due_total: Decimal, charges: Deci
 
 def _deposits(pack: RulePack, month: str, *, due_total: Decimal, employee_share: Decimal, paid: list[Mapping[str, Any]], as_of: date,
               exceptions: list[dict[str, Any]], disallowances: list[dict[str, Any]], dues: Mapping[tuple[str, ...], Decimal] | None = None,
-              rounding: Decimal = ZERO) -> dict[str, Any]:
+              rounding: Decimal = ZERO, provisional: Iterable[str] = ()) -> dict[str, Any]:
     """Deposit checks, interest, estimated damages and the employee-share disallowance for one wage month.
     dues (PF): amount due by challan account, so that admin and EDLI charges cannot cover for unpaid contributions."""
     name, authority, _ = LABELS[pack.pack]
@@ -299,6 +362,7 @@ def _deposits(pack: RulePack, month: str, *, due_total: Decimal, employee_share:
         where = "".join(f" A/c {' and '.join(a.removeprefix('ac') for a in group)} is short by {gap}." for group, gap in gaps.items())
         if charges and paid and not split:
             where = " The challan listing has no account columns, so the shortfall cannot be placed in an account; the charges are worked out from wages."
+        where += "".join(f" Provisional challan {trrn} was generated, but no payment receipt for it is loaded." for trrn in provisional)
         exceptions.append(_exception("NOT_DEPOSITED", period=month, amount=unpaid, interest=interest, damages=damages, trrns=trrns,
                                      explanation=f"{name} of {due_total + charges} for {month}{parts} was due by {due_on:%d %b %Y}; challans show {total}.{where} {days} days outstanding at {as_of:%d %b %Y}."))
     if paid_on and paid_on > due_on:
@@ -331,32 +395,58 @@ def _deposits(pack: RulePack, month: str, *, due_total: Decimal, employee_share:
             "employee_share_paid_on": share_paid_on, "employee_share_deposited": share_in, "employee_share_prorated": prorated and deposited > 0}
 
 
-def _books(pack: RulePack, liabilities: list[dict[str, Any]], challans: list[Mapping[str, Any]], books: Mapping[str, Any] | None,
+def _books(pack: RulePack, liabilities: list[dict[str, Any]], paid_by_month: Mapping[str, list[Mapping[str, Any]]], books: Mapping[str, Any] | None,
            period_end: date | None, exceptions: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Tie the scheme's payable ledgers to the returns: monthly credits against contributions due, and the year-end
-    payable against contributions not yet paid. books: {"ledgers": [names], "months": {month: {"credits", "debits"}},
-    "closing_payable": credit balance or None}."""
+    """Tie the scheme's payable ledgers to the returns (credits against contributions due), to the challans (debits
+    against payments in the period) and, at year end, the payable to contributions not yet paid. books:
+      ledgers, expense_ledgers, salary_ledgers: names; opening_payable, closing_payable: credit balances or None
+      months: {month: {"credits", "debits", "expense", "salary"}}; empty for a trial balance, which has no months
+      totals: the same amounts for the period, or None when a trial balance has no turnover columns
+      payments: challans paid in the period for any wage month, or None to leave the payments unchecked
+      period_months: every wage month of the period."""
     if books is None:
         return None
     name, _, return_name = LABELS[pack.pack]
     tolerance = pack.tolerance
+    by_month = books["months"]
+    monthly = books.get("basis") != "trial_balance"
+    keys = ("credits", "debits", "expense", "salary")
+    totals = {key: sum((amounts.get(key, ZERO) for amounts in by_month.values()), ZERO) for key in keys} if monthly else books.get("totals")
     # Clients book admin and EDLI charges either in the payable ledger or straight to expense: use the basis the year's credits are nearer to.
-    credited = sum((amounts.get("credits", ZERO) for amounts in books["months"].values()), ZERO)
+    credited = totals["credits"] if totals else ZERO
     contributions, charges = sum((row["due_total"] for row in liabilities), ZERO), sum((row["charges_due"] for row in liabilities), ZERO)
-    with_charges = abs(credited - contributions - charges) < abs(credited - contributions)
+    with_charges = abs(credited - contributions - charges) < abs(credited - contributions) if totals else True
     due = {row["month"]: row["due_total"] + (row["charges_due"] if with_charges else ZERO) for row in liabilities}
-    rounding = {row["month"]: row["charges_rounding"] for row in liabilities}
-    basis = " including admin and EDLI charges" if with_charges else ""
-    for month in sorted(set(due) | set(books["months"])):
-        booked = books["months"].get(month, {}).get("credits", ZERO)
-        if abs(booked - due.get(month, ZERO)) > tolerance + (rounding.get(month, ZERO) if with_charges else ZERO):
-            exceptions.append(_exception("BOOKS_VS_RETURN", period=month, amount=abs(booked - due.get(month, ZERO)),
-                                         explanation=f"{name} payable ledgers were credited {booked:,.2f} for {month} against {due.get(month, ZERO):,.2f} due per the {return_name}{basis}."))
+    rounding = {row["month"]: row["charges_rounding"] if with_charges else ZERO for row in liabilities}
+    basis = " including admin and EDLI charges" if with_charges and charges else ""
+    credits_checked = True
+    if monthly:
+        for month in sorted(set(due) | set(by_month)):
+            booked = by_month.get(month, {}).get("credits", ZERO)
+            if abs(booked - due.get(month, ZERO)) > tolerance + rounding.get(month, ZERO):
+                exceptions.append(_exception("BOOKS_VS_RETURN", period=month, amount=abs(booked - due.get(month, ZERO)),
+                                             explanation=f"{name} payable ledgers were credited {booked:,.2f} for {month} against {due.get(month, ZERO):,.2f} due per the {return_name}{basis}."))
+    else:
+        # A trial balance has no months, so only the year can be compared, and a gap may be a return that is not loaded.
+        returned = {row["month"] for row in liabilities if row["source"] in ("return", "register")}
+        gap = abs(credited - sum(due.values(), ZERO)) if totals else None
+        if gap is None or gap > tolerance * max(len(returned), 1) + sum(rounding.values(), ZERO):
+            missing = sorted(set(books.get("period_months", ())) - returned)
+            compared = (f"{name} payable was credited {credited:,.2f} in the year against {sum(due.values(), ZERO):,.2f} due{basis} for {len(returned)} wage month(s)" if totals
+                        else f"the trial balance has no Debit and Credit columns, so the {name} credited in the year is not known")
+            credits_checked = not missing and totals is not None
+            if missing:
+                exceptions.append(_exception("NO_RETURN", period="year", amount=gap or ZERO, explanation=f"No {return_name} loaded for {', '.join(missing)}; {compared}."))
+            elif totals:
+                exceptions.append(_exception("BOOKS_VS_RETURN", period="year", amount=gap, explanation=f"{compared[0].upper()}{compared[1:]}. The books are a trial balance, so the difference cannot be placed in a month."))
+
     closing, expected = books.get("closing_payable"), None
-    if closing is not None and period_end is not None:
+    if closing is not None and period_end is not None and any(row["source"] != "challan" for row in liabilities):
         expected, margin = ZERO, tolerance
         for row in liabilities:
-            paid = [c for c in challans if c["month"] == row["month"] and c["paid_on"] <= period_end]
+            if row["source"] == "challan":
+                continue  # what was due is unknown, so nothing can be said to remain
+            paid = [c for c in paid_by_month.get(row["month"], ()) if c["paid_on"] <= period_end]
             left = due[row["month"]] - sum((c["total"] if with_charges else _contributions(c, row["due_total"], row["charges_due"]) for c in paid), ZERO)
             if abs(left) > row["charges_rounding"]:
                 expected += left
@@ -364,11 +454,66 @@ def _books(pack: RulePack, liabilities: list[dict[str, Any]], challans: list[Map
         if abs(closing - expected) > margin:
             exceptions.append(_exception("YEAR_END_PAYABLE", period="year-end", amount=abs(closing - expected),
                                          explanation=f"{name} payable is {closing:,.2f} in the books at {period_end:%d %b %Y}; contributions due{basis} less challans paid by then leave {expected:,.2f}."))
-    return {"ledgers": list(books["ledgers"]), "closing_payable": closing, "expected_payable": expected, "includes_charges": with_charges}
+    paid_rows = _books_vs_challans(pack, books, by_month if monthly else None, totals, contributions, charges, exceptions)
+    return {
+        "ledgers": list(books["ledgers"]), "expense_ledgers": list(books.get("expense_ledgers", ())), "salary_ledgers": list(books.get("salary_ledgers", ())),
+        "basis": "vouchers" if monthly else "trial_balance", "opening_payable": books.get("opening_payable"), "closing_payable": closing, "expected_payable": expected,
+        "includes_charges": with_charges, "credits_checked": credits_checked, "challans_checked": paid_rows is not None,
+        "months": [_payroll_row(pack, month, by_month.get(month, {}), (paid_rows or {}).get(month, ZERO)) for month in sorted(set(by_month) | set(paid_rows or {}))] if monthly else [],
+        "total": _payroll_row(pack, "Total", totals, sum((paid_rows or {}).values(), ZERO)) if totals else None,
+    }
+
+
+def _payroll_row(pack: RulePack, label: str, amounts: Mapping[str, Any], challans: Decimal) -> dict[str, Any]:
+    """The payroll as the books show it for a month or the year: salaries, contributions credited and paid, and the challans to match."""
+    amounts = {key: amounts.get(key, ZERO) for key in ("credits", "debits", "expense", "salary")}
+    employee, employer, estimated = _book_shares(pack, amounts)
+    return {"month": label, "salary": amounts["salary"], "credited": amounts["credits"], "employee_share": employee, "employer_share": employer,
+            "estimated": estimated and amounts["credits"] > 0, "paid": amounts["debits"], "challans": challans}
+
+
+def _books_vs_challans(pack: RulePack, books: Mapping[str, Any], by_month: Mapping[str, Any] | None, totals: Mapping[str, Any] | None,
+                       contributions: Decimal, charges: Decimal, exceptions: list[dict[str, Any]]) -> dict[str, Decimal] | None:
+    """Payments in the payable ledgers against the challans paid in the period; by_month is None for a trial balance.
+    Returns the challan amounts by month of payment, or None when there was nothing to compare."""
+    payments = books.get("payments")
+    if payments is None or totals is None:
+        return None
+    name, tolerance = LABELS[pack.pack][0], pack.tolerance
+    paid = totals["debits"]
+    # The ledger may carry the whole challan, the challan with interest and damages, or only the contributions: use the reading nearest to the books.
+    readings = (lambda c: c["total"], lambda c: c["total"] + (c.get("penal") or ZERO),
+                lambda c: c["ac1"] + c["ac10"] if c.get("ac1") is not None else _contributions(c, contributions, charges))
+    reading = min(readings, key=lambda read: abs(paid - sum(map(read, payments), ZERO)))
+    deposited: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    trrns: dict[str, list[str]] = defaultdict(list)
+    for challan in payments:
+        month = f"{challan['paid_on']:%Y-%m}"
+        deposited[month] += reading(challan)
+        trrns[month].append(challan["trrn"])
+    total, opening = sum(deposited.values(), ZERO), books.get("opening_payable") or ZERO
+    opened = f" The books opened with {opening:,.2f} payable: if that was paid in this period, load its challan as well." if opening > 0 else ""
+
+    def differ(period: str, booked: Decimal, challans: Decimal, numbers: list[str], note: str) -> None:
+        found = f"challans paid then come to {challans:,.2f}" if numbers else "no challan paid then is loaded"
+        exceptions.append(_exception("BOOKS_VS_CHALLANS", period=period, amount=abs(booked - challans), trrns=numbers,
+                                     explanation=f"The books show {name} payments of {booked:,.2f} in {'the period' if period == 'year' else period}; {found}.{note}"))
+
+    if by_month is None or not payments:
+        if abs(paid - total) > tolerance:
+            differ("year", paid, total, [c["trrn"] for c in payments], opened if paid > total else "")
+        return deposited
+    agrees = abs(paid - total) <= tolerance
+    for month in sorted(set(by_month) | set(deposited)):
+        booked, challans = by_month.get(month, {}).get("debits", ZERO), deposited.get(month, ZERO)
+        if abs(booked - challans) > tolerance:
+            note = " The year's totals agree, so this is a difference in dates." if agrees else opened if abs(booked - challans - opening) <= tolerance else ""
+            differ(month, booked, challans, trrns.get(month, []), note)
+    return deposited
 
 
 def _result(pack: RulePack, register: list[Mapping[str, Any]], liabilities: list[dict[str, Any]], exceptions: list[dict[str, Any]],
-            disallowances: list[dict[str, Any]], books: dict[str, Any] | None = None) -> dict[str, Any]:
+            disallowances: list[dict[str, Any]], books: dict[str, Any] | None = None, *, has_register: bool = True) -> dict[str, Any]:
     counts: dict[str, int] = defaultdict(int)
     for item in exceptions:
         counts[item["code"]] += 1
@@ -384,22 +529,33 @@ def _result(pack: RulePack, register: list[Mapping[str, Any]], liabilities: list
         "disallowed_employee_share": sum((row["amount"] for row in disallowances), ZERO),
         "exception_counts": dict(counts),
         "books": books,
-        "gates": _gates(counts, LABELS[pack.pack][2], books_checked=books is not None),
+        "has_register": has_register,
+        "gates": _gates(counts, pack.pack, books=books, has_register=has_register),
     }
     return {"liabilities": liabilities, "exceptions": exceptions, "disallowances": disallowances, "summary": summary}
 
 
-def _gates(counts: Mapping[str, int], return_name: str, *, books_checked: bool = False) -> list[dict[str, Any]]:
+def _gates(counts: Mapping[str, int], scheme: str, *, books: Mapping[str, Any] | None = None, has_register: bool = True) -> list[dict[str, Any]]:
+    """Only the checks that were made: without a register a return has nothing to agree with, and ESI deductions cannot be tested."""
+    return_name = LABELS[scheme][2]
+
     def gate(key: str, label: str, codes: list[str], waivable: bool = True) -> dict[str, Any]:
         found = sum(counts.get(code, 0) for code in codes)
         return {"key": key, "label": label, "passed": not found, "detail": f"{found} exceptions" if found else "no exceptions", "codes": codes, "waivable": waivable}
 
-    gates = [
-        gate("returns_loaded", f"Every wage month in the register has an {return_name}", ["NO_RETURN"], waivable=False),
-        gate("statutory_minimum", "Deductions meet the statutory minimum", ["NOT_ENROLLED", "UNDER_DEDUCTED", "WAGE_50PCT_ADDBACK"]),
-        gate("returns_vs_register", f"{return_name[0].upper()}{return_name[1:]} agrees with the payroll register", ["NOT_IN_RETURN", "RETURN_VS_REGISTER"]),
-        gate("deposits", "Every month deposited in full by the due date", ["NOT_DEPOSITED", "LATE_DEPOSIT"]),
-    ]
-    if books_checked:
-        gates.append(gate("books", "Payable ledgers agree with the returns and the year-end payable", ["BOOKS_VS_RETURN", "YEAR_END_PAYABLE"]))
+    known = "register" if has_register else "books or challans"
+    gates = [gate("returns_loaded", f"Every wage month in the {known} has an {return_name}", ["NO_RETURN"], waivable=False)]
+    if has_register or scheme == "pf":
+        tested = "" if has_register else ", tested on the ECR"
+        gates.append(gate("statutory_minimum", f"Deductions meet the statutory minimum{tested}", ["NOT_ENROLLED", "UNDER_DEDUCTED", "WAGE_50PCT_ADDBACK"]))
+    if has_register:
+        gates.append(gate("returns_vs_register", f"{return_name[0].upper()}{return_name[1:]} agrees with the payroll register", ["NOT_IN_RETURN", "RETURN_VS_REGISTER"]))
+    gates.append(gate("deposits", "Every month deposited in full by the due date", ["NOT_DEPOSITED", "LATE_DEPOSIT"]))
+    if books is not None:
+        if books["credits_checked"]:
+            gates.append(gate("books", "Payable ledgers agree with the returns and the year-end payable", ["BOOKS_VS_RETURN", "YEAR_END_PAYABLE"]))
+        elif books["expected_payable"] is not None:  # returns are missing, so only the closing balance could be compared
+            gates.append(gate("books", "Year-end payable agrees with the contributions not yet paid", ["YEAR_END_PAYABLE"]))
+        if books["challans_checked"]:
+            gates.append(gate("books_vs_challans", "Payments in the books agree with the challans", ["BOOKS_VS_CHALLANS"]))
     return gates
