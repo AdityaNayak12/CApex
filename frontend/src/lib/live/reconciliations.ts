@@ -471,15 +471,19 @@ export interface ExceptionRow {
   explanation: string | null;
 }
 
+// The field each rule compares, where it is not the row's total: showing the total there reads as a zero difference.
+const COMPARED_FIELDS: Record<string, string> = { TAXABLE_MISMATCH: "taxable_amount", TAX_MISMATCH: "tax_amount", BASE_MISMATCH: "base" };
+
 export function exceptionRows(r: Reconciliation): ExceptionRow[] {
   return r.exceptions.map((e) => {
     const srcRow = findRow(r, "statutory", e.source_row_ids);
     const bookRow = findRow(r, "book", e.book_row_ids);
     // A bank BOOKS_ONLY item carries its signed books amount in source_amount; there is no bank side.
     const booksOnly = e.code === "BOOKS_ONLY";
-    const books = booksOnly ? numeric(e.source_amount) : rowAmount(bookRow);
+    const field = COMPARED_FIELDS[e.code];
+    const books = booksOnly ? numeric(e.source_amount) : field ? numeric(bookRow?.[field]) : rowAmount(bookRow);
     // source_amount is the row's amount on its first exception only (0 on the rest, so totals add up): prefer the row itself.
-    const source = booksOnly ? null : rowAmount(srcRow) ?? numeric(e.source_amount);
+    const source = booksOnly ? null : field ? numeric(srcRow?.[field]) : rowAmount(srcRow) ?? numeric(e.source_amount);
     return {
       id: e.id,
       ref: rowRef(bookRow) ?? rowRef(srcRow) ?? e.book_row_ids[0] ?? e.source_row_ids[0] ?? e.code,

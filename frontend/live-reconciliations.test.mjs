@@ -350,9 +350,23 @@ test("an uploaded GSTR-1 register is totalled into the return's tables for the P
 test("every exception on a row shows that row's amount, not the 0 kept for totals", () => {
   const r = recon({
     exceptions: [
-      exception(1, { code: "TAXABLE_MISMATCH", source_row_ids: ["s1"], book_row_ids: ["b1"], source_amount: "100.00" }),
-      exception(2, { code: "TAX_MISMATCH", source_row_ids: ["s1"], book_row_ids: ["b1"], source_amount: "0" }),
+      exception(1, { code: "GSTIN_MISMATCH", source_row_ids: ["s1"], book_row_ids: ["b1"], source_amount: "100.00" }),
+      exception(2, { code: "AMOUNT_MISMATCH", source_row_ids: ["s1"], book_row_ids: ["b1"], source_amount: "0" }),
     ],
   });
   assert.deepEqual(exceptionRows(r).map((e) => [e.books, e.source, e.delta]), [[236, 100, 136], [236, 100, 136]]);
+});
+
+test("an exception on taxable value or tax shows those figures, not equal invoice totals", () => {
+  const r = recon({
+    sources: [
+      { source_role: "statutory", rows: [{ row_id: "s1", invoice_value: "147.00", taxable_amount: "124.50", tax_amount: "22.50" }] },
+      { source_role: "book", rows: [{ row_id: "b1", invoice_value: "147.00", taxable_amount: "147.00", tax_amount: "0" }] },
+    ],
+    exceptions: [
+      exception(1, { code: "TAXABLE_MISMATCH", source_row_ids: ["s1"], book_row_ids: ["b1"] }),
+      exception(2, { code: "TAX_MISMATCH", source_row_ids: ["s1"], book_row_ids: ["b1"] }),
+    ],
+  });
+  assert.deepEqual(exceptionRows(r).map((e) => [e.books, e.source, e.delta]), [[147, 124.5, 22.5], [0, 22.5, -22.5]]);
 });

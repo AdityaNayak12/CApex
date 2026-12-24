@@ -477,7 +477,7 @@ def test_export_writes_summary_exceptions_and_matches_without_live_formulas():
     assert client.get(f"/engagements/{engagement_id}/reconciliations/{recon_id}/export", headers=foreign).status_code == 404
 
 
-def test_export_shows_the_row_amount_on_every_exception_of_that_row():
+def test_export_shows_the_amounts_each_exception_compared():
     import io
 
     from openpyxl import load_workbook
@@ -489,12 +489,19 @@ def test_export_shows_the_row_amount_on_every_exception_of_that_row():
         headers=headers,
         json={
             "kind": "gst_2b_purchases",
-            "source_rows": [{"row_id": "s1", "gstin": "27AAAAA0000A1Z5", "invoice_number": "INV-1", "taxable_amount": "100", "tax_amount": "18", "total_amount": "118"}],
-            "book_rows": [{"row_id": "b1", "gstin": "27AAAAA0000A1Z5", "invoice_number": "INV-1", "taxable_amount": "120", "tax_amount": "21.60", "total_amount": "141.60"}],
+            "source_rows": [{"row_id": "s1", "gstin": "27AAAAA0000A1Z5", "invoice_number": "INV-1", "taxable_amount": "100", "tax_amount": "18", "total_amount": "118"},
+                            {"row_id": "s2", "gstin": "27AAAAA0000A1Z5", "invoice_number": "INV-2", "taxable_amount": "124.58", "tax_amount": "22.42", "total_amount": "147"}],
+            "book_rows": [{"row_id": "b1", "gstin": "27AAAAA0000A1Z5", "invoice_number": "INV-1", "taxable_amount": "120", "tax_amount": "21.60", "total_amount": "141.60"},
+                          # GST booked as cost: the totals agree, the taxable values do not.
+                          {"row_id": "b2", "gstin": "27AAAAA0000A1Z5", "invoice_number": "INV-2", "taxable_amount": "147", "total_amount": "147"}],
         },
     )
     assert created.status_code == 201, created.text
-    assert len(created.json()["exceptions"]) > 1
     response = client.get(f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/export", headers=headers)
     rows = list(load_workbook(io.BytesIO(response.content))["Exceptions"].iter_rows(min_row=2, values_only=True))
-    assert {(row[6], row[7]) for row in rows} == {(141.6, 118.0)}
+    assert {(row[4], row[0], row[6], row[7]) for row in rows} == {
+        ("INV-1", "TAXABLE_MISMATCH", 120.0, 100.0),
+        ("INV-1", "TAX_MISMATCH", 21.6, 18.0),
+        ("INV-1", "AMOUNT_MISMATCH", 141.6, 118.0),
+        ("INV-2", "TAXABLE_MISMATCH", 147.0, 124.58),
+    }
