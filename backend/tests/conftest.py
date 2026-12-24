@@ -19,6 +19,7 @@ from sqlalchemy.orm import sessionmaker
 from app.db.base import Base
 from app.db.session import get_db
 from app.auth.rate_limit import limiter
+from app.rendered_json import _BODIES
 from app.routers.analytics import _REPORTS
 from app.main import app
 from app import mailer
@@ -66,6 +67,7 @@ def db_session_fixture(monkeypatch):
     monkeypatch.setenv("GOOGLE_CLIENT_ID", "test-google-client-id-12345.apps.googleusercontent.com")
     limiter.reset()
     _REPORTS.clear()  # ids restart each test, so a cached report could match another test's engagement
+    _BODIES.clear()
     connection = engine.connect()
     if connection.dialect.name == "sqlite":
         connection.execute(text("PRAGMA foreign_keys=ON"))

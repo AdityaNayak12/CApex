@@ -392,6 +392,74 @@ def _map_all(base, headers):
             assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": row["ledger_account_id"], "line_code": row["suggested_code"]}).status_code == 200
 
 
+def test_statements_are_reused_until_any_input_changes(monkeypatch):
+    headers = _register("manager")
+    engagement_id, ids = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    _map_all(base, headers)
+    builds = []
+    real_build = engine.build
+    monkeypatch.setattr(engine, "build", lambda **kwargs: builds.append(1) or real_build(**kwargs))
+
+    def fetch(etag="", **params):
+        return client.get(f"{base}/statements", headers={**headers, "If-None-Match": etag}, params=params)
+
+    first = fetch()
+    assert "adjusted_trial_balance" not in first.json()
+    assert fetch().json() == first.json()
+    assert client.get(f"{base}/statements", headers={**headers, "Accept-Encoding": "identity"}).json() == first.json()
+    unchanged = fetch(first.headers["ETag"])
+    assert (unchanged.status_code, unchanged.content) == (304, b"")
+    assert len(builds) == 1
+
+    def edit(model, **values):
+        with TestingSessionLocal() as db:
+            row = db.query(model).filter_by(id=ids["Rent"]).one() if model is LedgerAccount else db.get(model, engagement_id)
+            for key, value in values.items():
+                setattr(row, key, value)
+            db.commit()
+
+    adjustment = {"kind": "proposed", "narration": "Accrue rent", "lines": [{"ledger_account_id": ids["Rent"], "debit": "10", "credit": "0"}, {"ledger_account_id": ids["Acme Supplies"], "debit": "0", "credit": "10"}]}
+    changes = {
+        "mapping": lambda: client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": ids["Rent"], "line_code": "PL.EX.FIN", "reason": "Lease interest"}),
+        "adjustment": lambda: client.post(f"{base}/adjustments", headers=headers, json=adjustment),
+        "adjustment kind": lambda: client.patch(f"{base}/adjustments/{client.get(f'{base}/adjustments', headers=headers).json()[0]['id']}", headers=headers, json={"kind": "agreed"}),
+        "disclosure": lambda: client.put(f"{base}/disclosures/general", headers=headers, json={"payload": {"rounding_unit": "thousands"}}),
+        "reclassification": lambda: client.post(f"{base}/reclass-overrides", headers=headers, json={"rule": "DEBIT_CREDITORS", "ledger_account_id": ids["Beta Traders"], "reason": "Netted by agreement"}),
+        "ledger group": lambda: edit(LedgerAccount, group_path=_reserved("Direct Expenses")),
+        "period": lambda: edit(Engagement, period_end=date(2026, 3, 30)),
+    }
+    etag = first.headers["ETag"]
+    for number, (name, change) in enumerate(changes.items(), start=2):
+        result = change()
+        assert result is None or result.status_code in (200, 201), (name, result.text)
+        response = fetch(etag)
+        assert response.status_code == 200 and response.headers["ETag"] != etag, name
+        assert len(builds) == number, name
+        etag = response.headers["ETag"]
+    assert fetch(etag, include_proposed=True).status_code == 200  # another view of the same inputs
+
+
+def test_statements_built_while_an_input_changed_are_not_kept(monkeypatch):
+    """Adding then deleting an adjustment brings the old stamp back, so a build that saw it must not be stored under that stamp."""
+    headers = _register("manager")
+    engagement_id, ids = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    _map_all(base, headers)
+    real_build = engine.build
+
+    def build_during_an_edit(**kwargs):
+        with TestingSessionLocal() as db:
+            db.get(LedgerAccount, ids["Rent"]).name = "Rent and rates"
+            db.commit()
+        return real_build(**kwargs)
+
+    monkeypatch.setattr(engine, "build", build_during_an_edit)
+    raced = client.get(f"{base}/statements", headers=headers)
+    assert raced.status_code == 200
+    assert raced.headers["Cache-Control"] == "no-store" and "ETag" not in raced.headers
+
+
 def test_constitution_picks_the_format_pack():
     headers = _register()
     engagement_id, _ = _setup(headers, constitution=None)
