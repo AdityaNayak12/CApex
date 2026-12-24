@@ -26,6 +26,7 @@ from app.audit.planning import (
 from app.auth.security import get_current_user
 from app.db.models import AuditActivity, Entity, FinancialPeriod, User
 from app.db.session import get_db
+from app.prepared_reports import prepare_after_commit
 from app.rules.rulepack import get_pack
 from app.clock import utcnow
 
@@ -416,6 +417,7 @@ def create_engagement(
         db.rollback()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An engagement with this name and period already exists for the entity") from None
     db.add(EngagementMember(engagement_id=row.id, user_id=current_user.id, role=current_user.role, member_role=current_user.role))
+    prepare_after_commit(db, entity.id)  # the books may have been imported first
     _add_change_activity(db, row, current_user, "engagement.created", {"status": row.status, "rule_pack": pack.name if pack else None})
     db.commit()
     db.refresh(row)
