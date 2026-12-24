@@ -10,10 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
+from app import build_process
 from app.audit.planning import Engagement
 from app.db.models import AccountMapping, User, FinancialPeriod, ImportBatch, LedgerAccount, TrialBalanceSnapshot
 from app.financials import engine, formatpack
 from app.main import app
+from app.routers import analytics as analytics_router
 from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
@@ -438,6 +440,34 @@ def test_statements_are_reused_until_any_input_changes(monkeypatch):
         assert len(builds) == number, name
         etag = response.headers["ETag"]
     assert fetch(etag, include_proposed=True).status_code == 200  # another view of the same inputs
+
+
+def test_the_build_process_keeps_the_books_until_they_change(monkeypatch):
+    headers = _register("manager")
+    engagement_id, ids = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    _map_all(base, headers)
+    monkeypatch.setattr(build_process, "in_child", True)
+    monkeypatch.setattr(analytics_router, "_BOOKS", None)
+    loads = []
+    real_load = analytics_router._load_books
+    monkeypatch.setattr(analytics_router, "_load_books", lambda db, engagement, with_lines: loads.append(with_lines) or real_load(db, engagement, with_lines))
+
+    def finance_costs():
+        line = _line(client.get(f"{base}/statements", headers=headers).json()["profit_and_loss"], "PL.EX.FIN")
+        return line and line["current"]
+
+    assert finance_costs() is None
+    assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": ids["Rent"], "line_code": "PL.EX.FIN", "reason": "Lease interest"}).status_code == 200
+    assert finance_costs() == "15000.00"  # the new mapping, on the books already loaded
+    assert client.get(f"/engagements/{engagement_id}/analytics", headers=headers).status_code == 200
+    assert loads == [True]
+
+    with TestingSessionLocal() as db:
+        db.get(LedgerAccount, ids["Rent"]).name = "Rent and rates"
+        db.commit()
+    assert client.get(f"{base}/statements", headers=headers).status_code == 200
+    assert loads == [True, True]
 
 
 def test_statements_built_while_an_input_changed_are_not_kept(monkeypatch):
