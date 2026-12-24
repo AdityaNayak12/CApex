@@ -33,7 +33,7 @@ import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
-import { BULK_MAPPING_LIMIT, CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, bulkMappings, priorCashFlowAmount, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "../lib/live/financials";
+import { BULK_MAPPING_LIMIT, CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, applyMappings, bulkMappings, priorCashFlowAmount, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "../lib/live/financials";
 import type { FsAdjustment, FsAdjustmentKind, FsComparativeDifference, FsDisclosure, FsReclassOverride, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
 import { ApprovalCell } from "./financials-approval";
 import { DraftComparison } from "./financials-compare";
@@ -118,6 +118,11 @@ export default function FinancialsPage() {
   const sequence = useRef(0);
   const constitution = activeEntity?.constitution ?? null;
 
+  // Bumped by every change to what the statements are built from, so the next look at them reads new ones.
+  const [statementsVersion, setStatementsVersion] = useState(0);
+  const [statementsLoading, setStatementsLoading] = useState(false);
+  const statementsRequest = useRef<string | null>(null);
+
   const load = useCallback(async () => {
     const requestId = ++sequence.current;
     if (engagementId === null) return;
@@ -127,10 +132,9 @@ export default function FinancialsPage() {
       setPacks(packList);
       // No format until the entity's constitution is set; the picker below asks for it.
       if (!packForConstitution(packList, constitution)) return;
-      const [mapping, adjustmentRows, statementSet, draftRows, disclosureRows, overrideRows] = await Promise.all([
+      const [mapping, adjustmentRows, draftRows, disclosureRows, overrideRows] = await Promise.all([
         getFsMapping(BASE_URL, authFetch, engagementId),
         listFsAdjustments(BASE_URL, authFetch, engagementId),
-        getFsStatements(BASE_URL, authFetch, engagementId, includeProposed),
         listFsDrafts(BASE_URL, authFetch, engagementId),
         listFsDisclosures(BASE_URL, authFetch, engagementId),
         listFsReclassOverrides(BASE_URL, authFetch, engagementId),
@@ -139,18 +143,51 @@ export default function FinancialsPage() {
       setPack(packList.find((p) => p.pack === mapping.pack) ?? null);
       setRows(mapping.rows);
       setAdjustments(adjustmentRows);
-      setStatements(statementSet);
       setDrafts(draftRows);
       setDisclosures(disclosureRows);
       setOverrides(overrideRows);
     } catch (err: unknown) {
       if (requestId === sequence.current) toast("Could not load financial statements", requestErrorMessage(err), "info");
     }
-  }, [authFetch, engagementId, includeProposed, constitution, toast]);
+  }, [authFetch, engagementId, constitution, toast]);
+
+  // One client's figures must not show under another, or in another format, while the new ones load.
+  useEffect(() => {
+    setRows([]);
+    setStatements(null);
+    setStatementsLoading(false);
+    statementsRequest.current = null;
+  }, [engagementId, constitution]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  // The statements build reads the whole year's journal, so it runs only for the tabs that show it.
+  const showsStatements = tab === "statements" || tab === "notes" || tab === "release";
+  const hasFormat = packForConstitution(packs, constitution) !== null;
+  useEffect(() => {
+    if (!showsStatements || engagementId === null || !hasFormat) return;
+    const request = `${engagementId}|${constitution}|${includeProposed}|${statementsVersion}`;
+    if (statementsRequest.current === request) return;
+    statementsRequest.current = request;
+    const current = () => statementsRequest.current === request;
+    setStatementsLoading(true);
+    getFsStatements(BASE_URL, authFetch, engagementId, includeProposed).then(
+      (set) => {
+        if (!current()) return;
+        setStatements(set);
+        setStatementsLoading(false);
+      },
+      (err: unknown) => {
+        if (!current()) return;
+        statementsRequest.current = null; // opening a statements tab again retries
+        setStatements(null);
+        setStatementsLoading(false);
+        toast("Could not load the statements", requestErrorMessage(err), "info");
+      },
+    );
+  }, [authFetch, engagementId, constitution, includeProposed, statementsVersion, showsStatements, hasFormat, toast]);
 
   // Two years of one client share ledger ids, so ticks must not follow the user to another engagement.
   useEffect(() => {
@@ -171,12 +208,20 @@ export default function FinancialsPage() {
     };
   }, [authFetch, entityId, constitution]);
 
-  const act = async (label: string, fn: () => Promise<unknown>) => {
+  // What the action changed. "inputs": re-read the lists, and the statements are out of date. "mapping": the same, but fn
+  // has already updated the rows. "none": nothing on this page (a download).
+  const act = async (label: string, fn: () => Promise<unknown>, changed: "inputs" | "mapping" | "none" = "inputs") => {
     setBusy(true);
     try {
       await fn();
       toast(label);
-      await load();
+      if (changed !== "none") {
+        statementsRequest.current = null; // a build already under way read the old inputs
+        setStatementsLoading(false);
+        setStatementsVersion((v) => v + 1);
+        if (!showsStatements) setStatements(null);
+      }
+      if (changed === "inputs") await load();
       return true;
     } catch (err: unknown) {
       toast(`${label} failed`, requestErrorMessage(err), "info");
@@ -184,6 +229,15 @@ export default function FinancialsPage() {
     } finally {
       setBusy(false);
     }
+  };
+
+  // Shows saved heads without re-reading every ledger. `save` resolves to what the server stored.
+  const saveMappings = (label: string, save: () => Promise<Array<{ ledger_account_id: number; line_code: string; reason?: string }>>) => {
+    const page = sequence.current;
+    return act(label, async () => {
+      const saved = await save();
+      if (page === sequence.current) setRows((current) => applyMappings(current, saved)); // still the same engagement
+    }, "mapping");
   };
 
   const lineLabel = useMemo(() => Object.fromEntries((pack?.line_items ?? []).map((l) => [l.code, l.label])), [pack]);
@@ -217,6 +271,7 @@ export default function FinancialsPage() {
   }
 
   const counts = mappingCounts(rows);
+  const statementsHint = statementsLoading ? "Building the statements…" : "Open the Statements tab to work it out";
   const hasPrior = statements?.prior_profit != null;
   const failing = statements?.checks.filter((c) => c.status === "fail") ?? [];
   const openItems = openChecklist(statements?.checklist ?? []);
@@ -230,7 +285,8 @@ export default function FinancialsPage() {
   const saveRow = (row: FsMappingRow) => {
     const pick = choice[row.ledger_account_id];
     if (!pick?.code) return;
-    void act("Mapping saved", () => setFsMapping(BASE_URL, authFetch, engagementId, { ledger_account_id: row.ledger_account_id, line_code: pick.code, reason: pick.reason.trim() || undefined }))
+    const mapping = { ledger_account_id: row.ledger_account_id, line_code: pick.code, reason: pick.reason.trim() || undefined };
+    void saveMappings("Mapping saved", () => setFsMapping(BASE_URL, authFetch, engagementId, mapping).then(() => [mapping]))
       .then((ok) => ok && setChoice(({ [row.ledger_account_id]: _done, ...rest }) => rest));
   };
 
@@ -240,7 +296,7 @@ export default function FinancialsPage() {
   const pickedSuggested = bulkMappings(pickedRows, "", "");
   const bulkNeedsReason = bulk.code !== "" && pickedRows.some((r) => r.suggested_code && r.suggested_code !== bulk.code);
   const saveBulk = (mappings: ReturnType<typeof bulkMappings>) =>
-    void act(`${mappings.length} ledger${mappings.length === 1 ? "" : "s"} mapped`, () => setFsMappings(BASE_URL, authFetch, engagementId, mappings)).then((ok) => {
+    void saveMappings(`${mappings.length} ledger${mappings.length === 1 ? "" : "s"} mapped`, () => setFsMappings(BASE_URL, authFetch, engagementId, mappings).then(() => mappings)).then((ok) => {
       if (!ok) return;
       setPicked(new Set());
       setBulk({ code: "", reason: "" });
@@ -253,7 +309,7 @@ export default function FinancialsPage() {
   };
 
   const download = (format: "xlsx" | "pdf", draft?: FsDraft) =>
-    void act(`${format === "pdf" ? "PDF" : "Excel"} downloaded`, async () => saveBlob(await exportFsStatements(BASE_URL, authFetch, engagementId, draft?.id, format), `financial-statements-${draft ? `v${draft.version}` : "draft"}.${format}`));
+    void act(`${format === "pdf" ? "PDF" : "Excel"} downloaded`, async () => saveBlob(await exportFsStatements(BASE_URL, authFetch, engagementId, draft?.id, format), `financial-statements-${draft ? `v${draft.version}` : "draft"}.${format}`), "none");
 
   const targetOptions = (
     <>
@@ -293,8 +349,8 @@ export default function FinancialsPage() {
   const setConstitution = (value: string) =>
     activeEntity && void act("Constitution saved", async () => {
       await updateEntityConstitution(BASE_URL, authFetch, activeEntity.id, value);
-      await refreshSession();
-    });
+      await refreshSession(); // the new constitution reloads the page's data
+    }, "none");
   const constitutionPicker = (
     <div className="flex items-center gap-2 text-[12px]">
       <label htmlFor="fs-constitution" className="text-muted-foreground">Entity is a</label>
@@ -337,10 +393,10 @@ export default function FinancialsPage() {
         actions={
           <div className="flex flex-wrap items-center gap-3">
           {constitutionPicker}
-          <button onClick={() => download("xlsx")} disabled={busy || !statements} className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">
+          <button onClick={() => download("xlsx")} disabled={busy || !pack} className="flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">
             <Download className="size-4" /> Excel
           </button>
-          <button onClick={() => download("pdf")} disabled={busy || !statements} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50">
+          <button onClick={() => download("pdf")} disabled={busy || !pack} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50">
             <Download className="size-4" /> PDF
           </button>
           </div>
@@ -356,9 +412,9 @@ export default function FinancialsPage() {
 
       <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
         <Stat label="Ledgers to map" value={counts.unmapped} tone={counts.unmapped ? "high" : "success"} sub={counts.bulkReady ? `${counts.bulkReady} match last year or a Tally group` : canWrite && counts.unmapped ? "Tick ledgers to map several at once" : undefined} />
-        <Stat label="Profit for the year" value={statements ? amount(statements.profit.profit_for_the_year) : "—"} sub={statements?.prior_profit ? `last year ${amount(statements.prior_profit.profit_for_the_year)}` : undefined} />
+        <Stat label="Profit for the year" value={statements ? amount(statements.profit.profit_for_the_year) : "—"} sub={!statements ? statementsHint : statements.prior_profit ? `last year ${amount(statements.prior_profit.profit_for_the_year)}` : undefined} />
         <Stat label="Adjustments" value={adjustments.length} sub={`${adjustments.filter((a) => a.kind === "proposed").length} proposed`} />
-        <Stat label="Release checks" value={statements ? (statements.ready ? "All pass" : `${failing.length} failing`) : "—"} tone={statements?.ready ? "success" : "high"} sub={drafts.length ? `latest draft v${drafts[drafts.length - 1].version}` : "No draft released"} />
+        <Stat label="Release checks" value={statements ? (statements.ready ? "All pass" : `${failing.length} failing`) : "—"} tone={statements?.ready ? "success" : "high"} sub={!statements ? statementsHint : drafts.length ? `latest draft v${drafts[drafts.length - 1].version}` : "No draft released"} />
       </div>
 
       <div className="mt-4">
@@ -367,13 +423,17 @@ export default function FinancialsPage() {
             { key: "mapping", label: "Mapping", count: counts.unmapped },
             { key: "adjustments", label: "Adjustments", count: adjustments.length },
             { key: "statements", label: "Statements" },
-            { key: "notes", label: "Notes", count: openItems.length },
-            { key: "release", label: "Checks & release", count: failing.length },
+            { key: "notes", label: "Notes", count: statements ? openItems.length : undefined },
+            { key: "release", label: "Checks & release", count: statements ? failing.length : undefined },
           ]}
           cur={tab}
           set={setTab}
         />
       </div>
+
+      {showsStatements && (statementsLoading || !statements) && (
+        <div role="status" className="mt-4 text-[12px] text-muted-foreground">{statementsLoading ? (statements ? "Updating the statements…" : "Building the statements…") : "The statements are not loaded."}</div>
+      )}
 
       {tab === "mapping" && (
         <Card
@@ -382,7 +442,7 @@ export default function FinancialsPage() {
           pad={false}
           action={
             canWrite && counts.bulkReady > 0 && (
-              <button onClick={() => void act("Suggestions accepted", () => acceptFsSuggestions(BASE_URL, authFetch, engagementId, ["carry_forward", "reserved_group"]))} disabled={busy} className="flex items-center gap-1.5 text-[12px] font-semibold text-teal disabled:opacity-50">
+              <button onClick={() => void saveMappings("Suggestions accepted", () => acceptFsSuggestions(BASE_URL, authFetch, engagementId, ["carry_forward", "reserved_group"]).then((r) => r.accepted))} disabled={busy} className="flex items-center gap-1.5 text-[12px] font-semibold text-teal disabled:opacity-50">
                 <CheckCheck className="size-4" /> Accept {counts.bulkReady} last-year and Tally-group suggestions
               </button>
             )
@@ -766,7 +826,7 @@ export default function FinancialsPage() {
             className="mt-4"
             title="Release checks"
             action={
-              <button onClick={() => void act("Draft released", () => releaseFsDraft(BASE_URL, authFetch, engagementId))} disabled={!canApprove || busy || !statements.ready} title={canApprove ? undefined : "Only a manager, partner or admin can release a draft"} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 disabled:cursor-not-allowed disabled:opacity-50">
+              <button onClick={() => void act("Draft released", () => releaseFsDraft(BASE_URL, authFetch, engagementId))} disabled={!canApprove || busy || statementsLoading || !statements.ready} title={canApprove ? undefined : "Only a manager, partner or admin can release a draft"} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 disabled:cursor-not-allowed disabled:opacity-50">
                 <Send className="size-3.5" /> Release draft
               </button>
             }

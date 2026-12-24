@@ -1073,7 +1073,7 @@ export function setFsMappings(baseUrl: string, authFetch: AuthFetch, engagementI
 }
 
 export function acceptFsSuggestions(baseUrl: string, authFetch: AuthFetch, engagementId: number, sources: Array<"carry_forward" | "reserved_group">) {
-  return requestJson<{ accepted: unknown[] }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping/accept`), json({ sources }));
+  return requestJson<{ accepted: Array<{ ledger_account_id: number; line_code: string }> }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping/accept`), json({ sources }));
 }
 
 export function listFsAdjustments(baseUrl: string, authFetch: AuthFetch, engagementId: number) {

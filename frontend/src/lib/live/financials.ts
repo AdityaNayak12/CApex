@@ -236,6 +236,20 @@ export function bulkMappings(rows: Pick<FsMappingRow, "ledger_account_id" | "sug
   });
 }
 
+/** The rows after a save, as the server now has them, so one saved head does not re-read every ledger. */
+export function applyMappings<R extends Pick<FsMappingRow, "ledger_account_id" | "line_code" | "review_state" | "reason" | "suggested_code" | "suggestion_source" | "changed_from_prior">>(
+  rows: R[],
+  saved: ReadonlyArray<{ ledger_account_id: number; line_code: string; reason?: string }>,
+): R[] {
+  const byLedger = new Map(saved.map((s) => [s.ledger_account_id, s]));
+  return rows.map((r) => {
+    const s = byLedger.get(r.ledger_account_id);
+    if (!s) return r;
+    // A carry_forward suggestion is last year's head, so any other head is a change from it.
+    return { ...r, line_code: s.line_code, review_state: "APPROVED", reason: s.reason ?? r.reason, changed_from_prior: r.suggestion_source === "carry_forward" && s.line_code !== r.suggested_code };
+  });
+}
+
 export type FsRow = { kind: "section" | "group" | "line" | "total"; code: string; label: string; current: number | null; prior: number | null };
 
 const num = (value: string | null | undefined) => (value === null || value === undefined ? null : Number(value));
