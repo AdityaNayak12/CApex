@@ -3,9 +3,10 @@ import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Card, Chip, Empty, FlowRail, Notice, PageHeader, Pill, SeverityDot, Stat } from "../components/ui/bits";
+import { Card, Chip, Empty, Notice, PageHeader, Pill, SeverityDot, Stat } from "../components/ui/bits";
 import { getEvidence, listAuditPacks, listFindings, listReconciliations, listReviewPoints, listWorkpapers } from "../audit-api";
 import { displayCount, engagementProgress, overviewDescription, settledValue, severityLabel, summarizeAuditPacks, summarizeEvidence, summarizeFindings, summarizeReconciliations, summarizeReviewPoints, summarizeWorkpapers } from "../lib/live/overview";
+import { datasetPillState } from "../lib/live/dataset";
 import { engagementCode } from "../lib/live/session";
 import { truncationNotice } from "../lib/live/findings";
 import { BASE_URL } from "../utils";
@@ -24,7 +25,7 @@ interface OverviewData {
 }
 
 export default function OverviewPage() {
-  const { authFetch, activeEngagement, activeEntity, loading: sessionLoading } = useSession();
+  const { authFetch, activeEngagement, activeEntity, activePeriod, lastIngestion, periodsLoading, periodsError, loading: sessionLoading } = useSession();
   const { toast } = useToast();
   const engagementId = activeEngagement?.id ?? null;
   const [data, setData] = useState<OverviewData | null>(null);
@@ -75,10 +76,10 @@ export default function OverviewPage() {
   const progress = data ? engagementProgress({ planningStatus: activeEngagement.status, evidence: ev, reconciliations: data.recons, workpapers: wp, auditPack: pack }) : null;
   const rv = data?.reviewPoints ? summarizeReviewPoints(data.reviewPoints) : null;
   const openPoints = rv?.rows ?? [];
+  const dataset = datasetPillState(activePeriod, lastIngestion, { loading: periodsLoading, error: periodsError });
 
   return (
     <Shell>
-      <FlowRail active="findings" />
       <PageHeader
         eyebrow={`${engagementCode(activeEngagement.id)} · Statutory audit`}
         title={activeEngagement.name}
@@ -148,7 +149,7 @@ export default function OverviewPage() {
           <div className="grid grid-cols-2 gap-3 text-[13px] @lg:grid-cols-3">
             {[
               ["Planning", activeEngagement.status.replace(/_/g, " "), "/app/planning"],
-              ["Dataset", "—", "/app/dataset"],
+              ["Dataset", dataset.replace(/_/g, " ").toLowerCase(), "/app/dataset"],
               ["Evidence", `${displayCount(ev ? ev.pending : null)} pending`, "/app/evidence"],
               ["Recons", `${displayCount(rc ? rc.withExceptions : null)} with exceptions`, "/app/reconciliations"],
               ["Workpapers", `${wp ? wp.approved : "—"}/${wp ? wp.total : "—"} approved`, "/app/workpapers"],
