@@ -107,7 +107,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const mac = isMacPlatform();
+  // On a phone the open sidebar leaves no room for the page, so every page starts with it closed and the choice is not saved.
+  const [phone] = useState(() => window.matchMedia("(max-width: 767px)").matches);
   const [collapsed, setCollapsed] = useState(() => {
+    if (phone) return true;
     try {
       return localStorage.getItem("sidebar-collapsed") === "1";
     } catch {
@@ -116,7 +119,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   });
   const setSidebarCollapsed = (next: boolean) => {
     try {
-      localStorage.setItem("sidebar-collapsed", next ? "1" : "0");
+      if (!phone) localStorage.setItem("sidebar-collapsed", next ? "1" : "0");
     } catch {
       /* storage blocked: state still works for this session */
     }
@@ -181,6 +184,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                   <Link
                     key={it.to}
                     to={it.to}
+                    onClick={() => phone && setCollapsed(true)}
                     className={cn(
                       "group my-[1px] flex items-center gap-2.5 rounded-md px-3 py-[7px] text-[13px] transition-colors",
                       active ? "bg-teal/15 font-semibold text-teal" : "text-sidebar-foreground/80 hover:bg-elevated hover:text-foreground",

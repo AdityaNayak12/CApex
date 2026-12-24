@@ -171,6 +171,16 @@ test("a client signs in, uploads what was asked for and is never refused", async
   await client.getByText("Bank statement for March").first().click();
   await client.getByLabel("Upload file", { exact: true }).setInputFiles({ name: "march.csv", mimeType: "text/csv", buffer: Buffer.from("date,amount\n2026-03-31,100\n") });
   await expect(client.getByText("Remove uploaded file")).toBeVisible();
+
+  // On a phone the sidebar starts closed, and picking a page closes it again.
+  await client.setViewportSize({ width: 375, height: 812 });
+  await client.reload();
+  await expect(client.getByRole("heading", { name: "Evidence room" })).toBeVisible();
+  const evidenceLink = client.getByRole("link", { name: "Evidence room" });
+  await expect(evidenceLink).toBeHidden();
+  await client.getByRole("button", { name: "Show sidebar" }).click();
+  await evidenceLink.click();
+  await expect(evidenceLink).toBeHidden();
   await client.waitForLoadState("networkidle");
   expect(errors).toEqual([]);
   await context.close();
