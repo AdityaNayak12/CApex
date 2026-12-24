@@ -182,6 +182,11 @@ def evidence_gc_on_start() -> bool:
     return os.getenv("EVIDENCE_GC_ON_START", "1") != "0"
 
 
+def heavy_build_process() -> bool:
+    """Build full-year reports in a child process, so other requests stay fast. HEAVY_BUILD_PROCESS=0 builds them in the web process."""
+    return os.getenv("HEAVY_BUILD_PROCESS", "1") != "0"
+
+
 def evidence_max_upload_bytes() -> int:
     if os.getenv("EVIDENCE_MAX_UPLOAD_BYTES"):
         return _int("EVIDENCE_MAX_UPLOAD_BYTES", EVIDENCE_MAX_BYTES_DEFAULT)
