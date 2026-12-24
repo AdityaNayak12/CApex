@@ -19,9 +19,10 @@ import {
   Upload,
   Users,
 } from "lucide-react";
+import { CLIENT_HOME } from "../lib/live/session.ts";
 
 // The sidebar, and the pages the search palette can jump to.
-export const navGroups = [
+const staffNav = [
   {
     label: "Engagement",
     items: [
@@ -57,3 +58,8 @@ export const navGroups = [
     ],
   },
 ];
+
+// The server refuses client logins everywhere but the evidence room, so nothing else is offered to them.
+const clientNav: typeof staffNav = [{ label: "Your audit", items: [{ to: CLIENT_HOME, icon: FolderOpen, label: "Evidence room" }] }];
+
+export const navFor = (role: string | null | undefined) => (role === "client" ? clientNav : staffNav);

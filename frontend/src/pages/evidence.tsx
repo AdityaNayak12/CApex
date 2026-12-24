@@ -52,6 +52,7 @@ export default function EvidencePage() {
   const role = user?.role ?? null;
   const canManage = canWriteAudit(role);
   const canUpload = canWriteEvidence(role);
+  const isClient = role === "client";
 
   const [room, setRoom] = useState<EvidenceRoom | null>(null);
   const [loading, setLoading] = useState(false);
@@ -309,10 +310,12 @@ export default function EvidencePage() {
   if (!activeEngagement) {
     return (
       <Shell>
-        <FlowRail active="evidence" />
+        {!isClient && <FlowRail active="evidence" />}
         <PageHeader title="Evidence room" />
         {sessionLoading ? (
           <div className="text-sm text-muted-foreground">Loading engagement…</div>
+        ) : isClient ? (
+          <Empty text="Your audit firm has not added you to an audit yet. Ask them to add you to the engagement team." />
         ) : (
           <>
             <Empty text="No engagement yet. Create one in Setup to open its evidence room." />
@@ -339,10 +342,14 @@ export default function EvidencePage() {
 
   return (
     <Shell>
-      <FlowRail active="evidence" />
+      {!isClient && <FlowRail active="evidence" />}
       <PageHeader
         title="Evidence room"
-        desc="Client uploads land here through the portal. Every file is versioned and linked to a finding, reconciliation or workpaper. Only staff can accept or reject."
+        desc={
+          isClient
+            ? "Upload what your auditor has asked for, and see what has been accepted."
+            : "Client uploads land here through the portal. Every file is versioned and linked to a finding, reconciliation or workpaper. Only staff can accept or reject."
+        }
         actions={
           <>
             {canManage && (
@@ -362,18 +369,18 @@ export default function EvidencePage() {
             )}
             {canUpload && (
               <button onClick={() => setPanel((p) => (p === "upload" ? null : "upload"))} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90">
-                <Upload className="size-4" /> Upload on behalf
+                <Upload className="size-4" /> {isClient ? "Upload another file" : "Upload on behalf"}
               </button>
             )}
           </>
         }
       />
 
-      <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
+      <div className={cn("grid gap-4 @lg:grid-cols-2", isClient ? "@5xl:grid-cols-3" : "@5xl:grid-cols-4")}>
         <Stat label="Yet to be received" value={loading && !room ? "—" : stats.requested + stats.rejected} tone="high" sub={canManage && stats.drafts ? `+${stats.drafts} drafts not sent · ${stats.rejected} rejected` : `Sent to client · ${stats.rejected} rejected`} />
         <Stat label="Awaiting staff review" value={loading && !room ? "—" : stats.review} tone="teal" sub="Uploaded, not yet accepted" />
         <Stat label="Accepted" value={loading && !room ? "—" : stats.accepted} tone="success" sub="Accepted by reviewer" />
-        <Stat label="Not to be received" value={loading && !room ? "—" : stats.notApplicable} tone="neutral" sub="Ruled out by the firm, with a reason" />
+        {!isClient && <Stat label="Not to be received" value={loading && !room ? "—" : stats.notApplicable} tone="neutral" sub="Ruled out by the firm, with a reason" />}
       </div>
 
       {loading && !room ? (
@@ -472,7 +479,7 @@ export default function EvidencePage() {
                         </Th>
                       )}
                       <Th>Document</Th>
-                      <Th>Linked to</Th>
+                      {!isClient && <Th>Linked to</Th>}
                       <Th>Status</Th>
                       <Th>Version</Th>
                       <Th>By</Th>
@@ -504,20 +511,22 @@ export default function EvidencePage() {
                               </div>
                             </div>
                           </Td>
-                          <Td>
-                            {ids.length === 0 ? (
-                              <span className="text-muted-foreground">—</span>
-                            ) : (
-                              ids.map((id, i) => (
-                                <span key={id}>
-                                  {i > 0 && ", "}
-                                  <Link to={`/app/findings/${id}`} onClick={(ev) => ev.stopPropagation()} className="text-teal hover:underline">
-                                    Finding #{id}
-                                  </Link>
-                                </span>
-                              ))
-                            )}
-                          </Td>
+                          {!isClient && (
+                            <Td>
+                              {ids.length === 0 ? (
+                                <span className="text-muted-foreground">—</span>
+                              ) : (
+                                ids.map((id, i) => (
+                                  <span key={id}>
+                                    {i > 0 && ", "}
+                                    <Link to={`/app/findings/${id}`} onClick={(ev) => ev.stopPropagation()} className="text-teal hover:underline">
+                                      Finding #{id}
+                                    </Link>
+                                  </span>
+                                ))
+                              )}
+                            </Td>
+                          )}
                           <Td>
                             <Pill state={e.status}>{STATUS_LABEL[e.status]}</Pill>
                           </Td>
@@ -581,23 +590,25 @@ export default function EvidencePage() {
                   </div>
                 )}
                 <dl className="mt-2 space-y-1.5 text-[12px]">
-                  <div className="flex justify-between gap-3">
-                    <dt className="shrink-0 text-muted-foreground">Linked finding</dt>
-                    <dd className="text-right">
-                      {findingIds.length === 0 ? (
-                        "—"
-                      ) : (
-                        findingIds.map((id, i) => (
-                          <span key={id}>
-                            {i > 0 && ", "}
-                            <Link to={`/app/findings/${id}`} className="text-teal hover:underline">
-                              Finding #{id}
-                            </Link>
-                          </span>
-                        ))
-                      )}
-                    </dd>
-                  </div>
+                  {!isClient && (
+                    <div className="flex justify-between gap-3">
+                      <dt className="shrink-0 text-muted-foreground">Linked finding</dt>
+                      <dd className="text-right">
+                        {findingIds.length === 0 ? (
+                          "—"
+                        ) : (
+                          findingIds.map((id, i) => (
+                            <span key={id}>
+                              {i > 0 && ", "}
+                              <Link to={`/app/findings/${id}`} className="text-teal hover:underline">
+                                Finding #{id}
+                              </Link>
+                            </span>
+                          ))
+                        )}
+                      </dd>
+                    </div>
+                  )}
                   <R k="Uploaded by" v={selFile ? `${sel.by} · ${sel.at}` : "—"} />
                   <R k="Version" v={sel.version ? `v${sel.version}` : "—"} />
                   {selRequest && <R k="Due" v={selRequest.due_date ?? "—"} />}
@@ -699,7 +710,7 @@ export default function EvidencePage() {
                   </div>
                 )}
 
-                {selFile && (
+                {selFile && !isClient && (
                   <div className="mt-4">
                     <div className="caps mb-1.5">Links</div>
                     {findingIds.length === 0 && otherLinks.length === 0 ? (
