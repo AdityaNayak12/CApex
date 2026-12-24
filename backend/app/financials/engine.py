@@ -66,12 +66,11 @@ def suggest_line(account: Mapping[str, Any], pack: FormatPack, prior_code: str |
     chain = _group_chain(account)
     in_chain = set().union(*chain) if chain else set()
     name = _canon(account.get("name"))
-    for rule in pack.keyword_rules:
-        groups = {_canon(group) for group in rule.get("groups", ())}
+    for code, groups, pattern in pack.keyword_matchers:
         if groups and not groups & in_chain:
             continue
-        if any(re.search(rf"(?<!\w){re.escape(_canon(word))}(?!\w)", name) for word in rule["contains"]):
-            return rule["code"], "keyword"
+        if pattern.search(name):
+            return code, "keyword"
     rules = pack.group_rules
     for level in chain:
         for group in sorted(level):

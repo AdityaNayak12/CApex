@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -45,13 +46,21 @@ class FormatPack:
         except KeyError as exc:
             raise FormatPackError(f"'{code}' is not a line item in {self.pack} {self.version}") from exc
 
-    @property
+    @cached_property
     def group_rules(self) -> dict[str, str]:
         return {_canon(name): code for name, code in self.data["group_rules"].items()}
 
     @property
     def keyword_rules(self) -> list[dict[str, Any]]:
         return self.data["keyword_rules"]
+
+    @cached_property
+    def keyword_matchers(self) -> list[tuple[str, set[str], re.Pattern[str]]]:
+        """keyword_rules as (line code, groups it is limited to, whole-word pattern), compiled once for all ledgers."""
+        return [
+            (rule["code"], {_canon(group) for group in rule.get("groups", ())}, re.compile(rf"(?<!\w)(?:{'|'.join(re.escape(_canon(word)) for word in rule['contains'])})(?!\w)"))
+            for rule in self.keyword_rules if rule["contains"]
+        ]
 
     @property
     def reclassifications(self) -> list[dict[str, Any]]:
