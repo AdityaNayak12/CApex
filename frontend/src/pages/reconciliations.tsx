@@ -887,8 +887,8 @@ export function ReconDetailPage() {
               <ul className="space-y-2 text-[12px]">
                 {recon.sources.map((s) => (
                   <li key={s.id} className="flex items-center justify-between gap-2">
-                    <span>{s.source_role === "book" ? "Books" : "Source"} · {s.row_count} rows</span>
-                    <Chip>{s.original_filename}</Chip>
+                    <span className="shrink-0">{s.source_role === "book" ? "Books" : "Source"} · {s.row_count} rows</span>
+                    <Chip className="wrap-anywhere">{s.original_filename}</Chip>
                   </li>
                 ))}
                 <li className="flex items-center justify-between">
