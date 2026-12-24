@@ -34,6 +34,8 @@ import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
 import { BULK_MAPPING_LIMIT, CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, applyMappings, bulkMappings, priorCashFlowAmount, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "../lib/live/financials";
+import { pickList } from "../lib/live/pick-list";
+import { PickOptions, SearchPick } from "../components/SearchPick";
 import type { FsAdjustment, FsAdjustmentKind, FsComparativeDifference, FsDisclosure, FsReclassOverride, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
 import { ApprovalCell } from "./financials-approval";
 import { DraftComparison } from "./financials-compare";
@@ -241,6 +243,11 @@ export default function FinancialsPage() {
   };
 
   const lineLabel = useMemo(() => Object.fromEntries((pack?.line_items ?? []).map((l) => [l.code, l.label])), [pack]);
+  const ledgerList = useMemo(() => pickList("fs-ledgers", rows.map((r) => ({ key: String(r.ledger_account_id), label: r.name }))), [rows]);
+  const targetList = useMemo(() => pickList("fs-targets", [
+    ...rows.map((r) => ({ key: `ledger:${r.ledger_account_id}`, label: r.name })),
+    ...(pack?.line_items ?? []).map((l) => ({ key: `code:${l.code}`, label: `Head: ${l.label}` })),
+  ]), [rows, pack]);
   // Rows needing a decision first: unmapped, then changed or new this year.
   const sortedRows = useMemo(() => [...rows].sort((a, b) => Number(!!a.line_code) - Number(!!b.line_code) || Number(b.new_this_year || b.changed_from_prior) - Number(a.new_this_year || a.changed_from_prior) || a.name.localeCompare(b.name)), [rows]);
   const filteredRows = useMemo(() => {
@@ -282,6 +289,9 @@ export default function FinancialsPage() {
   const totalDebit = form.entries.reduce((s, e) => s + (Number(e.debit) || 0), 0);
   const totalCredit = form.entries.reduce((s, e) => s + (Number(e.credit) || 0), 0);
 
+  // Saving skips lines without a target, so an amount on one must not go unnoticed.
+  const untargeted = form.entries.some((e) => !e.target && (Number(e.debit) > 0 || Number(e.credit) > 0));
+
   const saveRow = (row: FsMappingRow) => {
     const pick = choice[row.ledger_account_id];
     if (!pick?.code) return;
@@ -310,18 +320,6 @@ export default function FinancialsPage() {
 
   const download = (format: "xlsx" | "pdf", draft?: FsDraft) =>
     void act(`${format === "pdf" ? "PDF" : "Excel"} downloaded`, async () => saveBlob(await exportFsStatements(BASE_URL, authFetch, engagementId, draft?.id, format), `financial-statements-${draft ? `v${draft.version}` : "draft"}.${format}`), "none");
-
-  const targetOptions = (
-    <>
-      <option value="">Ledger or head…</option>
-      <optgroup label="Ledgers">
-        {rows.map((r) => <option key={r.ledger_account_id} value={`ledger:${r.ledger_account_id}`}>{r.name}</option>)}
-      </optgroup>
-      <optgroup label="Statement heads (no ledger)">
-        {(pack?.line_items ?? []).map((l) => <option key={l.code} value={`code:${l.code}`}>{l.label}</option>)}
-      </optgroup>
-    </>
-  );
 
   const headOptions = (["balance_sheet", "profit_loss"] as const).map((statement) => (
     <optgroup key={statement} label={statement === "balance_sheet" ? "Balance sheet" : "Profit and loss"}>
@@ -431,6 +429,7 @@ export default function FinancialsPage() {
         />
       </div>
 
+      {showsStatements && <PickOptions list={ledgerList} />}
       {showsStatements && (statementsLoading || !statements) && (
         <div role="status" className="mt-4 text-[12px] text-muted-foreground">{statementsLoading ? (statements ? "Updating the statements…" : "Building the statements…") : "The statements are not loaded."}</div>
       )}
@@ -624,13 +623,12 @@ export default function FinancialsPage() {
                 <label className="sr-only" htmlFor="adj-narration">Narration</label>
                 <input id="adj-narration" value={form.narration} onChange={(ev) => setForm({ ...form, narration: ev.target.value })} placeholder="Narration, e.g. Provision for audit fee" className={`${inputCls} min-w-72 flex-1`} />
               </div>
+              <PickOptions list={targetList} />
               <div className="mt-3 space-y-2">
                 {form.entries.map((entry, i) => (
                   <div key={i} className="flex flex-wrap gap-2">
                     <label className="sr-only" htmlFor={`adj-target-${i}`}>Ledger or head</label>
-                    <select id={`adj-target-${i}`} value={entry.target} onChange={(ev) => setForm({ ...form, entries: form.entries.map((e, j) => (j === i ? { ...e, target: ev.target.value } : e)) })} className={`${inputCls} min-w-72`}>
-                      {targetOptions}
-                    </select>
+                    <SearchPick id={`adj-target-${i}`} list={targetList} value={entry.target} onPick={(target) => setForm({ ...form, entries: form.entries.map((e, j) => (j === i ? { ...e, target } : e)) })} placeholder="Type a ledger, or Head: …" className={`${inputCls} min-w-72`} />
                     <label className="sr-only" htmlFor={`adj-dr-${i}`}>Debit</label>
                     <input id={`adj-dr-${i}`} inputMode="decimal" value={entry.debit} onChange={(ev) => setForm({ ...form, entries: form.entries.map((e, j) => (j === i ? { ...e, debit: ev.target.value } : e)) })} placeholder="Debit" className={`${inputCls} w-32`} />
                     <label className="sr-only" htmlFor={`adj-cr-${i}`}>Credit</label>
@@ -641,7 +639,8 @@ export default function FinancialsPage() {
               <div className="mt-3 flex flex-wrap items-center gap-3 text-[12px]">
                 <button onClick={() => setForm({ ...form, entries: [...form.entries, { target: "", debit: "", credit: "" }] })} className="flex items-center gap-1 text-teal"><Plus className="size-3.5" /> Add line</button>
                 <span className={totalDebit === totalCredit ? "text-muted-foreground" : "text-high"}>Dr {inr(totalDebit)} · Cr {inr(totalCredit)}</span>
-                <button onClick={saveAdjustment} disabled={busy || !form.narration.trim() || totalDebit === 0 || totalDebit !== totalCredit} className="rounded-md bg-teal px-3 py-1.5 font-semibold text-ink-900 disabled:opacity-50">Save adjustment</button>
+                {untargeted && <span className="text-high">A line has an amount but no ledger or head.</span>}
+                <button onClick={saveAdjustment} disabled={busy || untargeted || !form.narration.trim() || totalDebit === 0 || totalDebit !== totalCredit} className="rounded-md bg-teal px-3 py-1.5 font-semibold text-ink-900 disabled:opacity-50">Save adjustment</button>
               </div>
             </Card>
           )}
@@ -662,7 +661,7 @@ export default function FinancialsPage() {
                         <div className="font-medium">{a.narration}</div>
                         {a.lines.map((l, i) => (
                           <div key={i} className="mono text-[11px] text-muted-foreground">
-                            {Number(l.debit) ? "Dr" : "Cr"} {l.line_code ? lineLabel[l.line_code] ?? l.line_code : rows.find((r) => r.ledger_account_id === l.ledger_account_id)?.name ?? `Ledger ${l.ledger_account_id}`} {inr(Number(l.debit) || Number(l.credit))}
+                            {Number(l.debit) ? "Dr" : "Cr"} {l.line_code ? lineLabel[l.line_code] ?? l.line_code : ledgerList.labels.get(String(l.ledger_account_id)) ?? `Ledger ${l.ledger_account_id}`} {inr(Number(l.debit) || Number(l.credit))}
                           </div>
                         ))}
                       </Td>
@@ -762,14 +761,14 @@ export default function FinancialsPage() {
               </p>
               {cashFlowForm && (
                 <div className="border-t px-4 py-3">
-                  <DisclosureEditor disclosure={cashFlowForm} ledgers={rows} balances={{}} canWrite={canWrite} busy={busy} actions={disclosureActions} saveOnly />
+                  <DisclosureEditor disclosure={cashFlowForm} ledgers={ledgerList} balances={{}} canWrite={canWrite} busy={busy} actions={disclosureActions} saveOnly />
                 </div>
               )}
             </Card>
           )}
           {signatureForm && (
             <Card className="mt-4" title="Signatures for the PDF">
-              <DisclosureEditor disclosure={signatureForm} ledgers={rows} balances={{}} canWrite={canWrite} busy={busy} actions={signatureActions} saveOnly />
+              <DisclosureEditor disclosure={signatureForm} ledgers={ledgerList} balances={{}} canWrite={canWrite} busy={busy} actions={signatureActions} saveOnly />
             </Card>
           )}
           <Card className="mt-4" title="Presentation reclassifications" pad={false}>
@@ -817,7 +816,7 @@ export default function FinancialsPage() {
       )}
 
       {tab === "notes" && statements && (
-        <NotesTab notes={statements.notes} disclosures={disclosures} ledgers={rows} hasPrior={hasPrior} canWrite={canWrite} busy={busy} actions={disclosureActions} />
+        <NotesTab notes={statements.notes} disclosures={disclosures} ledgers={ledgerList} hasPrior={hasPrior} canWrite={canWrite} busy={busy} actions={disclosureActions} />
       )}
 
       {tab === "release" && statements && (

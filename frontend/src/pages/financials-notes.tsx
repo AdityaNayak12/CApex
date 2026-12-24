@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { Card, Pill, Th, Td } from "../components/ui/bits";
 import { inr } from "../lib/format";
 import { DISCLOSURE_LABELS, blankRow, formDraft, ratioText } from "../lib/live/financials";
-import type { FsAgeing, FsRatio, FsDisclosure, FsDisclosureStatus, FsField, FsMappingRow, FsNote, FsPayload } from "../lib/live/financials";
+import type { FsAgeing, FsRatio, FsDisclosure, FsDisclosureStatus, FsField, FsNote, FsPayload } from "../lib/live/financials";
+import type { PickList } from "../lib/live/pick-list";
+import { SearchPick } from "../components/SearchPick";
 import { Plus, Trash2 } from "lucide-react";
 
 const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50 disabled:opacity-60";
@@ -18,7 +20,7 @@ export type DisclosureActions = {
   confirm: (code: string, body: { status: "confirmed" | "not_applicable"; reason?: string; payload?: FsPayload }) => Promise<boolean>;
 };
 
-function FieldInput({ field, value, onChange, ledgers, disabled, id }: { field: FsField; value: unknown; onChange: (v: unknown) => void; ledgers: FsMappingRow[]; disabled: boolean; id: string }) {
+function FieldInput({ field, value, onChange, ledgers, disabled, id }: { field: FsField; value: unknown; onChange: (v: unknown) => void; ledgers: PickList; disabled: boolean; id: string }) {
   const text = value === null || value === undefined ? "" : String(value);
   switch (field.type) {
     case "longtext":
@@ -34,10 +36,7 @@ function FieldInput({ field, value, onChange, ledgers, disabled, id }: { field: 
       );
     case "ledger":
       return (
-        <select id={id} value={text} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : "")} disabled={disabled} className={inputCls}>
-          <option value="">Choose ledger…</option>
-          {ledgers.map((l) => <option key={l.ledger_account_id} value={l.ledger_account_id}>{l.name}</option>)}
-        </select>
+        <SearchPick id={id} list={ledgers} value={text} onPick={(key) => onChange(key ? Number(key) : "")} disabled={disabled} placeholder="Type a ledger" className={inputCls} />
       );
     case "date":
       return <input id={id} type="date" value={text} onChange={(e) => onChange(e.target.value)} disabled={disabled} className={inputCls} />;
@@ -50,7 +49,7 @@ function FieldInput({ field, value, onChange, ledgers, disabled, id }: { field: 
   }
 }
 
-export function DisclosureEditor({ disclosure, ledgers, balances, canWrite, busy, actions, saveOnly = false }: { disclosure: FsDisclosure; ledgers: FsMappingRow[]; balances: Record<string, string>; canWrite: boolean; busy: boolean; actions: DisclosureActions; saveOnly?: boolean }) {
+export function DisclosureEditor({ disclosure, ledgers, balances, canWrite, busy, actions, saveOnly = false }: { disclosure: FsDisclosure; ledgers: PickList; balances: Record<string, string>; canWrite: boolean; busy: boolean; actions: DisclosureActions; saveOnly?: boolean }) {
   const [value, setValue] = useState<FsPayload>(() => formDraft(disclosure.fields, disclosure.payload));
   const [reason, setReason] = useState(disclosure.reason ?? "");
   useEffect(() => {
@@ -274,7 +273,7 @@ function AgeingTable({ ageing }: { ageing: FsAgeing }) {
   );
 }
 
-export function NotesTab({ notes, disclosures, ledgers, hasPrior, canWrite, busy, actions }: { notes: FsNote[]; disclosures: FsDisclosure[]; ledgers: FsMappingRow[]; hasPrior: boolean; canWrite: boolean; busy: boolean; actions: DisclosureActions }) {
+export function NotesTab({ notes, disclosures, ledgers, hasPrior, canWrite, busy, actions }: { notes: FsNote[]; disclosures: FsDisclosure[]; ledgers: PickList; hasPrior: boolean; canWrite: boolean; busy: boolean; actions: DisclosureActions }) {
   const byCode = Object.fromEntries(disclosures.map((d) => [d.code, d]));
   return (
     <div className="mt-4 space-y-4">
