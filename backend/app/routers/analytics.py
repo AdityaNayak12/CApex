@@ -217,7 +217,7 @@ def _kept_books(db: Session, engagement: Engagement) -> dict[str, Any]:
     global _BOOKS
 
     def read_stamp() -> str:
-        parts = [_books_parts(db, engagement), dataset_summary(db, engagement.entity_id, _financial_year(engagement))]
+        parts = [_books_parts(db, engagement), dataset_summary(db, engagement.entity_id, _financial_year(engagement), store=True)]
         return hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()
 
     stamp = read_stamp()

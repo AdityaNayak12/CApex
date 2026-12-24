@@ -15,6 +15,7 @@ from app import build_process
 from app.audit.planning import Engagement
 from app.db.models import AccountMapping, User, FinancialPeriod, ImportBatch, LedgerAccount, TrialBalanceSnapshot
 from app.financials import engine, formatpack
+from app.ingestion import datasets
 from app.main import app
 from app.routers import analytics as analytics_router
 from conftest import TestingSessionLocal, engine as db_engine, sign_up
@@ -491,6 +492,19 @@ def test_statements_are_reused_until_any_input_changes(monkeypatch):
         assert len(builds) == number, name
         etag = response.headers["ETag"]
     assert fetch(etag, include_proposed=True).status_code == 200  # another view of the same inputs
+
+
+def test_the_first_page_opened_after_an_import_resolves_the_year_once(monkeypatch):
+    headers = _register("manager")
+    engagement_id, _ids = _setup(headers)
+    resolved = []
+    real = datasets.resolve_active_dataset
+    monkeypatch.setattr(datasets, "resolve_active_dataset", lambda *args, **kwargs: resolved.append(1) or real(*args, **kwargs))
+    monkeypatch.setattr(build_process, "in_child", True)  # as statements and analytics build in production
+    monkeypatch.setattr(analytics_router, "_BOOKS", None)
+    for page in ("financials/mapping", "financials/statements", "analytics"):
+        assert client.get(f"/engagements/{engagement_id}/{page}", headers=headers).status_code == 200
+    assert len(resolved) == 1
 
 
 def test_the_build_process_keeps_the_books_until_they_change(monkeypatch):
