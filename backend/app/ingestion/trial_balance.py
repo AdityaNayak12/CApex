@@ -38,6 +38,13 @@ _PREVIEW_ROWS = 30
 _SIDE_HEADERS = {"debit", "credit", "dr", "cr", "debit amount", "credit amount"}
 # 'Debit', 'Transactions Debit', 'Debit during the year': the period's turnover, not a balance.
 _MOVEMENT_WORDS = {"debit", "credit", "dr", "cr", "amount", "transactions", "transaction", "movement", "turnover", "during", "for", "the", "year", "period", "total"}
+# The statement sections a client's sheet files its group headings under ('&' is dropped from a label).
+_SECTION_SIDES = {
+    "asset": "debit", "assets": "debit", "expense": "debit", "expenses": "debit", "expenditure": "debit",
+    "income": "credit", "incomes": "credit", "revenue": "credit", "liability": "credit", "liabilities": "credit",
+    "equity and liabilities": "credit", "equity liabilities": "credit", "capital and liabilities": "credit", "capital liabilities": "credit",
+}
+_LIABILITY_HEADING = re.compile(r"liabilit|payable|borrowing")
 _ZERO = Decimal("0")
 _TALLY_GUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(-[0-9a-f]+)?", re.IGNORECASE)
 _PAISA_ROUNDING = Decimal("0.02")
@@ -85,6 +92,7 @@ class TrialBalanceRow:
     group: str | None = None
     debits: Decimal | None = None  # during the period
     credits: Decimal | None = None
+    side: str | None = None  # the side its headings normally stand on; None when none of them says
 
     def balance(self, column: BalanceColumn) -> Decimal | None:
         return self.opening if column == "opening" else self.closing
@@ -175,6 +183,19 @@ def _section_heading(values: list[Any]) -> str | None:
     if len(cells) == 1 and isinstance(cells[0], str) and re.search(r"[A-Za-z]", cells[0]):
         return cells[0].strip()
     return None
+
+
+def _section_side(heading: str) -> str | None:
+    return _SECTION_SIDES.get(" ".join(_label(heading).split()))
+
+
+def _heading_side(heading: str) -> str | None:
+    """The side a heading's ledgers normally stand on, from a Tally group name, a statement section or liability wording."""
+    try:
+        return resolve_normal_balance([], heading)
+    except UnrecognizedAccountGroupError:
+        label = _label(heading)
+    return _section_side(heading) or ("credit" if _LIABILITY_HEADING.search(label) and "asset" not in label else None)
 
 
 def _find_header(rows: list[tuple[Any, ...]]) -> int:
@@ -308,18 +329,22 @@ def _read_rows(rows: list[tuple[Any, ...]], mapping: TrialBalanceMapping | None 
     table_width = max(name_col, code_col or 0, *opening.values(), *closing.values(), *mapping.movement.values()) + 1
     result: list[TrialBalanceRow] = []
     section: str | None = None  # without a Group column, the heading row above a ledger is its group
+    statement: str | None = None  # and the last 'Assets' / 'Liability' / 'Income' / 'Expense' heading is its section
     for row_number, row in enumerate(rows[first_data:], first_data + 1):
         values = list(row)
         name = str(values[name_col]).strip() if name_col < len(values) and values[name_col] is not None else ""
         if not name:
             if not group_cols:
                 section = _section_heading(values[:table_width]) or section
+                if section and _section_side(section):
+                    statement = section
             continue
         code = values[code_col] if code_col is not None and code_col < len(values) else None
         if normalise_name(name) in _TOTAL_NAMES or (code_col is not None and code in (None, "") and _label(name).endswith(" total")):
             continue  # 'Sub Group Day Total', 'Grand Day Total': subtotal rows carry no account code
         levels = [values[i] for i in group_cols if i < len(values) and values[i] is not None and str(values[i]).strip()]
         group = levels[-1] if levels else (section if not group_cols else None)  # the deepest level of a hierarchy
+        headings = [str(level) for level in reversed(levels)] if group_cols else [h for h in (section, statement) if h]
         if isinstance(code, float) and code.is_integer():
             code = int(code)
         debits, credits = _read_movement(values, mapping.movement, row_number)
@@ -332,6 +357,7 @@ def _read_rows(rows: list[tuple[Any, ...]], mapping: TrialBalanceMapping | None 
             group=str(group).strip() or None if group is not None else None,
             debits=debits,
             credits=credits,
+            side=next((side for heading in headings if (side := _heading_side(heading))), None),  # the closest heading decides
         ))
     if not result:
         raise TrialBalanceFormatError("The trial balance has no ledger rows under its header.")
@@ -476,13 +502,6 @@ def compare_to_books(
         "client_total": sum((r.closing or _ZERO for r in matched.values()), _ZERO) + sum((r.closing or _ZERO for r in unmatched), _ZERO),
         "tolerance": tolerance,
     }
-
-
-def _normal_balance(group: str) -> str | None:
-    try:
-        return resolve_normal_balance([], group)
-    except UnrecognizedAccountGroupError:
-        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -703,13 +722,13 @@ def normalize_trial_balance(
     kept: list[tuple[LedgerAccount, TrialBalanceRow]] = []
     for account_id, row in plan.matched.items():
         account = accounts[account_id]
-        if row.group and (not account.group_name or (tb_only and account.group_name != row.group)):
+        if row.group and (tb_only or not account.group_name):
             account.group_name = row.group  # never overwrite the books' chart
-            if tb_only or not account.normal_balance:
-                account.normal_balance = _normal_balance(row.group)
+        if row.group and (tb_only or not account.normal_balance):
+            account.normal_balance = row.side
         kept.append((account, row))
     for row in plan.new:
-        account = LedgerAccount(entity_id=batch.entity_id, name=row.name, external_code=row.code, group_name=row.group, normal_balance=_normal_balance(row.group))
+        account = LedgerAccount(entity_id=batch.entity_id, name=row.name, external_code=row.code, group_name=row.group, normal_balance=row.side)
         session.add(account)
         kept.append((account, row))
     session.flush()

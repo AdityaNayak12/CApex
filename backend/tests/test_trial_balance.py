@@ -335,6 +335,59 @@ def test_working_columns_beside_the_table_do_not_hide_group_headings():
     assert {row.name: row.group for row in rows} == {"Sample Bank": "BANK ACCOUNTS", "Sample Supplier": "SUNDRY CREDITORS"}
 
 
+def test_a_ledgers_side_comes_from_its_heading_then_from_the_section_above_it():
+    rows, _layout = read_trial_balance_xlsx(_xlsx([
+        ["Acc. #", "A/c Name", "Closing Balance"],
+        ["UNPLACED"], ["X1", "Before any section", 5],
+        ["Assets"],
+        ["CASH IN HAND"], ["C1", "Till", 10],
+        ["ADVANCES (LIABILITY)"], ["D1", "Customer advance", -20],
+        ["Equity & Liabilities"],
+        ["SHARE CAPITAL"], ["S1", "Equity shares", -100],
+        ["STATUTORY LIABILITY"], ["W1", "Welfare fund", -30],
+        ["Income"],
+        ["SERVICE FEES"], ["R1", "Fees", -50],
+        ["Expense"],
+        ["OFFICE COSTS"], ["A1", "Printing", 7],
+        ["Suspense A/c"], ["U1", "Unposted", 3],
+    ]))
+    assert {row.name: row.side for row in rows} == {
+        "Before any section": None,
+        "Till": "debit",
+        "Customer advance": "credit",  # its own heading says liability, though the sheet files it under Assets
+        "Equity shares": "credit",
+        "Welfare fund": "credit",
+        "Fees": "credit",
+        "Printing": "debit",
+        "Unposted": "any",
+    }
+
+
+def test_a_ledgers_side_comes_from_the_deepest_level_of_a_hierarchy_that_says():
+    rows, _layout = read_trial_balance_xlsx(_xlsx([
+        ["Main Category", "Category 2", "Category 3", "Ledger Name", "Closing Balance"],
+        ["LIABILITIES", "Sundry Creditors", "Sundry Creditors (MSME)", "Supplier", 40],
+        ["ASSETS", "TAXES", "GST", "GST input", 30],
+        ["ASSETS", "CURRENT LIABILITIES", "OTHERS", "Contra", -10],
+        ["SUSPENSE", "SUSPENSE", "SUSPENSE", "Unknown", 1],
+    ]))
+    assert {row.name: row.side for row in rows} == {"Supplier": "credit", "GST input": "debit", "Contra": "credit", "Unknown": None}
+
+
+def test_importing_again_fills_a_side_an_earlier_import_left_blank(baseline_session):  # noqa: F811
+    from app.db.models import LedgerAccount
+    from app.ingestion.trial_balance import normalize_trial_balance
+
+    session, entity_id = baseline_session
+    for title in ("first copy", "saved again"):
+        contents = _csv([[title], ["Particulars", "Group", "Closing Balance"], ["Welfare fund", "Statutory Liability", "-100"], ["Till", "Cash-in-hand", "100"]])
+        normalize_trial_balance(session, _stage_tb(session, entity_id, contents, "tb.csv"), contents)
+        fund = session.scalar(select(LedgerAccount).where(LedgerAccount.name == "Welfare fund"))
+        assert fund.normal_balance == "credit"
+        fund.normal_balance = None
+        session.flush()
+
+
 @pytest.mark.parametrize("other_source", [False, True])
 def test_revised_trial_balance_corrects_groups_only_when_the_chart_came_from_one(baseline_session, other_source):  # noqa: F811
     from app.db.models import LedgerAccount
