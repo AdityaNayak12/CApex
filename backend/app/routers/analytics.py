@@ -193,7 +193,44 @@ def unmapped_ledger_count(db: Session, engagement: Engagement) -> int:
 
 
 def _dataset_for_engagement(db: Session, engagement: Engagement, *, with_lines: bool = True) -> dict[str, Any]:
-    """with_lines=False leaves journal_entries empty, for callers that only need the trial balance."""
+    """The engagement's books and its ledger mappings. Callers must not change what they are given.
+
+    with_lines=False leaves journal_entries empty, for callers that only need the trial balance.
+    """
+    books = _kept_books(db, engagement) if with_lines and build_process.in_child else _load_books(db, engagement, with_lines)
+    mappings = db.scalars(
+        select(AccountMapping).where(
+            AccountMapping.entity_id == engagement.entity_id,
+            or_(AccountMapping.engagement_id == engagement.id, AccountMapping.engagement_id.is_(None)),
+            or_(AccountMapping.financial_year == books["financial_year"], AccountMapping.financial_year.is_(None)),
+        ).order_by(AccountMapping.id)
+    ).all()
+    return {**books, "mappings": mappings}
+
+
+# The last books the build process loaded, with their stamp: about 190 MB for 134,000 lines, so only one and only there.
+# Statements after analytics, or either after a mapping change, then skip reading every voucher line again.
+_BOOKS: tuple[str, dict[str, Any]] | None = None
+
+
+def _kept_books(db: Session, engagement: Engagement) -> dict[str, Any]:
+    global _BOOKS
+
+    def read_stamp() -> str:
+        parts = [_books_parts(db, engagement), dataset_summary(db, engagement.entity_id, _financial_year(engagement))]
+        return hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()
+
+    stamp = read_stamp()
+    if _BOOKS is not None and _BOOKS[0] == stamp:
+        return _BOOKS[1]
+    _BOOKS = None  # free the old books before loading the next
+    books = _load_books(db, engagement, with_lines=True)
+    if read_stamp() == stamp:  # not if an import landed while they loaded
+        _BOOKS = (stamp, books)
+    return books
+
+
+def _load_books(db: Session, engagement: Engagement, with_lines: bool) -> dict[str, Any]:
     requested_year = _financial_year(engagement)
     resolution, active_ids, snapshots = _active_snapshots(db, engagement)
     year = resolution.get("financial_year") or requested_year
@@ -265,13 +302,6 @@ def _dataset_for_engagement(db: Session, engagement: Engagement, *, with_lines: 
     ).all()
     prior_ids = set(db.scalars(select(ImportBatch.id).join(FinancialPeriod, FinancialPeriod.id == ImportBatch.financial_period_id).where(ImportBatch.entity_id == engagement.entity_id, ImportBatch.status == "ACTIVE", FinancialPeriod.period_start == prior_start, FinancialPeriod.period_end == prior_end)).all())
     prior = [row for row in prior if row.import_batch_id in prior_ids]
-    mapping_rows = db.scalars(
-        select(AccountMapping).where(
-            AccountMapping.entity_id == engagement.entity_id,
-            or_(AccountMapping.engagement_id == engagement.id, AccountMapping.engagement_id.is_(None)),
-            or_(AccountMapping.financial_year == year, AccountMapping.financial_year.is_(None)),
-        ).order_by(AccountMapping.id)
-    ).all()
     return {
         "entity_id": engagement.entity_id,
         "engagement_id": engagement.id,
@@ -284,7 +314,6 @@ def _dataset_for_engagement(db: Session, engagement: Engagement, *, with_lines: 
         "snapshots": [_snapshot_payload(row) for row in snapshots],
         "prior_snapshots": [_snapshot_payload(row) for row in prior] or None,
         "journal_entries": journal_payload,
-        "mappings": mapping_rows,
         "period_start": start,
         "period_end": end,
     }
@@ -336,10 +365,20 @@ _PROCESS_TOKEN = secrets.token_hex(8)
 
 
 def _inputs_stamp(db: Session, engagement: Engagement) -> str:
-    """Identity of every row the report reads, from a few small queries instead of the full-year load.
+    """Identity of every row the report reads: the books and the ledger mappings, which reviewers edit."""
+    mappings = db.execute(
+        select(AccountMapping.id, AccountMapping.updated_at, AccountMapping.line_code, AccountMapping.review_state, AccountMapping.reviewer_notes)
+        .where(AccountMapping.entity_id == engagement.entity_id).order_by(AccountMapping.id)
+    ).all()
+    parts = [_PROCESS_TOKEN, *_books_parts(db, engagement), [list(row) for row in mappings]]
+    return hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()
+
+
+def _books_parts(db: Session, engagement: Engagement) -> list[Any]:
+    """Identity of the imported books, from a few small queries instead of the full-year load.
 
     Imported rows are only ever added or deleted, never edited, so a table's count and highest id stand for
-    its rows; ledger accounts (renamed by a re-sync) and mappings (edited by reviewers) go in whole.
+    its rows; ledger accounts, which a re-sync can rename, go in whole.
     shortcut: count and highest id assume ids are never reused, as Postgres sequences guarantee; SQLite can reuse
     the top id after a delete, so a same-size re-import there may serve the old report until the next restart.
     """
@@ -351,8 +390,8 @@ def _inputs_stamp(db: Session, engagement: Engagement) -> str:
     def size(model: Any) -> list[Any]:
         return list(db.execute(select(func.count(model.id), func.max(model.id)).where(model.entity_id == entity_id)).one())
 
-    parts = [
-        _PROCESS_TOKEN, engagement.id,
+    return [
+        engagement.id,
         rows(select(Engagement.period_start, Engagement.period_end).where(Engagement.id == engagement.id)),  # not the loaded object, which may be older than the build
         rows(
             select(
@@ -367,9 +406,7 @@ def _inputs_stamp(db: Session, engagement: Engagement) -> str:
             select(LedgerAccount.id, LedgerAccount.external_code, LedgerAccount.name, LedgerAccount.group_name, LedgerAccount.normal_balance, cast(LedgerAccount.group_path, String))
             .where(LedgerAccount.entity_id == entity_id).order_by(LedgerAccount.id)
         ),
-        rows(select(AccountMapping.id, AccountMapping.updated_at, AccountMapping.line_code, AccountMapping.review_state, AccountMapping.reviewer_notes).where(AccountMapping.entity_id == entity_id).order_by(AccountMapping.id)),
     ]
-    return hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()
 
 
 def _report(db: Session, engagement: Engagement) -> dict[str, Any]:
