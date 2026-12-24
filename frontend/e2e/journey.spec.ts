@@ -107,3 +107,31 @@ test("every workspace page renders for a fresh engagement without an error scree
   }
   expect(errors).toEqual([]);
 });
+
+test("the set-up card and page steps guide a new firm", async ({ page }) => {
+  const errors = watchErrors(page);
+  await registerFirm(page, `guide-${Date.now()}@e2e-firm.com`);
+  await page.goto("/app"); // no engagement yet: the card still says where to start
+  await expect(page.getByText("0 of 7 done")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Add client" })).toBeVisible();
+
+  await page.goto("/setup");
+  await createFirstEngagement(page, "Gamma Services LLP");
+  await expect(page.getByText("Hide steps")).toBeHidden(); // closed until asked for
+  await page.getByText("Show steps").click();
+  const steps = page.getByRole("region", { name: "Steps for this page" });
+  await expect(steps.getByText("Which source should I pick?")).toBeVisible();
+  await steps.getByRole("link", { name: "Next: Dataset readiness" }).click();
+  await expect(page).toHaveURL(/\/app\/dataset$/);
+  await expect(steps).toBeHidden(); // closed again on the next page
+
+  await page.goto("/app");
+  await expect(page.getByText("1 of 7 done")).toBeVisible();
+  await page.getByRole("button", { name: "Check the data is ready" }).click();
+  await expect(page.getByText("Opens after the books are imported")).toBeVisible();
+  await page.getByRole("button", { name: "Hide this" }).click();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Gamma Services LLP" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Set up your first audit" })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

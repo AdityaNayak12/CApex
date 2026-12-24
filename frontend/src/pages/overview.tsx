@@ -3,6 +3,7 @@ import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
+import { GettingStarted } from "../components/GettingStarted";
 import { Card, Chip, Empty, Notice, PageHeader, Pill, SeverityDot, Stat } from "../components/ui/bits";
 import { getEvidence, listAuditPacks, listFindings, listReconciliations, listReviewPoints, listWorkpapers } from "../audit-api";
 import { displayCount, engagementProgress, overviewDescription, settledValue, severityLabel, summarizeAuditPacks, summarizeEvidence, summarizeFindings, summarizeReconciliations, summarizeReviewPoints, summarizeWorkpapers } from "../lib/live/overview";
@@ -58,7 +59,10 @@ export default function OverviewPage() {
         {sessionLoading ? (
           <div className="text-sm text-muted-foreground">Loading engagement…</div>
         ) : (
-          <Empty text="No engagement yet. Create one in Setup to see its overview." />
+          <>
+            <GettingStarted findings={null} requests={null} loading={false} />
+            <Empty text="No engagement yet. Create one in Setup to see its overview." />
+          </>
         )}
         <Link to="/setup" className="mt-3 inline-block text-[12px] text-teal hover:underline">
           Go to setup →
@@ -100,6 +104,7 @@ export default function OverviewPage() {
           </>
         }
       />
+      <GettingStarted key={activeEngagement.id} findings={data?.findings ?? null} requests={data?.evidence?.requests ?? null} loading={data === null} />
       <Notice text={data?.findingsNotice ?? null} />
 
       {data === null && <div className="mb-3 text-xs text-muted-foreground">Loading engagement figures…</div>}
