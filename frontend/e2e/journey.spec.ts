@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -30,18 +30,18 @@ async function registerFirm(page: Page, email: string) {
   await page.getByLabel("Confirm password").fill(PASSWORD);
   await page.getByRole("button", { name: "Register firm & continue" }).click();
   await expect(page.getByRole("heading", { name: "Check your inbox" })).toBeVisible();
-  await page.goto(confirmationLink(email));
+  await expect.poll(() => confirmationLink(email), { message: `confirmation email for ${email}` }).toBeTruthy(); // sent after the response
+  await page.goto(confirmationLink(email)!);
   await page.getByRole("button", { name: "Confirm email and sign in" }).click();
   await expect(page).toHaveURL(/\/setup$/); // a new firm has no engagement yet
 }
 
-function confirmationLink(email: string): string {
+function confirmationLink(email: string): string | undefined {
+  if (!existsSync(OUTBOX)) return undefined;
   const mail = readdirSync(OUTBOX)
     .map((name) => readFileSync(join(OUTBOX, name), "utf8"))
     .find((text) => text.startsWith(`To: ${email}\n`) && text.includes("Confirm your email"));
-  const link = mail?.match(/https?:\/\/\S+\/invite\?token=\S+/)?.[0];
-  if (!link) throw new Error(`no confirmation email for ${email}`);
-  return link;
+  return mail?.match(/https?:\/\/\S+\/invite\?token=\S+/)?.[0];
 }
 
 async function createFirstEngagement(page: Page, entity: string) {
