@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.ais import parties
 from app.db.models import JournalEntry, JournalLine
-from app.ingestion.datasets import resolve_active_dataset
+from app.ingestion.datasets import dataset_summary
 from app.rules.account_groups import account_in_group
 
 CATEGORY_KEY = "*"
@@ -180,7 +180,7 @@ def load_entries(db: Session, entity_id: int, fy_start: date, fy_end: date, cuto
     """Journal entries of the active datasets for this FY and the years either side, inside the cut-off windows."""
     batch_ids: set[int] = set()
     for year_start in (fy_start.replace(year=fy_start.year - 1), fy_start, fy_start.replace(year=fy_start.year + 1)):
-        resolution = resolve_active_dataset(db, entity_id, year_start)
+        resolution = dataset_summary(db, entity_id, year_start)
         batch_ids |= set(resolution.get("active_batch_ids", ())) | set(resolution.get("baseline_batch_ids", ()))
     if not batch_ids:
         return []

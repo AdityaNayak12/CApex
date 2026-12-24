@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
+import { useLeaveSignal } from "../components/use-leave-signal";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Alert, Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Stat, Th, Td } from "../components/ui/bits";
@@ -73,8 +74,12 @@ export default function AnalyticsPage() {
   const [rollPage, setRollPage] = useState(1);
   const requestSequence = useRef(0);
 
+  const leaveSignal = useLeaveSignal(engagementId);
+
   const load = useCallback(async () => {
     const requestId = ++requestSequence.current;
+    const signal = leaveSignal();
+    const superseded = () => requestId !== requestSequence.current || signal.aborted;
     if (engagementId === null) {
       setReport(null);
       setMappings([]);
@@ -92,10 +97,10 @@ export default function AnalyticsPage() {
     setRatiosFailed(false);
     setRatiosPending(!!constitution);
     // Start every request now, but paint the report as soon as analytics and mappings are in; suggestions follow.
-    const core = Promise.allSettled([getAnalytics(BASE_URL, authFetch, engagementId), listAccountMappings(BASE_URL, authFetch, engagementId)]);
-    const extra = Promise.allSettled([constitution ? getFsMapping(BASE_URL, authFetch, engagementId) : Promise.resolve(null), constitution ? listFsFormatPacks(BASE_URL, authFetch) : Promise.resolve(null)]);
+    const core = Promise.allSettled([getAnalytics(BASE_URL, authFetch, engagementId, signal), listAccountMappings(BASE_URL, authFetch, engagementId, signal)]);
+    const extra = Promise.allSettled([constitution ? getFsMapping(BASE_URL, authFetch, engagementId, signal) : Promise.resolve(null), constitution ? listFsFormatPacks(BASE_URL, authFetch) : Promise.resolve(null)]);
     const [analytics, maps] = await core;
-    if (requestId !== requestSequence.current) return;
+    if (superseded()) return;
     if (analytics.status === "fulfilled") setReport(analytics.value);
     else {
       setReport(null);
@@ -107,7 +112,7 @@ export default function AnalyticsPage() {
       toast("Could not load account mappings", requestErrorMessage(maps.reason), "info");
     }
     const [suggestions, packs] = await extra;
-    if (requestId !== requestSequence.current) return;
+    if (superseded()) return;
     if (suggestions.status === "fulfilled" && packs.status === "fulfilled") {
       setFsRows(suggestions.value?.rows ?? []);
       setLineLabel(Object.fromEntries((packForConstitution(packs.value ?? [], constitution)?.line_items ?? []).map((l) => [l.code, l.label])));
@@ -118,7 +123,7 @@ export default function AnalyticsPage() {
       if (failed) toast("Could not load mapping suggestions", requestErrorMessage(failed), "info");
     }
     setLoading(false);
-  }, [authFetch, engagementId, constitution, toast]);
+  }, [authFetch, engagementId, constitution, leaveSignal, toast]);
 
   useEffect(() => {
     void load();
@@ -129,8 +134,9 @@ export default function AnalyticsPage() {
     const version = dataVersion;
     ratiosVersion.current = version;
     // A newer load (another engagement, a mapping change) supersedes this request; leaving the tab does not.
-    const current = () => ratiosVersion.current === version;
-    getFsStatements(BASE_URL, authFetch, engagementId).then(
+    const signal = leaveSignal();
+    const current = () => ratiosVersion.current === version && !signal.aborted;
+    getFsStatements(BASE_URL, authFetch, engagementId, false, signal).then(
       (statements) => {
         if (!current()) return;
         setRatios(statements.notes.find((n) => n.ratios)?.ratios ?? null);
@@ -145,7 +151,7 @@ export default function AnalyticsPage() {
         toast("Could not load ratios", requestErrorMessage(err), "info");
       },
     );
-  }, [tab, engagementId, constitution, dataVersion, authFetch, toast]);
+  }, [tab, engagementId, constitution, dataVersion, authFetch, leaveSignal, toast]);
 
   const view = useMemo(() => {
     if (!report) return null;

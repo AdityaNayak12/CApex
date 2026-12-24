@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import OrderedDict
 from datetime import date
 from decimal import Decimal
 import functools
@@ -10,11 +9,13 @@ import secrets
 import threading
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import String, cast, delete, func, or_, select
 from sqlalchemy.orm import Session
 
+from app import build_process
 from app.audit.activity import append_activity, require_role, get_engagement
 from app.audit.immutability import require_mutable_engagement
 from app.audit.analytics import build_schedule_iii
@@ -38,8 +39,9 @@ from app.db.models import (
 from app.db.session import get_db
 from app.errors import public_detail
 from app.financials import formatpack
-from app.ingestion.datasets import resolve_active_dataset
+from app.ingestion.datasets import dataset_summary
 from app.ingestion.limits import MAX_UPLOAD_BYTES, UploadTooLargeError, read_upload_limited
+from app.rendered_json import cached_json, cached_value, encode
 from app.ingestion.trial_balance import TrialBalanceFormatError, compare_to_books, read_trial_balance_xlsx
 
 
@@ -141,6 +143,7 @@ def _line_due_date() -> Any:
 
 # One full-year build at a time per process: each needs ~450 MB, and two at once (the
 # Analytics page asks for analytics and statements together) ran the 1 GB container out of memory.
+# Reports and exports run in the build process (app/build_process.py), so at most two run at once in all.
 _HEAVY_BUILD = threading.RLock()
 
 
@@ -153,7 +156,7 @@ def one_heavy_build_at_a_time(fn):
 
 
 def _active_snapshots(db: Session, engagement: Engagement) -> tuple[dict[str, Any], set[int], list[TrialBalanceSnapshot]]:
-    resolution = resolve_active_dataset(db, engagement.entity_id, _financial_year(engagement))
+    resolution = dataset_summary(db, engagement.entity_id, _financial_year(engagement))
     query = select(TrialBalanceSnapshot).where(TrialBalanceSnapshot.entity_id == engagement.entity_id)
     if engagement.period_start is not None:
         query = query.where(TrialBalanceSnapshot.period_start == engagement.period_start)
@@ -169,7 +172,7 @@ def _active_snapshots(db: Session, engagement: Engagement) -> tuple[dict[str, An
 
 def unmapped_ledger_count(db: Session, engagement: Engagement) -> int:
     """Ledgers in the engagement's active books with no reviewed Schedule III mapping for its year."""
-    resolution = resolve_active_dataset(db, engagement.entity_id, _financial_year(engagement))
+    resolution = dataset_summary(db, engagement.entity_id, _financial_year(engagement))
     active_ids = set(resolution.get("active_batch_ids", ())) | set(resolution.get("baseline_batch_ids", ()))
     query = select(TrialBalanceSnapshot.ledger_account_id).where(
         TrialBalanceSnapshot.entity_id == engagement.entity_id, TrialBalanceSnapshot.import_batch_id.in_(active_ids),
@@ -190,7 +193,44 @@ def unmapped_ledger_count(db: Session, engagement: Engagement) -> int:
 
 
 def _dataset_for_engagement(db: Session, engagement: Engagement, *, with_lines: bool = True) -> dict[str, Any]:
-    """with_lines=False leaves journal_entries empty, for callers that only need the trial balance."""
+    """The engagement's books and its ledger mappings. Callers must not change what they are given.
+
+    with_lines=False leaves journal_entries empty, for callers that only need the trial balance.
+    """
+    books = _kept_books(db, engagement) if with_lines and build_process.in_child else _load_books(db, engagement, with_lines)
+    mappings = db.scalars(
+        select(AccountMapping).where(
+            AccountMapping.entity_id == engagement.entity_id,
+            or_(AccountMapping.engagement_id == engagement.id, AccountMapping.engagement_id.is_(None)),
+            or_(AccountMapping.financial_year == books["financial_year"], AccountMapping.financial_year.is_(None)),
+        ).order_by(AccountMapping.id)
+    ).all()
+    return {**books, "mappings": mappings}
+
+
+# The last books the build process loaded, with their stamp: about 190 MB for 134,000 lines, so only one and only there.
+# Statements after analytics, or either after a mapping change, then skip reading every voucher line again.
+_BOOKS: tuple[str, dict[str, Any]] | None = None
+
+
+def _kept_books(db: Session, engagement: Engagement) -> dict[str, Any]:
+    global _BOOKS
+
+    def read_stamp() -> str:
+        parts = [_books_parts(db, engagement), dataset_summary(db, engagement.entity_id, _financial_year(engagement))]
+        return hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()
+
+    stamp = read_stamp()
+    if _BOOKS is not None and _BOOKS[0] == stamp:
+        return _BOOKS[1]
+    _BOOKS = None  # free the old books before loading the next
+    books = _load_books(db, engagement, with_lines=True)
+    if read_stamp() == stamp:  # not if an import landed while they loaded
+        _BOOKS = (stamp, books)
+    return books
+
+
+def _load_books(db: Session, engagement: Engagement, with_lines: bool) -> dict[str, Any]:
     requested_year = _financial_year(engagement)
     resolution, active_ids, snapshots = _active_snapshots(db, engagement)
     year = resolution.get("financial_year") or requested_year
@@ -262,13 +302,6 @@ def _dataset_for_engagement(db: Session, engagement: Engagement, *, with_lines: 
     ).all()
     prior_ids = set(db.scalars(select(ImportBatch.id).join(FinancialPeriod, FinancialPeriod.id == ImportBatch.financial_period_id).where(ImportBatch.entity_id == engagement.entity_id, ImportBatch.status == "ACTIVE", FinancialPeriod.period_start == prior_start, FinancialPeriod.period_end == prior_end)).all())
     prior = [row for row in prior if row.import_batch_id in prior_ids]
-    mapping_rows = db.scalars(
-        select(AccountMapping).where(
-            AccountMapping.entity_id == engagement.entity_id,
-            or_(AccountMapping.engagement_id == engagement.id, AccountMapping.engagement_id.is_(None)),
-            or_(AccountMapping.financial_year == year, AccountMapping.financial_year.is_(None)),
-        ).order_by(AccountMapping.id)
-    ).all()
     return {
         "entity_id": engagement.entity_id,
         "engagement_id": engagement.id,
@@ -281,7 +314,6 @@ def _dataset_for_engagement(db: Session, engagement: Engagement, *, with_lines: 
         "snapshots": [_snapshot_payload(row) for row in snapshots],
         "prior_snapshots": [_snapshot_payload(row) for row in prior] or None,
         "journal_entries": journal_payload,
-        "mappings": mapping_rows,
         "period_start": start,
         "period_end": end,
     }
@@ -328,19 +360,25 @@ def _persist_findings(db: Session, engagement: Engagement, report: dict[str, Any
         ))
 
 
-# Built reports by (engagement, inputs stamp), oldest first. A full-year report is large, so hold only a few.
-_REPORTS: OrderedDict[tuple[int, str], dict[str, Any]] = OrderedDict()
-_REPORTS_HELD = 4
-_REPORTS_LOCK = threading.Lock()
 # New per process: a deploy may change how reports are built, so an ETag from the last one must not match.
 _PROCESS_TOKEN = secrets.token_hex(8)
 
 
 def _inputs_stamp(db: Session, engagement: Engagement) -> str:
-    """Identity of every row the report reads, from a few small queries instead of the full-year load.
+    """Identity of every row the report reads: the books and the ledger mappings, which reviewers edit."""
+    mappings = db.execute(
+        select(AccountMapping.id, AccountMapping.updated_at, AccountMapping.line_code, AccountMapping.review_state, AccountMapping.reviewer_notes)
+        .where(AccountMapping.entity_id == engagement.entity_id).order_by(AccountMapping.id)
+    ).all()
+    parts = [_PROCESS_TOKEN, *_books_parts(db, engagement), [list(row) for row in mappings]]
+    return hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()
+
+
+def _books_parts(db: Session, engagement: Engagement) -> list[Any]:
+    """Identity of the imported books, from a few small queries instead of the full-year load.
 
     Imported rows are only ever added or deleted, never edited, so a table's count and highest id stand for
-    its rows; ledger accounts (renamed by a re-sync) and mappings (edited by reviewers) go in whole.
+    its rows; ledger accounts, which a re-sync can rename, go in whole.
     shortcut: count and highest id assume ids are never reused, as Postgres sequences guarantee; SQLite can reuse
     the top id after a delete, so a same-size re-import there may serve the old report until the next restart.
     """
@@ -352,8 +390,9 @@ def _inputs_stamp(db: Session, engagement: Engagement) -> str:
     def size(model: Any) -> list[Any]:
         return list(db.execute(select(func.count(model.id), func.max(model.id)).where(model.entity_id == entity_id)).one())
 
-    parts = [
-        _PROCESS_TOKEN, engagement.id, engagement.period_start, engagement.period_end,
+    return [
+        engagement.id,
+        rows(select(Engagement.period_start, Engagement.period_end).where(Engagement.id == engagement.id)),  # not the loaded object, which may be older than the build
         rows(
             select(
                 ImportBatch.id, ImportBatch.status, ImportBatch.kind, ImportBatch.source_family, ImportBatch.content_sha256,
@@ -364,60 +403,38 @@ def _inputs_stamp(db: Session, engagement: Engagement) -> str:
         ),
         size(JournalEntry), size(TrialBalanceSnapshot), size(BalanceCheckpoint),
         rows(
-            select(LedgerAccount.id, LedgerAccount.external_code, LedgerAccount.name, LedgerAccount.group_name, LedgerAccount.normal_balance)
+            select(LedgerAccount.id, LedgerAccount.external_code, LedgerAccount.name, LedgerAccount.group_name, LedgerAccount.normal_balance, cast(LedgerAccount.group_path, String))
             .where(LedgerAccount.entity_id == entity_id).order_by(LedgerAccount.id)
         ),
-        rows(select(AccountMapping.id, AccountMapping.updated_at).where(AccountMapping.entity_id == entity_id).order_by(AccountMapping.id)),
     ]
-    return hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()
 
 
-def _report(db: Session, engagement: Engagement, stamp: str | None = None) -> dict[str, Any]:
-    """The cached report while its inputs are unchanged; otherwise build it. Callers must not mutate it."""
-    key = (engagement.id, stamp or _inputs_stamp(db, engagement))
-    with _REPORTS_LOCK:
-        report = _REPORTS.get(key)
-        if report is not None:
-            _REPORTS.move_to_end(key)
-            return report
-    return _build_report(db, engagement, key)
+def _report(db: Session, engagement: Engagement) -> dict[str, Any]:
+    """The report as /analytics sends it, for the routes that answer with one part of it."""
+    return cached_value(lambda: _inputs_stamp(db, engagement), lambda: build_process.run(db, analytics_body, engagement.id))
 
 
 @one_heavy_build_at_a_time
-def _build_report(db: Session, engagement: Engagement, key: tuple[int, str]) -> dict[str, Any]:
-    with _REPORTS_LOCK:
-        if key in _REPORTS:  # another request built it while this one waited for the lock
-            return _REPORTS[key]
-    dataset = _dataset_for_engagement(db, engagement)
-    report = build_schedule_iii(dataset, entity_id=engagement.entity_id)
+def analytics_body(db: Session, engagement_id: int) -> bytes:
+    """Build and encode the report, and save its findings. Runs in the build process."""
+    engagement = db.get(Engagement, engagement_id)
+    report = build_schedule_iii(_dataset_for_engagement(db, engagement), entity_id=engagement.entity_id)
     _persist_findings(db, engagement, report)
     if db.new:  # a repeat visit finds nothing new, so skip the write
         db.commit()
-    # Cached only once its findings are saved: a cache hit skips the persist.
-    with _REPORTS_LOCK:
-        _REPORTS[key] = report
-        while len(_REPORTS) > _REPORTS_HELD:
-            _REPORTS.popitem(last=False)
-    return report
+    return encode(jsonable_encoder(report))
 
 
 @router.get("/engagements/{engagement_id}/analytics")
 def get_analytics(
     engagement_id: int,
     request: Request,
-    response: Response,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     engagement = get_engagement(db, engagement_id, current_user)
     _entity(db, engagement, current_user)
-    stamp = _inputs_stamp(db, engagement)
-    # no-cache: the browser keeps the report but asks each time; an unchanged one comes back as an empty 304.
-    headers = {"ETag": f'"{stamp}"', "Cache-Control": "private, no-cache"}
-    if stamp in request.headers.get("if-none-match", ""):
-        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
-    response.headers.update(headers)
-    return _report(db, engagement, stamp)
+    return cached_json(request, lambda: _inputs_stamp(db, engagement), lambda: build_process.run(db, analytics_body, engagement.id))
 
 
 _TB_FINDING = {
@@ -494,8 +511,8 @@ def compare_client_trial_balance(
 
 
 @router.get("/engagements/{engagement_id}/analytics/schedule-iii")
-def get_schedule_iii(engagement_id: int, request: Request, response: Response, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return get_analytics(engagement_id, request, response, current_user, db)
+def get_schedule_iii(engagement_id: int, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return get_analytics(engagement_id, request, current_user, db)
 
 
 @router.get("/engagements/{engagement_id}/analytics/rollforward")

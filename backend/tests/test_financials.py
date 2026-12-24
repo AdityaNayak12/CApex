@@ -10,10 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
+from app import build_process
 from app.audit.planning import Engagement
 from app.db.models import AccountMapping, User, FinancialPeriod, ImportBatch, LedgerAccount, TrialBalanceSnapshot
 from app.financials import engine, formatpack
 from app.main import app
+from app.routers import analytics as analytics_router
 from conftest import TestingSessionLocal, sign_up
 
 client = TestClient(app)
@@ -390,6 +392,102 @@ def _map_all(base, headers):
     for row in client.get(f"{base}/mapping", headers=headers).json()["rows"]:
         if not row["line_code"] and row["suggested_code"]:
             assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": row["ledger_account_id"], "line_code": row["suggested_code"]}).status_code == 200
+
+
+def test_statements_are_reused_until_any_input_changes(monkeypatch):
+    headers = _register("manager")
+    engagement_id, ids = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    _map_all(base, headers)
+    builds = []
+    real_build = engine.build
+    monkeypatch.setattr(engine, "build", lambda **kwargs: builds.append(1) or real_build(**kwargs))
+
+    def fetch(etag="", **params):
+        return client.get(f"{base}/statements", headers={**headers, "If-None-Match": etag}, params=params)
+
+    first = fetch()
+    assert "adjusted_trial_balance" not in first.json()
+    assert fetch().json() == first.json()
+    assert client.get(f"{base}/statements", headers={**headers, "Accept-Encoding": "identity"}).json() == first.json()
+    unchanged = fetch(first.headers["ETag"])
+    assert (unchanged.status_code, unchanged.content) == (304, b"")
+    assert len(builds) == 1
+
+    def edit(model, **values):
+        with TestingSessionLocal() as db:
+            row = db.query(model).filter_by(id=ids["Rent"]).one() if model is LedgerAccount else db.get(model, engagement_id)
+            for key, value in values.items():
+                setattr(row, key, value)
+            db.commit()
+
+    adjustment = {"kind": "proposed", "narration": "Accrue rent", "lines": [{"ledger_account_id": ids["Rent"], "debit": "10", "credit": "0"}, {"ledger_account_id": ids["Acme Supplies"], "debit": "0", "credit": "10"}]}
+    changes = {
+        "mapping": lambda: client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": ids["Rent"], "line_code": "PL.EX.FIN", "reason": "Lease interest"}),
+        "adjustment": lambda: client.post(f"{base}/adjustments", headers=headers, json=adjustment),
+        "adjustment kind": lambda: client.patch(f"{base}/adjustments/{client.get(f'{base}/adjustments', headers=headers).json()[0]['id']}", headers=headers, json={"kind": "agreed"}),
+        "disclosure": lambda: client.put(f"{base}/disclosures/general", headers=headers, json={"payload": {"rounding_unit": "thousands"}}),
+        "reclassification": lambda: client.post(f"{base}/reclass-overrides", headers=headers, json={"rule": "DEBIT_CREDITORS", "ledger_account_id": ids["Beta Traders"], "reason": "Netted by agreement"}),
+        "ledger group": lambda: edit(LedgerAccount, group_path=_reserved("Direct Expenses")),
+        "period": lambda: edit(Engagement, period_end=date(2026, 3, 30)),
+    }
+    etag = first.headers["ETag"]
+    for number, (name, change) in enumerate(changes.items(), start=2):
+        result = change()
+        assert result is None or result.status_code in (200, 201), (name, result.text)
+        response = fetch(etag)
+        assert response.status_code == 200 and response.headers["ETag"] != etag, name
+        assert len(builds) == number, name
+        etag = response.headers["ETag"]
+    assert fetch(etag, include_proposed=True).status_code == 200  # another view of the same inputs
+
+
+def test_the_build_process_keeps_the_books_until_they_change(monkeypatch):
+    headers = _register("manager")
+    engagement_id, ids = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    _map_all(base, headers)
+    monkeypatch.setattr(build_process, "in_child", True)
+    monkeypatch.setattr(analytics_router, "_BOOKS", None)
+    loads = []
+    real_load = analytics_router._load_books
+    monkeypatch.setattr(analytics_router, "_load_books", lambda db, engagement, with_lines: loads.append(with_lines) or real_load(db, engagement, with_lines))
+
+    def finance_costs():
+        line = _line(client.get(f"{base}/statements", headers=headers).json()["profit_and_loss"], "PL.EX.FIN")
+        return line and line["current"]
+
+    assert finance_costs() is None
+    assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": ids["Rent"], "line_code": "PL.EX.FIN", "reason": "Lease interest"}).status_code == 200
+    assert finance_costs() == "15000.00"  # the new mapping, on the books already loaded
+    assert client.get(f"/engagements/{engagement_id}/analytics", headers=headers).status_code == 200
+    assert loads == [True]
+
+    with TestingSessionLocal() as db:
+        db.get(LedgerAccount, ids["Rent"]).name = "Rent and rates"
+        db.commit()
+    assert client.get(f"{base}/statements", headers=headers).status_code == 200
+    assert loads == [True, True]
+
+
+def test_statements_built_while_an_input_changed_are_not_kept(monkeypatch):
+    """Adding then deleting an adjustment brings the old stamp back, so a build that saw it must not be stored under that stamp."""
+    headers = _register("manager")
+    engagement_id, ids = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    _map_all(base, headers)
+    real_build = engine.build
+
+    def build_during_an_edit(**kwargs):
+        with TestingSessionLocal() as db:
+            db.get(LedgerAccount, ids["Rent"]).name = "Rent and rates"
+            db.commit()
+        return real_build(**kwargs)
+
+    monkeypatch.setattr(engine, "build", build_during_an_edit)
+    raced = client.get(f"{base}/statements", headers=headers)
+    assert raced.status_code == 200
+    assert raced.headers["Cache-Control"] == "no-store" and "ETag" not in raced.headers
 
 
 def test_constitution_picks_the_format_pack():

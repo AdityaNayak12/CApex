@@ -233,8 +233,8 @@ export function getFindingsSummary(baseUrl: string, authFetch: AuthFetch, engage
   return requestJson<FindingsSummary>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/findings/summary${qs}`));
 }
 
-export function getAnalytics(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
-  return requestJson<AnalyticsReport>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics`));
+export function getAnalytics(baseUrl: string, authFetch: AuthFetch, engagementId: number, signal?: AbortSignal) {
+  return requestJson<AnalyticsReport>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics`), { signal });
 }
 
 export function listReconciliations(baseUrl: string, authFetch: AuthFetch, engagementId: number, includeDiscarded = false) {
@@ -633,8 +633,8 @@ export async function exportPayrollTaxSchedule(baseUrl: string, authFetch: AuthF
   return response.blob();
 }
 
-export function listAccountMappings(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
-  return requestJson<AccountMapping[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics/mappings`));
+export function listAccountMappings(baseUrl: string, authFetch: AuthFetch, engagementId: number, signal?: AbortSignal) {
+  return requestJson<AccountMapping[]>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/analytics/mappings`), { signal });
 }
 
 export type AccountMappingInput = {
@@ -1060,8 +1060,8 @@ export function listFsFormatPacks(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<FsFormatPack[]>(authFetch, endpoint(baseUrl, "/financials/format-packs"));
 }
 
-export function getFsMapping(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
-  return requestJson<{ financial_year: number; pack: string; rows: FsMappingRow[] }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping`));
+export function getFsMapping(baseUrl: string, authFetch: AuthFetch, engagementId: number, signal?: AbortSignal) {
+  return requestJson<{ financial_year: number; pack: string; rows: FsMappingRow[] }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping`), { signal });
 }
 
 export function setFsMapping(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { ledger_account_id: number; line_code: string; reason?: string }) {
@@ -1073,7 +1073,7 @@ export function setFsMappings(baseUrl: string, authFetch: AuthFetch, engagementI
 }
 
 export function acceptFsSuggestions(baseUrl: string, authFetch: AuthFetch, engagementId: number, sources: Array<"carry_forward" | "reserved_group">) {
-  return requestJson<{ accepted: unknown[] }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping/accept`), json({ sources }));
+  return requestJson<{ accepted: Array<{ ledger_account_id: number; line_code: string }> }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping/accept`), json({ sources }));
 }
 
 export function listFsAdjustments(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
@@ -1093,8 +1093,8 @@ export async function deleteFsAdjustment(baseUrl: string, authFetch: AuthFetch, 
   if (!response.ok) throw new Error(`Delete failed (HTTP ${response.status})`);
 }
 
-export function getFsStatements(baseUrl: string, authFetch: AuthFetch, engagementId: number, includeProposed = false) {
-  return requestJson<FsStatements>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/statements?include_proposed=${includeProposed}`));
+export function getFsStatements(baseUrl: string, authFetch: AuthFetch, engagementId: number, includeProposed = false, signal?: AbortSignal) {
+  return requestJson<FsStatements>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/statements?include_proposed=${includeProposed}`), { signal });
 }
 
 export async function exportFsStatements(baseUrl: string, authFetch: AuthFetch, engagementId: number, draftId?: number, format: "xlsx" | "pdf" = "xlsx"): Promise<Blob> {

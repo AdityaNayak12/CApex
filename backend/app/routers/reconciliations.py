@@ -40,7 +40,7 @@ from app.ingestion.bank_statement import parse_bank_statement
 from app.ingestion.challan import parse_challan
 from app.ingestion.limits import MAX_UPLOAD_BYTES, read_upload_limited
 from app.errors import public_detail
-from app.ingestion.datasets import resolve_active_dataset
+from app.ingestion.datasets import dataset_summary
 from app.routers.analytics import _financial_year
 from app.rules.account_groups import account_in_group
 from app.clock import utcnow
@@ -320,7 +320,7 @@ def _ledger_books(db: Session, engagement: Engagement, ledger_id: int) -> tuple[
     account = db.scalar(select(LedgerAccount).where(LedgerAccount.id == ledger_id, LedgerAccount.entity_id == engagement.entity_id))
     if account is None:
         raise HTTPException(status_code=422, detail="That ledger does not belong to this engagement's client.")
-    resolution = resolve_active_dataset(db, engagement.entity_id, _financial_year(engagement))
+    resolution = dataset_summary(db, engagement.entity_id, _financial_year(engagement))
     active = set(resolution.get("active_batch_ids", ()))
     query = (
         select(JournalLine, JournalEntry)
@@ -357,7 +357,7 @@ def _ledger_books(db: Session, engagement: Engagement, ledger_id: int) -> tuple[
 
 def _tally_entries(db: Session, engagement: Engagement, ledger_ids: set[int]) -> list[dict[str, Any]]:
     """Active-import vouchers in the engagement period that touch any of ledger_ids, with all their lines."""
-    active = set(resolve_active_dataset(db, engagement.entity_id, _financial_year(engagement)).get("active_batch_ids", ()))
+    active = set(dataset_summary(db, engagement.entity_id, _financial_year(engagement)).get("active_batch_ids", ()))
     scope = [JournalEntry.import_batch_id.in_(active or {-1})]
     if engagement.period_start is not None:
         scope.append(JournalEntry.posting_date >= engagement.period_start)

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adjustmentLines, blankRow, bulkMappings, formDraft, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, ratioText, statementRows, withComparativeMark } from "./src/lib/live/financials.ts";
+import { adjustmentLines, applyMappings, blankRow, bulkMappings, formDraft, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, ratioText, statementRows, withComparativeMark } from "./src/lib/live/financials.ts";
 
 test("mapping counts split bulk-acceptable suggestions from row-by-row ones", () => {
   const rows = [
@@ -11,6 +11,19 @@ test("mapping counts split bulk-acceptable suggestions from row-by-row ones", ()
     { line_code: null, suggested_code: null, suggestion_source: "none" },
   ];
   assert.deepEqual(mappingCounts(rows), { unmapped: 4, bulkReady: 2, rowByRow: 2 });
+});
+
+test("a saved head updates its own row and flags a change from last year", () => {
+  const row = (id, source, suggested) => ({ ledger_account_id: id, line_code: null, review_state: "UNMAPPED", reason: null, suggested_code: suggested, suggestion_source: source, changed_from_prior: false });
+  const rows = [row(1, "carry_forward", "PL.EX.EMP"), row(2, "carry_forward", "PL.EX.EMP"), row(3, "keyword", "PL.EX.EMP"), row(4, "none", null)];
+  const saved = applyMappings(rows, [{ ledger_account_id: 1, line_code: "PL.EX.OEX", reason: "Moved" }, { ledger_account_id: 2, line_code: "PL.EX.EMP" }, { ledger_account_id: 3, line_code: "PL.EX.OEX" }]);
+  assert.deepEqual(saved.map((r) => [r.line_code, r.review_state, r.reason, r.changed_from_prior]), [
+    ["PL.EX.OEX", "APPROVED", "Moved", true],
+    ["PL.EX.EMP", "APPROVED", null, false],
+    ["PL.EX.OEX", "APPROVED", null, false],
+    [null, "UNMAPPED", null, false],
+  ]);
+  assert.equal(saved[3], rows[3]);
 });
 
 test("ticked ledgers take one head, or their own suggestions when no head is picked", () => {

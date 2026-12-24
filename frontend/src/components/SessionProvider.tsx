@@ -43,7 +43,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [entities, setEntities] = useState<Entity[]>([]);
   const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [storedEngagementId, setStoredEngagementId] = useState<number | null>(() => parseStoredEngagementId(readStorage(ENGAGEMENT_KEY)));
-  const [periods, setPeriods] = useState<Period[]>([]);
+  const [loadedPeriods, setLoadedPeriods] = useState<{ entityId: number; rows: Period[] } | null>(null);
   const [storedPeriodId, setStoredPeriodId] = useState<number | null>(() => parseStoredPeriodId(readStorage(PERIOD_KEY)));
   const [periodsLoading, setPeriodsLoading] = useState(false);
   const [periodsError, setPeriodsError] = useState<string | null>(null);
@@ -68,7 +68,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     writeStorage(ENGAGEMENT_KEY, null);
     writeStorage(PERIOD_KEY, null);
     periodSeq.current += 1;
-    setPeriods([]);
+    setLoadedPeriods(null);
     setPeriodsError(null);
     setPeriodsLoading(false);
     setStoredPeriodId(null);
@@ -218,11 +218,14 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const activeEntityId = activeEntity?.id ?? null;
+  // Another entity's periods never count, not even for the one render after a switch: that render would ask for the
+  // new entity's readiness with the old entity's period, and then ask again.
+  const periods = useMemo(() => (loadedPeriods && loadedPeriods.entityId === activeEntityId ? loadedPeriods.rows : []), [loadedPeriods, activeEntityId]);
 
   const refreshPeriods = useCallback(async () => {
     const seq = ++periodSeq.current;
     if (!token || activeEntityId === null) {
-      setPeriods([]);
+      setLoadedPeriods(null);
       setPeriodsLoading(false);
       return;
     }
@@ -232,11 +235,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) throw await responseError(res, "Failed to fetch periods");
       const next = (await res.json()) as Period[];
       if (seq !== periodSeq.current) return;
-      setPeriods(sortPeriodsRecent(next));
+      setLoadedPeriods({ entityId: activeEntityId, rows: sortPeriodsRecent(next) });
       setPeriodsError(null);
     } catch (err: unknown) {
       if (seq !== periodSeq.current) return;
-      setPeriods([]);
+      setLoadedPeriods(null);
       setPeriodsError("Failed to load periods: " + requestErrorMessage(err));
     } finally {
       if (seq === periodSeq.current) setPeriodsLoading(false);
@@ -245,7 +248,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     setLastIngestion(null);
-    setPeriods([]);
+    setLoadedPeriods(null);
     void refreshPeriods();
   }, [refreshPeriods]);
 
