@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
+import { useLeaveSignal } from "../components/use-leave-signal";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, PageHeader, Pill, SegTabs, Stat, Th, Td } from "../components/ui/bits";
@@ -125,8 +126,11 @@ export default function FinancialsPage() {
   const [statementsLoading, setStatementsLoading] = useState(false);
   const statementsRequest = useRef<string | null>(null);
 
+  const leaveSignal = useLeaveSignal(engagementId);
+
   const load = useCallback(async () => {
     const requestId = ++sequence.current;
+    const signal = leaveSignal();
     if (engagementId === null) return;
     try {
       const packList = await listFsFormatPacks(BASE_URL, authFetch);
@@ -135,7 +139,7 @@ export default function FinancialsPage() {
       // No format until the entity's constitution is set; the picker below asks for it.
       if (!packForConstitution(packList, constitution)) return;
       const [mapping, adjustmentRows, draftRows, disclosureRows, overrideRows] = await Promise.all([
-        getFsMapping(BASE_URL, authFetch, engagementId),
+        getFsMapping(BASE_URL, authFetch, engagementId, signal),
         listFsAdjustments(BASE_URL, authFetch, engagementId),
         listFsDrafts(BASE_URL, authFetch, engagementId),
         listFsDisclosures(BASE_URL, authFetch, engagementId),
@@ -149,9 +153,9 @@ export default function FinancialsPage() {
       setDisclosures(disclosureRows);
       setOverrides(overrideRows);
     } catch (err: unknown) {
-      if (requestId === sequence.current) toast("Could not load financial statements", requestErrorMessage(err), "info");
+      if (requestId === sequence.current && !signal.aborted) toast("Could not load financial statements", requestErrorMessage(err), "info");
     }
-  }, [authFetch, engagementId, constitution, toast]);
+  }, [authFetch, engagementId, constitution, leaveSignal, toast]);
 
   // One client's figures must not show under another, or in another format, while the new ones load.
   useEffect(() => {
@@ -173,9 +177,10 @@ export default function FinancialsPage() {
     const request = `${engagementId}|${constitution}|${includeProposed}|${statementsVersion}`;
     if (statementsRequest.current === request) return;
     statementsRequest.current = request;
-    const current = () => statementsRequest.current === request;
+    const signal = leaveSignal();
+    const current = () => statementsRequest.current === request && !signal.aborted;
     setStatementsLoading(true);
-    getFsStatements(BASE_URL, authFetch, engagementId, includeProposed).then(
+    getFsStatements(BASE_URL, authFetch, engagementId, includeProposed, signal).then(
       (set) => {
         if (!current()) return;
         setStatements(set);
@@ -189,7 +194,7 @@ export default function FinancialsPage() {
         toast("Could not load the statements", requestErrorMessage(err), "info");
       },
     );
-  }, [authFetch, engagementId, constitution, includeProposed, statementsVersion, showsStatements, hasFormat, toast]);
+  }, [authFetch, engagementId, constitution, includeProposed, statementsVersion, showsStatements, hasFormat, leaveSignal, toast]);
 
   // Two years of one client share ledger ids, so ticks must not follow the user to another engagement.
   useEffect(() => {
