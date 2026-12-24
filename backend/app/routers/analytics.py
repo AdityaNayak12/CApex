@@ -38,7 +38,7 @@ from app.db.models import (
 from app.db.session import get_db
 from app.errors import public_detail
 from app.financials import formatpack
-from app.ingestion.datasets import resolve_active_dataset
+from app.ingestion.datasets import dataset_summary
 from app.ingestion.limits import MAX_UPLOAD_BYTES, UploadTooLargeError, read_upload_limited
 from app.ingestion.trial_balance import TrialBalanceFormatError, compare_to_books, read_trial_balance_xlsx
 
@@ -153,7 +153,7 @@ def one_heavy_build_at_a_time(fn):
 
 
 def _active_snapshots(db: Session, engagement: Engagement) -> tuple[dict[str, Any], set[int], list[TrialBalanceSnapshot]]:
-    resolution = resolve_active_dataset(db, engagement.entity_id, _financial_year(engagement))
+    resolution = dataset_summary(db, engagement.entity_id, _financial_year(engagement))
     query = select(TrialBalanceSnapshot).where(TrialBalanceSnapshot.entity_id == engagement.entity_id)
     if engagement.period_start is not None:
         query = query.where(TrialBalanceSnapshot.period_start == engagement.period_start)
@@ -169,7 +169,7 @@ def _active_snapshots(db: Session, engagement: Engagement) -> tuple[dict[str, An
 
 def unmapped_ledger_count(db: Session, engagement: Engagement) -> int:
     """Ledgers in the engagement's active books with no reviewed Schedule III mapping for its year."""
-    resolution = resolve_active_dataset(db, engagement.entity_id, _financial_year(engagement))
+    resolution = dataset_summary(db, engagement.entity_id, _financial_year(engagement))
     active_ids = set(resolution.get("active_batch_ids", ())) | set(resolution.get("baseline_batch_ids", ()))
     query = select(TrialBalanceSnapshot.ledger_account_id).where(
         TrialBalanceSnapshot.entity_id == engagement.entity_id, TrialBalanceSnapshot.import_batch_id.in_(active_ids),

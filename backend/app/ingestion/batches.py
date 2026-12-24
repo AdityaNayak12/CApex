@@ -8,12 +8,12 @@ from datetime import date, datetime
 from hashlib import sha256
 from typing import Any, Mapping
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.base import lock_row
-from app.db.models import Entity, FinancialPeriod, ImportBatch
+from app.db.models import DatasetSummary, Entity, FinancialPeriod, ImportBatch
 from app.ingestion.schema import BatchKind, BatchStatus, SourceFamily
 
 
@@ -538,6 +538,7 @@ def activate_import_batch(
         for active in replaced:
             active.status = BatchStatus.SUPERSEDED.value
         batch.status = BatchStatus.ACTIVE.value
+        session.execute(delete(DatasetSummary).where(DatasetSummary.entity_id == batch.entity_id))
         session.flush()
         if _is_journal(batch):
             report.update(_dataset_report(session, batch.entity_id))

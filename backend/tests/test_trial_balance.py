@@ -167,7 +167,7 @@ def test_client_trial_balance_route_raises_findings_for_differences(db_session_f
         db.add(TrialBalanceSnapshot(import_batch_id=batch.id, entity_id=entity.id, ledger_account_id=account.id, period_start=date(2025, 4, 1),
                                     period_end=date(2026, 3, 31), opening_balance=0, total_debits=0, total_credits=0, closing_balance=closing))
     db.commit()
-    monkeypatch.setattr(analytics_router, "resolve_active_dataset", lambda *_args: {"active_batch_ids": [batch.id], "baseline_batch_ids": [], "financial_year": 2025})
+    monkeypatch.setattr(analytics_router, "dataset_summary", lambda *_args: {"active_batch_ids": [batch.id], "baseline_batch_ids": [], "financial_year": 2025})
 
     client = TestClient(app)
     headers = {"Authorization": f"Bearer {create_access_token(user.id, organization.id)}"}

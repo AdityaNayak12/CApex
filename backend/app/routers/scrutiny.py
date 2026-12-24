@@ -1,6 +1,7 @@
 """Dataset readiness, the scrutiny run itself, and the exceptions it raises."""
 
 import logging
+from functools import partial
 from typing import Any, List, Optional
 from decimal import Decimal
 from datetime import datetime, date
@@ -17,7 +18,7 @@ from app.audit.immutability import require_mutable_engagement
 from app.audit.checklist import build_checklist, checklist_items
 from app.audit.next_steps import request_documents
 from app.db.models import AuditException, Entity, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount, ReviewAction, ScrutinyRun, TrialBalanceSnapshot, User
-from app.ingestion.datasets import resolve_active_dataset
+from app.ingestion.datasets import dataset_summary, resolve_active_dataset
 from app.ingestion.pipeline import _json_safe
 from app.ingestion.schema import SourceFamily
 from app.rules.engine import rule_set_version, run_scrutiny
@@ -154,13 +155,16 @@ def _canonical_period_snapshots(
     return snapshots
 
 
-def _scrutiny_readiness(db: Session, entity_id: int, period_start: date) -> tuple[dict, str | None, dict]:
-    """Single source of truth for the scrutiny-run gate and the dataset-readiness GET."""
+def _scrutiny_readiness(db: Session, entity_id: int, period_start: date, resolve=resolve_active_dataset) -> tuple[dict, str | None, dict]:
+    """Single source of truth for the scrutiny-run gate and the dataset-readiness GET.
+
+    The run needs the per-ledger balances, so it resolves in full; the GET passes the stored summary.
+    """
     financial_year = period_start.year if period_start.month >= 4 else period_start.year - 1
-    dataset = resolve_active_dataset(db, entity_id, financial_year=financial_year)
+    dataset = resolve(db, entity_id, financial_year=financial_year)
     active_ids = set(dataset["active_batch_ids"])
     canonical_ids = set(db.scalars(
-        select(JournalEntry.import_batch_id).where(JournalEntry.import_batch_id.in_(active_ids or {-1}))
+        select(ImportBatch.id).where(ImportBatch.id.in_(active_ids or {-1}), ImportBatch.journal_entries.any())
     ).all())
     legacy_snapshot_ids = set(db.scalars(
         select(ImportBatch.id).where(
@@ -245,7 +249,7 @@ def get_dataset_readiness(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Entity with ID {entity_id} not found."
         )
-    dataset, _message, detail = _scrutiny_readiness(db, entity_id, period_start)
+    dataset, _message, detail = _scrutiny_readiness(db, entity_id, period_start, partial(dataset_summary, store=True))
     return _json_safe({
         **detail,
         "entity_id": entity_id,

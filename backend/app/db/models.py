@@ -282,6 +282,18 @@ class ImportBatch(Base):
     )
 
 
+class DatasetSummary(Base):
+    """The resolved dataset of one entity and year without its per-ledger balances (see dataset_summary)."""
+    __tablename__ = "dataset_summaries"
+    __table_args__ = (UniqueConstraint("entity_id", "financial_year", name="uq_dataset_summary_entity_year"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id", ondelete="CASCADE"), nullable=False)
+    financial_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    stamp: Mapped[str] = mapped_column(String(64), nullable=False)
+    summary: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
 class LedgerAccount(Base):
     """
     Represents an individual ledger account belonging to an entity.
