@@ -183,7 +183,7 @@ def get_mapping(engagement_id: int, request: Request, db: Session = Depends(get_
 
 def _books_stamp(db: Session, engagement: Engagement, pack: formatpack.FormatPack) -> list[Any]:
     """Identity of the books, ledgers and mappings, how the year resolved, and the statement format."""
-    return [_inputs_stamp(db, engagement), dataset_summary(db, engagement.entity_id, _year(engagement)), pack.sha256]
+    return [_inputs_stamp(db, engagement), dataset_summary(db, engagement.entity_id, _year(engagement), store=True), pack.sha256]
 
 
 def _mapping_rows(db: Session, engagement: Engagement, pack: formatpack.FormatPack) -> dict[str, Any]:
