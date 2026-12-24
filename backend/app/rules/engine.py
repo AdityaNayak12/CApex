@@ -1,4 +1,6 @@
+import hashlib
 import logging
+from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 from typing import List
@@ -11,6 +13,7 @@ from app.rules.rulepack import MECHANISMS, RulePack, get_pack
 logger = logging.getLogger(__name__)
 
 CORE_RULE_SET_VERSION = "core-v1"
+_LISTED_LEDGERS = 50
 
 
 def rule_set_version(rule_pack: str | RulePack | None) -> str:
@@ -44,6 +47,30 @@ def check_normal_balance(entity: Entity, accounts: List[LedgerAccount], snapshot
             exception = AuditException(entity_id=entity.id, period_start=period_start, period_end=period_end, rule_name="normal_balance_check", ledger_account_id=account.id, severity="error", message=f"Account '{account.name}' has normal balance '{account.normal_balance.lower()}' but has a {side} closing balance of {variance}.")
             exception.variance = variance
             exceptions.append(exception)
+    return exceptions
+
+
+def normal_side_unknown(entity: Entity, accounts: List[LedgerAccount], snapshots: List[TrialBalanceSnapshot], period_start: date, period_end: date) -> List[AuditException]:
+    """One finding per group of ledgers check_normal_balance had to skip, so a skipped check is never silent."""
+    closing = {s.ledger_account_id: s.closing_balance for s in snapshots if s.entity_id == entity.id and s.period_start == period_start}
+    skipped = defaultdict(list)
+    for account in accounts:
+        if closing.get(account.id) and not account.normal_balance:
+            skipped[account.group_name or ""].append(account)
+    exceptions = []
+    for group, members in sorted(skipped.items()):
+        members.sort(key=lambda account: -abs(closing[account.id]))
+        listed = "; ".join(f"{account.name} {abs(closing[account.id]):,.2f} {'Cr' if closing[account.id] < 0 else 'Dr'}" for account in members[:_LISTED_LEDGERS])
+        more = f"; and {len(members) - _LISTED_LEDGERS} more" if len(members) > _LISTED_LEDGERS else ""
+        place = f"under '{group}'" if group else "with no group"
+        exceptions.append(AuditException(
+            entity_id=entity.id, period_start=period_start, period_end=period_end, rule_name="normal_side_unknown", severity="warning",
+            message=f"{len(members)} ledger(s) {place} were not checked for a balance on the wrong side, because their normal side is not known.",
+            explanation=f"Not checked: {listed}{more}.",
+            account_refs=[account.id for account in members],
+            # The default fingerprint drops digits, which would merge 'Loans 1' with 'Loans 2'.
+            fingerprint=hashlib.sha256(f"normal_side_unknown|{entity.id}|{group}".encode()).hexdigest(),
+        ))
     return exceptions
 
 
@@ -184,6 +211,7 @@ def run_scrutiny(
     tb = (entity, accounts, snapshots, period_start, period_end)
     exceptions = (
         check_normal_balance(*tb)
+        + normal_side_unknown(*tb)
         + current_account_credit_balance(*tb)
         + creditor_debit_balance(*tb)
         + debtor_credit_balance(*tb)

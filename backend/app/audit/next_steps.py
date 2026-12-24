@@ -34,6 +34,10 @@ CATALOGUE: dict[str, NextStep] = {
         "Check whether the account is misclassified or a posting went to the wrong side; reclassify or pass a correction entry.",
         ("Ledger account extract for the period", "Vouchers behind the entries that turned the balance"),
     ),
+    "normal_side_unknown": NextStep(
+        "Normal side not known",
+        "Check these balances by hand, or import a trial balance that files them under Assets, Liabilities, Income or Expenses.",
+    ),
     "opening_balance_continuity": NextStep(
         "Opening balance does not match last year's closing",
         "Agree the opening balance to the prior-year audited closing balance; post a prior-period adjustment or fix the trial balance import.",

@@ -29,6 +29,28 @@ def test_static_rules_use_explicit_period_dates():
     assert all(exception.period_start == period_start and exception.period_end == period_end for exception in exceptions)
 
 
+def test_ledgers_without_a_known_side_are_reported_once_per_group():
+    start, end = date(2025, 4, 1), date(2026, 3, 31)
+    entity = Entity(id=1, name="Test Company", materiality_threshold=Decimal("1000000"))
+    ledgers = [
+        ("Small", "Loans 1", None, "-10"), ("Large", "Loans 1", None, "2500"), ("Other", "Loans 2", None, "5"), ("Loose", None, None, "1"),
+        ("Nil", "Loans 1", None, "0"), ("Known", "Statutory", "credit", "-7"), ("Suspense", "Suspense Account", "any", "3"),
+    ]
+    accounts = [LedgerAccount(id=i, entity_id=1, name=name, group_name=group, normal_balance=side) for i, (name, group, side, _) in enumerate(ledgers, 1)]
+    snapshots = [
+        TrialBalanceSnapshot(entity_id=1, ledger_account_id=i, period_start=start, period_end=end, opening_balance=Decimal(closing), total_debits=Decimal("0"), total_credits=Decimal("0"), closing_balance=Decimal(closing))
+        for i, (*_, closing) in enumerate(ledgers, 1)
+    ]
+
+    found = [e for e in run_scrutiny(entity, accounts, snapshots, start, end) if e.rule_name == "normal_side_unknown"]
+
+    assert [(e.message.split(" were ")[0], e.account_refs) for e in found] == [
+        ("1 ledger(s) with no group", [4]), ("2 ledger(s) under 'Loans 1'", [2, 1]), ("1 ledger(s) under 'Loans 2'", [3]),
+    ]
+    assert found[1].explanation == "Not checked: Large 2,500.00 Dr; Small 10.00 Cr."
+    assert len({e.fingerprint for e in found}) == 3  # groups that differ only by a number stay separate findings
+
+
 def test_engine_reexports_tds_liability_check():
     assert tds_liability_check is engine.tds_liability_check
     assert tds_liability_check is compliance_tds_liability_check

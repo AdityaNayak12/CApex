@@ -418,9 +418,11 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
         normal = str(_value(account, "normal_balance", _value(line, "normal_balance", "")) or "").lower()
         abnormal = balance < 0 if normal == "debit" else balance > 0 if normal == "credit" else False
         # A credit balance is the normal state of income, liability and capital accounts, not a finding.
-        if balance < 0 and normal not in ("credit", "any"):
+        if balance < 0 and not normal:
+            findings.append(_finding(entity, "FOR-NEGATIVE-BALANCE", row, period_start, period_end, f"Account '{_account_name(line) or account_id}' has a credit balance of {-balance:.2f} and its normal side is not known.", action="Confirm that a credit balance is expected on this ledger; if not, reconcile it.", account_id=_account_id(line), key=("negative", account_id, str(balance))))
+        elif balance < 0 and normal not in ("credit", "any"):
             findings.append(_finding(entity, "FOR-NEGATIVE-BALANCE", row, period_start, period_end, f"Account '{_account_name(line) or account_id}' has a negative signed balance of {balance:.2f}.", action="Reconcile the negative balance and confirm whether the account classification is correct.", account_id=_account_id(line), key=("negative", account_id, str(balance))))
-        if abnormal or (balance < 0 and not normal):
+        if abnormal:
             findings.append(_finding(entity, "FOR-ABNORMAL-BALANCE", row, period_start, period_end, f"Account '{_account_name(line) or account_id}' has an abnormal signed balance of {balance:.2f}.", action="Reconcile account classification and supporting ledger entries.", account_id=_account_id(line), key=("balance", account_id, str(balance))))
 
     return findings
