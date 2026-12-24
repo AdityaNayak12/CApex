@@ -2,6 +2,7 @@ import { formatErrorDetail } from "./lib/error-detail";
 
 const RULE_LABELS: Record<string, string> = {
   normal_balance_check: "Abnormal balance",
+  normal_side_unknown: "Normal side not known",
   opening_balance_continuity: "Opening balance continuity",
   trial_balance_balances: "Trial balance integrity",
   negative_cash_balance: "Negative cash",
