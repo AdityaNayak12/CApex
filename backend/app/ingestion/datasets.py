@@ -1,14 +1,17 @@
 """Read-only derivation of the active canonical ledger dataset."""
 
+import hashlib
+import json
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db.models import BalanceCheckpoint, ImportBatch, JournalEntry, JournalLine, LedgerAccount, TrialBalanceSnapshot
+from app.db.models import BalanceCheckpoint, DatasetSummary, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount, TrialBalanceSnapshot
 from app.ingestion.batches import _batch_dates, _financial_year, _is_journal, _overlaps, _source_family
 from app.ingestion.reconciliation import compute_dataset_fingerprint, _signed_amount
 from app.ingestion.schema import BatchKind, BatchStatus, SourceFamily
@@ -587,5 +590,61 @@ def resolve_active_dataset(
 
 resolve_dataset = resolve_active_dataset
 
+# Bump when resolve_active_dataset's output changes, so summaries stored by older code are not served.
+_SUMMARY_VERSION = 1
+_PER_LEDGER_KEYS = ("account_movements", "account_turnover", "opening_balances", "closing_balances")
 
-__all__ = ["resolve_active_dataset", "resolve_dataset"]
+def _summary_stamp(session: Session, entity_id: int) -> str:
+    """Identity of the rows the resolver reads, from a few small queries.
+
+    Imported rows are only added or deleted, never edited, so a count and highest id stand for them. Ledger accounts
+    are renamed only by an import, and activating one deletes the entity's stored summaries.
+    shortcut: an import that renames a ledger, adds no vouchers and is never activated leaves the old code in the
+    summary's messages until the next import; add the ledger codes here if that ever matters.
+    """
+    batches = session.execute(
+        select(
+            ImportBatch.id, ImportBatch.kind, ImportBatch.source, ImportBatch.source_family, ImportBatch.content_sha256,
+            ImportBatch.coverage_start, ImportBatch.coverage_end, FinancialPeriod.period_start, FinancialPeriod.period_end,
+            ImportBatch.validation_report,
+        )
+        .join(FinancialPeriod, FinancialPeriod.id == ImportBatch.financial_period_id)
+        .where(ImportBatch.entity_id == entity_id, ImportBatch.status == BatchStatus.ACTIVE.value)
+        .order_by(ImportBatch.id)
+    ).all()
+    sizes = [
+        list(session.execute(select(func.count(model.id), func.max(model.id)).where(model.entity_id == entity_id)).one())
+        for model in (JournalEntry, TrialBalanceSnapshot, BalanceCheckpoint, LedgerAccount)
+    ]
+    parts = [_SUMMARY_VERSION, [list(row) for row in batches], sizes]
+    return hashlib.sha256(json.dumps(parts, default=str, sort_keys=True).encode()).hexdigest()
+
+def dataset_summary(session: Session, entity_id: int, financial_year: int | str | date | None, *, store: bool = False) -> dict[str, Any]:
+    """resolve_active_dataset without the per-ledger balances, read from its stored row while the inputs are unchanged.
+
+    store=True saves a freshly computed summary and commits, so pass it only from a request with no writes of its own.
+    """
+    year = _normalise_financial_year(financial_year)
+    if year is None:  # the resolver picks the year itself, so there is no row to look up
+        return _without_balances(resolve_active_dataset(session, entity_id, None))
+    stamp = _summary_stamp(session, entity_id)  # before the resolve: an import landing in between must not match
+    row = session.execute(
+        select(DatasetSummary.stamp, DatasetSummary.summary).where(DatasetSummary.entity_id == entity_id, DatasetSummary.financial_year == year)
+    ).first()
+    if row is not None and row.stamp == stamp:
+        return row.summary
+    summary = _without_balances(resolve_active_dataset(session, entity_id, year))
+    if store:
+        try:
+            session.execute(delete(DatasetSummary).where(DatasetSummary.entity_id == entity_id, DatasetSummary.financial_year == year))
+            session.add(DatasetSummary(entity_id=entity_id, financial_year=year, stamp=stamp, summary=summary))
+            session.commit()
+        except IntegrityError:  # another request stored it first
+            session.rollback()
+    return summary
+
+def _without_balances(dataset: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in dataset.items() if key not in _PER_LEDGER_KEYS}
+
+
+__all__ = ["dataset_summary", "resolve_active_dataset", "resolve_dataset"]

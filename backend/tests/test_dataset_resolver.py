@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.db.base import Base
 from app.db.models import (
     BalanceCheckpoint,
+    DatasetSummary,
     Entity,
     JournalEntry,
     JournalLine,
@@ -17,7 +18,8 @@ from app.db.models import (
     Organization,
 )
 from app.ingestion.batches import activate_import_batch, stage_import_batch
-from app.ingestion.datasets import resolve_active_dataset
+from app.ingestion import datasets
+from app.ingestion.datasets import dataset_summary, resolve_active_dataset
 from app.ingestion.reconciliation import build_reconciliation_report
 from app.ingestion.xlsx_normalizer import normalize_gl_xlsx
 
@@ -656,3 +658,57 @@ def test_baseline_currency_is_part_of_dataset_fingerprint(session):
     assert inr["baseline_coverage"]["currency"] == "INR"
     assert usd["baseline_coverage"]["currency"] == "USD"
     assert inr["dataset_fingerprint"] != usd["dataset_fingerprint"]
+
+BALANCES = {"account_movements", "opening_balances", "closing_balances"}
+
+def _full_year(db, entity_id):
+    account_ids = _account_ids(db, entity_id)
+    _baseline(db, entity_id, account_ids)
+    batch = _active_batch(db, entity_id, FY_START, FY_END, b"full-year")
+    _entry(db, batch, date(2025, 4, 10), "DOC-1", account_ids, Decimal("25.00"))
+    db.commit()
+    return account_ids, batch
+
+def _refuse_to_resolve(*_args, **_kwargs):
+    raise AssertionError("the stored summary should have been used")
+
+def test_stored_summary_is_the_resolution_without_balances_and_saves_the_next_resolve(session, monkeypatch):
+    db, entity_id = session
+    _full_year(db, entity_id)
+    full = resolve_active_dataset(db, entity_id, 2025)
+    expected = {key: value for key, value in full.items() if key not in BALANCES}
+
+    assert dataset_summary(db, entity_id, 2025, store=True) == expected
+    monkeypatch.setattr(datasets, "resolve_active_dataset", _refuse_to_resolve)
+    # Any date in the year reads the same row, and a caller editing its copy does not change the stored one.
+    dataset_summary(db, entity_id, date(2025, 6, 1))["warnings"].append("mine")
+    assert dataset_summary(db, entity_id, 2025) == expected
+
+def test_summary_is_not_stored_unless_asked(session):
+    db, entity_id = session
+    _full_year(db, entity_id)
+    dataset_summary(db, entity_id, 2025)
+    assert db.scalar(select(DatasetSummary.id)) is None
+
+def test_changed_books_are_resolved_again(session):
+    db, entity_id = session
+    account_ids, batch = _full_year(db, entity_id)
+    assert dataset_summary(db, entity_id, 2025, store=True)["readiness"] == "READY"
+
+    db.add(LedgerAccount(entity_id=entity_id, external_code="3000", name="New ledger"))  # the opening balances no longer cover every ledger
+    db.commit()
+    assert dataset_summary(db, entity_id, 2025, store=True)["baseline_coverage"]["missing_account_codes"] == ["3000"]
+
+    batch.validation_report = {"readiness": "INVALID", "errors": ["bad file"]}
+    db.commit()
+    changed = dataset_summary(db, entity_id, 2025, store=True)
+    assert changed["errors"] == ["bad file"]
+    assert db.scalars(select(DatasetSummary.stamp)).all() and len(db.scalars(select(DatasetSummary.id)).all()) == 1
+
+def test_activating_an_import_drops_the_stored_summaries(session):
+    """An import can rename a ledger, which leaves the row counts in the stamp as they were."""
+    db, entity_id = session
+    _full_year(db, entity_id)
+    dataset_summary(db, entity_id, 2025, store=True)
+    _active_batch(db, entity_id, date(2026, 4, 1), date(2027, 3, 31), b"next-year", lifecycle=True)
+    assert db.scalar(select(DatasetSummary.id)) is None

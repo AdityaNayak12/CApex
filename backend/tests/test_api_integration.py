@@ -6,6 +6,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from decimal import Decimal
 from datetime import date
+from unittest import mock
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
@@ -2246,6 +2248,9 @@ def test_dataset_readiness_endpoint_matches_scrutiny_gate():
     assert got.status_code == 200
     assert got.json()["readiness"] in {"READY", "READY_WITH_WARNINGS"}
     assert got.json()["message"] is None
+    with mock.patch("app.ingestion.datasets.resolve_active_dataset", side_effect=AssertionError("resolved again")):
+        again = client.get(f"/entities/{ready['id']}/dataset-readiness", params=params, headers=headers)
+    assert again.json() == got.json()
 
     assert client.get("/entities/999999/dataset-readiness", params=params, headers=headers).status_code == 404
 
