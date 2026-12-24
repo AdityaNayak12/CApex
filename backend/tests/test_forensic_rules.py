@@ -119,6 +119,15 @@ def test_credit_balance_on_credit_normal_account_is_not_flagged(entity):
     assert not rules & {"FOR-NEGATIVE-BALANCE", "FOR-ABNORMAL-BALANCE"}
 
 
+def test_credit_balance_is_flagged_once_when_the_normal_side_is_unknown(entity):
+    row = entry(1, date(2025, 5, 1), amount="2500", side="credit", account_name="Welfare fund")
+    row.lines[0].ledger_account.normal_balance = None
+    flagged = [f for f in run_case(entity, [row]) if f.rule_name in {"FOR-NEGATIVE-BALANCE", "FOR-ABNORMAL-BALANCE"}]
+    assert [(f.rule_name, f.message) for f in flagged] == [
+        ("FOR-NEGATIVE-BALANCE", "Account 'Welfare fund' has a credit balance of 2500.00 and its normal side is not known."),
+    ]
+
+
 def test_balance_checks_use_trial_balance_closing_over_period_movement(entity):
     # A debtor collected more than it was billed this year but still owes money at year end.
     collected = entry(1, date(2025, 5, 1), amount="80000", side="credit", account_name="Debtor")
