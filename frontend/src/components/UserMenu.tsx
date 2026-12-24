@@ -51,9 +51,11 @@ export function UserMenu({ onShortcuts }: { onShortcuts: () => void }) {
           <button role="menuitem" className={itemCls} onClick={() => { setOpen(false); setShowAccount(true); }}>
             <UserRound className="size-4 text-muted-foreground" /> Account
           </button>
-          <Link to="/app/settings" role="menuitem" className={itemCls} onClick={() => setOpen(false)}>
-            <Settings className="size-4 text-muted-foreground" /> Settings
-          </Link>
+          {user?.role !== "client" && (
+            <Link to="/app/settings" role="menuitem" className={itemCls} onClick={() => setOpen(false)}>
+              <Settings className="size-4 text-muted-foreground" /> Settings
+            </Link>
+          )}
           <button role="menuitem" className={itemCls} onClick={() => { setOpen(false); onShortcuts(); }}>
             <Keyboard className="size-4 text-muted-foreground" /> Keyboard shortcuts
           </button>

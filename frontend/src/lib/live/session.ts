@@ -46,12 +46,16 @@ export function engagementCode(id: number): string {
   return `ENG-${String(id).padStart(4, "0")}`;
 }
 
-export type LandingRoute = "loading" | "error" | "/app" | "/setup";
+/** The one page a client login has. */
+export const CLIENT_HOME = "/app/evidence";
+
+export type LandingRoute = "loading" | "error" | "/app" | "/setup" | typeof CLIENT_HOME;
 
 // Where an authenticated user on a guest-only page should go. A failed load never counts as "no engagements".
-export function resolveLandingRoute(state: { loading: boolean; error: string | null; engagements: ReadonlyArray<unknown> }): LandingRoute {
+export function resolveLandingRoute(state: { loading: boolean; error: string | null; engagements: ReadonlyArray<unknown>; role?: string | null }): LandingRoute {
   if (state.loading) return "loading";
   if (state.error) return "error";
+  if (state.role === "client") return CLIENT_HOME;
   return state.engagements.length > 0 ? "/app" : "/setup";
 }
 

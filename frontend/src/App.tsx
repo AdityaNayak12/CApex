@@ -2,7 +2,7 @@ import { Redirect, Route, Switch, useLocation } from "wouter";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Provider } from "./components/provider";
 import { useSession } from "./components/session";
-import { resolveLandingRoute } from "./lib/live/session";
+import { CLIENT_HOME, resolveLandingRoute } from "./lib/live/session";
 import { Empty } from "./components/ui/bits";
 import LoginPage from "./pages/login";
 import SetupPage from "./pages/setup";
@@ -31,13 +31,13 @@ import InvitePage from "./pages/invite";
 // Guest-only: "/" and "/login". Public: also "/invite". Everything else needs a session.
 function Routes() {
   const [loc] = useLocation();
-  const { isAuthenticated, loading, error, engagements, refresh } = useSession();
+  const { isAuthenticated, user, loading, error, engagements, refresh } = useSession();
   const isGuestOnly = loc === "/" || loc === "/login";
   const isPublic = isGuestOnly || loc === "/invite";
 
   if (!isAuthenticated && !isPublic) return <Redirect to="/" />;
   if (isAuthenticated && isGuestOnly) {
-    const landing = resolveLandingRoute({ loading, error, engagements });
+    const landing = resolveLandingRoute({ loading, error, engagements, role: user?.role });
     if (landing === "loading") return <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">Loading workspace…</div>;
     if (landing === "error")
       return (
@@ -50,6 +50,8 @@ function Routes() {
       );
     return <Redirect to={landing} />;
   }
+  // Old links and typed addresses: a client would only meet refused requests on any other page.
+  if (isAuthenticated && !isPublic && user?.role === "client" && loc !== CLIENT_HOME) return <Redirect to={CLIENT_HOME} />;
 
   return (
     <Switch>

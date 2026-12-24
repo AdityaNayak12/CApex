@@ -1,21 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { Search } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSession } from "./session";
-import { navGroups } from "./nav";
+import { navFor } from "./nav";
 import { searchEngagement } from "../audit-api";
 import { KIND_LABELS, MIN_QUERY, matchPages, searchRoute, stepIndex } from "../lib/live/search";
 import type { SearchResult } from "../lib/live/search";
 import { BASE_URL } from "../utils";
 
-const PAGES = navGroups.flatMap((g) => g.items.map((i) => ({ to: i.to, label: i.label, icon: i.icon })));
 const DEBOUNCE_MS = 200;
 
-type Row = { key: string; group: string; label: string; detail?: string; to: string; icon?: (typeof PAGES)[number]["icon"] };
+type Row = { key: string; group: string; label: string; detail?: string; to: string; icon?: LucideIcon };
 
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { authFetch, activeEngagement } = useSession();
+  const { authFetch, activeEngagement, user } = useSession();
+  const role = user?.role;
   const [, navigate] = useLocation();
   const engagementId = activeEngagement?.id ?? null;
   const [query, setQuery] = useState("");
@@ -62,11 +63,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   }, [open, searching, engagementId, text, authFetch]);
 
   const rows: Row[] = useMemo(() => {
-    const pages: Row[] = matchPages(text, PAGES).map((p) => ({ key: `page:${p.to}`, group: "Pages", label: p.label, to: p.to, icon: p.icon }));
+    const pages: Row[] = matchPages(text, navFor(role).flatMap((g) => g.items)).map((p) => ({ key: `page:${p.to}`, group: "Pages", label: p.label, to: p.to, icon: p.icon }));
     const found: Row[] = results.map((r) => ({ key: `${r.kind}:${r.id}`, group: KIND_LABELS[r.kind], label: r.title, detail: r.detail, to: searchRoute(r) }));
     // Results first once the user has typed enough to search, pages first for the empty jump list.
     return searching ? [...found, ...pages] : pages;
-  }, [text, results, searching]);
+  }, [text, results, searching, role]);
 
   useEffect(() => setActive(0), [rows.length, text]);
   useEffect(() => {

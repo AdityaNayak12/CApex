@@ -3,12 +3,12 @@ import { Link, useLocation } from "wouter";
 import { cn } from "@/lib/utils";
 import { useTheme } from "./theme";
 import { useSession } from "./session";
-import { branchesOf, engagementCode, fiscalYearLabel, orderEngagements } from "../lib/live/session";
+import { CLIENT_HOME, branchesOf, engagementCode, fiscalYearLabel, orderEngagements } from "../lib/live/session";
 import { Pill } from "./ui/bits";
 import { NotificationBell } from "./NotificationBell";
 import { datasetPillState } from "../lib/live/dataset";
 import { ChevronDown, FileCheck2, Moon, PanelLeftClose, PanelLeftOpen, Search, Sun, UserRound } from "lucide-react";
-import { navGroups as groups } from "./nav";
+import { navFor } from "./nav";
 import { PageGuide } from "./PageGuide";
 import { CommandPalette } from "./CommandPalette";
 import { UserMenu } from "./UserMenu";
@@ -53,7 +53,7 @@ function EngagementSwitcher({ open, setOpen }: { open: boolean; setOpen: (open: 
     <div ref={ref} className="relative mx-3 mb-2 rounded-md border bg-elevated px-3 py-2">
       <div className="caps text-[9px]">Client entity</div>
       <button onClick={() => setOpen(!open)} aria-haspopup="listbox" aria-expanded={open} title="Change company / period (F2, F3)" className="mt-0.5 flex w-full items-center justify-between text-left text-[13px] font-semibold">
-        <span className="truncate">{activeEntity ? `${activeEntity.name}${branchesOf(entities, activeEntity.id).length ? " · whole company" : ""}` : "No engagement"}</span>
+        <span className="truncate">{activeEntity ? `${activeEntity.name}${branchesOf(entities, activeEntity.id).length ? " · whole company" : ""}` : (activeEngagement?.name ?? "No engagement")}</span>
         <ChevronDown className="size-3.5 text-muted-foreground" />
       </button>
       <div className="mono mt-0.5 text-[11px] text-muted-foreground">
@@ -100,6 +100,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const { user: authUser, activeEngagement, activeEntity, activePeriod, lastIngestion, periodsLoading, periodsError } = useSession();
   const firmName = authUser?.organization_name ?? "";
   const role = authUser?.role ?? null;
+  const isClient = role === "client";
+  const home = isClient ? CLIENT_HOME : "/app";
   const fy = fiscalYearLabel(activeEngagement?.period_start, activeEngagement?.period_end);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -138,7 +140,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       const action = globalKeyAction(e, {
         editing: !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)),
         overlayOpen: !!document.querySelector('[role="dialog"],[role="menu"],[role="listbox"]'),
-        canGoBack: loc !== "/app" && window.history.length > 1,
+        canGoBack: loc !== home && window.history.length > 1,
       });
       if (!action) return;
       e.preventDefault();
@@ -159,7 +161,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         aria-hidden={collapsed}
         className={cn("w-[240px] shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground", collapsed ? "hidden" : "flex")}
       >
-        <Link to="/app" className="flex items-center gap-2.5 px-4 py-4">
+        <Link to={home} className="flex items-center gap-2.5 px-4 py-4">
           <img src={theme === "dark" ? "/images/logo-light.png" : "/images/logo-dark.png"} alt="CAPEX" className="size-7" />
           <div className="leading-tight">
             <div className="text-[15px] font-extrabold tracking-tight">CAPEX</div>
@@ -170,7 +172,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <EngagementSwitcher open={pickerOpen} setOpen={setPickerOpen} />
 
         <nav className="flex-1 overflow-y-auto px-2 pb-4">
-          {groups.map((g) => (
+          {navFor(role).map((g) => (
             <div key={g.label} className="mt-3">
               <div className="caps px-3 pb-1 text-[10px]">{g.label}</div>
               {g.items.map((it) => {
@@ -211,27 +213,31 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <div className="flex min-w-0 items-center gap-2 truncate text-[13px]">
             <span className="hidden text-muted-foreground xl:inline">{firmName}</span>
             <span className="hidden text-muted-foreground/40 xl:inline">/</span>
-            <span className="font-semibold">{activeEntity?.name ?? "No engagement"}</span>
+            <span className="font-semibold">{activeEntity?.name ?? activeEngagement?.name ?? "No engagement"}</span>
             <span className="text-muted-foreground/40">/</span>
             <span className="mono text-muted-foreground">{fy ?? "—"}</span>
           </div>
-          <div className="ml-2 hidden items-center gap-2 lg:flex">
-            <span className="caps">Dataset</span>
-            <Link to="/app/dataset">
-              <Pill state={datasetPillState(activePeriod, lastIngestion, { loading: periodsLoading, error: periodsError })} />
-            </Link>
-          </div>
+          {!isClient && (
+            <div className="ml-2 hidden items-center gap-2 lg:flex">
+              <span className="caps">Dataset</span>
+              <Link to="/app/dataset">
+                <Pill state={datasetPillState(activePeriod, lastIngestion, { loading: periodsLoading, error: periodsError })} />
+              </Link>
+            </div>
+          )}
           <div className="flex-1" />
-          <button
-            onClick={() => setPaletteOpen(true)}
-            className="hidden items-center gap-2 rounded-md border bg-background px-3 py-1.5 text-[12px] text-muted-foreground hover:bg-elevated 2xl:flex"
-            aria-label="Search"
-          >
-            <Search className="size-3.5" />
-            Go To: pages, findings, workpapers…
-            <kbd className="mono ml-4 rounded border px-1 text-[10px]">Alt G</kbd>
-          </button>
-          <button onClick={() => setPaletteOpen(true)} className="rounded-md p-2 hover:bg-elevated 2xl:hidden" aria-label="Search" title={`Go To (Alt G, ${shortcutLabel(mac)})`}>
+          {!isClient && (
+            <button
+              onClick={() => setPaletteOpen(true)}
+              className="hidden items-center gap-2 rounded-md border bg-background px-3 py-1.5 text-[12px] text-muted-foreground hover:bg-elevated 2xl:flex"
+              aria-label="Search"
+            >
+              <Search className="size-3.5" />
+              Go To: pages, findings, workpapers…
+              <kbd className="mono ml-4 rounded border px-1 text-[10px]">Alt G</kbd>
+            </button>
+          )}
+          <button onClick={() => setPaletteOpen(true)} className={cn("rounded-md p-2 hover:bg-elevated", !isClient && "2xl:hidden")} aria-label="Search" title={`Go To (Alt G, ${shortcutLabel(mac)})`}>
             <Search className="size-4" />
           </button>
           <RoleSwitcher />
@@ -244,9 +250,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
             {theme === "dark" ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
             {theme === "dark" ? "Light" : "Dark"}
           </button>
-          <Link to="/app/audit-pack" className="flex shrink-0 items-center gap-2 rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 hover:bg-teal/90">
-            <FileCheck2 className="size-3.5" /> Audit pack
-          </Link>
+          {!isClient && (
+            <Link to="/app/audit-pack" className="flex shrink-0 items-center gap-2 rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 hover:bg-teal/90">
+              <FileCheck2 className="size-3.5" /> Audit pack
+            </Link>
+          )}
         </header>
         {/* Capped, centred column: hiding the sidebar adds margin instead of stretching the page.
             @container lets page grids break on this column's width, not the window's. */}
