@@ -67,6 +67,12 @@ test("resolveLandingRoute waits while loading, surfaces errors, and only picks /
   assert.equal(resolveLandingRoute({ loading: false, error: null, engagements: [{ id: 1 }] }), "/app");
 });
 
+test("resolveLandingRoute sends a client to the evidence room, with or without an engagement", () => {
+  assert.equal(resolveLandingRoute({ loading: false, error: null, engagements: [], role: "client" }), "/app/evidence");
+  assert.equal(resolveLandingRoute({ loading: false, error: null, engagements: [{ id: 1 }], role: "client" }), "/app/evidence");
+  assert.equal(resolveLandingRoute({ loading: false, error: null, engagements: [], role: "preparer" }), "/setup");
+});
+
 test("canLoadEntities skips /entities only for client-role users", async () => {
   const { canLoadEntities } = await import("./src/lib/live/session.ts");
   assert.equal(canLoadEntities("client"), false);

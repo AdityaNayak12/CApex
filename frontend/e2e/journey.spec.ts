@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -30,18 +30,18 @@ async function registerFirm(page: Page, email: string) {
   await page.getByLabel("Confirm password").fill(PASSWORD);
   await page.getByRole("button", { name: "Register firm & continue" }).click();
   await expect(page.getByRole("heading", { name: "Check your inbox" })).toBeVisible();
-  await page.goto(confirmationLink(email));
+  await expect.poll(() => confirmationLink(email), { message: `confirmation email for ${email}` }).toBeTruthy(); // sent after the response
+  await page.goto(confirmationLink(email)!);
   await page.getByRole("button", { name: "Confirm email and sign in" }).click();
   await expect(page).toHaveURL(/\/setup$/); // a new firm has no engagement yet
 }
 
-function confirmationLink(email: string): string {
+function confirmationLink(email: string): string | undefined {
+  if (!existsSync(OUTBOX)) return undefined;
   const mail = readdirSync(OUTBOX)
     .map((name) => readFileSync(join(OUTBOX, name), "utf8"))
     .find((text) => text.startsWith(`To: ${email}\n`) && text.includes("Confirm your email"));
-  const link = mail?.match(/https?:\/\/\S+\/invite\?token=\S+/)?.[0];
-  if (!link) throw new Error(`no confirmation email for ${email}`);
-  return link;
+  return mail?.match(/https?:\/\/\S+\/invite\?token=\S+/)?.[0];
 }
 
 async function createFirstEngagement(page: Page, entity: string) {
@@ -106,4 +106,72 @@ test("every workspace page renders for a fresh engagement without an error scree
     await expect(page.getByText("Something went wrong on this page"), `${path} hit the error boundary`).toHaveCount(0);
   }
   expect(errors).toEqual([]);
+});
+
+test("the set-up card and page steps guide a new firm", async ({ page }) => {
+  const errors = watchErrors(page);
+  await registerFirm(page, `guide-${Date.now()}@e2e-firm.com`);
+  await page.goto("/app"); // no engagement yet: the card still says where to start
+  await expect(page.getByText("0 of 7 done")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Add client" })).toBeVisible();
+
+  await page.goto("/setup");
+  await createFirstEngagement(page, "Gamma Services LLP");
+  await expect(page.getByText("Hide steps")).toBeHidden(); // closed until asked for
+  await page.getByText("Show steps").click();
+  const steps = page.getByRole("region", { name: "Steps for this page" });
+  await expect(steps.getByText("Which source should I pick?")).toBeVisible();
+  await steps.getByRole("link", { name: "Next: Dataset readiness" }).click();
+  await expect(page).toHaveURL(/\/app\/dataset$/);
+  await expect(steps).toBeHidden(); // closed again on the next page
+
+  await page.goto("/app");
+  await expect(page.getByText("1 of 7 done")).toBeVisible();
+  await page.getByRole("button", { name: "Check the data is ready" }).click();
+  await expect(page.getByText("Opens after the books are imported")).toBeVisible();
+  await page.getByRole("button", { name: "Hide this" }).click();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Gamma Services LLP" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Set up your first audit" })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("a client signs in, uploads what was asked for and is never refused", async ({ page, browser }) => {
+  const stamp = Date.now();
+  await registerFirm(page, `firm-${stamp}@e2e-firm.com`);
+  await createFirstEngagement(page, "Delta Exports Pvt Ltd");
+  const token = await page.evaluate(() => localStorage.getItem("ledger_scrutiny_token"));
+  const api = async (method: "get" | "post", path: string, data?: object) => {
+    const res = await page.request[method](`http://127.0.0.1:8100${path}`, { headers: { Authorization: `Bearer ${token}` }, data });
+    expect(res.ok(), `${path} ${res.status()}`).toBe(true);
+    return res.json();
+  };
+  const email = `client-${stamp}@e2e-client.com`;
+  const invite = await api("post", "/org/invites", { email, role: "client" });
+  await api("post", "/auth/invite/accept", { token: invite.token, password: PASSWORD });
+
+  const context = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  const client = await context.newPage();
+  const errors = watchErrors(client);
+  await client.goto("/");
+  await client.getByLabel("Work email").fill(email);
+  await client.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await client.getByRole("button", { name: "Sign in" }).click();
+  await expect(client).toHaveURL(/\/app\/evidence$/);
+  await expect(client.getByText("Your audit firm has not added you to an audit yet.")).toBeVisible();
+
+  const [engagement] = await api("get", "/engagements");
+  const user = (await api("get", "/org/users")).find((u: { email: string }) => u.email === email);
+  await api("post", `/engagements/${engagement.id}/planning/members`, { user_id: user.id, role: "client" });
+  await api("post", `/engagements/${engagement.id}/evidence/requests`, { title: "Bank statement for March" });
+
+  await client.goto("/app/findings"); // a staff page: sent back to the evidence room
+  await expect(client).toHaveURL(/\/app\/evidence$/);
+  await expect(client.getByRole("navigation").getByRole("link")).toHaveText(["Evidence room"]);
+  await client.getByText("Bank statement for March").first().click();
+  await client.getByLabel("Upload file", { exact: true }).setInputFiles({ name: "march.csv", mimeType: "text/csv", buffer: Buffer.from("date,amount\n2026-03-31,100\n") });
+  await expect(client.getByText("Remove uploaded file")).toBeVisible();
+  await client.waitForLoadState("networkidle");
+  expect(errors).toEqual([]);
+  await context.close();
 });
