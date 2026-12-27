@@ -13,18 +13,18 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.ingestion.source_common import AdapterValidationError, read_tabular
-from app.payroll.pdf import is_pdf, read_challan, read_ecr, read_esi_history, read_table
+from app.payroll.pdf import TOTAL_LINE, is_pdf, read_challan, read_ecr, read_esi_history, read_table
 
 REGISTER_ALIASES = {
     "employee_id": ("employee id", "emp id", "employee code", "emp code", "employee no", "emp no"),
-    "name": ("employee name", "name", "emp name"),
+    "name": ("employee name", "name", "emp name", "empname"),
     "uan": ("uan", "uan no", "uan number"),
     "month": ("month", "wage month", "pay month", "salary month", "period"),
     "gross": ("gross", "gross wages", "gross salary", "gross earnings", "total earnings"),
     "basic_da": ("basic + da", "basic+da", "basic da", "basic and da"),
     "basic": ("basic", "basic salary", "basic pay"),
     "da": ("da", "dearness allowance"),
-    "employee_pf": ("employee pf", "pf deducted", "pf", "epf", "pf employee", "employee pf contribution", "pf deduction"),
+    "employee_pf": ("employee pf", "pf deducted", "pf", "epf", "pf employee", "employee pf contribution", "pf deduction", "provident fund"),
     "ip_number": ("ip number", "ip no", "esi ip number", "esi ip no", "esic ip number", "esi number", "esi no", "insurance number"),
     "employee_esi": ("employee esi", "esi deducted", "esi", "esic", "esi employee", "employee esic", "esi deduction", "employee esi contribution"),
 }
@@ -49,6 +49,8 @@ ESI_RETURN_PREFIXES = {
 OLE_MAGIC = b"\xd0\xcf\x11\xe0"
 ECR_FIELDS = ("uan", "name", "gross_wages", "epf_wages", "eps_wages", "edli_wages", "ee_share", "eps_share", "er_share", "ncp_days", "refund")
 MONTHS = {name: number for number, name in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+# "Salary Register For The Month Of APR-2025". A month with a day before it is a date, such as when the report was printed.
+TITLE_MONTH = re.compile(r"(?<!\d[\s\-/.])\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s\-/',.]*(\d{4})\b", re.IGNORECASE)
 
 
 def _key(value: Any) -> str:
@@ -63,11 +65,11 @@ def _pick(row: dict[str, Any], aliases: tuple[str, ...]) -> Any:
     return None
 
 
-def _table(content: bytes, filename: str | None, aliases: dict[str, tuple[str, ...]]) -> list[tuple[int, dict[str, Any]]]:
+def _table(content: bytes, filename: str | None, aliases: dict[str, tuple[str, ...]], titles: list[str] | None = None) -> list[tuple[int, dict[str, Any]]]:
     if not is_pdf(content):
         return read_tabular(content, filename)[0]
     names = {alias for field in aliases.values() for alias in field}
-    return read_table(content, lambda cell: _key(cell) in names)
+    return read_table(content, lambda cell: _key(cell) in names, titles)
 
 
 def _amount(value: Any, label: str, row_number: int) -> Decimal:
@@ -135,15 +137,32 @@ def _date(value: Any, row_number: int) -> date:
     raise AdapterValidationError(f"Row {row_number}: payment date '{text}' is not a recognised date.", row_number=row_number)
 
 
+def _is_footer(row: dict[str, Any]) -> bool:
+    """A total line, or a line with nothing under any column the register uses."""
+    first = next((str(value).strip() for value in row.values() if value not in (None, "")), "")
+    return bool(TOTAL_LINE.match(first)) or all(_pick(row, aliases) is None for aliases in REGISTER_ALIASES.values())
+
+
 def parse_register(content: bytes, filename: str | None = None) -> list[dict[str, Any]]:
-    """One row per employee per wage month."""
-    rows = _table(content, filename, REGISTER_ALIASES)
+    """One row per employee per wage month. Without a month column, the one month named above the table applies to every row."""
+    titles: list[str] = []
+    if is_pdf(content):
+        rows = _table(content, filename, REGISTER_ALIASES, titles)
+    else:
+        rows, _, _, _ = read_tabular(content, filename, header_aliases=REGISTER_ALIASES["employee_id"], titles=titles, named_columns_only=True)
+    rows = [(row_number, row) for row_number, row in rows if not _is_footer(row)]
     if not rows:
         raise AdapterValidationError("Payroll register has no rows.")
+    title_month = None
+    if not any(_key(header) in REGISTER_ALIASES["month"] for header in rows[0][1]):
+        months = {parse_month(f"{name} {year}") for name, year in TITLE_MONTH.findall("\n".join(titles))}
+        if len(months) != 1:
+            raise AdapterValidationError("The wage month was not found: add a Month column, or name one month above the table, e.g. 'Salary register for April 2026'.")
+        title_month = months.pop()
     result, seen = [], set()
     for row_number, row in rows:
         employee_id = str(_pick(row, REGISTER_ALIASES["employee_id"]) or "").strip().removesuffix(".0")
-        month_cell = _pick(row, REGISTER_ALIASES["month"])
+        month_cell = title_month or _pick(row, REGISTER_ALIASES["month"])
         if not employee_id or month_cell is None:
             raise AdapterValidationError(f"Row {row_number}: employee ID and month are required.", row_number=row_number)
         month = parse_month(month_cell, row_number)

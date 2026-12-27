@@ -456,7 +456,7 @@ export default function PayrollPage() {
                   <FileDrop
                     accept=".csv,.xlsx,.pdf"
                     disabled={busy}
-                    hint="Optional. One row per employee per month: employee code, month, gross, basic + DA, UAN, PF deducted, IP number, ESI deducted. A PDF must be a plain table with one line per employee."
+                    hint="Optional. One row per employee per month: employee code, month (a column, or named in the title), gross, basic + DA, UAN, PF deducted, IP number, ESI deducted. A PDF must be a plain table with one line per employee."
                     onFiles={(files, skipped) => upload("register file", files, skipped, () => uploadPayrollRegister(BASE_URL, authFetch, engagementId, files))}
                   />
                 )}

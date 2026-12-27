@@ -211,9 +211,13 @@ def read_esi_history(content: bytes) -> tuple[str, list[dict[str, Any]]]:
         return month, _esi_rows(layout)
 
 
-def read_table(content: bytes, is_header: Callable[[str], bool]) -> list[tuple[int, dict[str, Any]]]:
+TOTAL_LINE = re.compile(r"(?i)(grand |sub[ -]?|page )?total\b")
+
+
+def read_table(content: bytes, is_header: Callable[[str], bool], titles: list[str] | None = None) -> list[tuple[int, dict[str, Any]]]:
     """A PDF table with one line per row, as (row number, {header: cell}).
-    A blank cell leaves no trace in the text, so a line with a missing cell is refused and never guessed."""
+    A blank cell leaves no trace in the text, so a line with a missing cell is refused and never guessed.
+    titles collects the lines above the header."""
     _, layout = _texts(content)
     header: list[str] = []
     rows: list[tuple[int, dict[str, Any]]] = []
@@ -221,9 +225,11 @@ def read_table(content: bytes, is_header: Callable[[str], bool]) -> list[tuple[i
         cells = re.split(r"\s{2,}", line.strip())
         if sum(map(is_header, cells)) >= 3:
             header = cells
+        elif not header and titles is not None:
+            titles.append(line.strip())
         elif header and len(cells) == len(header):
             rows.append((number, dict(zip(header, cells))))
-        elif header and len(cells) >= 3 and not re.match(r"(?i)(grand |sub ?|page )?total\b", cells[0]):
+        elif header and len(cells) >= 3 and not TOTAL_LINE.match(cells[0]):
             raise AdapterValidationError(f"Line {number} of the PDF has {len(cells)} cells under {len(header)} columns: '{line.strip()[:80]}'. Upload this file as XLSX or CSV.", row_number=number)
     if not rows:
         raise AdapterValidationError("No table with recognised column headings was found in this PDF. Upload this file as XLSX or CSV.")
