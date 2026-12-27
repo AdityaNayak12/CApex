@@ -10,7 +10,8 @@ MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 MAX_SIGNED_PDF_BYTES = 16 * 1024 * 1024
 MAX_TALLY_RESPONSE_BYTES = 32 * 1024 * 1024
 MAX_XLSX_UNCOMPRESSED_BYTES = 128 * 1024 * 1024
-MAX_XLSX_COMPRESSION_RATIO = 10
+# Ordinary ledgers repeat dates, accounts and voucher types and reach 12x; a zip bomb is near 1000x.
+MAX_XLSX_COMPRESSION_RATIO = 100
 # Per-member ratio applies only above this size: small XML boilerplate (GST portal exports) compresses >10x but cannot exhaust memory.
 MIN_XLSX_RATIO_CHECK_BYTES = 1024 * 1024
 MAX_XLSX_ROWS = 100_000

@@ -5,6 +5,7 @@ import jwt
 from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import AfterValidator, BaseModel, EmailStr
 from sqlalchemy.orm import Session
@@ -64,7 +65,9 @@ class LoginRequest(BaseModel):
 
 class GoogleAuthRequest(BaseModel):
     id_token: str
+    # A new account sends one of these: the name of its own firm, or the invite it accepts.
     organization_name: Optional[str] = None
+    invite_id: Optional[int] = None
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -309,9 +312,13 @@ def auth_google(req: GoogleAuthRequest, request: Request, db: Session = Depends(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=DEACTIVATED)
         return _token_response(db, user)
 
-    # Google has verified this address, which is enough to accept an invite sent to it.
-    invite = invites.pending_invite_for(db, email)
-    if invite is not None:
+    # Google has verified this address, which is enough to accept an invite sent to it. But any firm can invite any
+    # address, so an invite never decides the firm by itself: the person says which one to join, or names their own.
+    offered = invites.pending_invites_for(db, email)
+    if req.invite_id is not None:
+        invite = next((row for row in offered if row.id == req.invite_id), None)
+        if invite is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=invites.INVALID_LINK)
         user = User(organization_id=invite.organization_id, email=email, role=invite.role or "preparer",
                     google_sub=google_sub, email_verified=True)
         db.add(user)
@@ -320,8 +327,16 @@ def auth_google(req: GoogleAuthRequest, request: Request, db: Session = Depends(
         db.refresh(user)
         return _token_response(db, user)
 
+    named_firm = bool(req.organization_name and req.organization_name.strip())
+    if offered and not named_firm:
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={
+            "detail": "You have been invited to join a firm. Reload this page and sign in again to choose.",
+            "invites": [{"id": row.id, "role": row.role or "preparer", "organization_name": db.get(Organization, row.organization_id).name}
+                        for row in offered],
+        })
+
     _require_open_signup()  # before asking for a firm name that would be refused anyway
-    if not req.organization_name or not req.organization_name.strip():
+    if not named_firm:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="New account: organization_name is required"

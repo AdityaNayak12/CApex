@@ -17,11 +17,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import UploadFile
-from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Integer, JSON, String, UniqueConstraint, event, func
+from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Integer, JSON, String, UniqueConstraint, event, func, or_, select
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.audit.planning import Engagement
 from app.db.base import Base
+from app.db.models import User
 from app.ingestion.limits import UploadTooLargeError, read_upload_limited
 from app.clock import utcnow
 from app.settings import EVIDENCE_MAX_BYTES_DEFAULT, evidence_storage_root
@@ -467,6 +468,13 @@ class EvidenceLink(Base):
 @event.listens_for(EvidenceVersion, "before_update")
 def _prevent_evidence_version_update(mapper, connection, target) -> None:
     raise ValueError("EvidenceVersion rows are immutable")
+
+
+def client_can_see_file():
+    """SQL condition on EvidenceFile: what a client login may see of an engagement's files. That is whatever a client
+    login uploaded, and the file on any request sent to the client. Everything else is the firm's own."""
+    sent = select(EvidenceRequest.evidence_file_id).where(EvidenceRequest.published_at.is_not(None), EvidenceRequest.evidence_file_id.is_not(None))
+    return or_(EvidenceFile.created_by_user_id.in_(select(User.id).where(User.role == "client")), EvidenceFile.id.in_(sent))
 
 
 def transition_request(
