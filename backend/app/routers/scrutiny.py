@@ -21,7 +21,7 @@ from app.db.models import AuditException, Entity, FinancialPeriod, ImportBatch, 
 from app.ingestion.datasets import dataset_summary, resolve_active_dataset
 from app.ingestion.pipeline import _json_safe
 from app.ingestion.schema import SourceFamily
-from app.rules.engine import rule_set_version, run_scrutiny
+from app.rules.engine import rule_set_version, run_scrutiny, uploaded_trial_balance_balances
 from app.rules.rulepack import RulePack, get_pack
 from app.audit.findings import finding_fingerprint, reviewable_finding
 from app.auth.rate_limit import limit_heavy
@@ -459,6 +459,11 @@ def execute_scrutiny_run(
         )
     else:
         exceptions = run_scrutiny(entity, accounts, snapshots, period_start, period_end, pack, materiality=materiality)
+    if dataset["source_family"] == SourceFamily.TRIAL_BALANCE.value:
+        report = db.get(ImportBatch, dataset["coverage"][0]["batch_id"]).validation_report or {}
+        difference = uploaded_trial_balance_balances(entity, snapshots, period_start, period_end, report.get("left_out", ""))
+        if difference:  # says more than the general rule's finding, which also drops one under materiality
+            exceptions = [exc for exc in exceptions if exc.rule_name != "trial_balance_balances"] + difference
 
     for exc in exceptions:
         exc.period_start = period_start

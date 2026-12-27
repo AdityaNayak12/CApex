@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 CORE_RULE_SET_VERSION = "core-v1"
 _LISTED_LEDGERS = 50
+_ROUNDING = Decimal("1.00")
 
 
 def rule_set_version(rule_pack: str | RulePack | None) -> str:
@@ -112,6 +113,28 @@ def trial_balance_balances(entity: Entity, accounts: List[LedgerAccount], snapsh
     exception.variance = variance
     exception.apply_materiality = True
     return [exception]
+
+
+def _excess(total: Decimal) -> str:
+    return f"{'debits' if total > 0 else 'credits'} are higher by {abs(total):,.2f}" if total else "debits and credits agree"
+
+
+def uploaded_trial_balance_balances(entity: Entity, snapshots: List[TrialBalanceSnapshot], period_start: date, period_end: date, left_out: str = "") -> List[AuditException]:
+    """The difference an uploaded trial balance was imported with, raised whatever the materiality.
+
+    left_out names the rows of the file that carry a balance and were not imported: they have no snapshot to look at here.
+    """
+    current = [s for s in snapshots if s.entity_id == entity.id and s.period_start == period_start]
+    opening = sum((s.opening_balance for s in current), Decimal("0.00"))
+    closing = sum((s.closing_balance for s in current), Decimal("0.00"))
+    subject, variance = ("Trial balance does", abs(closing)) if abs(closing) > _ROUNDING else ("Opening balances do", abs(opening))
+    if variance <= _ROUNDING:
+        return []
+    return [AuditException(
+        entity_id=entity.id, period_start=period_start, period_end=period_end, rule_name="trial_balance_balances", severity="error",
+        message=f"{subject} not balance: net variance of {variance:.2f} across {len(current)} accounts.",
+        explanation=f"Opening balances: {_excess(opening)}. Closing balances: {_excess(closing)}. {left_out}".strip(),
+    )]
 
 
 def negative_cash_balance(entity: Entity, accounts: List[LedgerAccount], snapshots: List[TrialBalanceSnapshot], period_start: date, period_end: date) -> List[AuditException]:
