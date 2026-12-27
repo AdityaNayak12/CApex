@@ -149,6 +149,7 @@ export default function TrialBalanceColumns({ authFetch, entityId, file, initial
   // The last answer describes these columns only when they are complete and nothing is being checked.
   const settled = mapping !== null && !checking && failure === null;
   const problem = failure ?? (settled ? preview.error : null);
+  const warning = settled && !problem ? preview.warning : null;
   const result = settled ? preview.check : null;
 
   return (
@@ -217,7 +218,7 @@ export default function TrialBalanceColumns({ authFetch, entityId, file, initial
         {checking && <p className="text-muted-foreground">Checking…</p>}
         {result && (
           <p className="flex items-start gap-1.5">
-            {!problem && <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-success" />}
+            {!problem && !warning && <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-success" />}
             <span>
               {result.ledgers.toLocaleString("en-IN")} ledgers ({result.new_ledgers.toLocaleString("en-IN")} new) · closing debit {inr(Number(result.debit))} · credit {inr(Number(result.credit))}
             </span>
@@ -231,6 +232,7 @@ export default function TrialBalanceColumns({ authFetch, entityId, file, initial
             </ul>
           </details>
         )}
+        {warning && <p className="flex items-start gap-1.5 text-high"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" /><span>{warning} You can still import it. Scrutiny will raise the difference as a finding.</span></p>}
         {problem && <p className="flex items-start gap-1.5 text-high"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" /><span>{problem}</span></p>}
       </div>
 
