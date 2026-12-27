@@ -36,7 +36,7 @@ const fileRules: Record<string, { accept: string; caption: string; ext: RegExp }
   "tally-xml": { accept: ".xml", caption: ".xml up to 250 MB · processed as soon as you upload", ext: /\.xml$/i },
   "gl-xlsx": { accept: ".xlsx", caption: ".xlsx · headers: Document Number, G/L Account, Posting Date, Amount in local currency", ext: /\.xlsx$/i },
   baseline: { accept: ".xlsx", caption: ".xlsx · trial balance export (Tally, Busy, Zoho) or Account Code / Balance Date / Signed Balance / Currency", ext: /\.xlsx$/i },
-  "trial-balance": { accept: ".csv,.xlsx", caption: ".csv or .xlsx · any column layout; you confirm the columns before importing", ext: /\.(csv|xlsx)$/i },
+  "trial-balance": { accept: ".csv,.xlsx", caption: ".csv or .xlsx · any column layout; you confirm the sheet and columns before importing", ext: /\.(csv|xlsx)$/i },
   erp: { accept: ".csv,.xlsx", caption: ".csv or .xlsx · validated file export, no live API", ext: /\.(csv|xlsx)$/i },
 };
 
@@ -55,7 +55,7 @@ export default function ImportPage() {
   const [signedPdf, setSignedPdf] = useState<File | null>(null);
   const [balanceColumn, setBalanceColumn] = useState<"closing" | "opening">("closing");
   // A trial balance waits here while the user confirms its columns; a failed import keeps the choice.
-  const [tb, setTb] = useState<{ file: File; mapping: TrialBalanceMapping | null } | null>(null);
+  const [tb, setTb] = useState<{ file: File; mapping: TrialBalanceMapping | null; sheet: string | null } | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [fileInfo, setFileInfo] = useState<{ name: string; meta: string } | null>(null);
   const [uploadMeta, setUploadMeta] = useState<UploadMeta | null>(null);
@@ -155,14 +155,14 @@ export default function ImportPage() {
 
   const fileMeta = (file: File) => `${(file.size / 1048576).toFixed(1)} MB · ${srcMeta?.label}`;
 
-  const importTrialBalance = (file: File, mapping: TrialBalanceMapping) => {
+  const importTrialBalance = (file: File, mapping: TrialBalanceMapping, sheet: string | null) => {
     if (entityId === null) return;
     if (!rangeOk) {
       toast("Check the period", "Period start must be on or before period end.", "info");
       return;
     }
-    setTb({ file, mapping });
-    void run(file.name, fileMeta(file), () => uploadTrialBalance(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, mapping), "Upload failed");
+    setTb({ file, mapping, sheet });
+    void run(file.name, fileMeta(file), () => uploadTrialBalance(BASE_URL, authFetch, entityId, file, periodStart, periodEnd, mapping, sheet), "Upload failed");
   };
 
   const onPick = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -174,7 +174,7 @@ export default function ImportPage() {
       return;
     }
     if (src === "trial-balance") {
-      setTb({ file, mapping: null });
+      setTb({ file, mapping: null, sheet: null });
       return;
     }
     if (!rangeOk) {
@@ -336,7 +336,7 @@ export default function ImportPage() {
                       </div>
                     )}
                     {src === "trial-balance" && tb && entityId !== null ? (
-                      <TrialBalanceColumns key={entityId} authFetch={authFetch} entityId={entityId} file={tb.file} initial={tb.mapping} onImport={(mapping) => importTrialBalance(tb.file, mapping)} onCancel={() => setTb(null)} />
+                      <TrialBalanceColumns key={entityId} authFetch={authFetch} entityId={entityId} file={tb.file} initial={tb.mapping} initialSheet={tb.sheet} onImport={(mapping, sheet) => importTrialBalance(tb.file, mapping, sheet)} onCancel={() => setTb(null)} />
                     ) : (
                     <button
                       onClick={() => inputRef.current?.click()}

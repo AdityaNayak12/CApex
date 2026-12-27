@@ -1032,16 +1032,18 @@ export function uploadXlsxBaseline(baseUrl: string, authFetch: AuthFetch, entity
 }
 
 // The client's trial balance becomes the period's books when there are no vouchers (Busy, Marg, QuickBooks, hand-made).
-/** Reads the file without importing it. No mapping: the backend offers the client's saved columns or its own guess. */
-export function previewTrialBalance(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, mapping: TrialBalanceMapping | null): Promise<TrialBalancePreview> {
+/** Reads the file without importing it. No mapping: the backend offers the client's saved columns or its own guess. No sheet: a workbook with several returns only their names. */
+export function previewTrialBalance(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, mapping: TrialBalanceMapping | null, sheet: string | null): Promise<TrialBalancePreview> {
   const form = new FormData();
+  if (sheet !== null) form.append("sheet", sheet);
   if (mapping) form.append("mapping", JSON.stringify(mapping));
   form.append("file", file);
   return requestJson(authFetch, endpoint(baseUrl, `/entities/${entityId}/upload-trial-balance/preview`), { method: "POST", body: form });
 }
 
-export function uploadTrialBalance(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string, mapping: TrialBalanceMapping) {
+export function uploadTrialBalance(baseUrl: string, authFetch: AuthFetch, entityId: number, file: File, periodStart: string, periodEnd: string, mapping: TrialBalanceMapping, sheet: string | null) {
   const form = new FormData();
+  if (sheet !== null) form.append("sheet", sheet);
   form.append("target_period_start", periodStart);
   form.append("target_period_end", periodEnd);
   form.append("mapping", JSON.stringify(mapping));
