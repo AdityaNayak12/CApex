@@ -522,3 +522,20 @@ def test_a_client_login_never_receives_the_firms_internal_files():
     assert len(client.get(base, headers=headers).json()["files"]) == 4  # the firm still sees everything
     assert client.post(f"{base}/requests/send", headers=headers, json={"request_ids": [draft]}).status_code == 200
     assert client.get(f"{base}/files/{unsent['id']}/download", headers=client_headers).status_code == 200
+
+
+def test_evidence_cannot_be_replaced_once_review_starts():
+    headers = _register()
+    owner = client.get("/org/people", headers=headers).json()[0]
+    engagement = _engagement(headers)
+    client_headers, _ = _login(owner, "client", engagement)
+    base = f"/engagements/{engagement}/evidence"
+    request_id = client.post(f"{base}/requests", headers=headers, json={"title": "Bank letter"}).json()["id"]
+    file_id = client.post(f"{base}/requests/{request_id}/upload", headers=client_headers, files=_pdf("letter.pdf", "first")).json()["id"]
+
+    assert client.post(f"{base}/files/{file_id}/versions", headers=client_headers, files=_pdf("letter.pdf", "before review")).status_code == 201
+    for status in ("under_review", "accepted"):
+        assert client.post(f"{base}/requests/{request_id}/transition", headers=headers, json={"status": status}).status_code == 200
+        for who in (client_headers, headers):
+            assert client.post(f"{base}/files/{file_id}/versions", headers=who, files=_pdf("letter.pdf", "swapped")).status_code == 409
+    assert client.get(f"{base}/files/{file_id}/download", headers=headers).content == b"%PDF-1.4 before review"
