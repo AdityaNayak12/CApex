@@ -29,8 +29,9 @@ import {
 import { canWriteAudit, canWriteEvidence } from "../permissions";
 import { saveBlob } from "../lib/download";
 import { BASE_URL, requestErrorMessage } from "../utils";
-import { buildEvidenceRows, downloadFilename, evidenceStats, filterEvidenceRows, findingLinkIds, formatBytes, linkedLabel, uploaderLabel } from "../lib/live/evidence";
+import { assigneeOptions, buildEvidenceRows, downloadFilename, evidenceStats, filterEvidenceRows, findingLinkIds, formatBytes, linkedLabel, uploaderLabel } from "../lib/live/evidence";
 import type { EvidenceTab } from "../lib/live/evidence";
+import { initialsFromUser } from "../lib/live/session";
 import type { EvidenceRoom, EvidenceTargetType } from "../types";
 import { cn } from "@/lib/utils";
 import { Check, Download, FileSpreadsheet, FileText, FolderPlus, History, Plus, Send, ShieldCheck, Upload, X } from "lucide-react";
@@ -328,6 +329,8 @@ export default function EvidencePage() {
     );
   }
 
+  const people = room?.people ?? [];
+  const nameOf = (id: number | null | undefined) => uploaderLabel(id, people, isClient);
   const selStatus = sel?.status ?? "requested";
   const actions = selRequest ? nextEvidenceRequestActions(selRequest.status) : [];
   const ready = selRequest ? canStartEvidenceReview(selRequest, selFile ?? undefined) : false;
@@ -397,7 +400,14 @@ export default function EvidencePage() {
                 <form onSubmit={submitRequest} className="grid gap-2 @sm:grid-cols-2">
                   <input required value={reqTitle} onChange={(e) => setReqTitle(e.target.value)} placeholder="Request title, e.g. Signed bank confirmation" aria-label="Request title" className={cn(inputCls, "@sm:col-span-2")} />
                   <textarea value={reqDescription} onChange={(e) => setReqDescription(e.target.value)} placeholder="Description" aria-label="Request description" className={cn(inputCls, "min-h-16 @sm:col-span-2")} />
-                  <input inputMode="numeric" value={reqAssignee} onChange={(e) => setReqAssignee(e.target.value)} placeholder="Assignee user ID (optional)" aria-label="Assignee user ID" className={inputCls} />
+                  <select value={reqAssignee} onChange={(e) => setReqAssignee(e.target.value)} aria-label="Assign to" className={inputCls}>
+                    <option value="">Unassigned</option>
+                    {assigneeOptions(people).map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
                   <input type="date" value={reqDue} onChange={(e) => setReqDue(e.target.value)} aria-label="Due date" className={inputCls} />
                   <button type="submit" disabled={saving || !reqTitle.trim()} className="col-span-full flex items-center justify-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">
                     <Send className="size-3.5" /> Create request
@@ -534,7 +544,7 @@ export default function EvidencePage() {
                           <Td>
                             {e.uploaderId ? (
                               <span className="flex items-center gap-1.5 text-[12px]">
-                                <Avatar initials={`U${e.uploaderId}`.slice(0, 2)} size={5} /> {uploaderLabel(e.uploaderId)}
+                                <Avatar initials={initialsFromUser(nameOf(e.uploaderId))} size={5} /> {nameOf(e.uploaderId)}
                               </span>
                             ) : (
                               <span className="text-muted-foreground">—</span>
@@ -609,10 +619,10 @@ export default function EvidencePage() {
                       </dd>
                     </div>
                   )}
-                  <R k="Uploaded by" v={selFile ? `${sel.by} · ${sel.at}` : "—"} />
+                  <R k="Uploaded by" v={selFile ? `${nameOf(sel.uploaderId)} · ${sel.at}` : "—"} />
                   <R k="Version" v={sel.version ? `v${sel.version}` : "—"} />
                   {selRequest && <R k="Due" v={selRequest.due_date ?? "—"} />}
-                  {selRequest && <R k="Assigned to" v={uploaderLabel(selRequest.assigned_to_user_id)} />}
+                  {selRequest && <R k="Assigned to" v={nameOf(selRequest.assigned_to_user_id)} />}
                 </dl>
 
                 {selRequest && selRequest.status !== "not_applicable" && (
@@ -699,7 +709,7 @@ export default function EvidencePage() {
                             <div className="mono">
                               v{v.version_number} · {formatBytes(v.byte_size)}
                             </div>
-                            <div className="mono truncate text-[11px] text-muted-foreground">{uploaderLabel(v.uploader_id)}</div>
+                            <div className="truncate text-[11px] text-muted-foreground">{nameOf(v.uploader_id)}</div>
                           </div>
                           <button onClick={() => void downloadBlob(() => downloadEvidenceVersion(BASE_URL, authFetch, activeEngagement.id, v.id), v.original_filename)} disabled={saving} aria-label={`Download version ${v.version_number}`} className="rounded-md border p-1.5 hover:bg-elevated disabled:opacity-50">
                             <Download className="size-3.5" />
@@ -752,7 +762,14 @@ export default function EvidencePage() {
                 {canManage && selRequest && (
                   <form onSubmit={submitRequestUpdate} className="mt-4 grid gap-2">
                     <div className="caps">Edit request</div>
-                    <input inputMode="numeric" value={editAssignee} onChange={(e) => setEditAssignee(e.target.value)} placeholder="Assignee user ID" aria-label="Edit assignee user ID" className={inputCls} />
+                    <select value={editAssignee} onChange={(e) => setEditAssignee(e.target.value)} aria-label="Assign request to" className={inputCls}>
+                      <option value="">Unassigned</option>
+                      {assigneeOptions(people, selRequest.assigned_to_user_id).map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
                     <select value={editFolder} onChange={(e) => setEditFolder(e.target.value)} aria-label="Move request to folder" className={inputCls}>
                       <option value="">Root</option>
                       {room.folders.map((f) => (
@@ -782,7 +799,7 @@ export default function EvidencePage() {
                       <ul className="space-y-1 text-[12px]">
                         {selComments.map((c) => (
                           <li key={c.id} className="rounded-md border px-2 py-1.5">
-                            <div className="text-[11px] text-muted-foreground">{uploaderLabel(c.author_id)}</div>
+                            <div className="text-[11px] text-muted-foreground">{nameOf(c.author_id)}</div>
                             {c.body}
                           </li>
                         ))}

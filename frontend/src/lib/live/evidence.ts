@@ -1,5 +1,6 @@
 // Pure helpers behind the Evidence room page. No React / browser imports so node --test can load this file.
 import { formatDay } from "./findings.ts";
+import { personName } from "./planning.ts";
 
 export interface EvidenceVersionLike {
   id: number;
@@ -60,7 +61,23 @@ export function shortHash(sha: string | null | undefined): string {
   return sha.length > 14 ? `${sha.slice(0, 8)}…${sha.slice(-4)}` : sha;
 }
 
-export const uploaderLabel = (id: number | null | undefined): string => (id ? `User #${id}` : "—");
+interface PersonLike {
+  id: number;
+  email: string;
+  is_active: boolean;
+}
+
+/** Who a user id is, as this login may know them. The server sends a client no firm people, so anyone it cannot name is the audit team. */
+export function uploaderLabel(id: number | null | undefined, people: ReadonlyArray<PersonLike>, isClient: boolean): string {
+  if (!id) return "—";
+  return isClient && !people.some((p) => p.id === id) ? "Audit team" : personName(people, id);
+}
+
+/** Who a request can be assigned to: active people, plus whoever holds it now, so saving the form never drops them. */
+export function assigneeOptions(people: ReadonlyArray<PersonLike>, currentId: number | null = null): Array<{ id: number; label: string }> {
+  const options = people.filter((p) => p.is_active || p.id === currentId).map((p) => ({ id: p.id, label: `${personName(people, p.id)} (${p.email})` }));
+  return currentId === null || options.some((o) => o.id === currentId) ? options : [{ id: currentId, label: personName(people, currentId) }, ...options];
+}
 
 const TARGET_LABEL: Record<string, string> = {
   engagement: "Engagement",
@@ -91,7 +108,6 @@ export interface EvidenceRowView {
   type: string;
   size: string;
   version: number | null;
-  by: string;
   uploaderId: number | null;
   at: string;
   hash: string;
@@ -115,7 +131,6 @@ export function buildEvidenceRows(room: EvidenceRoomLike): EvidenceRowView[] {
       type: file && latest ? fileTypeLabel(latest.media_type, latest.original_filename || file.name) : "—",
       size: latest ? formatBytes(latest.byte_size) : "",
       version: latest ? latest.version_number : null,
-      by: uploaderLabel(latest?.uploader_id),
       uploaderId: latest?.uploader_id ?? null,
       at: latest ? formatDay(latest.created_at) : "—",
       hash: shortHash(latest?.content_sha256),

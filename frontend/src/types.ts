@@ -472,6 +472,7 @@ export interface EvidenceRoom {
   requests: EvidenceRequest[];
   comments: EvidenceComment[];
   links: EvidenceLink[];
+  people: EngagementPerson[]; // for a client login, only the client logins on this engagement
 }
 
 export interface AnalyticsRow {
