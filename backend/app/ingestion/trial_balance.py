@@ -628,16 +628,25 @@ def _plan_import(session: Session, entity_id: int, rows: list[TrialBalanceRow]) 
     return _ImportPlan(accounts, matched, _with_distinct_names(new, accounts.values()), skipped)
 
 
-def _check_balanced(plan: _ImportPlan, layout: dict[str, Any], tolerance: Decimal) -> None:
+def _left_out(plan: _ImportPlan) -> str:
+    """Names the skipped rows that carry a balance: they may be ledgers and not group totals. Empty when there are none."""
+    rows = [row for row in plan.skipped if row.opening or row.closing]
+    if not rows:
+        return ""
+    names = ", ".join(f"{row.name} (row {row.row_number})" for row in rows[:10])
+    return f"Rows not imported that carry a balance: {names}{' and more' if len(rows) > 10 else ''}. A ledger among them needs a Group."
+
+
+def _imbalance(plan: _ImportPlan, layout: dict[str, Any], tolerance: Decimal) -> str | None:
+    """How far debits and credits differ, or None. It never stops an import: scrutiny raises it as a finding."""
+    differences = []
     for column in ("opening", "closing"):
         total = sum((row.balance(column) or _ZERO for row in plan.kept), _ZERO)
         if layout[f"has_{column}"] and abs(total) > tolerance:
-            weighed = [row for row in plan.skipped if row.opening or row.closing]  # a nil row cannot explain a difference
-            names = ", ".join(row.name for row in weighed[:10])
-            raise TrialBalanceFormatError(
-                f"Debits and credits in the {column} balances differ by {abs(total):,.2f}."
-                + (f" Rows skipped as groups: {names}{' and more' if len(weighed) > 10 else ''}. A ledger among them needs a Group." if weighed else "")
-            )
+            differences.append(f"{abs(total):,.2f} in the {column} balances")
+    if not differences:
+        return None
+    return f"Debits and credits differ by {' and '.join(differences)}. {_left_out(plan)}".strip()
 
 
 def _header_signature(rows: list[tuple[Any, ...]], header_index: int) -> list[str]:
@@ -694,7 +703,7 @@ def preview_trial_balance(
     """
     read = _read_sheet(file_bytes, filename, sheet)
     if read.name is None and len(read.sheets) > 1:
-        return {"sheets": read.sheets, "sheet": None, "rows": [], "labels": [], "mapping": None, "origin": "none", "check": None, "error": None}
+        return {"sheets": read.sheets, "sheet": None, "rows": [], "labels": [], "mapping": None, "origin": "none", "check": None, "warning": None, "error": None}
     rows = read.rows
     if not rows:
         raise TrialBalanceFormatError("The trial balance sheet is empty.")
@@ -707,6 +716,7 @@ def preview_trial_balance(
         except TrialBalanceFormatError as failure:
             origin, error = "none", str(failure)
     check: dict[str, Any] | None = None
+    warning: str | None = None  # shown to the user, who may import all the same
     if mapping is not None:
         try:
             parsed, layout = _read_rows(rows, mapping)
@@ -721,7 +731,7 @@ def preview_trial_balance(
                 "credit": str(-sum((b for b in balances if b < 0), _ZERO)),
                 "skipped": [{"row": row.row_number, "name": row.name} for row in plan.skipped],
             }
-            _check_balanced(plan, layout, tolerance)
+            warning = _imbalance(plan, layout, tolerance)
         except TrialBalanceFormatError as failure:
             error = str(failure)
     top = [[_cell_text(value) for value in row] for row in rows[:_PREVIEW_ROWS]]
@@ -735,6 +745,7 @@ def preview_trial_balance(
         "mapping": mapping.model_dump() if mapping else None,
         "origin": origin,
         "check": check,
+        "warning": warning,
         "error": error,
     }
 
@@ -753,7 +764,8 @@ def normalize_trial_balance(
     Rows match the entity's ledgers by code, then name. A row the books lack becomes a ledger under its Group,
     named with its code when another ledger has the name;
     a row with no Group, or without an account code whose name is another row's Group, is a group subtotal and is skipped.
-    The kept rows must balance, so a real ledger skipped by mistake fails the upload instead of vanishing.
+    Kept rows that do not balance are imported with a warning naming the skipped rows that carry a balance, and scrutiny raises
+    the difference as a finding, so a real ledger skipped by mistake does not vanish.
     A mapping the user confirmed is kept on the batch and offered for the client's next file with the same headers.
     Only the named sheet is read; a workbook with several sheets and no name is refused.
     """
@@ -772,7 +784,7 @@ def normalize_trial_balance(
             "headers": _header_signature(read.rows, mapping.header_row - 1),
         }
     plan = _plan_import(session, batch.entity_id, rows)
-    _check_balanced(plan, layout, tolerance)
+    imbalance = _imbalance(plan, layout, tolerance)
     accounts, skipped = plan.accounts, plan.skipped
     # With no other source, the chart itself came from earlier trial balances, so a revised one corrects its groups.
     tb_only = session.scalar(select(ImportBatch.id).where(
@@ -822,6 +834,8 @@ def normalize_trial_balance(
             closing_balance=closing,
         ))
     warnings = [] if layout["has_opening"] else ["The trial balance has no opening balance column: opening balances are taken as zero."]
+    if imbalance:
+        warnings.insert(0, f"{imbalance} Scrutiny raises the difference as a finding.")
     if renumbered:
         warnings.append(
             f"Matched by name although the account code differs from the books: {', '.join(renumbered[:10])}{' and more' if len(renumbered) > 10 else ''}."
@@ -839,6 +853,7 @@ def normalize_trial_balance(
         "imported_rows": len(kept),
         "created_accounts": sorted(row.name for row in plan.new),
         "skipped_rows": [{"row": row.row_number, "name": row.name} for row in skipped],
+        "left_out": _left_out(plan) if imbalance else "",
         "warnings": warnings,
         "errors": [],
         "readiness": "READY_WITH_WARNINGS" if warnings else "READY",
