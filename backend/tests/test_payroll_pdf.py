@@ -81,6 +81,9 @@ def test_plain_pdf_tables_and_blank_cells():
     head = ["Employee Code", "Employee Name", "UAN", "Month", "Gross", "Basic + DA", "Employee PF"]
     [row] = parse_register(table_pdf([["Pay register May 2026"], head, ["E1", "Asha", U1, "2026-05", "30,000", "12,000", "1,440"], ["Total", "30,000", "12,000", "1,440"]]), "r.pdf")
     assert (row["employee_id"], row["uan"], row["gross"], row["employee_pf"]) == ("E1", U1, Decimal("30000"), Decimal("1440"))
+    no_month = [cell for cell in head if cell != "Month"]
+    [titled] = parse_register(table_pdf([["Pay register May 2026"], no_month, ["E1", "Asha", U1, "30,000", "12,000", "1,440"]]), "r.pdf")
+    assert titled["month"] == "2026-05"
     _refused(parse_register, table_pdf([head, ["E1", "Asha", "2026-05", "30,000", "12,000", "1,440"]]), "6 cells under 7 columns", "XLSX")
     _refused(parse_register, table_pdf([["Nothing here"]]), "No table")
     [listed] = parse_challans(table_pdf([["Wage Month", "TRRN", "Payment Date", "Total"], ["2026-05", "T1", "15/06/2026", "4,175"]]), "list.pdf", "pf")

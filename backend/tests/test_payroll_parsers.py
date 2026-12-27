@@ -1,7 +1,9 @@
 from datetime import date
 from decimal import Decimal
+from io import BytesIO
 
 import pytest
+from openpyxl import Workbook
 
 from app.ingestion.source_common import AdapterValidationError
 from app.payroll.parsers import parse_challans, parse_ecr, parse_esi_return, parse_month, parse_register
@@ -29,6 +31,47 @@ def test_register_reads_basic_plus_da_and_validates():
         parse_register(register_csv([("E1", "A", "123", "2026-04", 1, 1, 0)]), "r.csv")
     with pytest.raises(AdapterValidationError, match="more than gross"):
         parse_register(register_csv([("E1", "A", "", "2026-04", 1, 2, 0)]), "r.csv")
+
+
+HEAD = ["Sno.", "Employee Code", "Empname", "Monthly Gross", "Basic Salary", "Gross Salary", "Provident Fund", "ESIC", "TDS"]
+
+
+def _xlsx(rows):
+    book = Workbook()
+    for row in rows:
+        book.active.append(row)
+    out = BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def _csv(rows):
+    width = max(map(len, rows))
+    return "\n".join(",".join("" if cell is None else str(cell) for cell in [*row, *[None] * (width - len(row))]) for row in rows).encode()
+
+
+@pytest.mark.parametrize("make, filename", [(_xlsx, "April.xlsx"), (_csv, "April.csv")])
+def test_register_as_payroll_software_exports_it(make, filename):
+    """Title lines, the month only in the title, unheaded working columns, a total line and a stray figure below it."""
+    rows = parse_register(make([
+        ["ACME"], ["Salary Register For The Month Of APR-2025"], HEAD,
+        [1, "a-01", "Asha", 40000, 19040, 31733, 1800, 0, None, 31733, None, 380796],
+        [2, "a-02", "Ravi", 15500, 15500, 15500, 0, 117, None, 15383, None, 186000],
+        ["Total", None, None, 55500, 34540, 47233, 1800, 117, 24400], [None], [None] * 8 + [2806588],
+    ]), filename)
+    assert [(r["employee_id"], r["name"], r["month"], r["gross"], r["basic_da"], r["employee_pf"], r["employee_esi"], r["source_row_number"]) for r in rows] == [
+        ("a-01", "Asha", "2025-04", 31733, 19040, 1800, 0, 4), ("a-02", "Ravi", "2025-04", 15500, 15500, 0, 117, 5)]
+
+
+@pytest.mark.parametrize("title", ["Salary Register", "Salary Register Apr 2025 to Jun 2025", "Printed on 05-May-2025"])
+def test_register_without_one_clear_month_is_refused(title):
+    with pytest.raises(AdapterValidationError, match="wage month was not found"):
+        parse_register(_xlsx([[title], HEAD, [1, "a-01", "Asha", 1, 1, 1, 0, 0, None]]), "r.xlsx")
+
+
+def test_register_line_with_pay_but_no_employee_code_is_refused():
+    with pytest.raises(AdapterValidationError, match="Row 4: employee ID and month are required"):
+        parse_register(_xlsx([["APR-2025"], HEAD, [1, "a-01", "Asha", 1, 1, 1, 0, 0, None], [2, None, "Ravi", 1, 1, 1, 0, 0, None]]), "r.xlsx")
 
 
 def test_ecr_parses_eleven_fields_and_rejects_other_layouts():
