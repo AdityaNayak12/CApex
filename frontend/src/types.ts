@@ -33,6 +33,18 @@ export interface TallyRollforwardRejection {
   unmatched_names?: string[];
 }
 
+/** The latest Tally Connector sync of a client, as the connector and then the import job report it. */
+export interface TallySync {
+  id: string;
+  status: "running" | "succeeded" | "failed";
+  percent: number;
+  message: string;
+  period_start: string;
+  period_end: string;
+  started_at: string;
+  updated_at: string;
+}
+
 export interface Exception {
   id: number;
   rule_name: string;

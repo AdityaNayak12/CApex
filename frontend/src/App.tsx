@@ -1,7 +1,8 @@
-import { Redirect, Route, Switch, useLocation } from "wouter";
+import { Redirect, Route, Switch, useLocation, useSearch } from "wouter";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Provider } from "./components/provider";
 import { useSession } from "./components/session";
+import { parseSyncLink } from "./lib/live/connector";
 import { CLIENT_HOME, resolveLandingRoute } from "./lib/live/session";
 import { Empty } from "./components/ui/bits";
 import LoginPage from "./pages/login";
@@ -34,8 +35,11 @@ function Routes() {
   const { isAuthenticated, user, loading, error, engagements, refresh } = useSession();
   const isGuestOnly = loc === "/" || loc === "/login";
   const isPublic = isGuestOnly || loc === "/invite";
+  // The connector opens the import page on a PC that may be signed out: carry its link through sign-in.
+  const search = useSearch();
+  const syncQuery = parseSyncLink(search) ? `?${search}` : "";
 
-  if (!isAuthenticated && !isPublic) return <Redirect to="/" />;
+  if (!isAuthenticated && !isPublic) return <Redirect to={`/${syncQuery}`} />;
   if (isAuthenticated && isGuestOnly) {
     const landing = resolveLandingRoute({ loading, error, engagements, role: user?.role });
     if (landing === "loading") return <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">Loading workspace…</div>;
@@ -48,7 +52,7 @@ function Routes() {
           </button>
         </div>
       );
-    return <Redirect to={landing} />;
+    return <Redirect to={syncQuery && landing !== CLIENT_HOME ? `/app/import${syncQuery}` : landing} />;
   }
   // Old links and typed addresses: a client would only meet refused requests on any other page.
   if (isAuthenticated && !isPublic && user?.role === "client" && loc !== CLIENT_HOME) return <Redirect to={CLIENT_HOME} />;

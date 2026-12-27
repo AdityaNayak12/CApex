@@ -1,5 +1,6 @@
 import type { TrialBalanceMapping, TrialBalancePreview } from "./lib/live/trial-balance";
 import type {
+  TallySync,
   BankLedger,
   AccountDetails,
   AuditTask,
@@ -1118,6 +1119,11 @@ export async function exportCorrectionRequest(baseUrl: string, authFetch: AuthFe
 /** Let the next connector sync import although its ledgers do not roll forward (allow), or take that back. */
 export function setTallyRollforwardOverride(baseUrl: string, authFetch: AuthFetch, entityId: number, allow: boolean) {
   return requestJson<Entity>(authFetch, endpoint(baseUrl, `/entities/${entityId}/tally-rollforward-override`), { method: allow ? "POST" : "DELETE" });
+}
+
+/** The client's latest connector sync, or null when none has reported. */
+export function getTallySync(baseUrl: string, authFetch: AuthFetch, entityId: number) {
+  return requestJson<TallySync | null>(authFetch, endpoint(baseUrl, `/connector/entities/${entityId}/sync`));
 }
 
 export function updateEntityConstitution(baseUrl: string, authFetch: AuthFetch, entityId: number, constitution: string) {

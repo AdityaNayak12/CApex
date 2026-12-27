@@ -7,10 +7,11 @@ import {
   listConnectorTokens,
   parseServerTimestamp,
   formatServerTimestamp,
+  getTallySync,
   revokeConnectorToken,
   tallyBindingLabel,
 } from "./src/audit-api.ts";
-import { setupSteps } from "./src/lib/live/connector.ts";
+import { engagementForSync, parseSyncLink, setupSteps, syncJustEnded } from "./src/lib/live/connector.ts";
 import { canManageConnector } from "./src/permissions.ts";
 
 const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -126,4 +127,46 @@ test("Import offers the connector download to staff roles through the authentica
   const api = readFileSync(new URL("./src/audit-api.ts", import.meta.url), "utf8");
   assert.match(api, /endpoint\(baseUrl, "\/connector\/download"\)/);
   assert.match(setupSteps[0], /Download TallyConnector\.exe/);
+});
+
+test("getTallySync reads the client's latest sync and passes null through", async () => {
+  let url;
+  const authFetch = async (u) => {
+    url = u;
+    return jsonResponse(null);
+  };
+  assert.equal(await getTallySync("https://api.example/", authFetch, 12), null);
+  assert.equal(url, "https://api.example/connector/entities/12/sync");
+});
+
+test("parseSyncLink reads only the connector's link", () => {
+  assert.deepEqual(parseSyncLink("sync=12&from=2025-04-01&to=2026-03-31"), { entityId: 12, from: "2025-04-01", to: "2026-03-31" });
+  for (const search of ["", "token=abc", "sync=", "sync=0", "sync=-4", "sync=1.5", "sync=//evil.example"]) assert.equal(parseSyncLink(search), null, search);
+});
+
+test("engagementForSync prefers the synced year, then any engagement of the client", () => {
+  const eng = (id, entity_id, year) => ({ id, entity_id, period_start: `${year}-04-01`, period_end: `${year + 1}-03-31` });
+  const list = [eng(1, 7, 2025), eng(2, 12, 2024), eng(3, 12, 2025)];
+  assert.equal(engagementForSync(list, { entityId: 12, from: "2025-04-01", to: "2026-03-31" }), 3);
+  assert.equal(engagementForSync(list, { entityId: 12, from: "2020-04-01", to: "2021-03-31" }), 2);
+  assert.equal(engagementForSync(list, { entityId: 99, from: "2025-04-01", to: "2026-03-31" }), null);
+});
+
+test("syncJustEnded fires once, and never for a sync that ended before the page opened", () => {
+  const running = { id: "a", status: "running" };
+  const failed = { id: "a", status: "failed" };
+  assert.equal(syncJustEnded(undefined, failed), false);
+  assert.equal(syncJustEnded(running, failed), true);
+  assert.equal(syncJustEnded(failed, failed), false);
+  assert.equal(syncJustEnded(running, running), false);
+  assert.equal(syncJustEnded(null, null), false);
+  // A whole sync can start and end between two looks.
+  assert.equal(syncJustEnded(failed, { id: "b", status: "succeeded" }), true);
+  assert.equal(syncJustEnded(null, failed), true);
+});
+
+test("a signed-out browser keeps the connector's link through sign-in", () => {
+  const app = readFileSync(new URL("./src/App.tsx", import.meta.url), "utf8");
+  assert.match(app, /<Redirect to=\{`\/\$\{syncQuery\}`\} \/>/);
+  assert.match(app, /`\/app\/import\$\{syncQuery\}`/);
 });
