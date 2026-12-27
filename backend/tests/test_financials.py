@@ -9,6 +9,7 @@ ZERO = Decimal("0")
 import pytest
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
+from sqlalchemy import event
 
 from app import build_process
 from app.audit.planning import Engagement
@@ -16,7 +17,7 @@ from app.db.models import AccountMapping, User, FinancialPeriod, ImportBatch, Le
 from app.financials import engine, formatpack
 from app.main import app
 from app.routers import analytics as analytics_router
-from conftest import TestingSessionLocal, sign_up
+from conftest import TestingSessionLocal, engine as db_engine, sign_up
 
 client = TestClient(app)
 PACK = formatpack.load("schedule_iii_div1")
@@ -385,6 +386,56 @@ def test_bulk_mapping_saves_ledgers_the_one_click_accept_leaves_behind():
     assert saved.json() == {"saved": 122} and left() == []
     _set_role(headers["X-Test-Email"], "client")
     assert bulk(everything[:1]).status_code == 403
+
+
+def test_accepting_suggestions_does_not_query_per_ledger():
+    """A client with 12,900 ledgers waited over three minutes: five queries for each one."""
+    def accept(extra):
+        headers = _register()
+        engagement_id, ids = _setup(headers)
+        base = f"/engagements/{engagement_id}/financials"
+        with TestingSessionLocal() as db:
+            entity_id = db.get(Engagement, engagement_id).entity_id
+            batch = db.query(ImportBatch).filter_by(entity_id=entity_id, original_filename="current.xml").one()
+            creditors = [LedgerAccount(entity_id=entity_id, name=f"Creditor {n}", group_name="Sundry Creditors", group_path=_reserved("Sundry Creditors")) for n in range(extra)]
+            db.add_all(creditors)
+            db.flush()
+            db.add_all(_snapshot(batch, entity_id, account.id, date(2025, 4, 1), date(2026, 3, 31), 0, 0) for account in creditors)
+            # A row not reviewed yet is updated, not added a second time; one for every engagement is left alone.
+            db.add(AccountMapping(entity_id=entity_id, ledger_account_id=ids["Furniture"], engagement_id=engagement_id, financial_year=2025, review_state="PENDING"))
+            db.add(AccountMapping(entity_id=entity_id, ledger_account_id=ids["HDFC Bank"], financial_year=2025, review_state="PENDING"))
+            db.commit()
+        queries = []
+        count = lambda *args: queries.append(args[2])
+        event.listen(db_engine, "before_cursor_execute", count)
+        try:
+            response = client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["carry_forward", "reserved_group"]})
+        finally:
+            event.remove(db_engine, "before_cursor_execute", count)
+        assert response.status_code == 200, response.text
+        with TestingSessionLocal() as db:
+            saved = db.query(AccountMapping).filter_by(entity_id=entity_id, engagement_id=engagement_id, financial_year=2025).all()
+            shared = db.query(AccountMapping).filter_by(entity_id=entity_id, engagement_id=None, financial_year=2025).one()
+            assert shared.review_state == "PENDING" and shared.line_code is None
+            assert {row.review_state for row in saved} == {"APPROVED"} and {ids["Furniture"], ids["HDFC Bank"]} <= {row.ledger_account_id for row in saved}
+            assert sorted(row.ledger_account_id for row in saved) == sorted(row["ledger_account_id"] for row in response.json()["accepted"])
+        # Postgres sends the inserts in batches; SQLite sends them one by one, so there only the rest is counted.
+        return len(saved), len([q for q in queries if db_engine.dialect.name != "sqlite" or not q.startswith("INSERT")])
+
+    few, few_queries = accept(0)
+    many, many_queries = accept(300)
+    assert many == few + 300
+    assert many_queries == few_queries
+
+
+def test_bulk_mapping_keeps_the_last_head_when_a_ledger_is_sent_twice():
+    headers = _register()
+    engagement_id, ids = _setup(headers)
+    twice = [{"ledger_account_id": ids["Rent"], "line_code": code, "reason": "Lease"} for code in ("PL.EX.FIN", "PL.EX.OEX")]
+    saved = client.put(f"/engagements/{engagement_id}/financials/mapping/bulk", headers=headers, json={"mappings": twice})
+    assert saved.status_code == 200, saved.text
+    with TestingSessionLocal() as db:
+        assert db.query(AccountMapping).filter_by(ledger_account_id=ids["Rent"]).one().line_code == "PL.EX.OEX"
 
 
 def _map_all(base, headers):
