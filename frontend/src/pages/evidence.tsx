@@ -44,6 +44,9 @@ const bulkable = (r: { requestId: number | null; status: string }) => r.requestI
 const inputCls = "w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const btnCls = "flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-[12px] hover:bg-elevated disabled:opacity-50";
 
+// The due date is set automatically: one week out (local date, YYYY-MM-DD).
+const defaultDue = () => new Date(Date.now() + 7 * 864e5).toLocaleDateString("en-CA");
+
 export default function EvidencePage() {
   const { authFetch, user, activeEngagement, loading: sessionLoading } = useSession();
   const { toast } = useToast();
@@ -75,7 +78,6 @@ export default function EvidencePage() {
   const [reqTitle, setReqTitle] = useState(askTitle);
   const [reqDescription, setReqDescription] = useState("");
   const [reqAssignee, setReqAssignee] = useState("");
-  const [reqDue, setReqDue] = useState("");
   const [fileTags, setFileTags] = useState("");
   const [fileDescription, setFileDescription] = useState("");
   const [editDescription, setEditDescription] = useState("");
@@ -190,7 +192,7 @@ export default function EvidencePage() {
           title: reqTitle.trim(),
           description: reqDescription.trim() || null,
           assigned_to_user_id: reqAssignee ? Number(reqAssignee) : null,
-          due_date: reqDue || null,
+          due_date: defaultDue(),
           folder_id: folderId,
         }),
       "Evidence requested",
@@ -199,7 +201,6 @@ export default function EvidencePage() {
       setReqTitle("");
       setReqDescription("");
       setReqAssignee("");
-      setReqDue("");
       setPanel(null);
     }
   };
@@ -400,7 +401,7 @@ export default function EvidencePage() {
                 <form onSubmit={submitRequest} className="grid gap-2 @sm:grid-cols-2">
                   <input required value={reqTitle} onChange={(e) => setReqTitle(e.target.value)} placeholder="Request title, e.g. Signed bank confirmation" aria-label="Request title" className={cn(inputCls, "@sm:col-span-2")} />
                   <textarea value={reqDescription} onChange={(e) => setReqDescription(e.target.value)} placeholder="Description" aria-label="Request description" className={cn(inputCls, "min-h-16 @sm:col-span-2")} />
-                  <select value={reqAssignee} onChange={(e) => setReqAssignee(e.target.value)} aria-label="Assign to" className={inputCls}>
+                  <select value={reqAssignee} onChange={(e) => setReqAssignee(e.target.value)} aria-label="Assign to" className={cn(inputCls, "sm:col-span-2")}>
                     <option value="">Unassigned</option>
                     {assigneeOptions(people).map((o) => (
                       <option key={o.id} value={o.id}>
@@ -408,7 +409,6 @@ export default function EvidencePage() {
                       </option>
                     ))}
                   </select>
-                  <input type="date" value={reqDue} onChange={(e) => setReqDue(e.target.value)} aria-label="Due date" className={inputCls} />
                   <button type="submit" disabled={saving || !reqTitle.trim()} className="col-span-full flex items-center justify-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50">
                     <Send className="size-3.5" /> Create request
                   </button>
