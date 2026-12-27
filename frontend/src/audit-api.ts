@@ -741,10 +741,6 @@ export function saveSampling(baseUrl: string, authFetch: AuthFetch, engagementId
   return requestJson<SamplingPlan>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/sampling`), json(payload));
 }
 
-export function createTask(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: Record<string, unknown>) {
-  return requestJson<AuditTask>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/tasks`), json(payload));
-}
-
 export function updateTask(baseUrl: string, authFetch: AuthFetch, engagementId: number, taskId: number, payload: Record<string, unknown>) {
   return requestJson<AuditTask>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/tasks/${taskId}`), {
     ...json(payload),
