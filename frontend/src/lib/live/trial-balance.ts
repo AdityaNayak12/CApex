@@ -20,6 +20,7 @@ export type TrialBalancePreview = {
   mapping: TrialBalanceMapping | null;
   origin: "chosen" | "saved" | "detected" | "none";
   check: { ledgers: number; new_ledgers: number; debit: string; credit: string; skipped: { row: number; name: string }[] } | null;
+  warning: string | null; // debits and credits differ; the file can still be imported
   error: string | null;
 };
 
