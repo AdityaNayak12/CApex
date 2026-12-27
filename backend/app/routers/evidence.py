@@ -532,6 +532,9 @@ def upload_version(
     require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer", "client")
     row = _file(db, engagement, file_id, current_user)
+    # Once review starts, evidence is part of the audit record: what the auditor reviewed must stay what downloads.
+    if db.scalar(select(EvidenceRequest.id).where(EvidenceRequest.evidence_file_id == row.id, EvidenceRequest.status.in_(("under_review", "accepted"))).limit(1)):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This file is under review or accepted, so it cannot be replaced. Upload the new document as a separate file.")
     try:
         _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, existing_file=row, tags=tags, description=description)
         db.commit()
