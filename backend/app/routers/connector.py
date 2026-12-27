@@ -1,6 +1,6 @@
 import logging
-from datetime import datetime
-from typing import Optional
+from datetime import date, datetime, timedelta
+from typing import Literal, Optional
 
 import requests
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
@@ -11,7 +11,7 @@ from app import settings
 from app.audit.activity import require_auditor
 from app.auth.connector_auth import get_connector_token, mint_token, require_token_manager
 from app.auth.security import get_current_user
-from app.db.models import ConnectorToken, Entity, Organization, User
+from app.db.models import ConnectorSync, ConnectorToken, Entity, Organization, User
 from app.db.session import StreamAfterDb, get_db
 from app.ingestion import connector_upload
 from app.jobs.models import BackgroundJob
@@ -23,6 +23,12 @@ CONNECTOR_RELEASE_TAG = "tally-connector"
 CONNECTOR_EXE = "TallyConnector.exe"
 DOWNLOAD_NOT_SET_UP = "The Tally Connector download is not set up on this server yet. Ask your administrator."
 DOWNLOAD_UNREACHABLE = "Could not fetch the Tally Connector right now. Try again in a minute."
+# A running connector reports every 15 s even while Tally is silent, so this long without a word means it is gone.
+SYNC_SILENT_AFTER = timedelta(seconds=90)
+SYNC_SILENT = ("The connector stopped reporting. Check that TallyConnector.exe is still open and the PC is online, "
+               "then sync again.")
+# Where the bar stands once the server has every part; the import itself reports no finer progress.
+IMPORTING_PERCENT = 75
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +246,127 @@ def get_import_job(
         "result": job.result_json,
         "error": {"status_code": job.error_status, "detail": job.error_detail} if job.status == "failed" else None,
     }
+
+
+# --- sync progress: written by the connector, shown on the import page ---
+
+
+class SyncStartRequest(BaseModel):
+    entity_id: int
+    period_start: date
+    period_end: date
+
+
+class SyncStartResponse(BaseModel):
+    id: str
+    web_url: Optional[str]  # the import page showing this sync; the connector opens it in the browser
+
+
+class SyncReport(BaseModel):
+    status: Literal["running", "succeeded", "failed"]
+    percent: int = Field(ge=0, le=100)
+    message: str = Field(max_length=2000)
+    job_id: Optional[str] = Field(default=None, max_length=36)
+
+
+class SyncStatusResponse(BaseModel):
+    id: str
+    status: Literal["running", "succeeded", "failed"]
+    percent: int
+    message: str
+    period_start: date
+    period_end: date
+    started_at: datetime
+    updated_at: datetime
+
+
+@router.post("/syncs", response_model=SyncStartResponse, status_code=status.HTTP_201_CREATED)
+def start_sync(
+    payload: SyncStartRequest,
+    token: ConnectorToken = Depends(get_connector_token),
+    db: Session = Depends(get_db),
+):
+    connector_upload.resolve_uploader(db, token)
+    entity = connector_upload.get_org_entity(db, token.organization_id, payload.entity_id)
+    # Only the latest sync is ever shown, so an entity keeps one row.
+    db.query(ConnectorSync).filter(ConnectorSync.entity_id == entity.id).delete(synchronize_session=False)
+    sync = ConnectorSync(entity_id=entity.id, period_start=payload.period_start, period_end=payload.period_end,
+                         message="Starting")
+    db.add(sync)
+    db.commit()
+    base = settings.web_app_url()
+    link = f"{base}/app/import?sync={entity.id}&from={payload.period_start}&to={payload.period_end}" if base else None
+    return SyncStartResponse(id=sync.id, web_url=link)
+
+
+@router.put("/syncs/{sync_id}", status_code=status.HTTP_204_NO_CONTENT)
+def report_sync(
+    sync_id: str,
+    payload: SyncReport,
+    token: ConnectorToken = Depends(get_connector_token),
+    db: Session = Depends(get_db),
+):
+    sync = (
+        db.query(ConnectorSync)
+        .join(Entity, Entity.id == ConnectorSync.entity_id)
+        .filter(ConnectorSync.id == sync_id, Entity.organization_id == token.organization_id)
+        .first()
+    )
+    if sync is None:  # also when a newer sync of the entity replaced it
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync not found.")
+    if payload.job_id is not None:
+        job = db.get(BackgroundJob, payload.job_id)
+        if job is None or job.kind != "tally_sync" or job.entity_id != sync.entity_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Import not found.")
+        sync.job_id = job.id
+    sync.status, sync.percent, sync.message = payload.status, payload.percent, payload.message
+    sync.updated_at = utcnow()
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _sync_state(sync: ConnectorSync, job: Optional[BackgroundJob]) -> tuple[str, int, str]:
+    """(status, percent, message). The import job outranks the connector, which may be closed by then."""
+    if job is None:
+        if sync.status == "running" and sync.updated_at < utcnow() - SYNC_SILENT_AFTER:
+            return "failed", sync.percent, SYNC_SILENT
+        return sync.status, sync.percent, sync.message
+    if job.status == "succeeded":
+        result = job.result_json or {}
+        message = f"{result.get('vouchers', 0):,} vouchers and {result.get('ledgers', 0):,} ledgers imported."
+        if result.get("vouchers_outside_period"):
+            message += f" {result['vouchers_outside_period']:,} vouchers dated outside the period were skipped."
+        return "succeeded", 100, message
+    if job.status == "failed":
+        detail = job.error_detail.get("message") if isinstance(job.error_detail, dict) else job.error_detail
+        return "failed", IMPORTING_PERCENT, str(detail or "The import failed.")
+    return "running", IMPORTING_PERCENT, "Checking and importing the vouchers"
+
+
+@router.get("/entities/{entity_id}/sync", response_model=Optional[SyncStatusResponse])
+def latest_sync(
+    entity_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The entity's latest connector sync for the import page, or null when none has reported."""
+    require_auditor(current_user)
+    entity = connector_upload.get_org_entity(db, current_user.organization_id, entity_id)
+    sync = (
+        db.query(ConnectorSync)
+        .filter(ConnectorSync.entity_id == entity.id)
+        .order_by(ConnectorSync.started_at.desc())
+        .first()
+    )
+    if sync is None:
+        return None
+    job = db.get(BackgroundJob, sync.job_id) if sync.job_id else None
+    state, percent, message = _sync_state(sync, job)
+    return SyncStatusResponse(
+        id=sync.id, status=state, percent=percent, message=message, period_start=sync.period_start,
+        period_end=sync.period_end, started_at=sync.started_at,
+        updated_at=(job.finished_at if job is not None else None) or sync.updated_at,
+    )
 
 
 @router.get("/download")
