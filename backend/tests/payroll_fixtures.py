@@ -111,6 +111,15 @@ def esi_history_pdf(rows, *, month="May2026", wages=None):
     return cells_pdf([[*lines, [(30, "Printed On: 6/17/2026")]]])
 
 
+def esi_report_pdf(rows, *, month="May-2026", wages=None):
+    """rows as in esi_history_pdf; ESIC's "Monthly Contribution Details (Contractor-wise)" report. Each line is drawn as the text pypdf gives for a real one: cells right to left, run together."""
+    shares, total = (f"{value:,.2f}" for value in (sum(row[4] for row in rows), wages if wages is not None else sum(row[3] for row in rows)))
+    lines = [f"Monthly Contribution Details (Contractor-wise) for the month of {month}", "Employer Code :10000000000000001 Employer Name :TEST COMPANY", "Name : TEST COMPANY-"]
+    lines += [f"{share:.2f}{reason}-{amount:.2f}{days}{name}{serial} {ip}" for serial, (ip, name, days, amount, share, reason) in enumerate(rows, 1)]
+    lines += [f"Total IP Contribution : {shares}{total}Total MonthlyWages :", "Page 1 of 1"]
+    return cells_pdf([[[(30, line)] for line in lines]])
+
+
 def esi_challan_pdf(amount="720.00", *, month="May-2026", number="04226100000001", submitted="10-06-2026 14:24:34", status="Transaction Completed Successfully"):
     fields = [("Transaction status:", status), ("Employer's Code No:", "10000000000000001"), ("Challan Period:", month), ("Challan Number :", number),
               ("Challan Created Date", "10-06-2026 13:11:27"), ("Challan Submitted Date", submitted), ("Amount Paid:", amount), ("Transaction Number:", "TESTTXN01")]
