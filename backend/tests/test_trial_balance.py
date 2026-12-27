@@ -366,6 +366,15 @@ def test_a_name_alone_is_a_ledger_when_the_code_column_is_empty():
     assert [(r.name, r.group) for r in rows] == [("Dormant", None), ("Cash", None)]
 
 
+def test_a_header_read_as_a_figure_names_the_header_row(baseline_session):  # noqa: F811
+    from app.ingestion.trial_balance import TrialBalanceMapping, preview_trial_balance
+
+    session, entity_id = baseline_session
+    mapping = TrialBalanceMapping(header_row=1, name=1, code=0, closing={"dr": 6, "cr": 7})
+    shown = preview_trial_balance(session, entity_id, _broker_sheet("CloseDebit", "CloseCredit"), "tb.xlsx", mapping)
+    assert shown["error"] == "Row 5: 'CloseDebit' is not an amount. If it is a column heading, row 5 is the header row."
+
+
 def test_working_columns_beside_the_table_do_not_hide_group_headings():
     rows, _layout = read_trial_balance_xlsx(_xlsx([
         ["Acc. #", "A/c Name", "Opening Balance", "Debit", "Credit", "Change", "Closing Balance"],
