@@ -14,6 +14,7 @@ import {
   materialityAmount,
   materialityBand,
   memberPillState,
+  personName,
   ratingLabel,
   replaceById,
   scrutinyMateriality,
@@ -94,6 +95,9 @@ test("sampling form <-> payload", () => {
 });
 
 test("member helpers", () => {
+  const people = [{ id: 3, email: "asha.rao@example.com" }];
+  assert.equal(personName(people, 3), "Asha Rao");
+  assert.equal(personName(people, 9), "User #9");
   assert.equal(memberPillState("partner"), "ink");
   assert.equal(memberPillState("client"), "low");
   assert.equal(memberPillState("preparer"), "teal");

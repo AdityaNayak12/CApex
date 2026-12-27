@@ -19,6 +19,7 @@ import {
   initialSampling,
   materialityAmount,
   memberPillState,
+  personName,
   ratingLabel,
   replaceById,
   scrutinyMateriality,
@@ -412,7 +413,10 @@ export default function PlanningPage() {
             <ul className="mb-4 space-y-2 text-[13px]">
               {planning.members.map((m) => (
                 <li key={m.id} className="flex items-center justify-between gap-3">
-                  <span className="font-medium">User #{m.user_id}</span>
+                  <span>
+                    <span className="font-medium">{personName(planning.people, m.user_id)}</span>
+                    <span className="block text-[11px] text-muted-foreground">{planning.people.find((p) => p.id === m.user_id)?.email}</span>
+                  </span>
                   <Pill state={memberPillState(m.role)}>{m.role}</Pill>
                 </li>
               ))}
@@ -420,8 +424,25 @@ export default function PlanningPage() {
           )}
           <fieldset disabled={!canWrite} className="contents">
             <form onSubmit={submitMember} className="grid gap-3 @sm:grid-cols-3">
-              <Field label="User ID">
-                <input required type="number" min="1" value={member.user_id} onChange={(e) => setMember((m) => ({ ...m, user_id: e.target.value }))} className={inputCls} />
+              <Field label="Person">
+                <select
+                  required
+                  value={member.user_id}
+                  onChange={(e) => {
+                    const picked = planning.people.find((p) => String(p.id) === e.target.value);
+                    setMember({ user_id: e.target.value, role: picked?.role ?? "preparer" });
+                  }}
+                  className={inputCls}
+                >
+                  <option value="">Select a person</option>
+                  {planning.people
+                    .filter((p) => p.is_active)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {personName(planning.people, p.id)} ({p.email})
+                      </option>
+                    ))}
+                </select>
               </Field>
               <Field label="Engagement role">
                 <select value={member.role} onChange={(e) => setMember((m) => ({ ...m, role: e.target.value as PlanningRole }))} className={inputCls}>
@@ -462,7 +483,7 @@ export default function PlanningPage() {
                   <span>
                     <span className="font-medium">{t.title}</span>
                     <span className="block text-[11px] text-muted-foreground">
-                      {[t.assigned_to_user_id ? `User #${t.assigned_to_user_id}` : "Unassigned", `${t.priority} priority`, t.due_date && `due ${t.due_date}`].filter(Boolean).join(" · ")}
+                      {[t.assigned_to_user_id ? personName(planning.people, t.assigned_to_user_id) : "Unassigned", `${t.priority} priority`, t.due_date && `due ${t.due_date}`].filter(Boolean).join(" · ")}
                     </span>
                   </span>
                   <select value={t.status} onChange={(e) => void changeTaskStatus(t, e.target.value)} disabled={busy || !canWrite} aria-label={`Status for ${t.title}`} className="rounded-md border bg-background px-2 py-1 text-sm disabled:opacity-50">
@@ -478,7 +499,7 @@ export default function PlanningPage() {
         )}
 
         <Section title="History" summary="Planning changes, newest first">
-          {engagementId !== null && <PlanningHistory authFetch={authFetch} engagementId={engagementId} version={planning} />}
+          {engagementId !== null && <PlanningHistory authFetch={authFetch} engagementId={engagementId} people={planning.people} version={planning} />}
         </Section>
       </Card>
     </Shell>
