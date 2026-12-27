@@ -27,9 +27,9 @@ from app.rules.account_groups import UnrecognizedAccountGroupError, resolve_norm
 
 BalanceColumn = Literal["opening", "closing"]
 
-_NAME_HEADERS = {"particulars", "ledger", "ledger name", "ledger account", "account", "account name", "account head", "name", "description", "a c name"}
+_NAME_HEADERS = {"particulars", "ledger", "ledger name", "ledger account", "account", "account name", "account head", "name", "description", "a c name", "ac name"}
 _GROUP_HEADERS = {"group", "group name", "under", "parent", "parent group", "account group", "primary group"}
-_CODE_HEADERS = {"code", "account code", "ledger code", "gl code", "account no", "account number", "acc", "a c no", "a c code",
+_CODE_HEADERS = {"code", "account code", "ledger code", "gl code", "account no", "account number", "acc", "a c no", "a c code", "ac no", "ac code",
                  "account id", "ledger id", "gl account", "g l account", "g l code"}
 _TOTAL_NAMES = {"total", "totals", "grand total", "net total", "difference in opening balances"}
 _HEADER_SCAN_ROWS = 20

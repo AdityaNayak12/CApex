@@ -1001,3 +1001,8 @@ def test_a_nil_row_without_a_code_is_dropped_only_when_it_carries_nothing(baseli
         ["2000", "Capital", "Capital Account", "0", "0", "150", "-150"],
     ]), "tb.csv")
     assert preview["error"] == error
+
+
+def test_ac_name_and_ac_code_headers_are_recognised():
+    mapping = detect_trial_balance_mapping(_csv([["AcGroup1", "AcCode", "AcName", "ClosingDebit", "ClosingCredit"], ["Assets", "1.1", "Cash", 100, 0]]), "tb.csv")
+    assert (mapping.name, mapping.code, mapping.groups, mapping.closing) == (2, 1, [0], {"dr": 3, "cr": 4})
