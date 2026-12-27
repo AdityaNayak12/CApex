@@ -145,7 +145,8 @@ def _amount(value: Any, row_number: int) -> Decimal | None:
     try:
         return (Decimal(text) * sign).quantize(Decimal("0.01"))
     except InvalidOperation:
-        raise TrialBalanceFormatError(f"Row {row_number}: {value!r} is not an amount.") from None
+        hint = "" if re.search(r"\d", text) else f" If it is a column heading, row {row_number} is the header row."
+        raise TrialBalanceFormatError(f"Row {row_number}: {value!r} is not an amount.{hint}") from None
 
 
 def _header_block(rows: list[tuple[Any, ...]], header_index: int) -> int:
