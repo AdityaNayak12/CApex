@@ -5,6 +5,7 @@ Balances are signed debit-positive, the same convention as BalanceCheckpoint and
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import re
@@ -262,8 +263,12 @@ def read_trial_balance(file_bytes: bytes, filename: str | None = None) -> tuple[
     return _read_rows(_load_rows(file_bytes, filename))
 
 
+def _is_csv(filename: str | None) -> bool:
+    return (filename or "").lower().endswith(".csv")
+
+
 def _load_rows(file_bytes: bytes, filename: str | None = None) -> list[tuple[Any, ...]]:
-    if not (filename or "").lower().endswith(".csv"):
+    if not _is_csv(filename):
         return _load_xlsx_rows(file_bytes)
     try:
         text = bytes(file_bytes).decode("utf-8-sig")
@@ -277,18 +282,50 @@ def read_trial_balance_xlsx(file_bytes: bytes) -> tuple[list[TrialBalanceRow], d
     return _read_rows(_load_xlsx_rows(file_bytes))
 
 
-def _load_xlsx_rows(file_bytes: bytes) -> list[tuple[Any, ...]]:
+def _open_workbook(file_bytes: bytes) -> openpyxl.Workbook:
     file_bytes = bytes(file_bytes)
     validate_xlsx_zip(file_bytes)
     try:
-        workbook = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
+        return openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
     except Exception as error:
         raise TrialBalanceFormatError(f"Failed to open the trial balance workbook: {error}") from error
-    try:
+
+
+def _load_xlsx_rows(file_bytes: bytes) -> list[tuple[Any, ...]]:
+    with contextlib.closing(_open_workbook(file_bytes)) as workbook:
         sheet = workbook.active
         return [tuple(row) for row in sheet.iter_rows(values_only=True)] if sheet is not None else []
-    finally:
-        workbook.close()
+
+
+@dataclass(frozen=True, slots=True)
+class _SheetRead:
+    sheets: list[dict[str, Any]]  # every worksheet's name and whether it is hidden; empty for a .csv
+    name: str | None  # the sheet read; None for a .csv, or when the user has yet to choose one
+    rows: list[tuple[Any, ...]]
+
+
+def _read_sheet(file_bytes: bytes, filename: str | None, sheet: str | None) -> _SheetRead:
+    """The rows of the named sheet, or of the only one. With several sheets and no name, no rows are read."""
+    if _is_csv(filename):
+        return _SheetRead([], None, _load_rows(file_bytes, filename))
+    with contextlib.closing(_open_workbook(file_bytes)) as workbook:
+        worksheets = {worksheet.title: worksheet for worksheet in workbook.worksheets}
+        sheets = [{"name": name, "hidden": worksheet.sheet_state != "visible"} for name, worksheet in worksheets.items()]
+        if sheet is None and len(sheets) == 1:
+            sheet = sheets[0]["name"]
+        if sheet is None:
+            return _SheetRead(sheets, None, [])
+        if sheet not in worksheets:
+            raise TrialBalanceFormatError(f"The workbook has no sheet named '{sheet}'. Its sheets are: {', '.join(worksheets)}.")
+        return _SheetRead(sheets, sheet, [tuple(row) for row in worksheets[sheet].iter_rows(values_only=True)])
+
+
+def active_sheet_name(file_bytes: bytes, filename: str | None) -> str | None:
+    """The sheet read by imports made before the user chose one: the sheet open when the file was saved."""
+    if _is_csv(filename):
+        return None
+    with contextlib.closing(_open_workbook(file_bytes)) as workbook:
+        return workbook.active.title if workbook.active is not None else None
 
 
 def _detect_mapping(rows: list[tuple[Any, ...]]) -> TrialBalanceMapping:
@@ -632,8 +669,8 @@ def _saved_mapping(session: Session, entity_id: int, rows: list[tuple[Any, ...]]
     return None
 
 
-def detect_trial_balance_mapping(file_bytes: bytes, filename: str | None) -> TrialBalanceMapping:
-    return _detect_mapping(_load_rows(file_bytes, filename))
+def detect_trial_balance_mapping(file_bytes: bytes, filename: str | None, sheet: str | None = None) -> TrialBalanceMapping:
+    return _detect_mapping(_read_sheet(file_bytes, filename, sheet).rows)
 
 
 def _cell_text(value: Any) -> str:
@@ -647,11 +684,18 @@ def preview_trial_balance(
     file_bytes: bytes,
     filename: str | None,
     mapping: TrialBalanceMapping | None = None,
+    sheet: str | None = None,
     *,
     tolerance: Decimal = Decimal("1.00"),
 ) -> dict[str, Any]:
-    """The top of the sheet, the columns to read, and what importing with them would do. Writes nothing."""
-    rows = _load_rows(file_bytes, filename)
+    """The top of the sheet, the columns to read, and what importing with them would do. Writes nothing.
+
+    A workbook with several sheets and none chosen returns only their names, for the user to choose from.
+    """
+    read = _read_sheet(file_bytes, filename, sheet)
+    if read.name is None and len(read.sheets) > 1:
+        return {"sheets": read.sheets, "sheet": None, "rows": [], "labels": [], "mapping": None, "origin": "none", "check": None, "error": None}
+    rows = read.rows
     if not rows:
         raise TrialBalanceFormatError("The trial balance sheet is empty.")
     origin, error = "chosen", None
@@ -683,6 +727,8 @@ def preview_trial_balance(
     top = [[_cell_text(value) for value in row] for row in rows[:_PREVIEW_ROWS]]
     width = max((index + 1 for row in top for index, text in enumerate(row) if text), default=0)
     return {
+        "sheets": read.sheets,
+        "sheet": read.name,
         "rows": [(row + [""] * width)[:width] for row in top],
         # The column labels if that row were the header, so the screen can name columns when the user moves it.
         "labels": [(_column_labels(rows, index, _header_block(rows, index)) + [""] * width)[:width] for index in range(len(top))],
@@ -694,7 +740,13 @@ def preview_trial_balance(
 
 
 def normalize_trial_balance(
-    session: Session, batch: ImportBatch, file_bytes: bytes, mapping: TrialBalanceMapping | None = None, *, tolerance: Decimal = Decimal("1.00")
+    session: Session,
+    batch: ImportBatch,
+    file_bytes: bytes,
+    mapping: TrialBalanceMapping | None = None,
+    sheet: str | None = None,
+    *,
+    tolerance: Decimal = Decimal("1.00"),
 ) -> dict[str, Any]:
     """Persist a client trial balance as its period's snapshots: the dataset when there are no vouchers.
 
@@ -703,16 +755,21 @@ def normalize_trial_balance(
     a row with no Group, or without an account code whose name is another row's Group, is a group subtotal and is skipped.
     The kept rows must balance, so a real ledger skipped by mistake fails the upload instead of vanishing.
     A mapping the user confirmed is kept on the batch and offered for the client's next file with the same headers.
+    Only the named sheet is read; a workbook with several sheets and no name is refused.
     """
-    sheet = _load_rows(file_bytes, batch.original_filename)
-    rows, layout = _read_rows(sheet, mapping)
+    read = _read_sheet(file_bytes, batch.original_filename, sheet)
+    if read.name is None and len(read.sheets) > 1:
+        raise TrialBalanceFormatError(f"Choose the sheet to read. This workbook has: {', '.join(item['name'] for item in read.sheets)}.")
+    if read.name is not None:
+        batch.source_metadata = {**(batch.source_metadata or {}), "sheet": read.name}
+    rows, layout = _read_rows(read.rows, mapping)
     if not layout["has_closing"]:
         raise TrialBalanceFormatError("The trial balance has no closing balance column.")
     if mapping is not None:
         batch.source_metadata = {
             **(batch.source_metadata or {}),
             "mapping": mapping.model_dump(),
-            "headers": _header_signature(sheet, mapping.header_row - 1),
+            "headers": _header_signature(read.rows, mapping.header_row - 1),
         }
     plan = _plan_import(session, batch.entity_id, rows)
     _check_balanced(plan, layout, tolerance)

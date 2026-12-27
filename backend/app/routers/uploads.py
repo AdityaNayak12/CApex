@@ -49,6 +49,7 @@ from app.ingestion.tally_parser import TallyConnectorError, parse_tally_xml
 from app.ingestion.trial_balance import (
     TrialBalanceFormatError,
     TrialBalanceMapping,
+    active_sheet_name,
     detect_trial_balance_mapping,
     normalize_trial_balance,
     preview_trial_balance,
@@ -996,13 +997,18 @@ def _trial_balance_mapping(mapping: str | None) -> TrialBalanceMapping | None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"Column choices are not valid. {reason}") from None
 
 
-def _imported_mapping(batch: ImportBatch, contents: bytes, filename: str) -> TrialBalanceMapping | None:
+def _imported_sheet(batch: ImportBatch, contents: bytes, filename: str) -> str | None:
+    """The sheet an active trial balance was read from; older imports read the sheet the workbook opens on."""
+    return (batch.source_metadata or {}).get("sheet") or active_sheet_name(contents, filename)
+
+
+def _imported_mapping(batch: ImportBatch, contents: bytes, filename: str, sheet: str | None) -> TrialBalanceMapping | None:
     """The columns an active trial balance was read with; imports without a confirmed choice used the detected ones."""
     saved = (batch.source_metadata or {}).get("mapping")
     if saved:
         return TrialBalanceMapping.model_validate(saved)
     try:
-        return detect_trial_balance_mapping(contents, filename)
+        return detect_trial_balance_mapping(contents, filename, sheet)
     except TrialBalanceFormatError:
         return None
 
@@ -1012,10 +1018,14 @@ def preview_trial_balance_upload(
     entity_id: int,
     file: UploadFile = File(...),
     mapping: Optional[str] = Form(None),
+    sheet: Optional[str] = Form(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    """The first rows of a trial balance, its column mapping (chosen, saved for the client, or detected) and a dry-run check."""
+    """The first rows of a trial balance, its column mapping (chosen, saved for the client, or detected) and a dry-run check.
+
+    A workbook with several sheets and no sheet named returns only the sheet names to choose from.
+    """
     require_auditor(current_user)
     filename = _trial_balance_filename(file)
     columns = _trial_balance_mapping(mapping)
@@ -1023,7 +1033,7 @@ def preview_trial_balance_upload(
     if entity is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Entity with ID {entity_id} not found.")
     try:
-        return preview_trial_balance(db, entity.id, read_upload_limited(file, MAX_UPLOAD_BYTES), filename, columns)
+        return preview_trial_balance(db, entity.id, read_upload_limited(file, MAX_UPLOAD_BYTES), filename, columns, sheet)
     except UploadTooLargeError as error:
         raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=public_detail(error)) from None
     except ValueError as error:
@@ -1037,6 +1047,7 @@ def upload_trial_balance(
     target_period_end: date = Form(...),
     file: UploadFile = File(...),
     mapping: Optional[str] = Form(None),
+    sheet: Optional[str] = Form(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -1045,6 +1056,7 @@ def upload_trial_balance(
     Ledgers match the entity's chart by code or name; a ledger the chart lacks is created from the Group column.
     A revised trial balance for the same period supersedes the last one; journal data for the year is a conflict.
     mapping is the JSON column choice confirmed on the preview; without it the headers decide.
+    sheet names the worksheet to read, and is needed when the workbook has more than one.
     """
     require_auditor(current_user)
     family = SourceFamily.TRIAL_BALANCE.value
@@ -1074,10 +1086,11 @@ def upload_trial_balance(
     existing = _existing_import_batch(db, entity.id, contents)
     same_scope = existing is not None and (existing.source_family, existing.coverage_start, existing.coverage_end) == (family, target_period_start, target_period_end)
     if existing is not None and existing.status == "ACTIVE" and same_scope:
-        if columns is not None and columns != _imported_mapping(existing, contents, filename):
+        imported_sheet = _imported_sheet(existing, contents, filename)
+        if (sheet is not None and sheet != imported_sheet) or (columns is not None and columns != _imported_mapping(existing, contents, filename, imported_sheet)):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="This exact file is already imported with other columns. Save it again in Excel, then upload the new copy to replace that import.",
+                detail="This exact file is already imported from another sheet or with other columns. Save it again in Excel, then upload the new copy to replace that import.",
             )
         return _ingestion_response(db, entity, existing, message="Trial balance already imported")
     if existing is not None and existing.status == "FAILED" and existing.source_family == family:
@@ -1091,7 +1104,7 @@ def upload_trial_balance(
 
     savepoint = db.begin_nested()
     try:
-        normalize_trial_balance(db, batch, contents, columns)
+        normalize_trial_balance(db, batch, contents, columns, sheet)
     except Exception as error:
         savepoint.rollback()
         known = isinstance(error, (TrialBalanceFormatError, BatchLifecycleError))

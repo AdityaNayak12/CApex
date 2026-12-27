@@ -1006,3 +1006,96 @@ def test_a_nil_row_without_a_code_is_dropped_only_when_it_carries_nothing(baseli
 def test_ac_name_and_ac_code_headers_are_recognised():
     mapping = detect_trial_balance_mapping(_csv([["AcGroup1", "AcCode", "AcName", "ClosingDebit", "ClosingCredit"], ["Assets", "1.1", "Cash", 100, 0]]), "tb.csv")
     assert (mapping.name, mapping.code, mapping.groups, mapping.closing) == (2, 1, [0], {"dr": 3, "cr": 4})
+
+
+def _workbook(**sheets):
+    """Sheets by name; one whose name starts with 'Hidden' is hidden. The first is the one Excel opens on."""
+    workbook = openpyxl.Workbook()
+    workbook.remove(workbook.active)
+    for name, rows in sheets.items():
+        sheet = workbook.create_sheet(name)
+        sheet.sheet_state = "hidden" if name.startswith("Hidden") else "visible"
+        for row in rows:
+            sheet.append(row)
+    out = io.BytesIO()
+    workbook.save(out)
+    return out.getvalue()
+
+
+_WORKING = [["Ledger", "Group", "Debit", "Credit"], ["Cash", "Current Assets", 100, 0], ["Capital", "Capital Account", 0, 60]]
+_BALANCED = [["AcGroup1", "AcGroup2", "AcCode", "AcName", "ClosingDebit", "ClosingCredit"], ["ASSETS", "Current Assets", "1.1", "Cash", 100, 0], ["LIABILITIES", "Capital Account", "2.1", "Capital", 0, 100]]
+
+
+def test_a_workbook_with_several_sheets_is_read_only_from_the_chosen_one(baseline_session):  # noqa: F811
+    from app.ingestion.trial_balance import normalize_trial_balance, preview_trial_balance
+
+    session, entity_id = baseline_session
+    contents = _workbook(Working=_WORKING, HiddenFinal=_BALANCED, Notes=[])
+    asked = preview_trial_balance(session, entity_id, contents, "tb.xlsx")
+    assert asked["sheets"] == [{"name": "Working", "hidden": False}, {"name": "HiddenFinal", "hidden": True}, {"name": "Notes", "hidden": False}]
+    assert (asked["sheet"], asked["rows"], asked["check"], asked["error"]) == (None, [], None, None)
+
+    assert "differ by 40.00" in preview_trial_balance(session, entity_id, contents, "tb.xlsx", sheet="Working")["error"]
+    shown = preview_trial_balance(session, entity_id, contents, "tb.xlsx", sheet="HiddenFinal")
+    assert (shown["sheet"], shown["error"], shown["check"]["ledgers"], shown["mapping"]["groups"]) == ("HiddenFinal", None, 2, [0, 1])
+    with pytest.raises(TrialBalanceFormatError, match="is empty"):
+        preview_trial_balance(session, entity_id, contents, "tb.xlsx", sheet="Notes")
+    with pytest.raises(TrialBalanceFormatError, match="no sheet named 'Final'"):
+        preview_trial_balance(session, entity_id, contents, "tb.xlsx", sheet="Final")
+
+    batch = _stage_tb(session, entity_id, contents)
+    with pytest.raises(TrialBalanceFormatError, match="Choose the sheet to read. This workbook has: Working, HiddenFinal, Notes"):
+        normalize_trial_balance(session, batch, contents)
+    assert normalize_trial_balance(session, batch, contents, sheet="HiddenFinal")["imported_rows"] == 2
+    assert batch.source_metadata["sheet"] == "HiddenFinal"
+
+
+def test_a_workbook_with_one_sheet_is_read_without_asking(baseline_session):  # noqa: F811
+    from app.ingestion.trial_balance import preview_trial_balance
+
+    session, entity_id = baseline_session
+    shown = preview_trial_balance(session, entity_id, _workbook(Only=_BALANCED), "tb.xlsx")
+    assert (shown["sheet"], shown["error"], shown["check"]["ledgers"]) == ("Only", None, 2)
+    csv_shown = preview_trial_balance(session, entity_id, _csv(_BALANCED), "tb.csv")
+    assert (csv_shown["sheets"], csv_shown["sheet"], csv_shown["check"]["ledgers"]) == ([], None, 2)
+
+
+def test_upload_route_reads_the_named_sheet_and_refuses_another_for_the_same_file(db_session_fixture):
+    from conftest import TestingSessionLocal
+    from fastapi.testclient import TestClient
+
+    from app.auth.security import create_access_token, hash_password
+    from app.db.models import Entity, Organization, User
+    from app.main import app
+
+    db = TestingSessionLocal()
+    organization = Organization(name="Sheet firm")
+    db.add(organization)
+    db.flush()
+    user = User(organization_id=organization.id, email="sheets@example.com", hashed_password=hash_password("password-123"), email_verified=True, role="manager")
+    entity = Entity(organization_id=organization.id, name="Two Sheet Traders", materiality_threshold=Decimal("100"))
+    db.add_all([user, entity])
+    db.commit()
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {create_access_token(user.id, organization.id)}"}
+    contents = _workbook(Final=_BALANCED, Copy=_BALANCED)
+
+    def post(path, sheet=None):
+        data = {"target_period_start": "2025-04-01", "target_period_end": "2026-03-31"} | ({"sheet": sheet} if sheet else {})
+        return client.post(f"/entities/{entity.id}/{path}", headers=headers, data=data, files={"file": ("tb.xlsx", io.BytesIO(contents), "application/octet-stream")})
+
+    assert [item["name"] for item in post("upload-trial-balance/preview").json()["sheets"]] == ["Final", "Copy"]
+    assert post("upload-trial-balance/preview", "Copy").json()["sheet"] == "Copy"
+    refused = post("upload-trial-balance")
+    assert refused.status_code == 422 and "Choose the sheet to read" in refused.json()["detail"]
+    assert post("upload-trial-balance", "Final").status_code == 200
+    assert post("upload-trial-balance", "Final").json()["message"] == "Trial balance already imported"
+    assert post("upload-trial-balance", "Copy").status_code == 409
+
+    # An import from before sheets were asked for read the sheet the workbook opens on.
+    batch = db.scalar(select(ImportBatch).where(ImportBatch.entity_id == entity.id))
+    batch.source_metadata = {key: value for key, value in batch.source_metadata.items() if key != "sheet"}
+    db.commit()
+    assert post("upload-trial-balance", "Final").status_code == 200
+    assert post("upload-trial-balance", "Copy").status_code == 409
+    db.close()
