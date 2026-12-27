@@ -79,8 +79,8 @@ export default function PlanningPage() {
       if (!isLatestPlanningRequest(requestId, requestSequence.current)) return;
       setPlanning(data);
       setLoadedEngagementId(engagementId);
-      setMateriality((current) => formStateFromMateriality(current, data.materiality));
-      setSampling((current) => formStateFromSampling(current, data.sampling));
+      setMateriality(formStateFromMateriality(initialMateriality, data.materiality));
+      setSampling(formStateFromSampling(initialSampling, data.sampling));
     } catch (err: unknown) {
       if (isLatestPlanningRequest(requestId, requestSequence.current)) toast("Could not load planning", requestErrorMessage(err), "info");
     } finally {
@@ -472,7 +472,6 @@ export default function PlanningPage() {
                 <select value={sampling.method} onChange={(e) => setSampling((s) => ({ ...s, method: e.target.value }))} className={inputCls}>
                   <option value="random">Random</option>
                   <option value="systematic">Systematic</option>
-                  <option value="judgmental">Judgmental</option>
                 </select>
               </div>
               <div>
