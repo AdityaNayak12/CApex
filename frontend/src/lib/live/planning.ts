@@ -1,5 +1,6 @@
 // Pure helpers behind the Planning page. No React / browser imports so node --test can load this file.
 import { inr } from "../format.ts";
+import { displayNameFromEmail } from "./session.ts";
 
 export const stateLabel = (status: string) => status.replaceAll("_", " ");
 
@@ -106,6 +107,12 @@ export function buildSamplingPayload(form: typeof initialSampling) {
 }
 
 // ---- members ----
+/** A name for a user id; one not in the firm's list keeps its number. */
+export function personName(people: ReadonlyArray<{ id: number; email: string }>, id: number): string {
+  const person = people.find((p) => p.id === id);
+  return person ? displayNameFromEmail(person.email) : `User #${id}`;
+}
+
 export const memberPillState = (role: string) => (role === "partner" ? "ink" : role === "client" ? "low" : "teal");
 
 // ---- materiality applied to findings ----

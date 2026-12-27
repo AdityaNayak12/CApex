@@ -101,6 +101,28 @@ def test_create_update_and_read_planning_contract():
     assert "allowed_transitions" in planning.json()
 
 
+def test_planning_names_the_firms_people_and_no_other_firms():
+    headers = _register()
+    preparer = _same_org_headers(headers, "preparer")
+    client_user = _same_org_headers(headers, "client")
+    outsider = _register()
+    engagement = _engagement(headers, _entity(headers))
+    url = f"/engagements/{engagement['id']}/planning"
+
+    def user_id(who):
+        import jwt
+
+        from app.auth.security import ALGORITHM, get_secret_key
+
+        return int(jwt.decode(who["Authorization"].split(" ", 1)[1], get_secret_key(), algorithms=[ALGORITHM])["sub"])
+
+    people = client.get(url, headers=preparer).json()["people"]
+    assert {person["id"] for person in people} == {user_id(headers), user_id(preparer), user_id(client_user)}
+    assert user_id(outsider) not in {person["id"] for person in people}
+    assert set(people[0]) == {"id", "email", "role", "is_active"}
+    assert client.get(url, headers=client_user).status_code in (403, 404)
+
+
 def test_planning_requires_valid_transition_and_role():
     headers = _register()
     engagement = _engagement(headers, _entity(headers))
