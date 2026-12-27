@@ -23,7 +23,7 @@ from app.financials.models import Adjustment, Disclosure, FinancialStatementDraf
 from app.financials.pdf import to_pdf
 from app.financials.render import to_xlsx
 from app.ingestion.datasets import dataset_summary
-from app.rendered_json import cached_json, encode
+from app.rendered_json import cached_json, encode, prepare
 from app.routers.analytics import _dataset_for_engagement, _financial_year, _inputs_stamp, one_heavy_build_at_a_time
 from app.routers.reconciliations import WRITE_ROLES, _engagement
 from app.errors import public_detail
@@ -177,13 +177,25 @@ def list_format_packs(current_user: User = Depends(get_current_user)):
 def get_mapping(engagement_id: int, request: Request, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Every ledger in this year's trial balance with its mapping and the engine's suggestion."""
     engagement = _engagement(db, engagement_id, current_user)
-    pack = _pack(db, engagement)
-    return cached_json(request, lambda: engine.digest(["mapping", _books_stamp(db, engagement, pack)]), lambda: encode(_mapping_rows(db, engagement, pack)))
+    return cached_json(request, lambda: _mapping_stamp(db, engagement), lambda: mapping_body(db, engagement.id))
+
+
+def prepare_mapping(db: Session, engagement: Engagement) -> None:
+    prepare(lambda: _mapping_stamp(db, engagement), lambda: build_process.run(db, mapping_body, engagement.id))
+
+
+def _mapping_stamp(db: Session, engagement: Engagement) -> str:
+    return engine.digest(["mapping", _books_stamp(db, engagement, _pack(db, engagement))])
+
+
+def mapping_body(db: Session, engagement_id: int) -> bytes:
+    engagement = db.get(Engagement, engagement_id)
+    return encode(_mapping_rows(db, engagement, _pack(db, engagement)))
 
 
 def _books_stamp(db: Session, engagement: Engagement, pack: formatpack.FormatPack) -> list[Any]:
     """Identity of the books, ledgers and mappings, how the year resolved, and the statement format."""
-    return [_inputs_stamp(db, engagement), dataset_summary(db, engagement.entity_id, _year(engagement)), pack.sha256]
+    return [_inputs_stamp(db, engagement), dataset_summary(db, engagement.entity_id, _year(engagement), store=True), pack.sha256]
 
 
 def _mapping_rows(db: Session, engagement: Engagement, pack: formatpack.FormatPack) -> dict[str, Any]:
@@ -611,6 +623,10 @@ def get_statements(engagement_id: int, request: Request, include_proposed: bool 
     if format == "json":
         return cached_json(request, lambda: _statements_stamp(db, engagement, include_proposed), lambda: build_process.run(db, statements_body, engagement.id, include_proposed))
     return build_process.run(db, statements_file, engagement.id, include_proposed, format)
+
+
+def prepare_statements(db: Session, engagement: Engagement) -> None:
+    prepare(lambda: _statements_stamp(db, engagement, False), lambda: build_process.run(db, statements_body, engagement.id, False))
 
 
 def statements_body(db: Session, engagement_id: int, include_proposed: bool) -> bytes:

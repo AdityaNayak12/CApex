@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.db.base import lock_row
 from app.db.models import DatasetSummary, Entity, FinancialPeriod, ImportBatch
 from app.ingestion.schema import BatchKind, BatchStatus, SourceFamily
+from app.prepared_reports import prepare_after_commit
 
 
 PARSER_VERSION = "2"
@@ -544,6 +545,7 @@ def activate_import_batch(
             report.update(_dataset_report(session, batch.entity_id))
         batch.validation_report = report
         session.flush()
+        prepare_after_commit(session, batch.entity_id)
     except Exception:
         batch.status = previous_batch_status
         batch.validation_report = previous_report

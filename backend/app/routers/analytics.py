@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
+from collections.abc import Callable
 from decimal import Decimal
 import functools
 import hashlib
@@ -41,7 +42,7 @@ from app.errors import public_detail
 from app.financials import formatpack
 from app.ingestion.datasets import dataset_summary
 from app.ingestion.limits import MAX_UPLOAD_BYTES, UploadTooLargeError, read_upload_limited
-from app.rendered_json import cached_json, cached_value, encode
+from app.rendered_json import cached_json, cached_value, encode, prepare
 from app.ingestion.trial_balance import TrialBalanceFormatError, compare_to_books, read_trial_balance_xlsx
 
 
@@ -217,7 +218,7 @@ def _kept_books(db: Session, engagement: Engagement) -> dict[str, Any]:
     global _BOOKS
 
     def read_stamp() -> str:
-        parts = [_books_parts(db, engagement), dataset_summary(db, engagement.entity_id, _financial_year(engagement))]
+        parts = [_books_parts(db, engagement), dataset_summary(db, engagement.entity_id, _financial_year(engagement), store=True)]
         return hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()
 
     stamp = read_stamp()
@@ -411,7 +412,53 @@ def _books_parts(db: Session, engagement: Engagement) -> list[Any]:
 
 def _report(db: Session, engagement: Engagement) -> dict[str, Any]:
     """The report as /analytics sends it, for the routes that answer with one part of it."""
-    return cached_value(lambda: _inputs_stamp(db, engagement), lambda: build_process.run(db, analytics_body, engagement.id))
+    return _open_report(db, engagement, cached_value)
+
+
+# By engagement: the stamp and findings of a report built before anyone asked for it. Building ahead must not fill the
+# findings queue: a half-finished import or unmapped ledgers would leave findings that nobody would have seen.
+_UNSAVED_FINDINGS: dict[int, tuple[str, dict[str, Any]]] = {}
+
+
+def _open_report(db: Session, engagement: Engagement, serve: Callable[[Callable[[], str], Callable[[], bytes]], Any]) -> Any:
+    """serve(read_stamp, build) the report, then save the findings if it was built ahead."""
+    stamps: list[str] = []
+
+    def read_stamp() -> str:
+        stamps.append(_inputs_stamp(db, engagement))
+        return stamps[-1]
+
+    served = serve(read_stamp, lambda: build_process.run(db, analytics_body, engagement.id))
+    stamp, findings = _UNSAVED_FINDINGS.get(engagement.id, (None, None))
+    if findings is not None and stamp == stamps[0]:
+        _persist_findings(db, engagement, findings)
+        if db.new:
+            db.commit()
+        _UNSAVED_FINDINGS.pop(engagement.id, None)
+    return served
+
+
+def prepare_analytics(db: Session, engagement: Engagement) -> None:
+    stamps: list[str] = []
+
+    def read_stamp() -> str:
+        stamps.append(_inputs_stamp(db, engagement))
+        return stamps[-1]
+
+    def build() -> bytes:
+        body, findings = build_process.run(db, analytics_ahead, engagement.id)
+        _UNSAVED_FINDINGS[engagement.id] = (stamps[0], findings)
+        return body
+
+    prepare(read_stamp, build)
+
+
+@one_heavy_build_at_a_time
+def analytics_ahead(db: Session, engagement_id: int) -> tuple[bytes, dict[str, Any]]:
+    """The encoded report, and its findings for whoever opens it to save. Runs in the build process."""
+    engagement = db.get(Engagement, engagement_id)
+    report = build_schedule_iii(_dataset_for_engagement(db, engagement), entity_id=engagement.entity_id)
+    return encode(jsonable_encoder(report)), {key: report.get(key) for key in ("financial_year", "variance_findings", "tb_agreement_findings") if report.get(key)}
 
 
 @one_heavy_build_at_a_time
@@ -434,7 +481,7 @@ def get_analytics(
 ):
     engagement = get_engagement(db, engagement_id, current_user)
     _entity(db, engagement, current_user)
-    return cached_json(request, lambda: _inputs_stamp(db, engagement), lambda: build_process.run(db, analytics_body, engagement.id))
+    return _open_report(db, engagement, functools.partial(cached_json, request))
 
 
 _TB_FINDING = {

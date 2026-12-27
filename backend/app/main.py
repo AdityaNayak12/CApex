@@ -24,7 +24,7 @@ from app.routers.evidence import router as evidence_router
 from app.routers.findings import router as findings_router
 from app.routers.analytics import router as analytics_router
 from app.routers.reconciliations import router as reconciliations_router
-from app import build_process, settings
+from app import build_process, prepared_reports, settings
 from app.audit.evidence import collect_orphaned_evidence
 from app.jobs.runner import fail_orphaned_thread_jobs
 from app.errors import public_detail
@@ -65,7 +65,9 @@ async def lifespan(_app: FastAPI):
         # Off the event loop and off the startup path: it lists the evidence directory and reads every version key.
         threading.Thread(target=collect_orphaned_evidence, name="evidence-gc", daemon=True).start()
     build_process.start()
+    prepared_reports.start()
     yield
+    prepared_reports.stop()  # first, or it would start another build process
     build_process.stop()
 
 

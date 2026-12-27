@@ -90,6 +90,11 @@ def app_base_url() -> str | None:
     return (os.getenv("APP_BASE_URL") or "").rstrip("/") or None
 
 
+def web_app_url() -> str | None:
+    """Where the connector sends the user's browser: APP_BASE_URL, or without it the first frontend origin."""
+    return app_base_url() or next((o.rstrip("/") for o in cors_origins() if o.startswith(("http://", "https://"))), None)
+
+
 def email_outbox_dir() -> Path | None:
     """Development and end-to-end tests only: write each email as a file here instead of sending it."""
     value = os.getenv("EMAIL_OUTBOX_DIR", "").strip()

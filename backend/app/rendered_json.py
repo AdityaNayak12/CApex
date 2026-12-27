@@ -11,9 +11,10 @@ from weakref import WeakValueDictionary
 from fastapi import Request, Response, status
 from fastapi.responses import JSONResponse
 
-# Bodies by stamp, least recently used first. A full year's report is 1-3 MB gzipped.
+# Bodies by stamp, least recently used first. A full year's report is 1-3 MB gzipped, a small client's a few KB, so the
+# limit is their size: a count would let a few small clients push out a large one.
 _BODIES: OrderedDict[str, bytes] = OrderedDict()
-_BODIES_HELD = 12
+_BODIES_BYTES = 100_000_000
 _LOCK = threading.Lock()
 # One lock per report being built, gone once nobody holds it.
 _BUILDING: WeakValueDictionary[str, Any] = WeakValueDictionary()
@@ -47,6 +48,11 @@ def cached_value(read_stamp: Callable[[], str], build: Callable[[], bytes]) -> A
     return json.loads(gzip.decompress(_body(read_stamp(), read_stamp, build)[0]))
 
 
+def prepare(read_stamp: Callable[[], str], build: Callable[[], bytes]) -> None:
+    """Build and keep the body now, for whoever asks for it later."""
+    _body(read_stamp(), read_stamp, build)
+
+
 def _body(stamp: str, read_stamp: Callable[[], str], build: Callable[[], bytes]) -> tuple[bytes, bool]:
     """The body, and whether it still matches the stamp."""
     with _LOCK:
@@ -62,6 +68,6 @@ def _body(stamp: str, read_stamp: Callable[[], str], build: Callable[[], bytes])
             return body, False
         with _LOCK:
             _BODIES[stamp] = body
-            while len(_BODIES) > _BODIES_HELD:
+            while len(_BODIES) > 1 and sum(map(len, _BODIES.values())) > _BODIES_BYTES:
                 _BODIES.popitem(last=False)
         return body, True

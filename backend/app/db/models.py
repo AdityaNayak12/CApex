@@ -1,3 +1,4 @@
+import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Optional
@@ -213,6 +214,28 @@ class ConnectorUploadPart(Base):
     xml_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     gz_bytes: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=utcnow)
+
+
+class ConnectorSync(Base):
+    """
+    The latest connector sync of an entity, as the connector reports it: the import page shows its progress and error.
+    Once the last part is in, `job_id` names the import and the job's own state counts instead.
+    """
+    __tablename__ = "connector_syncs"
+    __table_args__ = (
+        CheckConstraint("status IN ('running', 'succeeded', 'failed')", name="ck_connector_syncs_status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    period_start: Mapped[date] = mapped_column(Date, nullable=False)
+    period_end: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="running", server_default="running")
+    percent: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    message: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    job_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), default=utcnow)
 
 
 class FinancialPeriod(Base):

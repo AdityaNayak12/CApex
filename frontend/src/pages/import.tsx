@@ -1,21 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Empty, FlowRail, PageHeader, Pill, Progress, Td, Th, SegTabs } from "../components/ui/bits";
-import { downloadTallyConnector, uploadErpExport, uploadTallyXml, uploadTrialBalance, uploadXlsxBaseline, uploadXlsxGl } from "../audit-api";
+import { downloadTallyConnector, getDatasetReadiness, uploadErpExport, uploadTallyXml, uploadTrialBalance, uploadXlsxBaseline, uploadXlsxGl } from "../audit-api";
 import { saveBlob } from "../lib/download";
 import { buildImportRows, defaultPeriodRange, isValidPeriodRange, periodKey, summarizeIngestion } from "../lib/live/dataset";
 import { canManageConnector, canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage, responseError } from "../utils";
-import type { IngestionResult } from "../types";
+import type { IngestionResult, TallySync } from "../types";
 import { cn } from "@/lib/utils";
 import EntityTallyBinding from "../components/EntityTallyBinding";
 import TallyRollforwardReview from "../components/TallyRollforwardReview";
+import TallySyncProgress from "../components/TallySyncProgress";
 import TrialBalanceColumns from "../components/TrialBalanceColumns";
 import ConnectorSettings from "../components/ConnectorSettings";
-import { setupSteps } from "../lib/live/connector";
+import { engagementForSync, parseSyncLink, setupSteps } from "../lib/live/connector";
 import type { TrialBalanceMapping } from "../lib/live/trial-balance";
 import { AlertTriangle, ArrowRight, CheckCircle2, Download, FileSpreadsheet, FileText, Landmark, Laptop, RefreshCw, UploadCloud, X } from "lucide-react";
 
@@ -45,8 +46,10 @@ const fieldCls = "mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm 
 type UploadMeta = { key: number; file: string; by: string; at: string };
 
 export default function ImportPage() {
-  const { authFetch, user, activeEntity, refresh, periods, activePeriod, periodsError, periodsLoading, refreshPeriods, setActivePeriodId, lastIngestion, setLastIngestion } = useSession();
+  const { authFetch, user, entities, engagements, activeEntity, setActiveEngagementId, refresh, loading, periods, activePeriod, periodsError, periodsLoading, refreshPeriods, setActivePeriodId, lastIngestion, setLastIngestion } = useSession();
   const { toast } = useToast();
+  const [, navigate] = useLocation();
+  const search = useSearch();
   const [src, setSrc] = useState("tally-connector");
   const [phase, setPhase] = useState<Phase>("idle");
   const [pct, setPct] = useState(0);
@@ -81,6 +84,31 @@ export default function ImportPage() {
     setTb(null);
   }, [entityId]);
   const canUpload = canWriteAudit(user?.role ?? null) && entityId !== null;
+
+  // Opened by the connector: switch to the client it is syncing, then drop the link so the client picker works as usual.
+  // A client without an engagement cannot be switched to, so the link stays and only its progress is shown.
+  const syncLink = useMemo(() => parseSyncLink(search), [search]);
+  const linkedEngagementId = syncLink ? engagementForSync(engagements, syncLink) : null;
+  useEffect(() => {
+    if (linkedEngagementId === null) return;
+    setActiveEngagementId(linkedEngagementId);
+    navigate("/app/import", { replace: true });
+  }, [linkedEngagementId, setActiveEngagementId, navigate]);
+  const syncEntityId = syncLink?.entityId ?? entityId;
+
+  const onSyncEnded = async (sync: TallySync) => {
+    if (sync.status === "failed") toast("Tally import failed", sync.message, "info");
+    else toast("Import complete", sync.message);
+    await refresh(); // the company binding, and the ledgers of a refused sync
+    if (sync.status === "failed" || entityId === null || syncEntityId !== entityId) return;
+    const key = periodKey(sync);
+    setActivePeriodId(key);
+    setSel(key);
+    await refreshPeriods();
+    // A year synced again keeps the same period, so ask for its new validation report outright.
+    const res = await getDatasetReadiness(BASE_URL, authFetch, entityId, sync.period_start, sync.period_end);
+    if (res.ok && entityRef.current === entityId) setLastIngestion((await res.json()) as IngestionResult);
+  };
 
   const downloadConnector = async () => {
     setDownloading(true);
@@ -213,6 +241,16 @@ export default function ImportPage() {
           </Link>
         }
       />
+
+      {/* Above the sources: someone the connector sent here must see the bar without scrolling. */}
+      <div className="mb-4 space-y-3 empty:hidden">
+        {syncLink && !loading && linkedEngagementId === null && (
+          <Msg tone="warn" text={`The connector is syncing ${entities.find((e) => e.id === syncLink.entityId)?.name ?? "a client"}, which has no engagement yet. Create one to work on the imported data.`} />
+        )}
+        {syncEntityId !== null && canWriteAudit(user?.role ?? null) && (
+          <TallySyncProgress entityId={syncEntityId} onEnded={(sync) => void onSyncEnded(sync).catch((err: unknown) => toast("Could not refresh the page", requestErrorMessage(err), "info"))} />
+        )}
+      </div>
 
       <div className="grid gap-4 @5xl:grid-cols-[320px_1fr]">
         <div className="space-y-4">
