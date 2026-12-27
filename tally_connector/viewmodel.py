@@ -1,7 +1,8 @@
 """Headless view-model behind the Tkinter window (no tkinter import, so it is unit-testable).
 
 All blocking work (Tally, HTTP) happens in worker threads started through `start_sync` or
-`background`; the GUI only reads state and calls `drain_log()` from its `after()` poll.
+`background`; the GUI only reads state from its `after()` poll. Details go to connector.log; `notice`
+holds what the last action has to tell the user.
 The connector token lives in a private attribute and is never part of any state the GUI shows
 beyond `masked_token`.
 """
@@ -9,10 +10,9 @@ beyond `masked_token`.
 from __future__ import annotations
 
 import logging
-import queue
 import threading
 import webbrowser
-from datetime import date, datetime
+from datetime import date
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
@@ -27,8 +27,8 @@ from .tally import Company, TallyError
 
 log = logging.getLogger("tally_connector.gui")
 
-CUSTOM = "Custom"
-FY_COUNT = 5
+KEEP_OPEN = "Syncing. Keep this window and Tally open."
+FY_COUNT = 6  # the year in progress and the five before it
 
 
 def fy_label(start_year: int) -> str:
@@ -59,20 +59,14 @@ class ConnectorVM:
         self.entity_locked = False
         self._entity_auto = False
 
-        end_year = default_period((today or date.today)())[1].year
-        self._fy_ranges: Dict[str, Tuple[date, date]] = {}
-        labels: List[str] = []
-        for end in range(end_year, end_year - FY_COUNT, -1):
-            label = fy_label(end - 1)
-            labels.append(label)
-            self._fy_ranges[label] = (date(end - 1, 4, 1), date(end, 3, 31))
-        self.fy_choices: List[str] = labels + [CUSTOM]
-        self.period_label = labels[0]
-        self.custom_from = ""
-        self.custom_to = ""
+        last_full = default_period((today or date.today)())[0].year
+        self._fy_ranges: Dict[str, Tuple[date, date]] = {
+            fy_label(year): (date(year, 4, 1), date(year + 1, 3, 31))
+            for year in range(last_full + 1, last_full + 1 - FY_COUNT, -1)}
+        self.fy_choices: List[str] = list(self._fy_ranges)
+        self.period_label = fy_label(last_full)
 
-        self.log_lines: List[str] = []
-        self._queue: "queue.Queue[str]" = queue.Queue()
+        self.notice = ""
         self.cancel_event = threading.Event()
         self.last_summary: Optional[SyncSummary] = None
         self._busy = False
@@ -106,23 +100,19 @@ class ConnectorVM:
     def _remember(self, token: str) -> None:
         self._secrets.add(token)
 
-    def _log(self, message: str) -> None:
+    def _log(self, message: str) -> str:
+        """Write to connector.log. Returns the text with every token masked."""
         text = str(message)
         for secret in self._secrets:
             text = redact(text, secret)
         text = redact(text)
         log.info(text)
-        self._queue.put(text)
+        return text
 
-    def drain_log(self) -> List[str]:
-        lines: List[str] = []
-        while True:
-            try:
-                lines.append(self._queue.get_nowait())
-            except queue.Empty:
-                break
-        self.log_lines.extend(lines)
-        return lines
+    def _notify(self, message: str) -> None:
+        """Log, and show in the window until the next action starts."""
+        text = self._log(message)
+        self.notice = "{}\n{}".format(self.notice, text) if self.notice else text
 
     def _auth_failed(self, error: Optional[AuthError] = None) -> None:
         """The server no longer accepts the token: forget it in memory and ask for a re-pair."""
@@ -133,7 +123,7 @@ class ConnectorVM:
         self.selected_entity = None
         self.entity_locked = self._entity_auto = False
         if error is not None and error.status != 401:
-            self._log("{} Generate a new connector token and pair again.".format(error))
+            self._notify("{} Generate a new connector token and pair again.".format(error))
         else:
             self._log(REJECTED_TEXT)
 
@@ -146,11 +136,11 @@ class ConnectorVM:
         try:
             return True, fn(self._api())
         except ConfigError as exc:
-            self._log("Server: {}".format(exc))
+            self._notify("Server: {}".format(exc))
         except AuthError as exc:
             self._auth_failed(exc)
         except ApiError as exc:
-            self._log("Server: {}".format(exc))
+            self._notify("Server: {}".format(exc))
         return False, None
 
     # --- pairing ------------------------------------------------------------------
@@ -158,13 +148,13 @@ class ConnectorVM:
     def pair(self, token: str, url: Optional[str] = None) -> bool:
         token = (token or "").strip()
         if not token.startswith(TOKEN_PREFIX):
-            self._log("That does not look like a connector token (it should start with {}).".format(TOKEN_PREFIX))
+            self._notify("That does not look like a connector token (it should start with {}).".format(TOKEN_PREFIX))
             return False
         self._remember(token)
         try:
             base = validate_ingest_url(url if url else self.cfg.ingest_base_url)
         except ConfigError as exc:
-            self._log(str(exc))
+            self._notify(str(exc))
             return False
         try:
             info = self._api_factory(base, token, self.cfg.api_timeout_s).whoami()
@@ -172,7 +162,7 @@ class ConnectorVM:
             self._auth_failed(exc)
             return False
         except ApiError as exc:
-            self._log("Server: {}".format(exc))
+            self._notify("Server: {}".format(exc))
             return False
         if base != self.cfg.ingest_base_url:
             self.cfg.ingest_base_url = base
@@ -220,11 +210,11 @@ class ConnectorVM:
             companies = self._tally.list_companies(self.cfg)
         except TallyError as exc:
             self.companies = []
-            self._log(str(exc))
+            self._notify(str(exc))
             return False
         self.companies = companies
         if not companies:
-            self._log("No company is open in Tally. {}".format(tally_module.NO_COMPANY_HINT))
+            self._notify("No company is open in Tally. {}".format(tally_module.NO_COMPANY_HINT))
         guids = [c.guid for c in companies]
         if self.selected_company not in guids:
             self.selected_company = None
@@ -275,24 +265,12 @@ class ConnectorVM:
 
     # --- period -------------------------------------------------------------------
 
-    def set_period(self, label: str, custom_from: str = "", custom_to: str = "") -> None:
-        if label not in self.fy_choices:
-            label = self.fy_choices[0]
-        self.period_label = label
-        self.custom_from = custom_from.strip()
-        self.custom_to = custom_to.strip()
+    def set_period(self, label: str) -> None:
+        if label in self._fy_ranges:
+            self.period_label = label
 
     def period_range(self) -> Tuple[date, date]:
-        if self.period_label != CUSTOM:
-            return self._fy_ranges[self.period_label]
-        try:
-            start = datetime.strptime(self.custom_from, "%Y-%m-%d").date()
-            end = datetime.strptime(self.custom_to, "%Y-%m-%d").date()
-        except ValueError:
-            raise ValueError("Enter From and To dates as YYYY-MM-DD.") from None
-        if start > end:
-            raise ValueError("From must be on or before To.")
-        return start, end
+        return self._fy_ranges[self.period_label]
 
     # --- actions ------------------------------------------------------------------
 
@@ -312,10 +290,6 @@ class ConnectorVM:
         if bound and bound.casefold() != self.selected_company.casefold():
             return False, "Entity '{}' is already bound to another Tally company. Choose a different entity.".format(
                 entity.get("name", self.selected_entity))
-        try:
-            self.period_range()
-        except ValueError as exc:
-            return False, str(exc)
         return True, ""
 
     def _begin(self) -> bool:
@@ -323,6 +297,7 @@ class ConnectorVM:
             if self._busy:
                 return False
             self._busy = True
+            self.notice = ""
             return True
 
     def _spawn(self, target: Callable[[], None]) -> None:
@@ -340,7 +315,7 @@ class ConnectorVM:
                 fn()
             except Exception as exc:
                 log.exception("worker thread failed")
-                self._log("Unexpected error: {}: {}".format(type(exc).__name__, exc))
+                self._notify("Unexpected error: {}: {}".format(type(exc).__name__, exc))
             finally:
                 self._busy = False
             if on_done is not None:
@@ -373,16 +348,14 @@ class ConnectorVM:
                     summary = self._sync_runner(self.cfg, token, [request], self._log, cancel=self.cancel_event,
                                                 api_factory=self._api_factory, sleep=self._cancel_sleep,
                                                 progress=report.update)
-                    report.finish(*summary.outcome())
+                    self._end_sync(report, *summary.outcome())
                     if any(i.status == FAILED and i.error_kind == KIND_AUTH for i in summary.items):
                         self._auth_failed()
                     else:
                         self.refresh_entities()  # the first upload may have bound the company
             except Exception as exc:
                 log.exception("worker thread failed")
-                message = "Unexpected error: {}: {}".format(type(exc).__name__, exc)
-                self._log(message)
-                report.finish(False, message)
+                self._end_sync(report, False, "Unexpected error: {}: {}".format(type(exc).__name__, exc))
             finally:
                 self.last_summary = summary
                 self._busy = False
@@ -400,17 +373,26 @@ class ConnectorVM:
         ok, started = self._call_api(lambda api: (api, api.start_sync(
             request.entity_id, request.period_start.isoformat(), request.period_end.isoformat())))
         if not ok:
+            if not self.needs_repair:
+                self._notify(KEEP_OPEN)
             return SyncReport()
         api, reply = started
+        opened = False
         url = str(reply.get("web_url") or "")
         if urlsplit(url).scheme in ("http", "https"):  # the system opens whatever it is given, so only a web page
             try:
                 opened = self._open_url(url)
             except (OSError, webbrowser.Error):
-                opened = False
-            if not opened:
-                self._log("Could not open the browser. Follow the sync at {}".format(url))
+                pass
+            self._notify("Your browser shows the progress." if opened else
+                         "Could not open the browser. Follow the sync at {}".format(url))
+        self._notify(KEEP_OPEN)
         return SyncReport(api, reply.get("id"))
+
+    def _end_sync(self, report: SyncReport, ok: bool, message: str) -> None:
+        report.finish(ok, message)
+        self.notice = ""
+        self._notify("{} {}".format("Sync finished." if ok else "Sync failed.", message))
 
     def _cancel_sleep(self, seconds: float) -> None:
         """Backoff sleep that wakes at once when Cancel is pressed."""
@@ -419,36 +401,10 @@ class ConnectorVM:
     def cancel(self) -> None:
         self.cancel_event.set()
         if self._busy:
-            self._log("Cancelling after the current step...")
+            self._notify("Cancelling after the current step...")
 
     def wait(self, timeout: Optional[float] = None) -> None:
         """Join the worker thread (used by tests)."""
         thread = self._thread
         if thread is not None:
             thread.join(timeout)
-
-    def check(self) -> bool:
-        """Tally preflight plus a token check; every result goes to the log."""
-        good = True
-        result = self._tally.preflight(self.cfg)
-        if not result.reachable:
-            self._log("Tally: not reachable on {}:{}.".format(self.cfg.tally_host, self.cfg.tally_port))
-            self._log(result.fix_hint)
-            good = False
-        else:
-            self._log("Tally: reachable on {}:{} ({}).".format(
-                self.cfg.tally_host, self.cfg.tally_port, result.banner))
-            if result.companies:
-                for company in result.companies:
-                    self._log("  company: {} [{}]".format(company.name, company.guid or "no GUID"))
-            else:
-                self._log("  no company open. {}".format(result.fix_hint))
-                good = False
-        if not self._token:
-            self._log("Server: not paired.")
-            return False
-        ok, info = self._call_api(lambda api: api.whoami())
-        if ok:
-            self._log("Server: reachable at {}; token valid for {}.".format(
-                self.cfg.ingest_base_url, info.get("organization_name", "?")))
-        return good and ok

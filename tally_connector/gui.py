@@ -5,13 +5,12 @@ from __future__ import annotations
 import logging
 import tkinter as tk
 from tkinter import messagebox, ttk
-from tkinter.scrolledtext import ScrolledText
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Optional
 
 from . import __version__, logfile
 from .auth import get_store, redact
 from .config import ConfigError, load_config
-from .viewmodel import CUSTOM, ConnectorVM
+from .viewmodel import ConnectorVM
 
 POLL_MS = 100
 REPAIR_TEXT = ("The server no longer accepts this connector token (it may have been revoked).\n\n"
@@ -28,6 +27,7 @@ class ConnectorApp:
         self._cache: dict = {}
         if hasattr(root, "title"):
             root.title("Tally Connector {}".format(__version__))
+            root.resizable(False, False)  # the window then always fits its message line
         self._build()
         self.root.after(POLL_MS, self._poll)
 
@@ -74,33 +74,16 @@ class ConnectorApp:
         self.fy_combo.set(vm.period_label)
         self.fy_combo.grid(row=5, column=1, sticky="w", pady=2)
         self.fy_combo.bind("<<ComboboxSelected>>", self._on_period)
-        dates = ttk.Frame(frame)
-        dates.grid(row=6, column=1, columnspan=3, sticky="w")
-        self.from_var, self.to_var = tk.StringVar(), tk.StringVar()
-        ttk.Label(dates, text="From").pack(side="left")
-        self.from_entry = ttk.Entry(dates, textvariable=self.from_var, width=12)
-        self.from_entry.pack(side="left", padx=(4, 12))
-        ttk.Label(dates, text="To").pack(side="left")
-        self.to_entry = ttk.Entry(dates, textvariable=self.to_var, width=12)
-        self.to_entry.pack(side="left", padx=4)
-        ttk.Label(dates, text="(YYYY-MM-DD, used with Custom)").pack(side="left", padx=8)
-        self.from_var.trace_add("write", self._on_period)
-        self.to_var.trace_add("write", self._on_period)
 
         buttons = ttk.Frame(frame)
-        buttons.grid(row=7, column=0, columnspan=4, sticky="w", pady=(8, 2))
-        self.check_button = ttk.Button(buttons, text="Check", command=self._on_check)
-        self.check_button.pack(side="left")
+        buttons.grid(row=6, column=0, columnspan=4, sticky="w", pady=(8, 2))
         self.sync_button = ttk.Button(buttons, text="Sync", command=self._on_sync)
-        self.sync_button.pack(side="left", padx=6)
+        self.sync_button.pack(side="left")
         self.cancel_button = ttk.Button(buttons, text="Cancel", command=self.vm.cancel)
-        self.cancel_button.pack(side="left")
-        self.hint_label = ttk.Label(frame, text="", foreground="#8a4b00")
-        self.hint_label.grid(row=8, column=0, columnspan=4, sticky="w")
-
-        self.log_text = ScrolledText(frame, height=14, width=90, state="disabled", wrap="word")
-        self.log_text.grid(row=9, column=0, columnspan=4, sticky="nsew", pady=(6, 0))
-        frame.rowconfigure(9, weight=1)
+        self.cancel_button.pack(side="left", padx=6)
+        # What the web page cannot show: pairing, choosing a company, and a server that cannot be reached.
+        self.hint_label = ttk.Label(frame, text="", foreground="#8a4b00", wraplength=560, justify="left")
+        self.hint_label.grid(row=7, column=0, columnspan=4, sticky="w")
 
     # --- handlers -----------------------------------------------------------------
 
@@ -128,11 +111,8 @@ class ConnectorApp:
         if 0 <= index < len(self.vm.entities):
             self.vm.select_entity(self.vm.entities[index].get("id"))
 
-    def _on_period(self, *_args: Any) -> None:
-        self.vm.set_period(self.fy_combo.get(), self.from_var.get(), self.to_var.get())
-
-    def _on_check(self) -> None:
-        self.vm.background(self.vm.check)
+    def _on_period(self, _event: Any = None) -> None:
+        self.vm.set_period(self.fy_combo.get())
 
     def _on_sync(self) -> None:
         self.vm.start_sync()
@@ -149,7 +129,6 @@ class ConnectorApp:
                 pass
 
     def _tick(self) -> None:
-        self._append_log(self.vm.drain_log())
         self._render()
         self._finish_pairing()
         if self.vm.needs_repair and not self._repair_prompted:
@@ -165,14 +144,6 @@ class ConnectorApp:
             if self.vm.token_present or self.vm.needs_repair:
                 self.token_var.set("")
 
-    def _append_log(self, lines: List[str]) -> None:
-        if not lines:
-            return
-        self.log_text.configure(state="normal")
-        self.log_text.insert("end", "\n".join(lines) + "\n")
-        self.log_text.see("end")
-        self.log_text.configure(state="disabled")
-
     def _apply(self, key: str, value: Any, apply: Callable[[Any], None]) -> None:
         """Touch a widget only when its desired value changed (avoids flicker and lost focus)."""
         if self._cache.get(key) != value:
@@ -185,7 +156,8 @@ class ConnectorApp:
         can_sync, reason = vm.can_sync()
 
         self._apply("status", vm.status_text(), lambda v: self.status_label.configure(text=v))
-        self._apply("hint", "" if can_sync or busy else reason, lambda v: self.hint_label.configure(text=v))
+        self._apply("hint", "\n".join(filter(None, [vm.notice, "" if can_sync or busy else reason])),
+                    lambda v: self.hint_label.configure(text=v))
 
         labels = ["{}  [{}]".format(c.name, c.guid or "no GUID") for c in vm.companies]
         index = next((i for i, c in enumerate(vm.companies) if c.guid == vm.selected_company), -1)
@@ -211,17 +183,12 @@ class ConnectorApp:
         self._apply("entity_note", "bound - locked" if vm.entity_locked else "",
                     lambda v: self.entity_note.configure(text=v))
 
-        custom = vm.period_label == CUSTOM
-        self._apply("custom", custom, lambda v: [w.configure(state="normal" if v else "disabled")
-                                                 for w in (self.from_entry, self.to_entry)])
-
         def state(enabled: bool) -> str:
             return "normal" if enabled else "disabled"
 
         self._apply("b_pair", not busy, lambda v: self.pair_button.configure(state=state(v)))
         self._apply("b_clear", not busy, lambda v: self.clear_button.configure(state=state(v)))
         self._apply("b_refresh", not busy, lambda v: self.refresh_button.configure(state=state(v)))
-        self._apply("b_check", not busy, lambda v: self.check_button.configure(state=state(v)))
         self._apply("b_sync", can_sync, lambda v: self.sync_button.configure(state=state(v)))
         self._apply("b_cancel", busy, lambda v: self.cancel_button.configure(state=state(v)))
 
@@ -242,9 +209,8 @@ def build_app(selftest: bool = False) -> int:
             messagebox.showerror("Tally Connector", str(exc), parent=root)
             root.destroy()
         return 1
-    log_path = logfile.setup(cfg.config_dir)
+    logfile.setup(cfg.config_dir)
     vm = ConnectorVM(cfg, get_store(cfg.config_dir))
-    vm._log("Debug log: {}".format(log_path or "not writable"))
     root = tk.Tk()
 
     def on_callback_error(kind, value, tb) -> None:

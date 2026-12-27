@@ -165,7 +165,7 @@ def inspect_reply(path: str) -> Optional[str]:
     if _STATUS_ZERO.search(head.lower().split("<body", 1)[0]):
         return "Tally reported an error (STATUS 0) and sent no data. Check the company is open in Tally."
     if not tail.rstrip().lower().endswith(_ENVELOPE_END):
-        return "Tally reply was incomplete. Try again; if it keeps happening, narrow the period."
+        return "Tally reply was incomplete. Try again; if it keeps happening, send connector.log to support."
     return None
 
 

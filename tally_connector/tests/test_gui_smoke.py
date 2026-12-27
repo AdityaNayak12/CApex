@@ -38,7 +38,6 @@ def test_window_builds_and_destroys(root, fake_tally, fake_api, make_cfg):
     root.update()
     app._tick()  # the first render normally comes from the 100 ms after() poll; drive it explicitly
     assert str(app.token_entry.cget("show")) == "*"
-    assert str(app.log_text.cget("state")) == "disabled"
     assert str(app.sync_button.cget("state")) == "disabled"
     assert app.fy_combo.get() == "FY {}-{:02d}".format(*_expected_fy())
     root.destroy()
@@ -66,16 +65,16 @@ def test_repair_prompt_shown_once_and_token_entry_cleared(root, fake_tally, fake
     assert app.token_var.get() == ""
 
 
-def test_log_lines_reach_the_text_widget(root, fake_tally, fake_api, make_cfg):
+def test_window_shows_the_notice_and_what_blocks_a_sync(root, fake_tally, fake_api, make_cfg):
     from tally_connector.gui import ConnectorApp
 
     vm = _vm(fake_tally, fake_api, make_cfg)
     app = ConnectorApp(root, vm, warn=lambda *a: None)
-    vm._log("hello " + "tcn_" + "k" * 40)
+    vm._notify("Cannot reach Tally. " + "tcn_" + "k" * 40)
     app._tick()
-    shown = app.log_text.get("1.0", "end")
-    assert "hello" in shown and "k" * 40 not in shown
-    assert str(app.log_text.cget("state")) == "disabled"
+    shown = app.hint_label.cget("text")
+    assert shown.startswith("Cannot reach Tally.") and "k" * 40 not in shown
+    assert "Pair the connector first" in shown
 
 
 def test_bad_config_shows_a_dialog_not_just_stdout(monkeypatch):

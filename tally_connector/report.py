@@ -42,9 +42,10 @@ class SyncReport:
         """Stop the thread, then send how the sync ended."""
         self._stop.set()
         self._changed.set()
-        if self._thread is None:
+        thread, self._thread = self._thread, None
+        if thread is None:  # nothing to report to, or already finished
             return
-        self._thread.join()
+        thread.join()
         self._state = dict(self._state, status="succeeded" if ok else "failed",
                            percent=100 if ok else self._state["percent"], message=redact(message)[:MESSAGE_CHARS])
         self._send(max_retries=3)
