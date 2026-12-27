@@ -7,7 +7,7 @@ import pytest
 
 from app.ingestion.source_common import AdapterValidationError
 from app.payroll.parsers import parse_challans, parse_ecr_pdf, parse_esi_history_pdf, parse_esi_return, parse_register
-from payroll_fixtures import ecr_statement_pdf, esi_challan_pdf, esi_history_pdf, pf_provisional_pdf, pf_receipt_pdf, table_pdf
+from payroll_fixtures import ecr_statement_pdf, esi_challan_pdf, esi_history_pdf, esi_report_pdf, pf_provisional_pdf, pf_receipt_pdf, table_pdf
 
 U1, U2, U3 = "100000000001", "100000000002", "100000000003"
 
@@ -47,13 +47,19 @@ def test_ecr_return_statement():
     _refused(parse_ecr_pdf, pf_receipt_pdf(), "not an EPFO ECR")
 
 
-def test_esi_contribution_history_and_challan():
+@pytest.mark.parametrize("pdf", [esi_history_pdf, esi_report_pdf])
+def test_esi_contribution_pdfs(pdf):
     people = [("1100000001", "ASHA K", 31, 20924, 157, "-"), ("1100000002", "RAVI", 0, 0, 0, "Left Service"), ("1100000003", "MOHAN B", 30, 26495, 199, "-")]
-    month, rows = parse_esi_history_pdf(esi_history_pdf(people))
+    month, rows = parse_esi_history_pdf(pdf(people))
     assert month == "2026-05" and [(r["ip_number"], r["name"], r["days"], r["wages"], r["ip_contribution"], r["reason"]) for r in rows] == [
         ("1100000001", "ASHA K", 31, Decimal("20924"), Decimal("157"), None), ("1100000002", "RAVI", 0, Decimal("0"), Decimal("0"), "Left Service"),
         ("1100000003", "MOHAN B", 30, Decimal("26495"), Decimal("199"), None)]
-    _refused(parse_esi_history_pdf, esi_history_pdf(people, wages=99999), "do not agree")
+    _refused(parse_esi_history_pdf, pdf(people, wages=99999), "do not agree")
+    _refused(parse_esi_history_pdf, pdf([people[0], people[0]]), "twice")
+    _refused(parse_esi_history_pdf, pf_receipt_pdf(), "not an ESIC contribution history")
+
+
+def test_esi_challan():
     [challan] = parse_challans(esi_challan_pdf(), "esi.pdf", "esi")
     assert (challan["trrn"], challan["month"], challan["paid_on"], challan["total"], challan["ac1"]) == ("04226100000001", "2026-05", date(2026, 6, 10), Decimal("720"), None)
     _refused(parse_challans, esi_challan_pdf(status="Transaction Failed"), "Transaction Failed")

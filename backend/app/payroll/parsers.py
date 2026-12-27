@@ -259,10 +259,10 @@ def parse_esi_return(content: bytes, filename: str | None = None) -> list[dict[s
 
 
 def parse_esi_history_pdf(content: bytes) -> tuple[str, list[dict[str, Any]]]:
-    """The wage month and insured-person rows of the ESIC contribution history PDF, shaped like parse_esi_return's rows."""
+    """The wage month and insured-person rows of the ESIC contribution history or monthly contribution report PDF, shaped like parse_esi_return's rows."""
     month, rows = read_esi_history(content)
     if len({row["ip_number"] for row in rows}) != len(rows):
-        raise AdapterValidationError("An IP number appears twice in this contribution history.")
+        raise AdapterValidationError("An IP number appears twice in this PDF.")
     return parse_month(month), [{**row, "days": int(row["days"])} for row in rows]
 
 

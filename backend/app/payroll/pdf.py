@@ -1,9 +1,9 @@
 """PDF readers for PF and ESI: the EPFO payment receipt, provisional challan and ECR return statement, the ESIC paid
-challan and contribution history, and plain one-line-per-row tables. Each reader checks what it read against the totals
+challan, contribution history and monthly contribution report, and plain one-line-per-row tables. Each reader checks what it read against the totals
 printed in the document, so a misread is rejected and never stored.
 
-shortcut: the EPFO layouts come from real March 2026 downloads; the ESIC ones come from published copies, read as text
-only, not from a file run through this reader. Check them on the first real ESIC PDF and adjust the labels here.
+shortcut: every layout comes from real March 2026 downloads except the ESIC contribution history, which comes from published
+copies, read as text only. Check it on the first real one and adjust the labels here.
 """
 
 from __future__ import annotations
@@ -147,21 +147,38 @@ def read_ecr(content: bytes) -> tuple[str, list[dict[str, Any]]]:
     return month, rows
 
 
+def _checked_esi_rows(rows: list[dict[str, Any]], text: str, totals_agree: bool) -> list[dict[str, Any]]:
+    if not rows or len(rows) != len(re.findall(r"(?<!\d)\d{10}(?!\d)", text)) or not totals_agree:
+        raise AdapterValidationError(f"{len(rows)} insured persons were read, which do not agree with the totals in the PDF. Upload the ESIC contribution file (XLSX or CSV) instead.")
+    return rows
+
+
 def _esi_rows(text: str) -> list[dict[str, Any]]:
     member = re.compile(r"(?<!\d)(\d{10})\s+((?:(?!\d{10})[^\d])+?)\s+(\d{1,2})\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})(?:\s*([A-Za-z][A-Za-z /]*))?")
     rows = [{"ip_number": found[1], "name": " ".join(found[2].split()), "days": found[3], "wages": _number(found[4]), "ip_contribution": _number(found[5]),
              "reason": (found[6] or "").strip() or None, "source_row_number": number} for number, found in enumerate(member.finditer(text), 1)]
     printed = {_number(value) for value in re.findall(r"(?<![\d.,])[\d,]*\d\.\d{2}(?!\d)", member.sub(" ", text))}
     sums = {sum((row[key] for row in rows), ZERO) for key in ("wages", "ip_contribution")}
-    if not rows or len(rows) != len(re.findall(r"(?<!\d)\d{10}(?!\d)", text)) or not sums <= printed:
-        raise AdapterValidationError(f"{len(rows)} insured persons were read, which do not agree with the totals in the contribution history. Upload the ESIC contribution file (XLSX or CSV) instead.")
-    return rows
+    return _checked_esi_rows(rows, text, sums <= printed)
+
+
+def _esi_report_rows(text: str) -> list[dict[str, Any]]:
+    """The report stores each line's cells right to left, so its text runs: contribution, reason, is-disabled, wages, days, name, serial, IP number."""
+    member = re.compile(r"(?m)^([\d,]+\.\d{2})(\D*?)([\d,]+\.\d{2})(\d{1,2})(\D+?)\d{1,5}\s+(\d{10})(?!\d)")
+    rows = [{"ip_number": found[6], "name": " ".join(found[5].split()), "days": found[4], "wages": _number(found[3]), "ip_contribution": _number(found[1]),
+             "reason": " ".join(found[2].split()).strip("- ") or None, "source_row_number": number} for number, found in enumerate(member.finditer(text), 1)]
+    # Spaces are dropped because the text has stray ones inside some of the printed totals.
+    totals = re.findall(r"TotalIPContribution:([\d,]+\.\d{2})([\d,]+\.\d{2})TotalMonthlyWages", "".join(text.split()))
+    printed = [sum((_number(total[i]) for total in totals), ZERO) for i in (0, 1)]
+    return _checked_esi_rows(rows, text, bool(totals) and printed == [sum((row[key] for row in rows), ZERO) for key in ("ip_contribution", "wages")])
 
 
 def read_esi_history(content: bytes) -> tuple[str, list[dict[str, Any]]]:
-    """The wage month and insured-person rows of the ESIC contribution history."""
+    """The wage month and insured-person rows of the ESIC contribution history or monthly contribution report."""
     plain, layout = _texts(content)
-    month = _month(plain, r"Contribution\s+History\s+Of\s+\d+\s+for\s+([A-Za-z]{3,9}[- ]?\d{4})", "an ESIC contribution history")
+    if report := re.search(r"Monthly\s+Contribution\s+Details\s*\([^)]*\)\s*for\s+the\s+month\s+of\s+([A-Za-z]{3,9}[- ]?\d{4})", plain):
+        return report[1], _esi_report_rows(plain)
+    month = _month(plain, r"Contribution\s+History\s+Of\s+\d+\s+for\s+([A-Za-z]{3,9}[- ]?\d{4})", "an ESIC contribution history or monthly contribution report")
     try:
         return month, _esi_rows(plain)
     except AdapterValidationError:
