@@ -14,7 +14,6 @@ import {
   scrutinyBlocked,
   severityBucket,
   stageFor,
-  summarizeFindings,
   summaryFromCounts,
   toFindingView,
   voucherLabel,
@@ -132,15 +131,6 @@ test("filterFindings applies severity, status, pack and search", () => {
   assert.equal(filterFindings(vs, { sev: "All", st: "All", pack: "All", q: "x_rule" }).length, 1);
 });
 
-test("summarizeFindings counts open / closed / client_query / unassigned", () => {
-  const vs = mergeFindings(
-    [api({ id: 1, status: "open" }), api({ id: 2, status: "client_query" }), api({ id: 3, status: "resolved" }), api({ id: 4, status: "investigating" })],
-    [],
-    labels,
-  );
-  assert.deepEqual(summarizeFindings(vs), { open: 3, closed: 1, awaitingClient: 1, unassigned: 1 });
-});
-
 test("notes parse and append", () => {
   assert.deepEqual(parseNotes(null), []);
   assert.deepEqual(parseNotes("a\n\n b \n\n\nc"), ["a", "b", "c"]);
@@ -174,9 +164,9 @@ test("truncationNotice speaks only when the server cut a list", async () => {
   assert.equal(truncationNotice([{ rows: new Array(5000), total: 7342 }, { rows: [1], total: 1 }]), "Showing 5,001 of 7,343 findings. Filters and search cover only the rows shown.");
 });
 
-test("summaryFromCounts matches summarizeFindings on the same counts", () => {
-  assert.deepEqual(summaryFromCounts({ open: 3, assigned: 1, client_query: 2, resolved: 4, false_positive: 1 }), { open: 6, closed: 5, awaitingClient: 2, unassigned: 3 });
-  assert.deepEqual(summaryFromCounts({}), { open: 0, closed: 0, awaitingClient: 0, unassigned: 0 });
+test("summaryFromCounts splits open, closed and awaiting client", () => {
+  assert.deepEqual(summaryFromCounts({ open: 3, assigned: 1, client_query: 2, resolved: 4, false_positive: 1 }), { open: 6, closed: 5, awaitingClient: 2 });
+  assert.deepEqual(summaryFromCounts({}), { open: 0, closed: 0, awaitingClient: 0 });
 });
 
 test("voucherLabel says how many refs the slim list left out", () => {

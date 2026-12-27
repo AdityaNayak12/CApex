@@ -234,22 +234,12 @@ export function filterFindings(rows: FindingView[], f: FindingFilters): FindingV
 
 const OPEN_STATES = ["open", "assigned", "investigating", "client_query"];
 
-export function summarizeFindings(rows: FindingView[]) {
-  const open = rows.filter((r) => OPEN_STATES.includes(r.status)).length;
-  return {
-    open,
-    closed: rows.length - open,
-    awaitingClient: rows.filter((r) => r.status === "client_query").length,
-    unassigned: rows.filter((r) => r.status === "open").length,
-  };
-}
-
-// Same four counts as summarizeFindings, from the server's totals when the list was capped.
+/** The status cards, from the server's totals so they stay right when the list is capped. */
 export function summaryFromCounts(byStatus: Record<string, number>) {
   const count = (state: string) => byStatus[state] ?? 0;
   const total = Object.values(byStatus).reduce((n, c) => n + c, 0);
   const open = OPEN_STATES.reduce((n, state) => n + count(state), 0);
-  return { open, closed: total - open, awaitingClient: count("client_query"), unassigned: count("open") };
+  return { open, closed: total - open, awaitingClient: count("client_query") };
 }
 
 // The backend keeps one auditor_notes string per finding; separate notes are blank-line separated entries.
