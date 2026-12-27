@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { getPlanningHistory, type AuthFetch } from "../audit-api";
-import { Card } from "./ui/bits";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { historyLabel, isPlanningActivity, utcDate } from "../lib/live/planning";
 import type { EngagementActivity } from "../types";
@@ -26,7 +25,7 @@ export function PlanningHistory({ authFetch, engagementId, version }: { authFetc
   const rows = loaded?.rows ?? [];
   const shown = showAll ? rows : rows.slice(0, SHOWN);
   return (
-    <Card title="History" action={rows.length > 0 ? <span className="text-[12px] text-muted-foreground">{rows.length} change{rows.length === 1 ? "" : "s"}</span> : undefined}>
+    <>
       {!loaded ? (
         <div className="text-[12px] text-muted-foreground">Loading history…</div>
       ) : loaded.error ? (
@@ -53,6 +52,6 @@ export function PlanningHistory({ authFetch, engagementId, version }: { authFetc
           {showAll ? "Show fewer" : `Show all ${rows.length}`}
         </button>
       )}
-    </Card>
+    </>
   );
 }
