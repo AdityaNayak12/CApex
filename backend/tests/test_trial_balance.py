@@ -348,6 +348,11 @@ def test_headers_written_without_spaces_are_read():
     }
 
 
+def test_movement_is_not_taken_as_the_closing_balance_when_that_column_is_unknown():
+    mapping = detect_trial_balance_mapping(_broker_sheet("NetDebit", "NetCredit"), "tb.xlsx")
+    assert (mapping.closing, mapping.movement) == ({}, {"dr": 4, "cr": 5})
+
+
 def test_working_columns_beside_the_table_do_not_hide_group_headings():
     rows, _layout = read_trial_balance_xlsx(_xlsx([
         ["Acc. #", "A/c Name", "Opening Balance", "Debit", "Credit", "Change", "Closing Balance"],
