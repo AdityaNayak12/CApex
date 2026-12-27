@@ -4,7 +4,6 @@ from typing import Optional
 
 import requests
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
-from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -13,7 +12,7 @@ from app.audit.activity import require_auditor
 from app.auth.connector_auth import get_connector_token, mint_token, require_token_manager
 from app.auth.security import get_current_user
 from app.db.models import ConnectorToken, Entity, Organization, User
-from app.db.session import get_db
+from app.db.session import StreamAfterDb, get_db
 from app.ingestion import connector_upload
 from app.jobs.models import BackgroundJob
 from app.clock import utcnow
@@ -244,7 +243,7 @@ def get_import_job(
 
 
 @router.get("/download")
-def download_connector(current_user: User = Depends(get_current_user)):
+def download_connector(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Stream TallyConnector.exe from the private repo's release, so staff never need GitHub access."""
     require_auditor(current_user)
     token = settings.connector_github_token()
@@ -284,4 +283,5 @@ def download_connector(current_user: User = Depends(get_current_user)):
     response_headers = {"Content-Disposition": f'attachment; filename="{CONNECTOR_EXE}"'}
     if upstream.headers.get("Content-Length"):
         response_headers["Content-Length"] = upstream.headers["Content-Length"]
-    return StreamingResponse(body(), media_type="application/octet-stream", headers=response_headers)
+    db.close()
+    return StreamAfterDb(body(), media_type="application/octet-stream", headers=response_headers)

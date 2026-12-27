@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -36,7 +36,7 @@ from app.auth.security import get_current_user
 from app.audit.planning import AuditTask, Engagement, EngagementMember
 from app.clock import utcnow
 from app.db.models import AuditException, Entity, JournalEntry, User
-from app.db.session import get_db
+from app.db.session import FileAfterDb, get_db
 from app.errors import public_detail
 from app.routers.engagements import PersonResponse
 
@@ -533,6 +533,16 @@ def upload_version(
     return _file_response(db, row)
 
 
+def _send_version(db: Session, version: EvidenceVersion) -> FileAfterDb:
+    path = _storage_path(version.storage_key)
+    if not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence content not found")
+    # FileResponse writes Content-Disposition itself, RFC 5987-encoding names that are not plain ASCII.
+    response = FileAfterDb(path, media_type=version.media_type, filename=version.original_filename, headers={"X-Content-Type-Options": "nosniff"})
+    db.close()
+    return response
+
+
 @router.get("/engagements/{engagement_id}/evidence/files/{file_id}/download")
 def download_file(engagement_id: int, file_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
@@ -540,11 +550,7 @@ def download_file(engagement_id: int, file_id: int, db: Session = Depends(get_db
     version = db.scalar(select(EvidenceVersion).where(EvidenceVersion.evidence_file_id == row.id).order_by(EvidenceVersion.version_number.desc()))
     if version is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence version not found")
-    path = _storage_path(version.storage_key)
-    if not path.is_file():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence content not found")
-    # FileResponse writes Content-Disposition itself, RFC 5987-encoding names that are not plain ASCII.
-    return FileResponse(path, media_type=version.media_type, filename=version.original_filename, headers={"X-Content-Type-Options": "nosniff"})
+    return _send_version(db, version)
 
 
 @router.get("/engagements/{engagement_id}/evidence/versions/{version_id}/download")
@@ -553,11 +559,7 @@ def download_version(engagement_id: int, version_id: int, db: Session = Depends(
     version = db.scalar(select(EvidenceVersion).where(EvidenceVersion.id == version_id, EvidenceVersion.engagement_id == engagement.id, EvidenceVersion.organization_id == engagement.organization_id))
     if version is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence version not found")
-    path = _storage_path(version.storage_key)
-    if not path.is_file():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence content not found")
-    # FileResponse writes Content-Disposition itself, RFC 5987-encoding names that are not plain ASCII.
-    return FileResponse(path, media_type=version.media_type, filename=version.original_filename, headers={"X-Content-Type-Options": "nosniff"})
+    return _send_version(db, version)
 
 
 @router.get("/engagements/{engagement_id}/evidence/requests", response_model=list[EvidenceRequestResponse])
