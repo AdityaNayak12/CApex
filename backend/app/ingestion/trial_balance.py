@@ -329,24 +329,30 @@ def _read_rows(rows: list[tuple[Any, ...]], mapping: TrialBalanceMapping | None 
 
     # Working columns added to the right of the table (a 'Difference' check) are not part of a heading row.
     table_width = max(name_col, code_col or 0, *opening.values(), *closing.values(), *mapping.movement.values()) + 1
+    coded = code_col is not None and any(len(row) > max(name_col, code_col) and row[code_col] not in (None, "") and row[name_col] for row in rows[first_data:])
     result: list[TrialBalanceRow] = []
     section: str | None = None  # without a Group column, the heading row above a ledger is its group
+    parent: str | None = None  # the heading above that one, when ledger headings stand in the name column
     statement: str | None = None  # and the last 'Assets' / 'Liability' / 'Income' / 'Expense' heading is its section
     for row_number, row in enumerate(rows[first_data:], first_data + 1):
         values = list(row)
         name = str(values[name_col]).strip() if name_col < len(values) and values[name_col] is not None else ""
+        heading = None if group_cols else _section_heading(values[:table_width])
+        if heading and (coded or not name) and _section_side(heading):
+            statement = heading
         if not name:
-            if not group_cols:
-                section = _section_heading(values[:table_width]) or section
-                if section and _section_side(section):
-                    statement = section
+            if heading:
+                section = parent = heading
             continue
         code = values[code_col] if code_col is not None and code_col < len(values) else None
         if normalise_name(name) in _TOTAL_NAMES or (code_col is not None and code in (None, "") and _label(name).endswith(" total")):
             continue  # 'Sub Group Day Total', 'Grand Day Total': subtotal rows carry no account code
+        if heading and coded:
+            section = heading  # a name with no code and no figures, where ledgers have codes, is a heading
+            continue
         levels = [values[i] for i in group_cols if i < len(values) and values[i] is not None and str(values[i]).strip()]
         group = levels[-1] if levels else (section if not group_cols else None)  # the deepest level of a hierarchy
-        headings = [str(level) for level in reversed(levels)] if group_cols else [h for h in (section, statement) if h]
+        headings = [str(level) for level in reversed(levels)] if group_cols else [h for h in (section, parent, statement) if h]
         if isinstance(code, float) and code.is_integer():
             code = int(code)
         debits, credits = _read_movement(values, mapping.movement, row_number)
