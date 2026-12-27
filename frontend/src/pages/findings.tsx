@@ -111,7 +111,7 @@ export default function FindingsPage() {
         <Stat label="Open findings" value={serverSummary ? open : "—"} tone="critical" sub={`${closed} closed (resolved / accepted / false positive)`} />
         <Stat label="Open exposure" value="—" sub="Sum of amounts on unresolved findings" />
         <Stat label="Awaiting client" value={serverSummary ? summary.awaitingClient : "—"} tone="high" sub="client_query state" />
-        <Stat label="Unassigned" value={serverSummary ? summary.unassigned : "—"} sub="Assign to a preparer to start" />
+        <Stat label="Unassigned" value={serverSummary ? serverSummary.unassigned : "—"} sub="Assign to a preparer to start" />
       </div>
       {serverSummary && serverSummary.unmapped_ledgers > 0 && (
         <div role="status" className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-high/40 bg-high/5 p-3 text-[12px]">

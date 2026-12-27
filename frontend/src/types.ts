@@ -73,6 +73,7 @@ export interface FindingsSummary {
   unmapped_ledgers: number;
   by_status: Record<string, number>;
   by_severity: Record<string, number>;
+  unassigned: number;
 }
 
 export interface ScrutinyRunSummary {

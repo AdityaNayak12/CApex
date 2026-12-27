@@ -1,7 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import event
+from sqlalchemy import event, select
 
 from app.audit.evidence import EvidenceFile, EvidenceLink
 from app.audit.planning import Engagement
@@ -88,7 +88,26 @@ def test_summary_counts_every_finding_and_maps_legacy_status():
     client, engagement_id, headers = _client(5)
     summary = client.get(f"/engagements/{engagement_id}/findings/summary", headers=headers)
     assert summary.status_code == 200
-    assert summary.json() == {"total": 5, "by_status": {"open": 5}, "by_severity": {"warning": 5}, "unmapped_ledgers": 0}
+    assert summary.json() == {"total": 5, "by_status": {"open": 5}, "by_severity": {"warning": 5}, "unassigned": 5, "unmapped_ledgers": 0}
+
+
+def test_unassigned_counts_open_findings_with_nobody_on_them():
+    from conftest import TestingSessionLocal
+
+    client, engagement_id, headers = _client(6)
+    with TestingSessionLocal() as db:
+        engagement = db.get(Engagement, engagement_id)
+        user = db.scalar(select(User).where(User.organization_id == engagement.organization_id))
+        rows = db.scalars(select(AuditException).where(AuditException.entity_id == engagement.entity_id).order_by(AuditException.id)).all()
+        # rows[1] keeps the old "PENDING" status and rows[0] stays open: both have nobody on them.
+        rows[2].assignee_id = user.id  # open, but someone has it
+        rows[3].status, rows[3].assignee_id = "assigned", user.id
+        rows[4].status = "client_query"  # still open, nobody on it
+        rows[5].status = "resolved"  # closed, so it needs nobody
+        db.commit()
+    summary = client.get(f"/engagements/{engagement_id}/findings/summary", headers=headers).json()
+    assert summary["by_status"]["open"] == 3
+    assert summary["unassigned"] == 3
 
 
 def _mixed_findings():

@@ -86,6 +86,7 @@ class FindingSummary(BaseModel):
     total: int
     by_status: dict[str, int]
     by_severity: dict[str, int]
+    unassigned: int  # still open with nobody on it; status alone cannot say, as an open finding can have an assignee
     unmapped_ledgers: int = 0  # the engagement's own books; a branch's gaps show on the branch's engagement
 
 
@@ -259,11 +260,15 @@ def findings_summary(
     engagement = get_engagement(db, engagement_id, current_user)
     scoped = _queue_scope(db, engagement, branch_entity_id)[1].order_by(None).subquery()
     by_status: dict[str, int] = {}
-    for state, count in db.execute(select(scoped.c.status, func.count()).group_by(scoped.c.status)):
+    unassigned = 0
+    nobody = func.count().filter(scoped.c.assignee_id.is_(None))
+    for state, count, without_assignee in db.execute(select(scoped.c.status, func.count(), nobody).group_by(scoped.c.status)):
         normalized = LEGACY_FINDING_STATES.get(state, state)
         by_status[normalized] = by_status.get(normalized, 0) + count
+        if state in OPEN_STATES:
+            unassigned += without_assignee
     by_severity = {sev: count for sev, count in db.execute(select(scoped.c.severity, func.count()).group_by(scoped.c.severity))}
-    return FindingSummary(total=sum(by_status.values()), by_status=by_status, by_severity=by_severity, unmapped_ledgers=unmapped_ledger_count(db, engagement))
+    return FindingSummary(total=sum(by_status.values()), by_status=by_status, by_severity=by_severity, unassigned=unassigned, unmapped_ledgers=unmapped_ledger_count(db, engagement))
 
 
 @router.get("/engagements/{engagement_id}/findings/correction-request")
