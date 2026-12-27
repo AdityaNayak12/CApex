@@ -1,8 +1,8 @@
-"""PDF readers for PF and ESI: the EPFO payment receipt, provisional challan and ECR return statement, the ESIC paid
+"""PDF readers for PF and ESI: the EPFO payment receipt, provisional challan and ECR (return statement and the older Electronic Challan cum Return), the ESIC paid
 challan, contribution history and monthly contribution report, and plain one-line-per-row tables. Each reader checks what it read against the totals
 printed in the document, so a misread is rejected and never stored.
 
-shortcut: every layout comes from real March 2026 downloads except the ESIC contribution history, which comes from published
+shortcut: every layout comes from real March 2026 downloads (the older ECR from April 2025) except the ESIC contribution history, which comes from published
 copies, read as text only. Check it on the first real one and adjust the labels here.
 """
 
@@ -21,6 +21,7 @@ ZERO = Decimal("0")
 AMOUNT = r"\d[\d,]*(?:\.\d{1,2})?"
 ACCOUNTS = ("ac1", "ac2", "ac10", "ac21", "ac22")
 ECR_NUMBERS = ("gross_wages", "epf_wages", "eps_wages", "edli_wages", "ee_share", "eps_share", "er_share", "refund", "ncp_days")
+OLDER_ECR_NUMBERS = (*ECR_NUMBERS[:7], "ncp_days", "refund")
 
 
 def is_pdf(content: bytes) -> bool:
@@ -126,13 +127,41 @@ def _month(text: str, pattern: str, what: str) -> str:
     return found[1]
 
 
-def read_ecr(content: bytes) -> tuple[str, list[dict[str, Any]]]:
-    """The wage month and member rows of the EPFO return statement."""
-    text, _ = _texts(content)
-    month = _month(text, r"RETURN STATEMENT\s*\([^)]*\)\s*:\s*([A-Za-z]{3,9} \d{4})", "an EPFO ECR return statement")
-    kind = re.search(r"RETURN STATEMENT\s*\(\s*([^)]*?)\s*\)", text)[1]
-    if kind.casefold() != "regular return":
+def _regular(kind: str) -> None:
+    if kind.casefold() not in ("regular return", "ecr"):
         raise AdapterValidationError(f"This is a '{kind}'. Only the regular return can be loaded for a month.")
+
+
+def _checked_ecr_rows(rows: list[dict[str, Any]], agree: Callable[[list[Decimal]], bool]) -> list[dict[str, Any]]:
+    """`agree` gets the member count and the employee, pension, employer and refund sums."""
+    count, *sums = [Decimal(len(rows)), *(sum((row[key] for row in rows), ZERO) for key in ("ee_share", "eps_share", "er_share", "refund"))]
+    if not rows or not agree([count, *sums]):
+        raise AdapterValidationError(f"{count} members were read with contributions of {sums[0]}, {sums[1]} and {sums[2]}, which do not agree with the totals in the statement. Upload the ECR text file instead.")
+    return rows
+
+
+def _older_ecr(plain: str, layout: str) -> tuple[str, list[dict[str, Any]]]:
+    """The "Electronic Challan cum Return" the portal gave before the return statement."""
+    month = _field(layout, "Wage Month", r"[A-Za-z]{3,9}[- ]\d{4}", "The wage month")
+    _regular(_month(layout, r"ECR Type[ \t]+(\S[^\n]*?)[ \t]*\n", "an EPFO ECR"))
+    # A name wrapped over three lines puts the UAN one line below its amounts. Every member has one of each, so pair them in order.
+    uans = re.findall(r"(?<!\w)\d{12}(?!\d)", layout)
+    amounts = re.findall(rf"(?:#?{AMOUNT}[ \t]+){{8}}{AMOUNT}", layout)
+    names = {uan: " ".join(name.split()) for uan, name in re.findall(rf"(\d{{12}})\D+(?:{AMOUNT}\s+){{2}}{AMOUNT}(\D+?)\s-\s", plain)}
+    rows = [{"uan": uan, "name": names.get(uan), **dict(zip(OLDER_ECR_NUMBERS, (_number(cell.lstrip("#")) for cell in cells.split()))), "source_row_number": number}
+            for number, (uan, cells) in enumerate(zip(uans, amounts), 1)]
+    printed = re.search(rf"Total Members\s+({AMOUNT}).*?Total EPF Contribution\s+({AMOUNT})\s*Total EPS Contribution\s+({AMOUNT})\s*"
+                        rf"Total EPF-EPS Contribution\s+({AMOUNT})\s*Total Refund Advance\s+({AMOUNT})", layout, re.S)
+    return month, _checked_ecr_rows(rows, lambda sums: len(uans) == len(amounts) and printed is not None and sums == [_number(total) for total in printed.groups()])
+
+
+def read_ecr(content: bytes) -> tuple[str, list[dict[str, Any]]]:
+    """The wage month and member rows of the EPFO return statement or the older Electronic Challan cum Return."""
+    text, layout = _texts(content)
+    if re.search(r"ELECTRONIC\s+CHALLAN\s+CUM\s+RETURN", text):
+        return _older_ecr(text, layout)
+    month = _month(text, r"RETURN STATEMENT\s*\([^)]*\)\s*:\s*([A-Za-z]{3,9} \d{4})", "an EPFO ECR return statement")
+    _regular(re.search(r"RETURN STATEMENT\s*\(\s*([^)]*?)\s*\)", text)[1])
     # The name before the UAN can wrap over lines and run into the serial number, so take the UAN repository name after it.
     member = re.compile(rf"(\d{{12}})\s+(\S[^\n]*?)\s+((?:#?{AMOUNT}\s+){{8}}{AMOUNT})[ \t]*$", re.M)
     rows = []
@@ -140,11 +169,8 @@ def read_ecr(content: bytes) -> tuple[str, list[dict[str, Any]]]:
         values = dict(zip(ECR_NUMBERS, (_number(cell.lstrip("#")) for cell in found[3].split())))
         rows.append({"uan": found[1], "name": found[2], **values, "source_row_number": number})
     printed = {_number(line) for line in re.findall(rf"(?m)^[ \t]*({AMOUNT})[ \t]*$", member.sub(" ", text))}
-    sums = [sum((row[key] for row in rows), ZERO) for key in ("ee_share", "eps_share", "er_share", "refund")]
     # The header's labels and values come apart in the text, so look for each figure and not for its label.
-    if not rows or not {Decimal(len(rows)), *sums} <= printed:
-        raise AdapterValidationError(f"{len(rows)} members were read with contributions of {sums[0]}, {sums[1]} and {sums[2]}, which do not agree with the totals in the statement. Upload the ECR text file instead.")
-    return month, rows
+    return month, _checked_ecr_rows(rows, lambda sums: set(sums) <= printed)
 
 
 def _checked_esi_rows(rows: list[dict[str, Any]], text: str, totals_agree: bool) -> list[dict[str, Any]]:

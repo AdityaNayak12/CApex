@@ -100,6 +100,33 @@ def ecr_statement_pdf(members, *, month="May 2026", kind="Regular Return", count
     return cells_pdf([lines])
 
 
+def older_ecr_pdf(members, *, month="MAY-2025", kind="ECR", ee_total=None):
+    """The "Electronic Challan cum Return" the portal gave before the return statement; members as in ecr_text. Cells are drawn in the
+    real file's order, and a name wrapped over three lines ('|') has its amounts one line above its UAN, as there."""
+    rows = [line.split("#~#") for line in ecr_text(members).decode().splitlines()]
+    ee, eps, er = (sum(int(row[i]) for row in rows) for i in (6, 7, 8))
+    head = [[(300, "ELECTRONIC CHALLAN CUM RETURN (ECR)")], [(30, "Wage Month"), (250, month), (500, "Return Month"), (700, "JUN-2025")], [(500, "ECR Type"), (700, kind)],
+            [(30, "Total Members"), (250, len(rows))], [(30, "Total EPF Contribution"), (250, f"{ee_total or ee:,}"), (500, "Total EPS Contribution"), (700, f"{eps:,}")],
+            [(30, "Total EPF-EPS Contribution"), (250, f"{er:,}"), (500, "Total Refund Advance"), (700, 0)]]
+    out = io.BytesIO()
+    pdf = canvas.Canvas(out, pagesize=(1000, 800))
+    pdf.setFont("Helvetica", 8)
+    cells = [(x, 14 * number, text) for number, line in enumerate(head) for x, text in line]
+    top = 14 * len(head)
+    for serial, (uan, name, *values) in enumerate(rows, 1):
+        gross, epf, eps_wages, edli, ee, eps, er, ncp, refund = (f"{int(value):,}" for value in values)
+        parts = name.split("|")
+        middle = top + 14 * (len(parts) // 2 if len(parts) > 2 else 0)
+        cells += [(330, top, gross), *((150, top + 14 * i, part) for i, part in enumerate(parts)), (520, top, eps), (480, top, ee), (30, middle, serial), (60, middle, uan), (900, middle, "N.A."),
+                  (370, top, epf), (600, top, ncp), (450, top, edli), *((240, top + 14 * i, part) for i, part in enumerate(parts)), (700, middle, "-"),
+                  (410, top, eps_wages), (640, top, refund), (560, top, er), (760, middle, "-"), (820, middle, "-")]
+        top += 14 * len(parts)
+    for x, down, text in cells:
+        pdf.drawString(x, 770 - down, str(text))
+    pdf.save()
+    return out.getvalue()
+
+
 def esi_history_pdf(rows, *, month="May2026", wages=None):
     """rows: (ip_number, name, days, wages, ip_contribution, reason); columns as in the ESIC contribution history."""
     totals = [f"{value:,.2f}" for value in (sum(row[4] for row in rows), 0, 0, 0, wages if wages is not None else sum(row[3] for row in rows))]
