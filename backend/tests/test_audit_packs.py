@@ -184,6 +184,7 @@ def test_partner_or_admin_can_approve_issue_and_lock_with_explicit_opinion(sessi
     approved = service.approve(pack.id, actor=signer)
     assert approved.partner_approved_at is not None
     assert approved.partner_approved_by_user_id == signer.id
+    assert not hasattr(approved, "_allow_transition")  # one use only: the flush that approved it takes the permission away
     issued = service.issue(pack.id, actor=signer)
     assert issued.status == "issued"
     assert issued.issued_by_user_id == signer.id

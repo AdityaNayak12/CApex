@@ -474,7 +474,7 @@ class AuditPackService:
 
 @event.listens_for(Session, "after_flush")
 def _clear_pack_transition_marker(session: Session, flush_context) -> None:
-    for row in session.identity_map.values():
+    for row in session.dirty:  # see _clear_lock_transition_markers in controls.py
         if isinstance(row, AuditPack) and hasattr(row, "_allow_transition"):
             delattr(row, "_allow_transition")
 

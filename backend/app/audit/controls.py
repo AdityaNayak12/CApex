@@ -201,7 +201,7 @@ def _guard_engagement_lock_boundary(session: Session, flush_context, instances) 
 
 @event.listens_for(Session, "after_flush")
 def _clear_lock_transition_markers(session: Session, flush_context) -> None:
-    for target in session.identity_map.values():
+    for target in session.dirty:  # a marked row is always a changed one, and reading every loaded row made each flush slower as the client grew
         if isinstance(target, Engagement) and hasattr(target, "_allow_lock_transition"):
             delattr(target, "_allow_lock_transition")
 
