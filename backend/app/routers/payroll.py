@@ -247,7 +247,7 @@ def upload_register(engagement_id: int, response: Response, files: list[UploadFi
 
 @router.post(PREFIX + "/returns", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
 def upload_return(engagement_id: int, scheme: Scheme, response: Response, file: UploadFile = File(...), wage_month: str | None = Form(None), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """One month's return. The portal PDF (ECR return statement or ESIC contribution history) names its wage month;
+    """One month's return. The portal PDF (ECR return statement, ESIC contribution history or monthly contribution report) names its wage month;
     an ECR 2.0 text file or an ESIC contribution file does not, so wage_month is required with those."""
     engagement = _engagement(db, engagement_id, current_user)
     try:

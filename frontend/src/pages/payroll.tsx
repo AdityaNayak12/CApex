@@ -478,7 +478,7 @@ export default function PayrollPage() {
                     <FileDrop
                       accept={wageMonth ? (scheme === "pf" ? ".pdf,.txt" : ".pdf,.csv,.xlsx") : ".pdf"}
                       disabled={busy}
-                      hint={scheme === "pf" ? "ECR statements from the EPFO portal (PDF), any number at once. For an ECR 2.0 text file, set its wage month first." : "ESIC contribution history (PDF), any number at once. For a monthly contribution file (XLSX, CSV), set its wage month first."}
+                      hint={scheme === "pf" ? "ECR statements from the EPFO portal (PDF), any number at once. For an ECR 2.0 text file, set its wage month first." : "ESIC contribution history or monthly contribution details (PDF), any number at once. For a monthly contribution file (XLSX, CSV), set its wage month first."}
                       onFiles={(files, skipped) => upload(labels.returnName, files, skipped, () => uploadReturns(files))}
                     />
                   </div>

@@ -214,7 +214,7 @@ def _pf_dues(pack: RulePack, ecr: list[Mapping[str, Any]] | None, rows: list[Map
 
 
 def esi_share(wages: Decimal, rate: Decimal) -> Decimal:
-    """ESI contributions are rounded up to the next rupee."""
+    """ESI contributions are rounded up to the next rupee: the employee share per person, the employer share once on the month's total wages, as the ESIC portal does."""
     return (wages * rate).quantize(Decimal("1"), rounding=ROUND_CEILING)
 
 
@@ -297,12 +297,12 @@ def compute_esi(pack: RulePack, register: list[Mapping[str, Any]], returns: Mapp
 
         if filed is not None:
             employee_share = sum((esi_share(m["wages"], ee_rate) for m in filed), ZERO)
-            employer_share = sum((esi_share(m["wages"], er_rate) for m in filed), ZERO)
+            employer_share = esi_share(sum((m["wages"] for m in filed), ZERO), er_rate)
         elif not has_register:
             employee_share, employer_share = from_books
         else:
             employee_share = sum((r["employee_esi"] for r in covered), ZERO)
-            employer_share = sum((esi_share(r["gross"], er_rate) for r in covered), ZERO)
+            employer_share = esi_share(sum((r["gross"] for r in covered), ZERO), er_rate)
         due_total = employee_share + employer_share
         deposit = _deposits(pack, month, due_total=due_total, employee_share=employee_share, paid=paid, as_of=as_of,
                             exceptions=exceptions, disallowances=disallowances, provisional=provisional.get(month, ()))
