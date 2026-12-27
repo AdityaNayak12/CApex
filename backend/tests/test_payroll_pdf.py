@@ -7,7 +7,7 @@ import pytest
 
 from app.ingestion.source_common import AdapterValidationError
 from app.payroll.parsers import parse_challans, parse_ecr_pdf, parse_esi_history_pdf, parse_esi_return, parse_register
-from payroll_fixtures import ecr_statement_pdf, esi_challan_pdf, esi_history_pdf, esi_report_pdf, pf_provisional_pdf, pf_receipt_pdf, table_pdf
+from payroll_fixtures import ecr_statement_pdf, esi_challan_pdf, esi_history_pdf, esi_report_pdf, older_ecr_pdf, pf_provisional_pdf, pf_receipt_pdf, table_pdf
 
 U1, U2, U3 = "100000000001", "100000000002", "100000000003"
 
@@ -45,6 +45,18 @@ def test_ecr_return_statement():
     _refused(parse_ecr_pdf, ecr_statement_pdf(members, kind="Supplementary Return"), "Supplementary Return")
     _refused(parse_ecr_pdf, ecr_statement_pdf([members[0], members[0]]), "twice")
     _refused(parse_ecr_pdf, pf_receipt_pdf(), "not an EPFO ECR")
+
+
+def test_older_electronic_challan_cum_return():
+    members = [(U1, "ASHA", 30000, 12000, 1440), (U2, "RAVI|KUMAR|SRINIVASAN", 20000, 11000, 1320), (U3, "MOHAN B", 17250, 15000, 1800, 0)]
+    month, rows = parse_ecr_pdf(older_ecr_pdf(members))
+    assert [r["name"] for r in rows] == ["ASHA", "RAVI KUMAR SRINIVASAN", "MOHAN B"]
+    keys = ("gross_wages", "epf_wages", "eps_wages", "edli_wages", "ee_share", "eps_share", "er_share", "ncp_days", "refund")
+    assert month == "2025-05" and [(r["uan"], *(int(r[k]) for k in keys)) for r in rows] == [
+        (U1, 30000, 12000, 12000, 12000, 1440, 1000, 440, 0, 0), (U2, 20000, 11000, 11000, 11000, 1320, 916, 404, 0, 0), (U3, 17250, 15000, 0, 15000, 1800, 0, 1800, 0, 0)]
+    _refused(parse_ecr_pdf, older_ecr_pdf(members, ee_total=9999), "3 members were read", "do not agree")
+    _refused(parse_ecr_pdf, older_ecr_pdf(members, kind="Arrear"), "'Arrear'")
+    _refused(parse_ecr_pdf, older_ecr_pdf([members[0], members[0]]), "twice")
 
 
 @pytest.mark.parametrize("pdf", [esi_history_pdf, esi_report_pdf])
