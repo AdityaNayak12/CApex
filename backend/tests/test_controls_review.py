@@ -91,6 +91,13 @@ def test_only_partner_can_lock_engagement_and_lock_activity_is_immutable(session
     service.lock_engagement(row.id, actor_id=partner.id)
     assert row.status == "locked"
     assert session.scalar(select(AuditActivity).where(AuditActivity.action == "engagement.locked")) is not None
+    assert not hasattr(row, "_allow_lock_transition")  # one use only: the flush that locked it takes the permission away
+
+
+def test_a_flush_does_not_scan_every_loaded_row(session, engagement, monkeypatch):
+    monkeypatch.setattr(type(session.identity_map), "values", lambda _map: pytest.fail("a flush hook read every loaded row"))
+    session.add(Organization(name="Another firm"))
+    session.flush()
 
 
 def test_review_queue_scopes_to_organization_and_supports_resolution(session, engagement):
