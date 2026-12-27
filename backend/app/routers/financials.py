@@ -149,17 +149,12 @@ def _prior_codes(db: Session, engagement: Engagement, year: int) -> dict[int, st
     return {row.ledger_account_id: row.line_code for row in rows}
 
 
-def _upsert_mapping(db: Session, engagement: Engagement, year: int, account: LedgerAccount, code: str, source: str, user: User, reason: str | None) -> AccountMapping:
-    pack = _pack(db, engagement)
+def _set_mapping(db: Session, engagement: Engagement, year: int, pack: formatpack.FormatPack, own: dict[int, AccountMapping], account: LedgerAccount, code: str, source: str, user: User, reason: str | None) -> AccountMapping:
+    """Set one ledger's head in `own`, the engagement's mappings by ledger. No query and no flush: a client can have 20,000 ledgers."""
     line = pack.line(code)
-    mapping = db.scalar(select(AccountMapping).where(
-        AccountMapping.entity_id == engagement.entity_id,
-        AccountMapping.ledger_account_id == account.id,
-        AccountMapping.engagement_id == engagement.id,
-        AccountMapping.financial_year == year,
-    ))
+    mapping = own.get(account.id)
     if mapping is None:
-        mapping = AccountMapping(entity_id=engagement.entity_id, ledger_account_id=account.id, engagement_id=engagement.id, financial_year=year)
+        mapping = own[account.id] = AccountMapping(entity_id=engagement.entity_id, ledger_account_id=account.id, engagement_id=engagement.id, financial_year=year)
         db.add(mapping)
     mapping.line_code = code
     mapping.line_item = line["label"]
@@ -170,7 +165,6 @@ def _upsert_mapping(db: Session, engagement: Engagement, year: int, account: Led
     mapping.reviewed_by_user_id = user.id
     if reason is not None:
         mapping.reviewer_notes = reason
-    db.flush()
     return mapping
 
 
@@ -245,11 +239,16 @@ def _confirm_mappings(db: Session, engagement: Engagement, items: list[MappingIn
         if suggested and item.line_code != suggested and not (item.reason or "").strip():
             raise HTTPException(status_code=422, detail="A reason is required when the head differs from the suggestion")
         checked.append((item, account, suggested))
-    saved = []
-    for item, account, suggested in checked:
-        mapping = _upsert_mapping(db, engagement, year, account, item.line_code, "manual" if item.line_code != suggested else "suggestion", user, item.reason)
+    own = {row.ledger_account_id: row for row in db.scalars(select(AccountMapping).where(
+        AccountMapping.entity_id == engagement.entity_id,
+        AccountMapping.engagement_id == engagement.id,
+        AccountMapping.financial_year == year,
+        AccountMapping.ledger_account_id.in_([item.ledger_account_id for item in items]),
+    ))}
+    saved = [_set_mapping(db, engagement, year, pack, own, account, item.line_code, "manual" if item.line_code != suggested else "suggestion", user, item.reason) for item, account, suggested in checked]
+    db.flush()  # the log below needs the ids
+    for (item, account, suggested), mapping in zip(checked, saved):
         _log(db, user, engagement, "financials.mapping.confirmed", "account_mapping", mapping.id, {"ledger_account_id": account.id, "line_code": item.line_code, "suggested": suggested, "reason": item.reason})
-        saved.append(mapping)
     return saved
 
 
@@ -280,7 +279,9 @@ def accept_suggestions(engagement_id: int, payload: BulkAcceptInput, db: Session
     pack = _pack(db, engagement)
     accounts = _accounts(db, engagement)
     in_tb = {snap["ledger_account_id"] for snap in _dataset_for_engagement(db, engagement, with_lines=False)["snapshots"]}
-    reviewed = _reviewed_codes(_mappings(db, engagement, year), pack)
+    mappings = _mappings(db, engagement, year)
+    reviewed = _reviewed_codes(mappings, pack)
+    own = {ledger_id: row for ledger_id, row in mappings.items() if row.engagement_id == engagement.id}
     prior = _prior_codes(db, engagement, year)
     accepted = []
     for ledger_id in sorted(in_tb - set(reviewed)):
@@ -289,7 +290,7 @@ def accept_suggestions(engagement_id: int, payload: BulkAcceptInput, db: Session
             continue
         code, source = engine.suggest_line(_account_payload(account), pack, prior.get(ledger_id))
         if code and source in payload.sources:
-            _upsert_mapping(db, engagement, year, account, code, source, current_user, None)
+            _set_mapping(db, engagement, year, pack, own, account, code, source, current_user, None)
             accepted.append({"ledger_account_id": ledger_id, "line_code": code, "source": source})
     _log(db, current_user, engagement, "financials.mapping.bulk_accepted", "engagement", engagement.id, {"sources": payload.sources, "count": len(accepted)})
     db.commit()
