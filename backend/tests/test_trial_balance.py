@@ -353,6 +353,19 @@ def test_movement_is_not_taken_as_the_closing_balance_when_that_column_is_unknow
     assert (mapping.closing, mapping.movement) == ({}, {"dr": 4, "cr": 5})
 
 
+def test_headings_in_the_name_column_are_groups():
+    rows, _layout = read_trial_balance_xlsx(_broker_sheet("CloseDebit", "CloseCredit"))
+    assert [(r.code, r.name, r.group, r.side, r.opening, r.closing) for r in rows] == [
+        ("AAXIS", "AXIS BANK", "Bank Accounts", "debit", Decimal("1.18"), Decimal("51.18")),
+        ("C001", "CLIENT ONE", "Client Balances", "credit", Decimal("-1.18"), Decimal("-51.18")),
+    ]
+
+
+def test_a_name_alone_is_a_ledger_when_the_code_column_is_empty():
+    rows, _layout = read_trial_balance_xlsx(_xlsx([["Code", "Ledger", "Closing Balance"], [None, "Dormant", None], [None, "Cash", 10]]))
+    assert [(r.name, r.group) for r in rows] == [("Dormant", None), ("Cash", None)]
+
+
 def test_working_columns_beside_the_table_do_not_hide_group_headings():
     rows, _layout = read_trial_balance_xlsx(_xlsx([
         ["Acc. #", "A/c Name", "Opening Balance", "Debit", "Credit", "Change", "Closing Balance"],
