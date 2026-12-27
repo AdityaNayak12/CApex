@@ -4,6 +4,7 @@ import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { useFindingsData } from "../components/use-findings";
+import { usePeople } from "../components/use-people";
 import { Avatar, Card, Empty, FlowRail, PageHeader, Pill, SeverityDot, StateFlow, Th, Td, SegTabs } from "../components/ui/bits";
 import { inr } from "../lib/format";
 import { getFinding, getMateriality, updateException, updateFinding } from "../audit-api";
@@ -11,7 +12,8 @@ import type { MaterialityAssessment } from "../types";
 import { canWriteAudit } from "../permissions";
 import { BASE_URL, formatSeverity, requestErrorMessage, ruleLabel } from "../utils";
 import { allowedTransitions, appendNote, parseNotes, toFindingView, type FindingView } from "../lib/live/findings";
-import { materialityBand, scrutinyMateriality } from "../lib/live/planning";
+import { materialityBand, personName, scrutinyMateriality } from "../lib/live/planning";
+import { initialsFromUser } from "../lib/live/session";
 import { cn } from "@/lib/utils";
 import { ArrowLeft, Check, FileText, Link2, MessageSquare, Paperclip, Send, ShieldAlert, UserPlus } from "lucide-react";
 
@@ -25,6 +27,7 @@ export default function FindingDetailPage() {
   const { authFetch, user, activeEngagement, activeEntity, loading: sessionLoading } = useSession();
   const { toast } = useToast();
   const { views: findings, loading, loaded, applyUpdate } = useFindingsData();
+  const people = usePeople();
   const engagementRef = useRef<number | null>(activeEngagement?.id ?? null);
   engagementRef.current = activeEngagement?.id ?? null;
   const [note, setNote] = useState("");
@@ -90,6 +93,7 @@ export default function FindingDetailPage() {
   }
 
   const status = f.status;
+  const assignee = f.assigneeId ? personName(people, f.assigneeId) : null;
   const transitions = allowedTransitions(status, f.source);
   const notes = parseNotes(f.notes).map((text) => ({ who: "Auditor note", at: "", text }));
   // The API reports evidence links by file id only; no file metadata is attached to a finding.
@@ -381,13 +385,13 @@ export default function FindingDetailPage() {
         <div className="space-y-4">
           <Card title="Assignment">
             <div className="flex items-center gap-3">
-              <Avatar initials={(f.assignee ?? "—").split(" ").map((x) => x[0]).slice(-2).join("")} size={9} />
+              <Avatar initials={initialsFromUser(assignee ?? "—")} size={9} />
               <div>
-                <div className="text-[13px] font-semibold">{f.assignee ?? "Unassigned"}</div>
-                <div className="text-[12px] text-muted-foreground">{f.assignee ? "Assigned" : "Assign to start"}</div>
+                <div className="text-[13px] font-semibold">{assignee ?? "Unassigned"}</div>
+                <div className="text-[12px] text-muted-foreground">{assignee ? "Assigned" : "Assign to start"}</div>
               </div>
             </div>
-            <select disabled title="No member directory is available to reassign" className="mt-3 w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] disabled:opacity-60" defaultValue={f.assignee ?? ""}>
+            <select disabled title="Findings cannot be reassigned here yet" className="mt-3 w-full rounded-md border bg-elevated px-2 py-1.5 text-[12px] disabled:opacity-60">
               <option value="">Reassign…</option>
             </select>
           </Card>

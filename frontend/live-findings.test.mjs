@@ -98,7 +98,7 @@ test("toFindingView maps an engagement finding", () => {
   assert.equal(v.pack, "Forensic");
   assert.equal(v.severity, "Critical");
   assert.equal(v.status, "open");
-  assert.equal(v.assignee, "User #7");
+  assert.equal(v.assigneeId, 7);
   assert.equal(v.voucher, "JE #12, JE #40");
   assert.equal(v.date, "14 Nov 2025");
   assert.equal(v.amount, null);

@@ -108,7 +108,6 @@ export interface FindingView {
   voucher: string;
   date: string;
   status: string;
-  assignee?: string;
   assigneeId: number | null;
   explanation: string;
   action: string;
@@ -189,7 +188,6 @@ export function toFindingView(f: FindingLike, source: FindingSource, labels: Lab
     voucher: voucherLabel(f.journal_refs, f.journal_ref_count),
     date: formatDay(f.created_at),
     status,
-    assignee: f.assignee_id ? `User #${f.assignee_id}` : undefined,
     assigneeId: f.assignee_id ?? null,
     explanation: f.explanation || f.message,
     action: f.suggested_action || "No suggested action recorded.",
