@@ -482,11 +482,11 @@ def test_group_hierarchy_columns_and_glued_balance_headers(baseline_session):  #
     assert accounts == {"Axis Bank": "BANK BALANCES", "FREIGHT INWARD": "FREIGHT INWARD", "Ever Green Clothing": "CREDITORS"}
 
     ungrouped = _xlsx([header, ["ASSETS", "CURRENT ASSETS", "BANK BALANCES", "Axis Bank", 100, 0, 0, 0, 100, 0, 100], [None, None, None, "Audit Fee", 0, 100, 0, 0, 0, 100, -100]])
-    with pytest.raises(TrialBalanceFormatError, match=r"Rows skipped as groups: Audit Fee\."):
-        normalize_trial_balance(session, _stage_tb(session, entity_id, ungrouped, "second.xlsx"), ungrouped)
+    report = normalize_trial_balance(session, _stage_tb(session, entity_id, ungrouped, "second.xlsx"), ungrouped)
+    assert report["left_out"] == "Rows not imported that carry a balance: Audit Fee (row 3). A ledger among them needs a Group."
 
 
-def test_unbalanced_trial_balance_names_the_skipped_rows(baseline_session):  # noqa: F811
+def test_unbalanced_trial_balance_imports_and_names_the_skipped_rows(baseline_session):  # noqa: F811
     from app.ingestion.trial_balance import normalize_trial_balance
 
     session, entity_id = baseline_session
@@ -497,8 +497,12 @@ def test_unbalanced_trial_balance_names_the_skipped_rows(baseline_session):  # n
         ["Loan from Director", "-40"],  # not in the chart and no Group column
     ])
     batch = _stage_tb(session, entity_id, contents, "tb.csv")
-    with pytest.raises(TrialBalanceFormatError, match=r"differ by 40\.00.*Loan from Director"):
-        normalize_trial_balance(session, batch, contents)
+    report = normalize_trial_balance(session, batch, contents)
+    assert (batch.status, report["readiness"], report["imported_rows"]) == ("ACTIVE", "READY_WITH_WARNINGS", 2)
+    assert report["warnings"][0] == (
+        "Debits and credits differ by 40.00 in the closing balances. Rows not imported that carry a balance: Loan from Director (row 4). "
+        "A ledger among them needs a Group. Scrutiny raises the difference as a finding."
+    )
 
 
 def test_revised_trial_balance_supersedes_the_last_one(baseline_session):  # noqa: F811
@@ -564,7 +568,7 @@ def test_upload_trial_balance_route_feeds_engagement_analytics(db_session_fixtur
     assert rollforward == {"Cash": (50.0, 120.0), "Capital": (-50.0, -50.0), "Sales": (0.0, -70.0)}
 
     unbalanced = post([["Particulars", "Group", "Closing Balance"], ["Cash", "Cash-in-Hand", "120"]])
-    assert unbalanced.status_code == 422 and "differ by 120.00" in unbalanced.json()["detail"]
+    assert unbalanced.status_code == 200 and unbalanced.json()["readiness"] == "READY_WITH_WARNINGS"
     assert post(rows, "tb.pdf").status_code == 400
 
 
@@ -705,14 +709,14 @@ def test_mapping_reads_a_sheet_whose_headers_are_unknown(baseline_session):  # n
     assert (again["origin"], again["mapping"]["header_row"], again["error"]) == ("saved", 3, None)
 
 
-def test_preview_shows_totals_beside_the_balance_error(baseline_session):  # noqa: F811
+def test_preview_shows_totals_beside_the_balance_warning(baseline_session):  # noqa: F811
     from app.ingestion.trial_balance import preview_trial_balance
 
     session, entity_id = baseline_session
     shown = preview_trial_balance(session, entity_id, _csv([["Particulars", "Group", "Debit", "Credit"], ["Cash", "Current Assets", 100, ""], ["Capital", "Capital Account", "", 60]]), "tb.csv")
     assert shown["origin"] == "detected" and shown["mapping"]["closing"] == {"dr": 2, "cr": 3}
     assert (shown["check"]["debit"], shown["check"]["credit"]) == ("100.00", "60.00")
-    assert "differ by 40.00" in shown["error"]
+    assert (shown["warning"], shown["error"]) == ("Debits and credits differ by 40.00 in the closing balances.", None)
 
 
 @pytest.mark.parametrize("change", [{"closing": {"dr": 2}}, {"closing": {"dr": 2, "cr": 2}}, {"closing": {}}, {"name": 2}, {"name": -1}, {"header_row": 0}])
@@ -1035,7 +1039,7 @@ def test_a_workbook_with_several_sheets_is_read_only_from_the_chosen_one(baselin
     assert asked["sheets"] == [{"name": "Working", "hidden": False}, {"name": "HiddenFinal", "hidden": True}, {"name": "Notes", "hidden": False}]
     assert (asked["sheet"], asked["rows"], asked["check"], asked["error"]) == (None, [], None, None)
 
-    assert "differ by 40.00" in preview_trial_balance(session, entity_id, contents, "tb.xlsx", sheet="Working")["error"]
+    assert "differ by 40.00" in preview_trial_balance(session, entity_id, contents, "tb.xlsx", sheet="Working")["warning"]
     shown = preview_trial_balance(session, entity_id, contents, "tb.xlsx", sheet="HiddenFinal")
     assert (shown["sheet"], shown["error"], shown["check"]["ledgers"], shown["mapping"]["groups"]) == ("HiddenFinal", None, 2, [0, 1])
     with pytest.raises(TrialBalanceFormatError, match="is empty"):
@@ -1098,4 +1102,55 @@ def test_upload_route_reads_the_named_sheet_and_refuses_another_for_the_same_fil
     db.commit()
     assert post("upload-trial-balance", "Final").status_code == 200
     assert post("upload-trial-balance", "Copy").status_code == 409
+    db.close()
+
+
+@pytest.mark.parametrize("materiality", ["100", "1000000"])
+def test_scrutiny_raises_an_unbalanced_trial_balance_whatever_the_materiality(db_session_fixture, materiality):
+    from conftest import TestingSessionLocal
+    from fastapi.testclient import TestClient
+
+    from app.auth.security import create_access_token, hash_password
+    from app.db.models import AuditException, Entity, Organization, User
+    from app.main import app
+
+    db = TestingSessionLocal()
+    organization = Organization(name="Unbalanced firm")
+    db.add(organization)
+    db.flush()
+    user = User(organization_id=organization.id, email="unbalanced@example.com", hashed_password=hash_password("password-123"), email_verified=True, role="manager")
+    entity = Entity(organization_id=organization.id, name="Unbalanced client", materiality_threshold=Decimal(materiality))
+    db.add_all([user, entity])
+    db.commit()
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {create_access_token(user.id, organization.id)}"}
+    period = {"period_start": "2025-04-01", "period_end": "2026-03-31"}
+
+    def findings(rows):
+        upload = client.post(
+            f"/entities/{entity.id}/upload-trial-balance",
+            headers=headers,
+            data={"target_period_start": period["period_start"], "target_period_end": period["period_end"]},
+            files={"file": ("tb.csv", io.BytesIO(_csv([["Particulars", "Group", "Opening Balance", "Closing Balance"], *rows])), "text/csv")},
+        )
+        assert upload.status_code == 200, upload.text
+        run = client.post(f"/entities/{entity.id}/scrutiny-run", params=period, headers=headers)
+        assert run.status_code == 200, run.text
+        found = db.scalars(select(AuditException).where(AuditException.scrutiny_run_id == run.json()["scrutiny_run_id"], AuditException.rule_name == "trial_balance_balances"))
+        return [(item.message, item.explanation) for item in found]
+
+    # Opening stock is missing, and the audit fee has no group.
+    cash, capital = ["Cash", "Cash-in-Hand", "500", "400"], ["Capital", "Capital Account", "-900", "-900"]
+    assert findings([cash, capital, ["Audit Fee", "", "0", "100"]]) == [(
+        "Trial balance does not balance: net variance of 500.00 across 2 accounts.",
+        "Opening balances: credits are higher by 400.00. Closing balances: credits are higher by 500.00. "
+        "Rows not imported that carry a balance: Audit Fee (row 4). A ledger among them needs a Group.",
+    )]
+    # Only the opening balances differ.
+    assert findings([cash, ["Capital", "Capital Account", "-900", "-400"]]) == [(
+        "Opening balances do not balance: net variance of 400.00 across 2 accounts.",
+        "Opening balances: credits are higher by 400.00. Closing balances: debits and credits agree.",
+    )]
+    # Paise of rounding are not a finding, and nor is a trial balance that agrees.
+    assert findings([cash, ["Capital", "Capital Account", "-500", "-400.50"]]) == []
     db.close()
