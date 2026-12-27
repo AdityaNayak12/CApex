@@ -242,6 +242,16 @@ export default function ImportPage() {
         }
       />
 
+      {/* Above the sources: someone the connector sent here must see the bar without scrolling. */}
+      <div className="mb-4 space-y-3 empty:hidden">
+        {syncLink && !loading && linkedEngagementId === null && (
+          <Msg tone="warn" text={`The connector is syncing ${entities.find((e) => e.id === syncLink.entityId)?.name ?? "a client"}, which has no engagement yet. Create one to work on the imported data.`} />
+        )}
+        {syncEntityId !== null && canWriteAudit(user?.role ?? null) && (
+          <TallySyncProgress entityId={syncEntityId} onEnded={(sync) => void onSyncEnded(sync).catch((err: unknown) => toast("Could not refresh the page", requestErrorMessage(err), "info"))} />
+        )}
+      </div>
+
       <div className="grid gap-4 @5xl:grid-cols-[320px_1fr]">
         <div className="space-y-4">
           <Card title="Source" pad={false}>
@@ -279,12 +289,6 @@ export default function ImportPage() {
               // The browser never talks to Tally and the server never pulls from it:
               // the desktop connector pushes with a revocable token, this page only shows the result.
               <div className="space-y-3 text-[13px]">
-                {syncLink && !loading && linkedEngagementId === null && (
-                  <Msg tone="warn" text={`The connector is syncing ${entities.find((e) => e.id === syncLink.entityId)?.name ?? "a client"}, which has no engagement yet. Create one to work on the imported data.`} />
-                )}
-                {syncEntityId !== null && canWriteAudit(user?.role ?? null) && (
-                  <TallySyncProgress entityId={syncEntityId} onEnded={(sync) => void onSyncEnded(sync).catch((err: unknown) => toast("Could not refresh the page", requestErrorMessage(err), "info"))} />
-                )}
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-muted-foreground">This client:</span>
                   {activeEntity ? <EntityTallyBinding entity={activeEntity} /> : <span className="text-muted-foreground">No client selected</span>}
