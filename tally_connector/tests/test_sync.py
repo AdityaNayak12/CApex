@@ -547,3 +547,27 @@ def test_cancel_while_the_server_imports_keeps_the_last_part(env):
     summary = env.run([_req(entity_id=1)], cancel=cancel, sleep=lambda seconds: cancel.set())
     assert summary.items[0].status == "spooled" and "Cancelled" in summary.items[0].message
     assert len(env.spool.pending()) == 1
+
+
+# --- progress for the web page ---
+
+def test_progress_only_moves_forward_and_ends_with_the_import_job(env, monkeypatch):
+    monkeypatch.setattr(sync, "CHUNK_VOUCHERS", 1)
+    seen = []
+    env.run([_req(entity_id=1)], progress=lambda percent, message, job_id=None: seen.append((percent, message, job_id)))
+    percents = [percent for percent, _, _ in seen]
+    assert percents == sorted(percents) and percents[-1] == sync.UPLOADED_PERCENT
+    messages = [message for _, message, _ in seen]
+    assert "Reading vouchers from Tally (2 of 3)" in messages and "Uploading (4 of 4)" in messages
+    assert [job_id for _, _, job_id in seen if job_id] == ["job-1"]
+
+
+def test_a_queued_exports_import_is_not_reported_as_this_syncs(env):
+    env.api.script.extend([("status", 503, {"detail": "busy"})] * 3)
+    env.run([_req(entity_id=1)])
+    assert len(env.spool.pending()) == 2
+    env.tally.ledger_reply = ft.voucher_xml(4)  # a new pull, so this sync has an import of its own
+    seen = []
+    env.run([_req(entity_id=1)], progress=lambda percent, message, job_id=None: seen.append((message, job_id)))
+    assert seen[0][0] == "Sending an export saved from an earlier sync"
+    assert [job_id for _, job_id in seen if job_id] == ["job-2"]

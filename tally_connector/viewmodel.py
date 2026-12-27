@@ -11,14 +11,17 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+import webbrowser
 from datetime import date, datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from . import tally as tally_module
 from .api import ApiClient, ApiError, AuthError
 from .auth import TOKEN_PREFIX, TokenStore, mask, redact
 from .cli import REJECTED_TEXT
 from .config import Config, ConfigError, save_config, validate_ingest_url
+from .report import SyncReport
 from .sync import FAILED, KIND_AUTH, SyncRequest, SyncSummary, default_period, run_sync
 from .tally import Company, TallyError
 
@@ -35,12 +38,14 @@ def fy_label(start_year: int) -> str:
 class ConnectorVM:
     def __init__(self, cfg: Config, store: TokenStore, tally: Any = None, api_factory: Callable[..., Any] = ApiClient,
                  sync_runner: Callable[..., SyncSummary] = run_sync,
-                 today: Optional[Callable[[], date]] = None):
+                 today: Optional[Callable[[], date]] = None,
+                 open_url: Callable[[str], bool] = webbrowser.open):
         self.cfg = cfg
         self.store = store
         self._tally = tally or tally_module
         self._api_factory = api_factory
         self._sync_runner = sync_runner
+        self._open_url = open_url
 
         self._token: Optional[str] = None
         self._secrets: set = set()  # every token value seen, so logs can redact it
@@ -361,16 +366,23 @@ class ConnectorVM:
 
         def work() -> None:
             summary: Optional[SyncSummary] = None
+            report = SyncReport()
             try:
-                summary = self._sync_runner(self.cfg, token, [request], self._log, cancel=self.cancel_event,
-                                            api_factory=self._api_factory, sleep=self._cancel_sleep)
-                if any(i.status == FAILED and i.error_kind == KIND_AUTH for i in summary.items):
-                    self._auth_failed()
-                else:
-                    self.refresh_entities()  # the first upload may have bound the company
+                report = self._open_progress_page(request)
+                if not self.needs_repair:  # with a dead token, do not read a whole year from Tally first
+                    summary = self._sync_runner(self.cfg, token, [request], self._log, cancel=self.cancel_event,
+                                                api_factory=self._api_factory, sleep=self._cancel_sleep,
+                                                progress=report.update)
+                    report.finish(*summary.outcome())
+                    if any(i.status == FAILED and i.error_kind == KIND_AUTH for i in summary.items):
+                        self._auth_failed()
+                    else:
+                        self.refresh_entities()  # the first upload may have bound the company
             except Exception as exc:
                 log.exception("worker thread failed")
-                self._log("Unexpected error: {}: {}".format(type(exc).__name__, exc))
+                message = "Unexpected error: {}: {}".format(type(exc).__name__, exc)
+                self._log(message)
+                report.finish(False, message)
             finally:
                 self.last_summary = summary
                 self._busy = False
@@ -382,6 +394,23 @@ class ConnectorVM:
 
         self._spawn(work)
         return True
+
+    def _open_progress_page(self, request: SyncRequest) -> SyncReport:
+        """Tell the server a sync is starting and open the web page that shows it. The sync runs even if this fails."""
+        ok, started = self._call_api(lambda api: (api, api.start_sync(
+            request.entity_id, request.period_start.isoformat(), request.period_end.isoformat())))
+        if not ok:
+            return SyncReport()
+        api, reply = started
+        url = str(reply.get("web_url") or "")
+        if urlsplit(url).scheme in ("http", "https"):  # the system opens whatever it is given, so only a web page
+            try:
+                opened = self._open_url(url)
+            except (OSError, webbrowser.Error):
+                opened = False
+            if not opened:
+                self._log("Could not open the browser. Follow the sync at {}".format(url))
+        return SyncReport(api, reply.get("id"))
 
     def _cancel_sleep(self, seconds: float) -> None:
         """Backoff sleep that wakes at once when Cancel is pressed."""

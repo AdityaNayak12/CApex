@@ -74,7 +74,7 @@ In the window:
 
 1. Pick the **Period**: one of the last five financial years ("FY 2025-26" style, April to March) or **Custom**. For Custom, fill From and To as `YYYY-MM-DD`.
 2. Click **Check** if unsure. It tests Tally, the server and the token.
-3. Click **Sync**. Progress appears in the log. **Cancel** stops after the current step.
+3. Click **Sync**. The browser opens **Import data** for that client (sign in if asked), which shows a loading bar while the sync runs and the reason if it fails. Keep the connector and Tally open until the bar passes 75%; the server finishes the import on its own. **Cancel** stops after the current step.
 
 Command line:
 

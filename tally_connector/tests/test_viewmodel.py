@@ -22,6 +22,7 @@ def make_vm(fake_tally, fake_api, make_cfg):
         if paired:
             store.save(token or fake_api.token)
         kw.setdefault("today", lambda: TODAY)
+        kw.setdefault("open_url", lambda url: True)  # never a real browser
         vm = ConnectorVM(cfg, store, **kw)
         vm.store = store
         return vm
@@ -261,13 +262,87 @@ def test_second_start_while_busy_is_refused(make_vm):
 
 def test_auth_error_during_sync_sets_needs_repair(make_vm, fake_tally, fake_api):
     fake_tally.ledger_reply = ft.voucher_xml(2)
+    fake_api.script.append(("status", 401, {"detail": {"code": "token_invalid", "message": "revoked"}}))
     vm = _ready(make_vm())
-    fake_api.token = "tcn_" + "n" * 43  # server rotated/revoked the token meanwhile
     vm.start_sync()
     vm.wait(15)
     assert vm.needs_repair is True and vm.token_present is False
     assert vm.can_sync()[0] is False
     assert vm.last_summary.exit_code == 3
+
+
+def test_token_revoked_before_a_sync_stops_it_before_tally_is_read(make_vm, fake_api):
+    ran, opened, done = [], [], []
+    vm = _ready(make_vm(sync_runner=lambda *a, **kw: ran.append(1), open_url=opened.append))
+    fake_api.token = "tcn_" + "n" * 43
+    vm.start_sync(done.append)
+    vm.wait(15)
+    assert vm.needs_repair is True and vm.busy is False
+    assert ran == [] and opened == [] and done == [None]
+
+
+# --- the web page that shows the sync ---
+
+def _announced(fake_api):
+    return [r["json"] for r in fake_api.requests if r["path"] == "/connector/syncs"]
+
+
+def test_sync_opens_the_web_page_and_reports_until_it_is_done(make_vm, fake_tally, fake_api):
+    fake_tally.ledger_reply = ft.voucher_xml(2)
+    opened = []
+    vm = _ready(make_vm(open_url=lambda url: opened.append(url) or True))
+    vm.start_sync()
+    vm.wait(15)
+    assert opened == [fake_api.web_url]
+    assert _announced(fake_api) == [{"entity_id": 1, "period_start": "2025-04-01", "period_end": "2026-03-31"}]
+    last = fake_api.reports[-1]
+    assert (last["status"], last["percent"], last["job_id"]) == ("succeeded", 100, "job-1")
+    assert "7 vouchers" in last["message"]
+
+
+def test_error_inside_tally_is_reported_to_the_web_page(make_vm, fake_api, free_port):
+    vm = _ready(make_vm())
+    vm.cfg.tally_port = free_port  # Tally was closed after the company was picked
+    vm.start_sync()
+    vm.wait(15)
+    last = fake_api.reports[-1]
+    assert last["status"] == "failed" and last["message"] == vm.last_summary.items[0].message
+
+
+def test_crash_during_a_sync_is_reported_to_the_web_page(make_vm, fake_api):
+    def runner(*args, **kw):
+        raise RuntimeError("boom " + fake_api.token)
+
+    vm = _ready(make_vm(sync_runner=runner))
+    vm.start_sync()
+    vm.wait(15)
+    last = fake_api.reports[-1]
+    assert last["status"] == "failed" and "boom" in last["message"] and fake_api.token not in last["message"]
+
+
+@pytest.mark.parametrize("url", [None, "file:///C:/Windows/System32/calc.exe", "ms-settings:", "calc.exe"])
+def test_only_a_web_address_is_opened(make_vm, fake_api, url):
+    fake_api.web_url = url
+    opened = []
+    vm = _ready(make_vm(sync_runner=lambda *a, **kw: SyncSummary([ItemResult("c", "uploaded", "m")]),
+                        open_url=opened.append))
+    vm.start_sync()
+    vm.wait(15)
+    assert opened == [] and fake_api.reports[-1]["status"] == "succeeded"
+
+
+def test_sync_runs_against_a_server_without_the_progress_page(make_vm, fake_tally, fake_api, monkeypatch):
+    from tally_connector.api import ApiClient, PermanentApiError
+
+    def too_old(self, *args):
+        raise PermanentApiError(404, "http_404", "Not Found")
+
+    monkeypatch.setattr(ApiClient, "start_sync", too_old)
+    fake_tally.ledger_reply = ft.voucher_xml(2)
+    vm = _ready(make_vm())
+    vm.start_sync()
+    vm.wait(15)
+    assert vm.last_summary.items[0].status == "uploaded" and fake_api.reports == []
 
 
 def test_worker_exception_is_logged_and_clears_busy(make_vm):

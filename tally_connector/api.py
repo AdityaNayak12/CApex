@@ -141,6 +141,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 # The server parses and imports before it answers; the last part of a large export can take minutes.
 UPLOAD_TIMEOUT_S = 900.0
+REPORT_TIMEOUT_S = 15.0
 
 
 class ApiClient:
@@ -188,6 +189,16 @@ class ApiClient:
         """The server's import of a sync set, started by its last part (connector 0.4)."""
         return self._json("GET", "/connector/jobs/{}".format(urllib.parse.quote(str(job_id), safe="")))
 
+    def start_sync(self, entity_id: int, period_start: str, period_end: str) -> Dict[str, Any]:
+        """Announce a sync. The reply holds its id and web_url, the page that shows it."""
+        body = json.dumps({"entity_id": entity_id, "period_start": period_start, "period_end": period_end})
+        return self._json("POST", "/connector/syncs", body=body.encode("utf-8"), content_type="application/json")
+
+    def report_sync(self, sync_id: str, state: Dict[str, Any]) -> None:
+        self._json("PUT", "/connector/syncs/{}".format(urllib.parse.quote(str(sync_id), safe="")),
+                   body=json.dumps(state).encode("utf-8"), content_type="application/json",
+                   timeout_s=min(self.timeout_s, REPORT_TIMEOUT_S))
+
     # --- plumbing ---
 
     def _json(self, method: str, path: str, body: Any = None, content_type: Optional[str] = None,
@@ -211,6 +222,8 @@ class ApiClient:
             raise TransientApiError(
                 0, "network_error",
                 "Cannot reach the server ({}).".format(type(reason).__name__)) from None
+        if not raw:  # 204
+            return None
         try:
             return json.loads(raw.decode("utf-8"))
         except ValueError:
