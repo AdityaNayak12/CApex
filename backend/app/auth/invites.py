@@ -69,11 +69,11 @@ def redeemable(db: Session, token: str) -> UserInvite:
     return row
 
 
-def pending_invite_for(db: Session, email: str) -> UserInvite | None:
-    """Newest open invite for this address, used when the invitee signs in with Google."""
-    return db.scalar(_open(select(UserInvite).where(
+def pending_invites_for(db: Session, email: str) -> list[UserInvite]:
+    """Open invites for this address, newest first: what someone new signing in with Google may choose from."""
+    return list(db.scalars(_open(select(UserInvite).where(
         UserInvite.kind == "invite", UserInvite.email == email.strip().lower(),
-    ), utcnow()).order_by(UserInvite.created_at.desc(), UserInvite.id.desc()))
+    ), utcnow()).order_by(UserInvite.created_at.desc(), UserInvite.id.desc())))
 
 
 def mark_used(row: UserInvite) -> None:

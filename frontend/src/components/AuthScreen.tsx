@@ -59,6 +59,8 @@ export function AuthLayout({ children }: { children: React.ReactNode }) {
   );
 }
 
+type GoogleInvite = { id: number; role: string; organization_name: string };
+
 const inputClass = "mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal/50";
 
 function AuthError({ message }: { message: string | null }) {
@@ -90,6 +92,8 @@ export default function AuthScreen({
   // Pending Google Registration state (when 422 requires organization_name)
   const [pendingGoogleToken, setPendingGoogleToken] = useState<string | null>(null);
   const [googleOrgNamePrompt, setGoogleOrgNamePrompt] = useState("");
+  // Firms that invited this address (409): the person picks one or sets up their own.
+  const [googleInvites, setGoogleInvites] = useState<GoogleInvite[]>([]);
 
   const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
 
@@ -110,10 +114,20 @@ export default function AuthScreen({
 
       if (res.status === 422) {
         // New Google account requires an Organization Name
+        setGoogleInvites([]);
         setPendingGoogleToken(idToken);
         setAuthError(null);
         setIsSubmitting(false);
         return;
+      }
+
+      if (res.status === 409) {
+        const { invites } = await res.clone().json();
+        if (invites?.length) {
+          setGoogleInvites(invites);
+          setPendingGoogleToken(idToken);
+          return;
+        }
       }
 
       if (!res.ok) {
@@ -142,9 +156,8 @@ export default function AuthScreen({
     };
   }, [handleGoogleCredentialResponse]);
 
-  const handleGoogleOrgSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pendingGoogleToken || !googleOrgNamePrompt.trim()) return;
+  const finishGoogleSignUp = async (choice: { organization_name: string } | { invite_id: number }) => {
+    if (!pendingGoogleToken) return;
 
     setAuthError(null);
     setIsSubmitting(true);
@@ -155,7 +168,7 @@ export default function AuthScreen({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id_token: pendingGoogleToken,
-          organization_name: googleOrgNamePrompt.trim(),
+          ...choice,
         }),
       });
 
@@ -343,14 +356,35 @@ export default function AuthScreen({
     }
   };
 
+  const handleGoogleOrgSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (googleOrgNamePrompt.trim()) void finishGoogleSignUp({ organization_name: googleOrgNamePrompt.trim() });
+  };
+
   // If new Google account needs Organization Name, render prompt view
   if (pendingGoogleToken) {
     return (
       <AuthLayout>
         <div className="caps mb-1">Google sign-in</div>
-        <h2 className="text-xl font-bold">Complete Google registration</h2>
-        <p className="mt-1 text-sm text-muted-foreground">One last detail to set up your organisation workspace.</p>
+        <h2 className="text-xl font-bold">{googleInvites.length ? "Which firm are you joining?" : "Complete Google registration"}</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {googleInvites.length
+            ? "Join only a firm you know: its team can see the work you do there."
+            : "One last detail to set up your organisation workspace."}
+        </p>
         <AuthError message={authError} />
+        {googleInvites.map((invite) => (
+          <button
+            key={invite.id}
+            type="button"
+            disabled={isSubmitting}
+            onClick={() => void finishGoogleSignUp({ invite_id: invite.id })}
+            className="mt-4 w-full break-words rounded-md border bg-card px-4 py-2.5 text-left text-sm font-medium hover:bg-elevated disabled:opacity-60"
+          >
+            Join {invite.organization_name} as {invite.role}
+          </button>
+        ))}
+        {googleInvites.length > 0 && <p className="mt-6 text-sm text-muted-foreground">Or set up your own firm instead:</p>}
         <form onSubmit={handleGoogleOrgSubmit} aria-busy={isSubmitting}>
           <label htmlFor="google-organization-name" className="caps mt-6 block">
             CA firm / organisation name

@@ -156,24 +156,42 @@ def test_reset_link_dies_when_user_is_deactivated():
     assert client.post("/auth/invite/accept", json={"token": token, "password": "BrandNewPassword"}).status_code == 400
 
 
-def test_google_sign_in_with_pending_invite_joins_that_org():
+def test_google_sign_in_joins_the_invited_firm_only_when_the_person_picks_it():
     admin, owner = _register()
     _invite(admin, "invitee@gmail.com", "client")
+    other_admin, _ = _register()
+    other_id = _invite(other_admin, "someone.else@gmail.com")["id"]
     with patch("google.oauth2.id_token.verify_oauth2_token") as verify:
         verify.return_value = {"email": "Invitee@gmail.com", "email_verified": True, "sub": "g-invitee"}
-        res = client.post("/auth/google", json={"id_token": "t"})
+        asked = client.post("/auth/google", json={"id_token": "t"})
+        assert asked.status_code == 409, asked.text
+        [offer] = asked.json()["invites"]
+        assert (offer["organization_name"], offer["role"]) == (owner["organization_name"], "client")
+        assert client.post("/auth/google", json={"id_token": "t", "invite_id": other_id}).status_code == 400  # not theirs
+        res = client.post("/auth/google", json={"id_token": "t", "invite_id": offer["id"]})
     assert res.status_code == 200, res.text
     assert res.json()["organization_id"] == owner["organization_id"]
     assert res.json()["role"] == "client"
     assert client.get("/org/invites", headers=admin).json() == []
 
 
+def test_an_invite_from_a_stranger_does_not_capture_a_new_firms_google_sign_up():
+    stranger, stranger_firm = _register()
+    _invite(stranger, "victim@gmail.com")
+    with patch("google.oauth2.id_token.verify_oauth2_token") as verify:
+        verify.return_value = {"email": "victim@gmail.com", "email_verified": True, "sub": "g-victim"}
+        res = client.post("/auth/google", json={"id_token": "t", "organization_name": "My Own CA Firm"})
+    assert res.status_code == 200, res.text
+    assert (res.json()["organization_name"], res.json()["role"]) == ("My Own CA Firm", "admin")
+    assert res.json()["organization_id"] != stranger_firm["organization_id"]
+
+
 def test_deactivated_google_user_is_refused():
     admin, _ = _register()
-    _invite(admin, "gone@gmail.com")
+    invite_id = _invite(admin, "gone@gmail.com")["id"]
     with patch("google.oauth2.id_token.verify_oauth2_token") as verify:
         verify.return_value = {"email": "gone@gmail.com", "email_verified": True, "sub": "g-gone"}
-        user_id = client.post("/auth/google", json={"id_token": "t"}).json()["user_id"]
+        user_id = client.post("/auth/google", json={"id_token": "t", "invite_id": invite_id}).json()["user_id"]
         client.patch(f"/org/users/{user_id}", headers=admin, json={"is_active": False})
         assert client.post("/auth/google", json={"id_token": "t"}).status_code == 401
 
