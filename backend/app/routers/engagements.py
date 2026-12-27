@@ -297,6 +297,10 @@ class PersonResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+def firm_people(db: Session, organization_id: int) -> list[User]:
+    return db.scalars(select(User).where(User.organization_id == organization_id).order_by(User.email)).all()
+
+
 class PlanningResponse(BaseModel):
     engagement: EngagementResponse
     status: str
@@ -476,7 +480,7 @@ def get_planning(engagement_id: int, db: Session = Depends(get_db), current_user
         materiality=materiality,
         sampling=sampling,
         tasks=db.scalars(select(AuditTask).where(AuditTask.engagement_id == row.id).order_by(AuditTask.id)).all(),
-        people=db.scalars(select(User).where(User.organization_id == row.organization_id).order_by(User.email)).all(),
+        people=firm_people(db, row.organization_id),
     )
 
 

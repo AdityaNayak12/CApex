@@ -7,7 +7,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -33,11 +33,12 @@ from app.audit.evidence import (
 from app.audit.checklist import STANDARD, pool_item, to_xlsx as checklist_xlsx
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
-from app.audit.planning import AuditTask, Engagement
+from app.audit.planning import AuditTask, Engagement, EngagementMember
 from app.clock import utcnow
 from app.db.models import AuditException, Entity, JournalEntry, User
 from app.db.session import get_db
 from app.errors import public_detail
+from app.routers.engagements import PersonResponse
 
 
 router = APIRouter(tags=["evidence"])
@@ -231,6 +232,7 @@ class EvidenceRoomResponse(BaseModel):
     requests: list[EvidenceRequestResponse]
     comments: list[EvidenceCommentResponse]
     links: list[EvidenceLinkResponse]
+    people: list[PersonResponse]  # names for the user ids above; see _people for what a client login gets
 
 
 def _engagement(db: Session, engagement_id: int, user: User) -> Engagement:
@@ -267,6 +269,15 @@ def _visible_requests(engagement: Engagement, user: User):
     if user.role == "client":
         query = query.where(EvidenceRequest.published_at.is_not(None))
     return query.order_by(EvidenceRequest.id)
+
+
+def _people(db: Session, engagement: Engagement, user: User) -> list[User]:
+    """Names for the room's user ids: the firm's staff and the client logins on this engagement. A client login gets only
+    the client logins, never the staff; the page calls anyone it cannot name for a client the audit team."""
+    members = select(EngagementMember.user_id).where(EngagementMember.engagement_id == engagement.id)
+    room_clients = and_(User.role == "client", User.id.in_(members))
+    shown = room_clients if user.role == "client" else or_(User.role != "client", room_clients)
+    return db.scalars(select(User).where(User.organization_id == engagement.organization_id, shown).order_by(User.email)).all()
 
 
 def _activity(db: Session, engagement: Engagement, user: User, action: str, object_type: str, object_id: int, metadata: dict[str, Any] | None = None) -> None:
@@ -366,7 +377,7 @@ def get_evidence_room(engagement_id: int, db: Session = Depends(get_db), current
         shown = {row.id for row in requests}
         comments = [c for c in comments if c.evidence_request_id is None or c.evidence_request_id in shown]
     links = db.scalars(select(EvidenceLink).where(EvidenceLink.engagement_id == engagement.id).order_by(EvidenceLink.id)).all()
-    return {"folders": folders, "files": [_file_response(db, file) for file in files], "requests": requests, "comments": comments, "links": links}
+    return {"folders": folders, "files": [_file_response(db, file) for file in files], "requests": requests, "comments": comments, "links": links, "people": _people(db, engagement, current_user)}
 
 
 @router.get("/engagements/{engagement_id}/evidence/folders", response_model=list[EvidenceFolderResponse])
