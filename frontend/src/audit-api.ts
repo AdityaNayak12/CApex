@@ -20,6 +20,7 @@ import type {
   Entity,
   EngagementCreateInput,
   EngagementMember,
+  EngagementPerson,
   EngagementUpdateInput,
   MaterialityAssessment,
   PlanningChecklistItem,
@@ -876,6 +877,11 @@ export async function downloadEvidenceVersion(baseUrl: string, authFetch: AuthFe
 }
 
 export type { AuditTask, Engagement, EngagementMember, PlanningResponse, PlanningStatus };
+
+/** The firm's people, to name user ids with. Auditors only: a client login gets a 403. */
+export function listPeople(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<EngagementPerson[]>(authFetch, endpoint(baseUrl, "/org/people"));
+}
 
 export function listTeamUsers(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<TeamUser[]>(authFetch, endpoint(baseUrl, "/org/users"));
