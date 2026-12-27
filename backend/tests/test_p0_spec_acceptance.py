@@ -99,6 +99,14 @@ def _evidence(headers, engagement_id: int, body: bytes = b"%PDF-1.7 spec evidenc
     return response.json()
 
 
+def _sent_evidence(headers, engagement_id: int, body: bytes = b"%PDF-1.7 spec evidence") -> dict:
+    """A file on a request sent to the client: one a client login may see."""
+    request = client.post(f"/engagements/{engagement_id}/evidence/requests", headers=headers, json={"title": "Invoice"})
+    response = client.post(f"/engagements/{engagement_id}/evidence/requests/{request.json()['id']}/upload", headers=headers, files={"file": ("invoice.pdf", body, "application/pdf")})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
 def _storage_keys(engagement_id: int) -> list[str]:
     with TestingSessionLocal() as db:
         return list(db.scalars(select(EvidenceVersion.storage_key).where(EvidenceVersion.engagement_id == engagement_id)))
@@ -272,9 +280,9 @@ def test_c2_client_list_and_access_follow_active_membership_only():
     member_engagement = _engagement(headers, entity_id, name="Member")
     unlinked_engagement = _engagement(headers, entity_id, name="Unlinked")
     inactive_engagement = _engagement(headers, entity_id, name="Inactive")
-    member_file = _evidence(headers, member_engagement)
-    unlinked_file = _evidence(headers, unlinked_engagement)
-    inactive_file = _evidence(headers, inactive_engagement)
+    member_file = _sent_evidence(headers, member_engagement)
+    unlinked_file = _sent_evidence(headers, unlinked_engagement)
+    inactive_file = _sent_evidence(headers, inactive_engagement)
     client_headers, client_id = _user(org_id, "client")
     assert _add_member(headers, member_engagement, client_id).status_code == 201
     assert _add_member(headers, inactive_engagement, client_id).status_code == 201
@@ -315,7 +323,7 @@ def test_c2_client_list_and_access_follow_active_membership_only():
 def test_c2_every_evidence_route_hides_an_engagement_from_an_unlinked_client(method, path, payload):
     headers, org_id = _register()
     engagement_id = _engagement(headers, _entity(headers))
-    file_row = _evidence(headers, engagement_id)
+    file_row = _sent_evidence(headers, engagement_id)
     client_headers, _ = _user(org_id, "client")
     url = path.format(e=engagement_id, f=file_row["id"])
     if payload and "target_id" in payload:
@@ -333,7 +341,7 @@ def test_c2_every_evidence_route_hides_an_engagement_from_an_unlinked_client(met
 def test_c2_linked_client_can_read_every_evidence_list_and_download():
     headers, org_id = _register()
     engagement_id = _engagement(headers, _entity(headers))
-    file_row = _evidence(headers, engagement_id, body=b"%PDF-1.7 readable")
+    file_row = _sent_evidence(headers, engagement_id, body=b"%PDF-1.7 readable")
     client_headers, client_id = _user(org_id, "client")
     assert _add_member(headers, engagement_id, client_id).status_code == 201
     for path in ("", "/folders", "/files", "/requests", f"/files/{file_row['id']}"):

@@ -76,6 +76,14 @@ def _upload_evidence(headers, engagement_id: int) -> dict:
     return response.json()
 
 
+def _sent_evidence(headers, engagement_id: int) -> dict:
+    """A file on a request sent to the client: one a client login may see."""
+    request = client.post(f"/engagements/{engagement_id}/evidence/requests", headers=headers, json={"title": "Invoice"})
+    response = client.post(f"/engagements/{engagement_id}/evidence/requests/{request.json()['id']}/upload", headers=headers, files={"file": ("invoice.pdf", b"%PDF-1.7 evidence", "application/pdf")})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
 # --- C1 entity delete ---
 
 
@@ -129,8 +137,7 @@ def test_client_sees_only_engagements_they_are_a_member_of():
     entity_id = _entity(headers)
     engagement_a = _engagement(headers, entity_id, name="A")
     engagement_b = _engagement(headers, entity_id, name="B")
-    file_a = _upload_evidence(headers, engagement_a)
-    file_b = _upload_evidence(headers, engagement_b)
+    file_a, file_b = (_sent_evidence(headers, engagement) for engagement in (engagement_a, engagement_b))
     client_headers, client_id = _user(org_id, "client")
     member = client.post(f"/engagements/{engagement_a}/planning/members", headers=headers, json={"user_id": client_id, "role": "client"})
     assert member.status_code == 201, member.text

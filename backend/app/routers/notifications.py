@@ -11,6 +11,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit.activity import client_engagement_ids
+from app.audit.evidence import EvidenceFile, client_can_see_file
 from app.audit.planning import Engagement
 from app.auth.security import get_current_user
 from app.clock import utcnow
@@ -70,6 +71,8 @@ def _visible(user: User):
     ]
     if user.role == "client":
         query.append(AuditActivity.engagement_id.in_(client_engagement_ids(user)))
+        query.append(or_(AuditActivity.object_type != "evidence_file",
+                         AuditActivity.object_id.in_(select(EvidenceFile.id).where(client_can_see_file()))))
     return query
 
 

@@ -805,6 +805,7 @@ export default function EvidencePage() {
                         ))}
                       </ul>
                     )}
+                    {!isClient && <p className="mt-2 text-[11px] text-muted-foreground">The client can read comments on requests you have sent and on files they uploaded.</p>}
                     <form onSubmit={submitComment} className="mt-2 flex gap-2">
                       <input required value={commentText} onChange={(e) => setCommentText(e.target.value)} placeholder="Add a comment" aria-label="Comment" className={inputCls} />
                       <button type="submit" disabled={saving || !commentText.trim()} className={btnCls}>

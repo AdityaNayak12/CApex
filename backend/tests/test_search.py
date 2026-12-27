@@ -112,11 +112,13 @@ def test_a_client_finds_only_evidence_on_their_own_engagement():
     client_headers, client_id = _user(org, "client")
     with TestingSessionLocal() as db:
         db.add(EngagementMember(engagement_id=engagement, user_id=client_id, role="client"))
+        db.add(EvidenceFile(organization_id=org, engagement_id=engagement, name="Kotak statement.pdf", created_by_user_id=client_id))
         db.commit()
     _seed(org, engagement, entity, "Kotak")
     _seed(org, other, other_entity, "Kotak")
 
     mine = client.get(f"/engagements/{engagement}/search?q=kotak", headers=client_headers).json()["results"]
 
-    assert sorted(r["kind"] for r in mine) == ["evidence_file", "evidence_request"]  # the unsent draft stays hidden
+    assert sorted(r["kind"] for r in mine) == ["evidence_file", "evidence_request"]  # the unsent draft and the firm's own file stay hidden
+    assert "Kotak statement.pdf" in {r["title"] for r in mine}
     assert client.get(f"/engagements/{other}/search?q=kotak", headers=client_headers).status_code == 404
