@@ -355,6 +355,13 @@ export interface AuditTask {
   updated_at: string;
 }
 
+export interface EngagementPerson {
+  id: number;
+  email: string;
+  role: PlanningRole;
+  is_active: boolean;
+}
+
 export interface PlanningResponse {
   engagement: Engagement;
   status: PlanningStatus;
@@ -365,6 +372,7 @@ export interface PlanningResponse {
   materiality: MaterialityAssessment | null;
   sampling: SamplingPlan | null;
   tasks: AuditTask[];
+  people: EngagementPerson[];
 }
 
 export interface EvidenceFolder {
@@ -464,6 +472,7 @@ export interface EvidenceRoom {
   requests: EvidenceRequest[];
   comments: EvidenceComment[];
   links: EvidenceLink[];
+  people: EngagementPerson[]; // for a client login, only the client logins on this engagement
 }
 
 export interface AnalyticsRow {

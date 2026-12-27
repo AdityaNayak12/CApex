@@ -7,11 +7,12 @@ from pydantic import AfterValidator, BaseModel, EmailStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.audit.activity import append_activity, require_role
+from app.audit.activity import append_activity, require_auditor, require_role
 from app.auth import invites
 from app.auth.security import get_current_user, revoke_sessions
 from app.db.models import Organization, User, UserInvite
 from app.db.session import get_db
+from app.routers.engagements import PersonResponse, firm_people
 
 router = APIRouter(prefix="/org", tags=["users"])
 
@@ -103,6 +104,13 @@ def update_firm_settings(payload: FirmSettingsPatch, admin: User = Depends(_admi
         org.email = payload.email
     db.commit()
     return FirmSettings(name=org.name, email=org.email)
+
+
+@router.get("/people", response_model=list[PersonResponse])
+def list_people(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The firm's people, so any auditor's page can show a name for a user id. Client logins are refused."""
+    require_auditor(user)
+    return firm_people(db, user.organization_id)
 
 
 @router.get("/users", response_model=list[TeamUser])

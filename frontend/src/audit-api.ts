@@ -20,6 +20,7 @@ import type {
   Entity,
   EngagementCreateInput,
   EngagementMember,
+  EngagementPerson,
   EngagementUpdateInput,
   MaterialityAssessment,
   PlanningChecklistItem,
@@ -741,10 +742,6 @@ export function saveSampling(baseUrl: string, authFetch: AuthFetch, engagementId
   return requestJson<SamplingPlan>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/sampling`), json(payload));
 }
 
-export function createTask(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: Record<string, unknown>) {
-  return requestJson<AuditTask>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/tasks`), json(payload));
-}
-
 export function updateTask(baseUrl: string, authFetch: AuthFetch, engagementId: number, taskId: number, payload: Record<string, unknown>) {
   return requestJson<AuditTask>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/planning/tasks/${taskId}`), {
     ...json(payload),
@@ -880,6 +877,11 @@ export async function downloadEvidenceVersion(baseUrl: string, authFetch: AuthFe
 }
 
 export type { AuditTask, Engagement, EngagementMember, PlanningResponse, PlanningStatus };
+
+/** The firm's people, to name user ids with. Auditors only: a client login gets a 403. */
+export function listPeople(baseUrl: string, authFetch: AuthFetch) {
+  return requestJson<EngagementPerson[]>(authFetch, endpoint(baseUrl, "/org/people"));
+}
 
 export function listTeamUsers(baseUrl: string, authFetch: AuthFetch) {
   return requestJson<TeamUser[]>(authFetch, endpoint(baseUrl, "/org/users"));

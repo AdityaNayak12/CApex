@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  buildChecklistPayload,
   buildMaterialityPayload,
   buildRiskPayload,
   buildSamplingPayload,
-  buildTaskPayload,
   checklistProgress,
   formStateFromMateriality,
   formStateFromSampling,
@@ -15,15 +13,14 @@ import {
   isPlanningActivity,
   materialityAmount,
   materialityBand,
-  memberLabel,
   memberPillState,
+  personName,
+  ratingLabel,
   replaceById,
-  riskBarValue,
   scrutinyMateriality,
   stateLabel,
   transitionLabel,
   transitionNoteError,
-  upsertChecklist,
   utcDate,
 } from "./src/lib/live/planning.ts";
 
@@ -41,20 +38,6 @@ test("transitionNoteError requires a note only when returning to draft", () => {
   assert.equal(transitionNoteError("approved", ""), null);
 });
 
-test("checklist payload requires key and title, trims, never completes on create", () => {
-  assert.equal(buildChecklistPayload({ item_key: " ", title: "x", notes: "" }), null);
-  assert.deepEqual(buildChecklistPayload({ item_key: " k ", title: " T ", notes: " n " }), { item_key: "k", title: "T", is_complete: false, notes: "n" });
-  assert.deepEqual(buildChecklistPayload({ item_key: "k", title: "T", notes: "" }), { item_key: "k", title: "T", is_complete: false, notes: undefined });
-});
-
-test("upsertChecklist replaces by item_key and appends new", () => {
-  const a = { id: 1, item_key: "a", title: "A", is_complete: false };
-  const b = { id: 2, item_key: "b", title: "B", is_complete: false };
-  const a2 = { ...a, is_complete: true };
-  assert.deepEqual(upsertChecklist([a, b], a2).map((x) => x.id), [2, 1]);
-  assert.deepEqual(upsertChecklist([a], b).map((x) => x.id), [1, 2]);
-});
-
 test("replaceById swaps matching entry", () => {
   assert.deepEqual(replaceById([{ id: 1, v: "a" }, { id: 2, v: "b" }], { id: 2, v: "z" }), [{ id: 1, v: "a" }, { id: 2, v: "z" }]);
 });
@@ -64,14 +47,13 @@ test("checklistProgress", () => {
   assert.deepEqual(checklistProgress([{ is_complete: true }, { is_complete: false }, { is_complete: true }, { is_complete: false }]), { done: 2, total: 4, pct: 50 });
 });
 
-test("risk payload and bar value", () => {
+test("risk payload and rating label", () => {
   assert.equal(buildRiskPayload({ risk_area: " ", risk_rating: "", response: "", rationale: "" }), null);
   assert.deepEqual(buildRiskPayload({ risk_area: " Cut-off ", risk_rating: "high", response: " r ", rationale: "" }), { risk_area: "Cut-off", risk_rating: "high", response: "r", rationale: undefined });
   assert.deepEqual(buildRiskPayload({ risk_area: "A", risk_rating: "", response: "", rationale: "" }), { risk_area: "A", risk_rating: undefined, response: undefined, rationale: undefined });
-  assert.equal(riskBarValue("high"), 80);
-  assert.equal(riskBarValue("Medium"), 55);
-  assert.equal(riskBarValue("low"), 30);
-  assert.equal(riskBarValue(null), 0);
+  assert.equal(ratingLabel("high"), "High");
+  assert.equal(ratingLabel("Medium"), "Medium");
+  assert.equal(ratingLabel(null), "Unrated");
 });
 
 test("materiality form <-> payload", () => {
@@ -112,22 +94,10 @@ test("sampling form <-> payload", () => {
   assert.equal(f.tolerable_error, initialSampling.tolerable_error);
 });
 
-test("task payload", () => {
-  const base = { title: " ", description: "", priority: "normal", assigned_to_user_id: "", reviewer_user_id: "", due_date: "", notes: "" };
-  assert.equal(buildTaskPayload(base), null);
-  assert.deepEqual(buildTaskPayload({ ...base, title: " T ", assigned_to_user_id: "4", due_date: "2026-01-02", description: " d " }), {
-    title: "T",
-    description: "d",
-    priority: "normal",
-    assigned_to_user_id: 4,
-    reviewer_user_id: undefined,
-    due_date: "2026-01-02",
-    notes: undefined,
-  });
-});
-
 test("member helpers", () => {
-  assert.equal(memberLabel({ user_id: 3, role: "manager" }), "User #3 (manager)");
+  const people = [{ id: 3, email: "asha.rao@example.com" }];
+  assert.equal(personName(people, 3), "Asha Rao");
+  assert.equal(personName(people, 9), "User #9");
   assert.equal(memberPillState("partner"), "ink");
   assert.equal(memberPillState("client"), "low");
   assert.equal(memberPillState("preparer"), "teal");

@@ -49,6 +49,20 @@ def test_registrant_is_admin_and_only_admins_manage_the_team():
         assert call().status_code == 403
 
 
+def test_any_auditor_can_name_the_firms_people_but_a_client_cannot():
+    admin, owner = _register()
+    preparer, _ = _join(admin, f"{uuid.uuid4().hex}@firm.com")
+    client_login, _ = _join(admin, f"{uuid.uuid4().hex}@client.com", "client")
+    _register()  # another firm
+
+    people = client.get("/org/people", headers=preparer)
+    assert people.status_code == 200
+    assert {p["id"] for p in people.json()} == {u["id"] for u in client.get("/org/users", headers=admin).json()}
+    assert owner["email"] in {p["email"] for p in people.json()}
+    assert set(people.json()[0]) == {"id", "email", "role", "is_active"}
+    assert client.get("/org/people", headers=client_login).status_code == 403
+
+
 def test_invite_is_inspectable_single_use_and_joins_the_inviting_org():
     admin, owner = _register()
     issued = _invite(admin, "  New.Person@Firm.com ", "manager")

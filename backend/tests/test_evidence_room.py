@@ -14,6 +14,8 @@ from app.audit.evidence import (
     store_evidence_version,
     transition_request,
 )
+from app.audit.planning import EngagementMember
+from app.auth.security import create_access_token
 from app.db.models import AuditActivity, User
 from app.main import app
 from conftest import TestingSessionLocal, sign_up
@@ -415,3 +417,56 @@ def test_delete_request_only_without_uploaded_file():
     assert client.delete(f"{base}/requests/{kept}", headers=headers).status_code == 409
     assert client.delete(f"{base}/requests/{kept}/file", headers=headers).status_code == 204
     assert client.delete(f"{base}/requests/{kept}", headers=headers).status_code == 204
+
+
+def _login(owner: dict, role: str, engagement: int | None = None) -> tuple[dict[str, str], User]:
+    """Another login in the owner's firm, listed on the engagement as a client when one is given."""
+    with TestingSessionLocal() as db:
+        user = User(organization_id=db.get(User, owner["id"]).organization_id, email=f"{role}.{uuid.uuid4().hex[:8]}@example.com", hashed_password="x", role=role)
+        db.add(user)
+        db.flush()
+        if engagement is not None:
+            db.add(EngagementMember(engagement_id=engagement, user_id=user.id, role="client"))
+        db.commit()
+        db.refresh(user)
+        db.expunge(user)
+    return {"Authorization": f"Bearer {create_access_token(user.id, user.organization_id)}"}, user
+
+
+def test_staff_get_the_firms_staff_and_this_engagements_clients_with_the_evidence_room():
+    headers = _register()
+    owner = client.get("/org/people", headers=headers).json()[0]
+    engagement = _engagement(headers)
+    preparer_headers, preparer = _login(owner, "preparer")
+    _, client_user = _login(owner, "client", engagement)
+    _login(owner, "client", _engagement(headers))  # another client, who could not open this room
+    _register()  # another firm
+
+    people = client.get(f"/engagements/{engagement}/evidence", headers=preparer_headers).json()["people"]
+    assert {p["email"] for p in people} == {owner["email"], preparer.email, client_user.email}
+    assert set(people[0]) == {"id", "email", "role", "is_active"}
+
+
+def test_a_client_login_never_receives_staff_or_another_clients_people():
+    headers = _register()
+    owner = client.get("/org/people", headers=headers).json()[0]
+    engagement = _engagement(headers)
+    client_headers, client_user = _login(owner, "client", engagement)
+    _, colleague = _login(owner, "client", engagement)
+    # Staff stay hidden even when the engagement lists them under the client role.
+    _, staff_member = _login(owner, "manager", engagement)
+    _, other_client = _login(owner, "client", _engagement(headers))
+    # Every place a staff id appears in the room.
+    assigned = client.post(f"/engagements/{engagement}/evidence/requests", headers=headers, json={"title": "Bank letter", "assigned_to_user_id": staff_member.id}).json()
+    assert client.post(f"/engagements/{engagement}/evidence/requests/{assigned['id']}/comments", headers=headers, json={"body": "Please send the signed copy"}).status_code == 201
+    upload = client.post(f"/engagements/{engagement}/evidence/files", headers=headers, files={"file": ("bank.pdf", b"%PDF-1.4 bank", "application/pdf")})
+    assert upload.status_code == 201, upload.text
+
+    response = client.get(f"/engagements/{engagement}/evidence", headers=client_headers)
+    assert response.status_code == 200, response.text
+    room = response.json()
+    assert len(room["requests"]) == len(room["comments"]) == len(room["files"]) == 1
+    assert {p["id"] for p in room["people"]} == {client_user.id, colleague.id}
+    for hidden in (owner["email"], staff_member.email, other_client.email):
+        assert hidden not in response.text
+    assert client.get("/org/people", headers=client_headers).status_code == 403

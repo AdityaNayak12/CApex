@@ -288,6 +288,19 @@ class ActivityResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class PersonResponse(BaseModel):
+    id: int
+    email: str
+    role: str
+    is_active: bool
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+def firm_people(db: Session, organization_id: int) -> list[User]:
+    return db.scalars(select(User).where(User.organization_id == organization_id).order_by(User.email)).all()
+
+
 class PlanningResponse(BaseModel):
     engagement: EngagementResponse
     status: str
@@ -298,6 +311,7 @@ class PlanningResponse(BaseModel):
     materiality: Optional[MaterialityResponse]
     sampling: Optional[SamplingResponse]
     tasks: list[TaskResponse]
+    people: list[PersonResponse]  # the whole firm, so past members and history actors can be named too
 
 
 def _mutable(engagement: Engagement) -> None:
@@ -466,6 +480,7 @@ def get_planning(engagement_id: int, db: Session = Depends(get_db), current_user
         materiality=materiality,
         sampling=sampling,
         tasks=db.scalars(select(AuditTask).where(AuditTask.engagement_id == row.id).order_by(AuditTask.id)).all(),
+        people=firm_people(db, row.organization_id),
     )
 
 

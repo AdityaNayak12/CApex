@@ -1,5 +1,6 @@
 // Pure helpers behind the Planning page. No React / browser imports so node --test can load this file.
 import { inr } from "../format.ts";
+import { displayNameFromEmail } from "./session.ts";
 
 export const stateLabel = (status: string) => status.replaceAll("_", " ");
 
@@ -16,17 +17,6 @@ export function transitionNoteError(target: string, note: string): string | null
 }
 
 // ---- checklist ----
-export const initialChecklist = { item_key: "", title: "", notes: "" };
-
-export function buildChecklistPayload(form: typeof initialChecklist) {
-  if (!form.item_key.trim() || !form.title.trim()) return null;
-  return { item_key: form.item_key.trim(), title: form.title.trim(), is_complete: false, notes: form.notes.trim() || undefined };
-}
-
-export function upsertChecklist<T extends { item_key: string }>(items: readonly T[], saved: T): T[] {
-  return [...items.filter((item) => item.item_key !== saved.item_key), saved];
-}
-
 export function replaceById<T extends { id: number }>(items: readonly T[], saved: T): T[] {
   return items.map((entry) => (entry.id === saved.id ? saved : entry));
 }
@@ -50,19 +40,8 @@ export function buildRiskPayload(form: typeof initialRisk) {
   };
 }
 
-// Reference risk bars are 0-100; a rating maps onto that scale.
-export function riskBarValue(rating: string | null | undefined): number {
-  switch ((rating ?? "").toLowerCase()) {
-    case "high":
-      return 80;
-    case "medium":
-      return 55;
-    case "low":
-      return 30;
-    default:
-      return 0;
-  }
-}
+/** Ratings are stored in lower case; Pill colours them by their title-case name. */
+export const ratingLabel = (rating: string | null | undefined): string => (rating ? rating.charAt(0).toUpperCase() + rating.slice(1).toLowerCase() : "Unrated");
 
 // ---- materiality ----
 export const initialMateriality = { benchmark: "profit_before_tax", benchmark_value: "", percentage: "5", performance_percentage: "75", trivial_error_percentage: "5" };
@@ -127,24 +106,12 @@ export function buildSamplingPayload(form: typeof initialSampling) {
   };
 }
 
-// ---- tasks ----
-export const initialTask = { title: "", description: "", priority: "normal", assigned_to_user_id: "", reviewer_user_id: "", due_date: "", notes: "" };
-
-export function buildTaskPayload(form: typeof initialTask) {
-  if (!form.title.trim()) return null;
-  return {
-    title: form.title.trim(),
-    description: form.description.trim() || undefined,
-    priority: form.priority,
-    assigned_to_user_id: form.assigned_to_user_id ? Number(form.assigned_to_user_id) : undefined,
-    reviewer_user_id: form.reviewer_user_id ? Number(form.reviewer_user_id) : undefined,
-    due_date: form.due_date || undefined,
-    notes: form.notes.trim() || undefined,
-  };
-}
-
 // ---- members ----
-export const memberLabel = (member: { user_id: number; role: string }) => `User #${member.user_id} (${member.role})`;
+/** A name for a user id; one not in the firm's list keeps its number. */
+export function personName(people: ReadonlyArray<{ id: number; email: string }>, id: number): string {
+  const person = people.find((p) => p.id === id);
+  return person ? displayNameFromEmail(person.email) : `User #${id}`;
+}
 
 export const memberPillState = (role: string) => (role === "partner" ? "ink" : role === "client" ? "low" : "teal");
 

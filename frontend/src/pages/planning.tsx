@@ -1,40 +1,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
-import { Avatar, Card, Empty, PageHeader, Pill, Progress, Stat, Td, Th } from "../components/ui/bits";
-import { addMember, createTask, getPlanning, isLatestPlanningRequest, nextPlanningActions, saveChecklist, saveMateriality, saveRisk, saveSampling, transitionPlanning, updateTask } from "../audit-api";
+import { Card, Empty, PageHeader, Pill } from "../components/ui/bits";
+import { addMember, getPlanning, isLatestPlanningRequest, nextPlanningActions, saveChecklist, saveMateriality, saveRisk, saveSampling, transitionPlanning, updateTask } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import {
-  buildChecklistPayload,
   buildMaterialityPayload,
   buildRiskPayload,
   buildSamplingPayload,
-  buildTaskPayload,
   checklistProgress,
   formStateFromMateriality,
   formStateFromSampling,
-  initialChecklist,
   initialMateriality,
   initialRisk,
   initialSampling,
-  initialTask,
   materialityAmount,
-  memberLabel,
   memberPillState,
+  personName,
+  ratingLabel,
   replaceById,
-  riskBarValue,
+  scrutinyMateriality,
   stateLabel,
   transitionLabel,
   transitionNoteError,
-  upsertChecklist,
 } from "../lib/live/planning";
 import { engagementCode } from "../lib/live/session";
 import { PlanningHistory } from "../components/PlanningHistory";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { cn } from "@/lib/utils";
+import { plural } from "../lib/files";
 import type { AuditTask, PlanningChecklistItem, PlanningResponse, PlanningRole } from "../types";
 import { ArrowRight } from "lucide-react";
 
@@ -42,10 +39,32 @@ const inputCls = "mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm 
 const primaryBtn = "flex items-center justify-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50";
 const ghostBtn = "flex items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50";
 const benchmarkLabels: Record<string, string> = { profit_before_tax: "profit before tax", revenue: "revenue", assets: "total assets" };
+const percent = (value: string | null) => (value === null ? "—" : `${Number(value)}%`); // the API pads to four decimals
 const roleOptions: PlanningRole[] = ["admin", "partner", "manager", "preparer", "client"];
 
+function Field({ label, className, children }: { label: string; className?: string; children: ReactNode }) {
+  return (
+    <label className={cn("block", className)}>
+      <span className="caps">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function Section({ title, summary, children }: { title: string; summary: string; children: ReactNode }) {
+  return (
+    <details className="border-b last:border-0">
+      <summary className="cursor-pointer px-4 py-3 text-[13px] font-semibold">
+        {title}
+        <span className="ml-2 font-normal text-muted-foreground">{summary}</span>
+      </summary>
+      <div className="px-4 pb-4 pt-1">{children}</div>
+    </details>
+  );
+}
+
 export default function PlanningPage() {
-  const { authFetch, user, activeEngagement, loading: sessionLoading, refresh } = useSession();
+  const { authFetch, user, activeEntity, activeEngagement, loading: sessionLoading, refresh } = useSession();
   const { toast } = useToast();
   const engagementId = activeEngagement?.id ?? null;
   const role = (user?.role ?? null) as PlanningRole | null;
@@ -56,11 +75,10 @@ export default function PlanningPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
   const [rejectionNote, setRejectionNote] = useState("");
-  const [checklist, setChecklist] = useState(initialChecklist);
   const [risk, setRisk] = useState(initialRisk);
   const [materiality, setMateriality] = useState(initialMateriality);
+  const [editingMateriality, setEditingMateriality] = useState(false);
   const [sampling, setSampling] = useState(initialSampling);
-  const [task, setTask] = useState(initialTask);
   const [member, setMember] = useState({ user_id: "", role: "preparer" as PlanningRole });
   const requestSequence = useRef(0);
 
@@ -79,8 +97,9 @@ export default function PlanningPage() {
       if (!isLatestPlanningRequest(requestId, requestSequence.current)) return;
       setPlanning(data);
       setLoadedEngagementId(engagementId);
-      setMateriality((current) => formStateFromMateriality(current, data.materiality));
-      setSampling((current) => formStateFromSampling(current, data.sampling));
+      setMateriality(formStateFromMateriality(initialMateriality, data.materiality));
+      setEditingMateriality(false);
+      setSampling(formStateFromSampling(initialSampling, data.sampling));
     } catch (err: unknown) {
       if (isLatestPlanningRequest(requestId, requestSequence.current)) toast("Could not load planning", requestErrorMessage(err), "info");
     } finally {
@@ -125,20 +144,6 @@ export default function PlanningPage() {
     });
   };
 
-  const submitChecklist = async (event: FormEvent) => {
-    event.preventDefault();
-    const payload = buildChecklistPayload(checklist);
-    if (engagementId === null || !payload) return;
-    const requestId = requestSequence.current;
-    await write("checklist", async () => {
-      const saved = await saveChecklist(BASE_URL, authFetch, engagementId, payload);
-      if (!fresh(requestId)) return;
-      setPlanning((current) => (current ? { ...current, checklist: upsertChecklist(current.checklist, saved) } : current));
-      setChecklist(initialChecklist);
-      toast("Checklist item saved");
-    });
-  };
-
   const toggleChecklist = async (item: PlanningChecklistItem) => {
     if (engagementId === null || loadedEngagementId !== engagementId) return;
     const requestId = requestSequence.current;
@@ -172,6 +177,7 @@ export default function PlanningPage() {
       const saved = await saveMateriality(BASE_URL, authFetch, engagementId, buildMaterialityPayload(materiality));
       if (!fresh(requestId)) return;
       setPlanning((current) => (current ? { ...current, materiality: saved } : current));
+      setEditingMateriality(false);
       toast("Materiality saved");
     });
   };
@@ -189,30 +195,16 @@ export default function PlanningPage() {
     });
   };
 
-  const submitTask = async (event: FormEvent) => {
-    event.preventDefault();
-    const payload = buildTaskPayload(task);
-    if (engagementId === null || !payload) return;
-    const requestId = requestSequence.current;
-    await write("task", async () => {
-      const saved = await createTask(BASE_URL, authFetch, engagementId, payload);
-      if (!fresh(requestId)) return;
-      setPlanning((current) => (current ? { ...current, tasks: [...current.tasks, saved] } : current));
-      setTask(initialTask);
-      toast("Task created");
-    });
-  };
-
   const submitMember = async (event: FormEvent) => {
     event.preventDefault();
     if (engagementId === null || !member.user_id) return;
     const requestId = requestSequence.current;
     await write("member", async () => {
-      await addMember(BASE_URL, authFetch, engagementId, { user_id: Number(member.user_id), role: member.role });
+      const saved = await addMember(BASE_URL, authFetch, engagementId, { user_id: Number(member.user_id), role: member.role });
       if (!fresh(requestId)) return;
+      setPlanning((current) => (current ? { ...current, members: [...current.members.filter((m) => m.id !== saved.id), saved] } : current));
       setMember({ user_id: "", role: "preparer" });
       toast("Team member added");
-      await loadPlanning();
     });
   };
 
@@ -254,338 +246,262 @@ export default function PlanningPage() {
   const mat = planning.materiality;
   const progress = checklistProgress(planning.checklist);
   const pack = activeEngagement.rule_pack_snapshot;
+  const toggleMaterialityForm = () => {
+    setMateriality(formStateFromMateriality(initialMateriality, mat)); // drop unsaved edits
+    setEditingMateriality((open) => !open);
+  };
+  const threshold = scrutinyMateriality(mat, activeEntity?.materiality_threshold);
 
   return (
     <Shell>
       <PageHeader
         eyebrow={engagementCode(activeEngagement.id)}
         title="Engagement planning"
-        desc="Scope, team, materiality and rule-pack selection. These parameters drive scrutiny thresholds and are recorded in the audit pack."
+        desc={`Set materiality, then send the plan for sign-off. Scrutiny runs with the ${pack ? `${pack.name} (${pack.version_tags.join(" + ")})` : "Core rules"} rule pack.`}
         actions={
-          <Link to="/app/import" className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90">
+          <Link to="/app/import" className={ghostBtn}>
             Go to import <ArrowRight className="size-4" />
           </Link>
         }
       />
-      <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-5">
-        <Stat label="Overall materiality" value={materialityAmount(mat?.overall_materiality)} sub={mat ? `${mat.percentage ?? "—"}% of ${benchmarkLabels[mat.benchmark] ?? stateLabel(mat.benchmark)} benchmark` : "Not set"} />
-        <Stat label="Performance materiality" value={materialityAmount(mat?.performance_materiality)} sub={mat ? `${mat.performance_percentage ?? "—"}% of overall` : "Not set"} />
-        <Stat label="Clearly trivial" value={materialityAmount(mat?.trivial_error)} sub={mat ? `${mat.trivial_error_percentage ?? "—"}% of overall` : "Not set"} />
-        <Stat label="Progress" value={`${progress.pct}%`} tone="teal" sub={`${progress.done} of ${progress.total} checklist items`} />
-        <Stat label="Rule pack" value={pack?.name ?? "Core rules"} sub={pack ? pack.version_tags.join(" + ") : "No pack pinned"} />
+      <div className="grid gap-4 @5xl:grid-cols-3">
+        <Card
+          title="Materiality"
+          className="@5xl:col-span-2"
+          action={
+            mat?.overall_materiality && canWrite ? (
+              <button type="button" onClick={toggleMaterialityForm} aria-expanded={editingMateriality} className="text-[12px] text-teal hover:underline">
+                {editingMateriality ? "Cancel" : "Change"}
+              </button>
+            ) : undefined
+          }
+        >
+          {mat && (
+            <dl className="grid gap-4 @sm:grid-cols-3">
+              {[
+                ["Overall", mat.overall_materiality, `${percent(mat.percentage)} of ${benchmarkLabels[mat.benchmark] ?? stateLabel(mat.benchmark)}`],
+                ["Performance", mat.performance_materiality, `${percent(mat.performance_percentage)} of overall`],
+                ["Clearly trivial", mat.trivial_error, `${percent(mat.trivial_error_percentage)} of overall`],
+              ].map(([label, amount, basis]) => (
+                <div key={label}>
+                  <dt className="caps">{label}</dt>
+                  <dd className="mono mt-1 text-xl font-semibold">{materialityAmount(amount)}</dd>
+                  <dd className="text-[12px] text-muted-foreground">{basis}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          {(!mat?.overall_materiality || editingMateriality) && (
+            <fieldset disabled={!canWrite} className="contents">
+              <form onSubmit={submitMateriality} className={cn("grid gap-3 @sm:grid-cols-2 @3xl:grid-cols-3", mat && "mt-4 border-t pt-4")}>
+                <Field label="Benchmark">
+                  <select value={materiality.benchmark} onChange={(e) => setMateriality((m) => ({ ...m, benchmark: e.target.value }))} className={inputCls}>
+                    <option value="profit_before_tax">Profit before tax</option>
+                    <option value="revenue">Revenue</option>
+                    <option value="assets">Total assets</option>
+                  </select>
+                </Field>
+                <Field label="Benchmark value">
+                  <input type="number" min="0" step="0.01" value={materiality.benchmark_value} onChange={(e) => setMateriality((m) => ({ ...m, benchmark_value: e.target.value }))} className={cn(inputCls, "mono")} />
+                </Field>
+                <Field label="Overall % of benchmark">
+                  <input type="number" min="0" step="0.01" value={materiality.percentage} onChange={(e) => setMateriality((m) => ({ ...m, percentage: e.target.value }))} className={cn(inputCls, "mono")} />
+                </Field>
+                <Field label="Performance % of overall">
+                  <input type="number" min="0" step="0.01" value={materiality.performance_percentage} onChange={(e) => setMateriality((m) => ({ ...m, performance_percentage: e.target.value }))} className={cn(inputCls, "mono")} />
+                </Field>
+                <Field label="Clearly trivial % of overall">
+                  <input type="number" min="0" step="0.01" value={materiality.trivial_error_percentage} onChange={(e) => setMateriality((m) => ({ ...m, trivial_error_percentage: e.target.value }))} className={cn(inputCls, "mono")} />
+                </Field>
+                <button type="submit" disabled={busy || !canWrite} className={cn(primaryBtn, "self-end")}>
+                  {saving === "materiality" ? "Saving…" : "Save materiality"}
+                </button>
+              </form>
+            </fieldset>
+          )}
+          {threshold && <p className="mt-4 text-[12px] text-muted-foreground">Scrutiny uses: {threshold}</p>}
+        </Card>
+
+        <Card title="Sign-off" action={<Pill state={planning.status}>{stateLabel(planning.status)}</Pill>}>
+          <div className="flex flex-wrap items-end gap-2" aria-label="Planning actions">
+            {actionTargets.map((target) => (
+              <button key={target} type="button" onClick={() => void runAction(target)} disabled={busy || (target === "draft" && !rejectionNote.trim())} className={target === "draft" ? ghostBtn : primaryBtn}>
+                {saving === `action-${target}` ? "Saving…" : transitionLabel(target)}
+              </button>
+            ))}
+          </div>
+          {actionTargets.includes("draft") && (
+            <Field label="Rejection note (required)" className="mt-3">
+              <input value={rejectionNote} onChange={(e) => setRejectionNote(e.target.value)} className={inputCls} />
+            </Field>
+          )}
+          {actionTargets.length === 0 && <p className="text-[12px] text-muted-foreground">{role ? "No actions are available for your role in this state." : "Your role is unavailable; planning actions are disabled."}</p>}
+        </Card>
       </div>
-      <div className="mt-4 grid gap-4 @5xl:grid-cols-3">
-        <div className="space-y-4">
-        <Card title="Checklist" action={<span className="text-[12px] text-muted-foreground">{progress.done}/{progress.total} complete</span>}>
+
+      <Card pad={false} className="mt-4">
+        <Section title="Risk areas" summary={planning.risks.length ? `${planning.risks.length} added` : "None yet. Fills the Risk assessment workpaper."}>
+          {planning.risks.length > 0 && (
+            <ul className="mb-4 space-y-2 text-[13px]">
+              {planning.risks.map((r) => (
+                <li key={r.id}>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="font-medium">{r.risk_area}</span>
+                    <Pill state={ratingLabel(r.risk_rating)} />
+                  </div>
+                  {r.response && <p className="text-[12px] text-muted-foreground">{r.response}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
           <fieldset disabled={!canWrite} className="contents">
-            {planning.checklist.length === 0 ? (
-              <Empty text="No checklist items yet." />
-            ) : (
-              <ul className="space-y-2">
-                {planning.checklist.map((item) => (
-                  <li key={item.id}>
-                    <label className="flex items-start gap-2 rounded-md border p-2 text-[13px]">
-                      <input type="checkbox" checked={item.is_complete} onChange={() => void toggleChecklist(item)} disabled={busy || !canWrite} className="mt-1 size-4 accent-teal" />
-                      <span className={cn("flex-1", item.is_complete && "line-through opacity-60")}>
-                        {item.title}
-                        <span className="mono mt-0.5 block text-[11px] text-muted-foreground">{item.item_key}</span>
-                      </span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <form onSubmit={submitChecklist} className="mt-4 grid gap-3 border-t pt-4 @sm:grid-cols-2">
-              <div>
-                <label className="caps">Item key</label>
-                <input required value={checklist.item_key} onChange={(e) => setChecklist((c) => ({ ...c, item_key: e.target.value }))} placeholder="engagement_letter" className={cn(inputCls, "mono")} />
-              </div>
-              <div>
-                <label className="caps">Title</label>
-                <input required value={checklist.title} onChange={(e) => setChecklist((c) => ({ ...c, title: e.target.value }))} className={inputCls} />
-              </div>
-              <div className="@sm:col-span-2">
-                <label className="caps">Notes</label>
-                <textarea rows={2} value={checklist.notes} onChange={(e) => setChecklist((c) => ({ ...c, notes: e.target.value }))} className={inputCls} />
-              </div>
-              <button type="submit" disabled={busy || !canWrite} className={cn(ghostBtn, "@sm:col-span-2")}>
-                {saving === "checklist" ? "Saving…" : "Add checklist item"}
+            <form onSubmit={submitRisk} className="grid gap-3 @sm:grid-cols-2">
+              <Field label="Risk area">
+                <input required value={risk.risk_area} onChange={(e) => setRisk((r) => ({ ...r, risk_area: e.target.value }))} className={inputCls} />
+              </Field>
+              <Field label="Rating">
+                <select value={risk.risk_rating} onChange={(e) => setRisk((r) => ({ ...r, risk_rating: e.target.value }))} className={inputCls}>
+                  <option value="">Select rating</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                </select>
+              </Field>
+              <Field label="Response">
+                <textarea rows={2} value={risk.response} onChange={(e) => setRisk((r) => ({ ...r, response: e.target.value }))} className={inputCls} />
+              </Field>
+              <Field label="Rationale">
+                <textarea rows={2} value={risk.rationale} onChange={(e) => setRisk((r) => ({ ...r, rationale: e.target.value }))} className={inputCls} />
+              </Field>
+              <button type="submit" disabled={busy || !canWrite} className={cn(ghostBtn, "justify-self-start")}>
+                {saving === "risk" ? "Saving…" : "Add risk"}
               </button>
             </form>
           </fieldset>
-        </Card>
-        </div>
-        <Card title="Team & roles" pad={false}>
-          {planning.members.length === 0 ? (
-            <div className="p-4">
-              <Empty text="No team members assigned yet." />
-            </div>
-          ) : (
-            <ul>
+        </Section>
+
+        <Section title="Sampling plan" summary={planning.sampling ? `Test ${planning.sampling.sample_size} of ${planning.sampling.population_size} in ${planning.sampling.population_name}` : "None yet. Fills the Sampling plan workpaper."}>
+          <fieldset disabled={!canWrite} className="contents">
+            <form onSubmit={submitSampling} className="grid gap-3 @sm:grid-cols-2 @3xl:grid-cols-3">
+              <Field label="Population name">
+                <input required value={sampling.population_name} onChange={(e) => setSampling((s) => ({ ...s, population_name: e.target.value }))} className={inputCls} />
+              </Field>
+              <Field label="Population size">
+                <input required type="number" min="0" value={sampling.population_size} onChange={(e) => setSampling((s) => ({ ...s, population_size: e.target.value }))} className={cn(inputCls, "mono")} />
+              </Field>
+              <Field label="Method">
+                <select value={sampling.method} onChange={(e) => setSampling((s) => ({ ...s, method: e.target.value }))} className={inputCls}>
+                  <option value="random">Random</option>
+                  <option value="systematic">Systematic</option>
+                </select>
+              </Field>
+              <Field label="Confidence %">
+                <input type="number" min="0" max="100" step="0.01" value={sampling.confidence_level} onChange={(e) => setSampling((s) => ({ ...s, confidence_level: e.target.value }))} className={cn(inputCls, "mono")} />
+              </Field>
+              <Field label="Tolerable error %">
+                <input type="number" min="0" step="0.01" value={sampling.tolerable_error} onChange={(e) => setSampling((s) => ({ ...s, tolerable_error: e.target.value }))} className={cn(inputCls, "mono")} />
+              </Field>
+              <button type="submit" disabled={busy || !canWrite} className={cn(ghostBtn, "self-end")}>
+                {saving === "sampling" ? "Saving…" : "Save sampling plan"}
+              </button>
+            </form>
+          </fieldset>
+        </Section>
+
+        <Section title="Team and client access" summary={`${plural(planning.members.length, "member")}. A client login sees this engagement only when added here.`}>
+          {planning.members.length > 0 && (
+            <ul className="mb-4 space-y-2 text-[13px]">
               {planning.members.map((m) => (
-                <li key={m.id} className="flex items-center gap-3 border-b px-4 py-3 text-[13px] last:border-0">
-                  <Avatar initials={`#${m.user_id}`} size={7} />
-                  <div className="flex-1">
-                    <div className="font-medium">User #{m.user_id}</div>
-                    <div className="text-[12px] text-muted-foreground">{m.member_role ?? "Engagement member"}</div>
-                  </div>
+                <li key={m.id} className="flex items-center justify-between gap-3">
+                  <span>
+                    <span className="font-medium">{personName(planning.people, m.user_id)}</span>
+                    <span className="block text-[11px] text-muted-foreground">{planning.people.find((p) => p.id === m.user_id)?.email}</span>
+                  </span>
                   <Pill state={memberPillState(m.role)}>{m.role}</Pill>
                 </li>
               ))}
             </ul>
           )}
           <fieldset disabled={!canWrite} className="contents">
-            <form onSubmit={submitMember} className="grid gap-3 border-t p-4 @sm:grid-cols-2">
-              <div>
-                <label className="caps">User ID</label>
-                <input required type="number" min="1" value={member.user_id} onChange={(e) => setMember((m) => ({ ...m, user_id: e.target.value }))} className={inputCls} />
-              </div>
-              <div>
-                <label className="caps">Engagement role</label>
+            <form onSubmit={submitMember} className="grid gap-3 @sm:grid-cols-3">
+              <Field label="Person">
+                <select
+                  required
+                  value={member.user_id}
+                  onChange={(e) => {
+                    const picked = planning.people.find((p) => String(p.id) === e.target.value);
+                    setMember({ user_id: e.target.value, role: picked?.role ?? "preparer" });
+                  }}
+                  className={inputCls}
+                >
+                  <option value="">Select a person</option>
+                  {planning.people
+                    .filter((p) => p.is_active)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {personName(planning.people, p.id)} ({p.email})
+                      </option>
+                    ))}
+                </select>
+              </Field>
+              <Field label="Engagement role">
                 <select value={member.role} onChange={(e) => setMember((m) => ({ ...m, role: e.target.value as PlanningRole }))} className={inputCls}>
                   {roleOptions.map((r) => (
-                    <option key={r} value={r} className="capitalize">
+                    <option key={r} value={r}>
                       {r.charAt(0).toUpperCase() + r.slice(1)}
                     </option>
                   ))}
                 </select>
-              </div>
-              <button type="submit" disabled={busy || !canWrite} className={cn(ghostBtn, "@sm:col-span-2")}>
+              </Field>
+              <button type="submit" disabled={busy || !canWrite} className={cn(ghostBtn, "self-end")}>
                 {saving === "member" ? "Adding…" : "Add team member"}
               </button>
             </form>
           </fieldset>
-        </Card>
-        <div className="space-y-4">
-          <Card title="Sign-off" action={<Pill state={planning.status}>{stateLabel(planning.status)}</Pill>}>
-            <div className="flex flex-wrap items-end gap-2" aria-label="Planning actions">
-              {actionTargets.map((target) => (
-                <button key={target} type="button" onClick={() => void runAction(target)} disabled={busy || (target === "draft" && !rejectionNote.trim())} className={target === "draft" ? ghostBtn : primaryBtn}>
-                  {saving === `action-${target}` ? "Saving…" : transitionLabel(target)}
-                </button>
+        </Section>
+
+        {/* Checklist and tasks can no longer be added, as nothing else used them; ones already recorded stay reachable. */}
+        {planning.checklist.length > 0 && (
+          <Section title="Checklist" summary={`${progress.done} of ${progress.total} complete`}>
+            <ul className="space-y-2">
+              {planning.checklist.map((item) => (
+                <li key={item.id}>
+                  <label className="flex items-start gap-2 text-[13px]">
+                    <input type="checkbox" checked={item.is_complete} onChange={() => void toggleChecklist(item)} disabled={busy || !canWrite} className="mt-0.5 size-4 accent-teal" />
+                    <span className={cn(item.is_complete && "line-through opacity-60")}>{item.title}</span>
+                  </label>
+                </li>
               ))}
-            </div>
-            {actionTargets.includes("draft") && (
-              <div className="mt-3">
-                <label className="caps">Rejection note (required)</label>
-                <input value={rejectionNote} onChange={(e) => setRejectionNote(e.target.value)} className={inputCls} />
-              </div>
-            )}
-            {actionTargets.length === 0 && <p className="text-[12px] text-muted-foreground">{role ? "No actions are available for your role in this state." : "Your role is unavailable; planning actions are disabled."}</p>}
-          </Card>
-          <Card title="Risk areas">
-            {planning.risks.length === 0 ? (
-              <Empty text="No risks assessed yet." />
-            ) : (
-              planning.risks.map((r) => (
-                <div key={r.id} className="mb-2">
-                  <div className="flex justify-between text-[12px]">
-                    <span>{r.risk_area}</span>
-                    <span className="mono text-muted-foreground">{r.risk_rating || "Unrated"}</span>
-                  </div>
-                  <Progress value={riskBarValue(r.risk_rating)} tone={riskBarValue(r.risk_rating) >= 70 ? "high" : "teal"} className="mt-1" />
-                  {r.response && <p className="mt-1 text-[12px] text-muted-foreground">{r.response}</p>}
-                </div>
-              ))
-            )}
-            <fieldset disabled={!canWrite} className="contents">
-              <form onSubmit={submitRisk} className="mt-4 grid gap-3 border-t pt-4">
-                <div>
-                  <label className="caps">Risk area</label>
-                  <input required value={risk.risk_area} onChange={(e) => setRisk((r) => ({ ...r, risk_area: e.target.value }))} className={inputCls} />
-                </div>
-                <div>
-                  <label className="caps">Rating</label>
-                  <select value={risk.risk_rating} onChange={(e) => setRisk((r) => ({ ...r, risk_rating: e.target.value }))} className={inputCls}>
-                    <option value="">Select rating</option>
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
+            </ul>
+          </Section>
+        )}
+        {planning.tasks.length > 0 && (
+          <Section title="Tasks" summary={`${planning.tasks.filter((t) => t.status === "done").length} of ${planning.tasks.length} done`}>
+            <ul className="space-y-2 text-[13px]">
+              {planning.tasks.map((t) => (
+                <li key={t.id} className="flex items-center justify-between gap-3">
+                  <span>
+                    <span className="font-medium">{t.title}</span>
+                    <span className="block text-[11px] text-muted-foreground">
+                      {[t.assigned_to_user_id ? personName(planning.people, t.assigned_to_user_id) : "Unassigned", `${t.priority} priority`, t.due_date && `due ${t.due_date}`].filter(Boolean).join(" · ")}
+                    </span>
+                  </span>
+                  <select value={t.status} onChange={(e) => void changeTaskStatus(t, e.target.value)} disabled={busy || !canWrite} aria-label={`Status for ${t.title}`} className="rounded-md border bg-background px-2 py-1 text-sm disabled:opacity-50">
+                    <option value="todo">To do</option>
+                    <option value="in_progress">In progress</option>
+                    <option value="done">Done</option>
+                    <option value="blocked">Blocked</option>
                   </select>
-                </div>
-                <div>
-                  <label className="caps">Response</label>
-                  <textarea rows={2} value={risk.response} onChange={(e) => setRisk((r) => ({ ...r, response: e.target.value }))} className={inputCls} />
-                </div>
-                <div>
-                  <label className="caps">Rationale</label>
-                  <textarea rows={2} value={risk.rationale} onChange={(e) => setRisk((r) => ({ ...r, rationale: e.target.value }))} className={inputCls} />
-                </div>
-                <button type="submit" disabled={busy || !canWrite} className={ghostBtn}>
-                  {saving === "risk" ? "Saving…" : "Add risk"}
-                </button>
-              </form>
-            </fieldset>
-          </Card>
-          {engagementId !== null && <PlanningHistory authFetch={authFetch} engagementId={engagementId} version={planning} />}
-        </div>
-      </div>
+                </li>
+              ))}
+            </ul>
+          </Section>
+        )}
 
-      <div className="mt-4 grid gap-4 @5xl:grid-cols-2">
-        <Card title="Materiality">
-          <fieldset disabled={!canWrite} className="contents">
-            <form onSubmit={submitMateriality} className="grid gap-3 @sm:grid-cols-2">
-              <div className="@sm:col-span-2">
-                <label className="caps">Benchmark</label>
-                <select value={materiality.benchmark} onChange={(e) => setMateriality((m) => ({ ...m, benchmark: e.target.value }))} className={inputCls}>
-                  <option value="profit_before_tax">Profit before tax</option>
-                  <option value="revenue">Revenue</option>
-                  <option value="assets">Total assets</option>
-                </select>
-              </div>
-              <div>
-                <label className="caps">Benchmark value</label>
-                <input type="number" min="0" step="0.01" value={materiality.benchmark_value} onChange={(e) => setMateriality((m) => ({ ...m, benchmark_value: e.target.value }))} className={cn(inputCls, "mono")} />
-              </div>
-              <div>
-                <label className="caps">Percentage</label>
-                <input type="number" min="0" step="0.01" value={materiality.percentage} onChange={(e) => setMateriality((m) => ({ ...m, percentage: e.target.value }))} className={cn(inputCls, "mono")} />
-              </div>
-              <div>
-                <label className="caps">Performance %</label>
-                <input type="number" min="0" step="0.01" value={materiality.performance_percentage} onChange={(e) => setMateriality((m) => ({ ...m, performance_percentage: e.target.value }))} className={cn(inputCls, "mono")} />
-              </div>
-              <div>
-                <label className="caps">Trivial error %</label>
-                <input type="number" min="0" step="0.01" value={materiality.trivial_error_percentage} onChange={(e) => setMateriality((m) => ({ ...m, trivial_error_percentage: e.target.value }))} className={cn(inputCls, "mono")} />
-              </div>
-              <button type="submit" disabled={busy || !canWrite} className={cn(primaryBtn, "@sm:col-span-2")}>
-                {saving === "materiality" ? "Saving…" : "Save materiality"}
-              </button>
-            </form>
-          </fieldset>
-        </Card>
-
-        <Card title="Sampling plan">
-          <fieldset disabled={!canWrite} className="contents">
-            <form onSubmit={submitSampling} className="grid gap-3 @sm:grid-cols-2">
-              <div className="@sm:col-span-2">
-                <label className="caps">Population name</label>
-                <input required value={sampling.population_name} onChange={(e) => setSampling((s) => ({ ...s, population_name: e.target.value }))} className={inputCls} />
-              </div>
-              <div>
-                <label className="caps">Population size</label>
-                <input required type="number" min="0" value={sampling.population_size} onChange={(e) => setSampling((s) => ({ ...s, population_size: e.target.value }))} className={cn(inputCls, "mono")} />
-              </div>
-              <div>
-                <label className="caps">Method</label>
-                <select value={sampling.method} onChange={(e) => setSampling((s) => ({ ...s, method: e.target.value }))} className={inputCls}>
-                  <option value="random">Random</option>
-                  <option value="systematic">Systematic</option>
-                  <option value="judgmental">Judgmental</option>
-                </select>
-              </div>
-              <div>
-                <label className="caps">Confidence %</label>
-                <input type="number" min="0" max="100" step="0.01" value={sampling.confidence_level} onChange={(e) => setSampling((s) => ({ ...s, confidence_level: e.target.value }))} className={cn(inputCls, "mono")} />
-              </div>
-              <div>
-                <label className="caps">Tolerable error %</label>
-                <input type="number" min="0" step="0.01" value={sampling.tolerable_error} onChange={(e) => setSampling((s) => ({ ...s, tolerable_error: e.target.value }))} className={cn(inputCls, "mono")} />
-              </div>
-              <button type="submit" disabled={busy || !canWrite} className={cn(primaryBtn, "@sm:col-span-2")}>
-                {saving === "sampling" ? "Saving…" : "Save sampling plan"}
-              </button>
-            </form>
-          </fieldset>
-          {planning.sampling && (
-            <p className="mt-3 text-[13px] text-muted-foreground">
-              Calculated sample size: <strong className="mono text-foreground">{planning.sampling.sample_size}</strong> of {planning.sampling.population_size}
-            </p>
-          )}
-        </Card>
-      </div>
-
-      <div className="mt-4">
-        <Card title="Assigned tasks" action={<span className="text-[12px] text-muted-foreground">{planning.members.length} member{planning.members.length === 1 ? "" : "s"} available for assignment</span>}>
-          <fieldset disabled={!canWrite} className="contents">
-            <form onSubmit={submitTask} className="grid gap-3 @lg:grid-cols-2 @5xl:grid-cols-4">
-              <div className="@5xl:col-span-2">
-                <label className="caps">Task title</label>
-                <input required value={task.title} onChange={(e) => setTask((t) => ({ ...t, title: e.target.value }))} className={inputCls} />
-              </div>
-              <div>
-                <label className="caps">Priority</label>
-                <select value={task.priority} onChange={(e) => setTask((t) => ({ ...t, priority: e.target.value }))} className={inputCls}>
-                  <option value="low">Low</option>
-                  <option value="normal">Normal</option>
-                  <option value="high">High</option>
-                </select>
-              </div>
-              <div>
-                <label className="caps">Due date</label>
-                <input type="date" value={task.due_date} onChange={(e) => setTask((t) => ({ ...t, due_date: e.target.value }))} className={inputCls} />
-              </div>
-              <div>
-                <label className="caps">Assign to</label>
-                <select value={task.assigned_to_user_id} onChange={(e) => setTask((t) => ({ ...t, assigned_to_user_id: e.target.value }))} className={inputCls}>
-                  <option value="">Unassigned</option>
-                  {planning.members.map((m) => (
-                    <option key={m.id} value={m.user_id}>
-                      {memberLabel(m)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="caps">Reviewer</label>
-                <select value={task.reviewer_user_id} onChange={(e) => setTask((t) => ({ ...t, reviewer_user_id: e.target.value }))} className={inputCls}>
-                  <option value="">No reviewer</option>
-                  {planning.members.map((m) => (
-                    <option key={m.id} value={m.user_id}>
-                      {memberLabel(m)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="@lg:col-span-2">
-                <label className="caps">Description</label>
-                <input value={task.description} onChange={(e) => setTask((t) => ({ ...t, description: e.target.value }))} className={inputCls} />
-              </div>
-              <button type="submit" disabled={busy || !canWrite} className={cn(primaryBtn, "@lg:col-span-2 @5xl:col-span-4")}>
-                {saving === "task" ? "Creating…" : "Create task"}
-              </button>
-            </form>
-          </fieldset>
-          <div className="mt-4 overflow-x-auto">
-            {planning.tasks.length === 0 ? (
-              <Empty text="No tasks assigned yet." />
-            ) : (
-              <table className="w-full">
-                <caption className="sr-only">Audit tasks</caption>
-                <thead>
-                  <tr className="border-b">
-                    <Th>Task</Th>
-                    <Th>Assignment</Th>
-                    <Th>Priority</Th>
-                    <Th>Status</Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {planning.tasks.map((t) => (
-                    <tr key={t.id} className="border-b last:border-0">
-                      <Td>
-                        <span className="font-medium">{t.title}</span>
-                        {t.due_date && <span className="block text-[11px] text-muted-foreground">Due {t.due_date}</span>}
-                      </Td>
-                      <Td>{t.assigned_to_user_id ? `User #${t.assigned_to_user_id}` : "Unassigned"}</Td>
-                      <Td className="capitalize">{t.priority}</Td>
-                      <Td>
-                        <select value={t.status} onChange={(e) => void changeTaskStatus(t, e.target.value)} disabled={busy || !canWrite} aria-label={`Status for ${t.title}`} className="rounded-md border bg-background px-2 py-1 text-sm disabled:opacity-50">
-                          <option value="todo">To do</option>
-                          <option value="in_progress">In progress</option>
-                          <option value="done">Done</option>
-                          <option value="blocked">Blocked</option>
-                        </select>
-                      </Td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </Card>
-      </div>
+        <Section title="History" summary="Planning changes, newest first">
+          {engagementId !== null && <PlanningHistory authFetch={authFetch} engagementId={engagementId} people={planning.people} version={planning} />}
+        </Section>
+      </Card>
     </Shell>
   );
 }

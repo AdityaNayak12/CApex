@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  assigneeOptions,
   buildEvidenceRows,
   evidenceStats,
   fileTypeLabel,
@@ -76,11 +77,34 @@ test("formatBytes and fileTypeLabel", () => {
   assert.equal(fileTypeLabel("application/octet-stream", "a.csv"), "CSV");
 });
 
-test("shortHash and uploaderLabel never invent values", () => {
+test("shortHash never invents a value", () => {
   assert.equal(shortHash(null), "—");
   assert.match(shortHash("a".repeat(64)), /^aaaaaaaa….{4}$/);
-  assert.equal(uploaderLabel(null), "—");
-  assert.equal(uploaderLabel(7), "User #7");
+});
+
+const people = [
+  { id: 7, email: "asha.rao@firm.com", is_active: true },
+  { id: 8, email: "vikram@firm.com", is_active: false },
+];
+
+test("staff see names, and an id the firm does not know keeps its number", () => {
+  assert.equal(uploaderLabel(null, people, false), "—");
+  assert.equal(uploaderLabel(7, people, false), "Asha Rao");
+  assert.equal(uploaderLabel(8, people, false), "Vikram");
+  assert.equal(uploaderLabel(99, people, false), "User #99");
+});
+
+test("a client sees its own people by name and everyone else as the audit team", () => {
+  const own = [{ id: 20, email: "meera@client.com", is_active: true }];
+  assert.equal(uploaderLabel(20, own, true), "Meera");
+  assert.equal(uploaderLabel(7, own, true), "Audit team");
+  assert.equal(uploaderLabel(null, own, true), "—");
+});
+
+test("a request can go to active people, and keeps the person who already has it", () => {
+  assert.deepEqual(assigneeOptions(people), [{ id: 7, label: "Asha Rao (asha.rao@firm.com)" }]);
+  assert.deepEqual(assigneeOptions(people, 8).map((o) => o.id), [7, 8]);
+  assert.deepEqual(assigneeOptions(people, 99)[0], { id: 99, label: "User #99" });
 });
 
 test("rows merge requests with their file and list unrequested files", () => {
@@ -95,7 +119,7 @@ test("rows merge requests with their file and list unrequested files", () => {
   assert.equal(withFile.type, "PDF");
   assert.equal(withFile.size, "2.0 KB");
   assert.equal(withFile.status, "uploaded");
-  assert.equal(withFile.by, "User #7");
+  assert.equal(withFile.uploaderId, 7);
   assert.equal(loose.status, "on_file");
   assert.equal(loose.requestId, null);
   assert.equal(loose.folderId, 3);

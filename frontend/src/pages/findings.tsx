@@ -7,10 +7,12 @@ import { exportCorrectionRequest } from "../audit-api";
 import { saveBlob } from "../lib/download";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { useFindingsPage } from "../components/use-findings-page";
+import { usePeople } from "../components/use-people";
 import { Avatar, Card, Empty, FlowRail, PageHeader, Pill, SeverityDot, Stat, Th, Td } from "../components/ui/bits";
 import { inr } from "../lib/format";
 import { summaryFromCounts, type FindingView } from "../lib/live/findings";
-import { branchEngagementId, branchesOf } from "../lib/live/session";
+import { personName } from "../lib/live/planning";
+import { branchEngagementId, branchesOf, initialsFromUser } from "../lib/live/session";
 import { cn } from "@/lib/utils";
 import { ArrowRight, Download, Filter, Search } from "lucide-react";
 
@@ -23,6 +25,7 @@ const PAGE_ROWS = 100;
 export default function FindingsPage() {
   const { activeEngagement, activeEntity, entities, engagements, setActiveEngagementId, authFetch, loading: sessionLoading } = useSession();
   const { toast } = useToast();
+  const people = usePeople();
   const [, nav] = useLocation();
   // On a group, the queue reads every branch; a branch's findings open under that branch's own engagement.
   const branches = branchesOf(entities, activeEntity?.id);
@@ -231,9 +234,9 @@ export default function FindingsPage() {
                     <Pill state={f.status} />
                   </Td>
                   <Td>
-                    {f.assignee ? (
+                    {f.assigneeId ? (
                       <span className="flex items-center gap-1.5 text-[12px]">
-                        <Avatar initials={f.assignee.split(" ").map((x) => x[0]).slice(-2).join("")} size={5} /> {f.assignee.split(" ")[0]}
+                        <Avatar initials={initialsFromUser(personName(people, f.assigneeId))} size={5} /> {personName(people, f.assigneeId)}
                       </span>
                     ) : (
                       <span className="text-[12px] text-muted-foreground">—</span>

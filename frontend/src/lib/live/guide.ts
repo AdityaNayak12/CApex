@@ -72,13 +72,12 @@ export const GUIDES: Record<string, Guide> = {
     next: { to: "/app/import", label: "Import data" },
   },
   "/app/planning": {
-    purpose: "Records materiality, risks, sampling, team and tasks, and takes the plan through approval.",
+    purpose: "Sets materiality and takes the plan through approval.",
     steps: [
       "In **Materiality**, choose a benchmark, enter its value and set the percentages.",
-      "Add the risk areas you have identified, with a rating for each.",
-      "Fill in the **Sampling plan** to get a sample size.",
-      "Add the team and assign tasks.",
       "Under **Sign-off**, mark the plan prepared, then **Submit for review**.",
+      "Open **Risk areas** or **Sampling plan** when you want those workpapers filled.",
+      "Open **Team and client access** to let a client login see this engagement.",
     ],
     done: "The sign-off status is Approved. Only a partner or admin can approve.",
     know: [
