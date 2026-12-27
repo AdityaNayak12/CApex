@@ -322,6 +322,32 @@ def test_section_headings_are_groups_and_day_totals_are_skipped(baseline_session
     }
 
 
+def _broker_sheet(*closing_headers):
+    """A broker back office's export: headers with no spaces, and group headings in both the code and the name column."""
+    return _xlsx([
+        ["SAMPLE BROKERS LTD"],
+        ["Trial Balance From 01/04/2025 To 31/03/2026"],
+        ["Exchange ALL Segment ALL"],
+        [],
+        ["AccountID", "AccountName", "OpenDebit", "OpenCredit", "Debit", "Credit", *closing_headers],
+        ["Current Assets"],
+        [None, "Cash and Cash Equivalents"],
+        [None, "Bank Accounts"],
+        ["AAXIS", "AXIS BANK", 1.18, 0, 100, 50, 51.18, 0],
+        ["Current Liabilities"],
+        [None, "Client Balances"],
+        [],
+        ["C001", "CLIENT ONE", 0, 1.18, 50, 100, 0, 51.18],
+    ])
+
+
+def test_headers_written_without_spaces_are_read():
+    assert detect_trial_balance_mapping(_broker_sheet("CloseDebit", "CloseCredit"), "tb.xlsx").model_dump() == {
+        "header_row": 5, "name": 1, "code": 0, "groups": [],
+        "opening": {"dr": 2, "cr": 3}, "closing": {"dr": 6, "cr": 7}, "movement": {"dr": 4, "cr": 5},
+    }
+
+
 def test_working_columns_beside_the_table_do_not_hide_group_headings():
     rows, _layout = read_trial_balance_xlsx(_xlsx([
         ["Acc. #", "A/c Name", "Opening Balance", "Debit", "Credit", "Change", "Closing Balance"],

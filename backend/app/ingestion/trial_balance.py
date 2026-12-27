@@ -103,8 +103,10 @@ def normalise_name(value: Any) -> str:
 
 
 def _label(value: Any) -> str:
-    text = re.sub(r"[^a-z0-9 ]+", " ", normalise_name(value)).strip()
+    text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(value or ""))  # 'AccountName', 'OpenDebit'
+    text = re.sub(r"[^a-z0-9 ]+", " ", normalise_name(text)).strip()
     text = re.sub(r"\b(opbal|opening|closing)(debit|credit|balance)\b", r"\1 \2", text)  # 'OpbalDebit', 'ClosingBalance'
+    text = re.sub(r"\b(open|close)(?= (debit|credit|dr|cr|balance)\b)", lambda found: {"open": "opening", "close": "closing"}[found[1]], text)
     return re.sub(r"\bopbal\b", "opening", text)
 
 
