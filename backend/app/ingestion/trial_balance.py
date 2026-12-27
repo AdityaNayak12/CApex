@@ -307,7 +307,7 @@ def _detect_mapping(rows: list[tuple[Any, ...]]) -> TrialBalanceMapping:
         debit = next((i for i, label in enumerate(labels) if label in {"debit", "dr", "debit amount"}), None)
         credit = next((i for i, label in enumerate(labels) if label in {"credit", "cr", "credit amount"}), None)
         net = next((i for i, label in enumerate(labels) if label in {"balance", "net balance", "amount", "signed balance"}), None)
-        if debit is not None and credit is not None:
+        if debit is not None and credit is not None and not opening:  # beside an opening balance they are the period's movement
             closing = {"dr": debit, "cr": credit}
         elif net is not None:
             closing = {"net": net}
