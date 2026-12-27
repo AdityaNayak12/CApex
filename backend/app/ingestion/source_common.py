@@ -182,11 +182,16 @@ def _header_index(rows: list[Any], header_aliases: Iterable[str] | None) -> int:
     for index, row in enumerate(rows):
         if any(_header_key(cell) in wanted for cell in row or ()):
             return index
-    raise AdapterValidationError("No header row with a date column was found.")
+    raise AdapterValidationError(_no_header(header_aliases))
 
 
-def read_tabular(content: bytes, filename: str | None = None, *, header_aliases: Iterable[str] | None = None) -> tuple[list[tuple[int, dict[str, Any]]], int, int, str]:
-    """Read CSV/XLSX with source row numbers; reject malformed containers. Rows above the header are not input rows."""
+def _no_header(header_aliases: Iterable[str]) -> str:
+    return f"No header row was found: no column is named {', '.join(list(header_aliases)[:3])} or similar."
+
+
+def read_tabular(content: bytes, filename: str | None = None, *, header_aliases: Iterable[str] | None = None, titles: list[str] | None = None, named_columns_only: bool = False) -> tuple[list[tuple[int, dict[str, Any]]], int, int, str]:
+    """Read CSV/XLSX with source row numbers; reject malformed containers. Rows above the header are not input rows.
+    titles collects the text above the header; named_columns_only leaves out columns without a heading instead of rejecting the file."""
     content = bytes(content)
     suffix = PurePath(filename or "").suffix.casefold()
     if suffix == ".xlsm":
@@ -212,6 +217,11 @@ def read_tabular(content: bytes, filename: str | None = None, *, header_aliases:
         first = _header_index(values, header_aliases) if values else 0
         if not values or not values[first]:
             raise AdapterValidationError("XLSX must include a non-empty header row.")
+        if titles is not None:
+            titles.extend(_text(cell) for row in values[:first] for cell in row if _text(cell))
+        if named_columns_only:
+            named = [index for index, value in enumerate(values[first]) if _text(value)]
+            values = [tuple(row[index] for index in named if index < len(row)) for row in values]
         raw_headers = list(values[first])
         non_empty_headers = [index for index, value in enumerate(raw_headers) if _text(value)]
         if not non_empty_headers:
@@ -248,16 +258,19 @@ def read_tabular(content: bytes, filename: str | None = None, *, header_aliases:
     try:
         headers = next(reader)
         while wanted is not None and not any(_header_key(cell) in wanted for cell in headers):
+            if titles is not None:
+                titles.extend(_text(cell) for cell in headers if _text(cell))
             headers = next(reader)
             first += 1
     except StopIteration as exc:
-        raise AdapterValidationError("CSV must include a non-empty header row." if header_aliases is None else "No header row with a date column was found.") from exc
+        raise AdapterValidationError("CSV must include a non-empty header row." if header_aliases is None else _no_header(header_aliases)) from exc
     except csv.Error as exc:
         raise AdapterValidationError("CSV has malformed quoting or field structure.") from exc
     headers = [str(value).strip() for value in headers]
-    if not headers or any(not value for value in headers):
+    columns = [index for index, value in enumerate(headers) if value or not named_columns_only]
+    if not columns or any(not headers[index] for index in columns):
         raise AdapterValidationError("CSV must include a non-empty header row.")
-    if len({_header_key(header) for header in headers}) != len(headers):
+    if len({_header_key(headers[index]) for index in columns}) != len(columns):
         raise AdapterValidationError("CSV headers must be unique.")
     result = []
     skipped = 0
@@ -270,7 +283,7 @@ def read_tabular(content: bytes, filename: str | None = None, *, header_aliases:
                 continue
             if len(values_row) != len(headers):
                 raise AdapterValidationError(f"Row {row_number}: inconsistent field count.", input_rows=input_rows, skipped_rows=skipped, row_number=row_number)
-            result.append((row_number, {headers[index]: values_row[index] for index in range(len(headers))}))
+            result.append((row_number, {headers[index]: values_row[index] for index in columns}))
     except csv.Error as exc:
         # The malformed record is still an input row even though csv.reader
         # could not yield it; preserve a truthful failure count.
