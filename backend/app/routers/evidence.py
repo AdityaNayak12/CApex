@@ -27,6 +27,7 @@ from app.audit.evidence import (
     UploadTooLargeError,
     _storage_path,
     cleanup_evidence_version,
+    client_can_see_file,
     store_evidence_version,
     transition_request,
 )
@@ -249,8 +250,16 @@ def _folder(db: Session, engagement: Engagement, folder_id: int | None) -> Evide
     return row
 
 
-def _file(db: Session, engagement: Engagement, file_id: int) -> EvidenceFile:
-    row = db.scalar(select(EvidenceFile).where(EvidenceFile.id == file_id, EvidenceFile.engagement_id == engagement.id, EvidenceFile.organization_id == engagement.organization_id))
+def _visible_files(engagement: Engagement, user: User):
+    """The engagement's files this user may see: client users never see the firm's internal files."""
+    query = select(EvidenceFile).where(EvidenceFile.engagement_id == engagement.id, EvidenceFile.organization_id == engagement.organization_id)
+    if user.role == "client":
+        query = query.where(client_can_see_file())
+    return query.order_by(EvidenceFile.id)
+
+
+def _file(db: Session, engagement: Engagement, file_id: int, user: User) -> EvidenceFile:
+    row = db.scalar(_visible_files(engagement, user).where(EvidenceFile.id == file_id))
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence file not found")
     return row
@@ -370,13 +379,14 @@ def _newer_version_attached(db: Session, request: EvidenceRequest) -> bool:
 def get_evidence_room(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     folders = db.scalars(select(EvidenceFolder).where(EvidenceFolder.engagement_id == engagement.id).order_by(EvidenceFolder.id)).all()
-    files = db.scalars(select(EvidenceFile).where(EvidenceFile.engagement_id == engagement.id).order_by(EvidenceFile.id)).all()
+    files = db.scalars(_visible_files(engagement, current_user)).all()
     requests = db.scalars(_visible_requests(engagement, current_user)).all()
     comments = db.scalars(select(EvidenceComment).where(EvidenceComment.engagement_id == engagement.id).order_by(EvidenceComment.id)).all()
-    if current_user.role == "client":
-        shown = {row.id for row in requests}
-        comments = [c for c in comments if c.evidence_request_id is None or c.evidence_request_id in shown]
     links = db.scalars(select(EvidenceLink).where(EvidenceLink.engagement_id == engagement.id).order_by(EvidenceLink.id)).all()
+    if current_user.role == "client":
+        shown, shown_files = {row.id for row in requests}, {row.id for row in files}
+        comments = [c for c in comments if (c.evidence_request_id is None or c.evidence_request_id in shown) and (c.evidence_file_id is None or c.evidence_file_id in shown_files)]
+        links = []  # they tie files to the firm's findings, tasks and entries
     return {"folders": folders, "files": [_file_response(db, file) for file in files], "requests": requests, "comments": comments, "links": links, "people": _people(db, engagement, current_user)}
 
 
@@ -389,7 +399,7 @@ def list_folders(engagement_id: int, db: Session = Depends(get_db), current_user
 @router.get("/engagements/{engagement_id}/evidence/files", response_model=list[EvidenceFileResponse])
 def list_files(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
-    files = db.scalars(select(EvidenceFile).where(EvidenceFile.engagement_id == engagement.id).order_by(EvidenceFile.id)).all()
+    files = db.scalars(_visible_files(engagement, current_user)).all()
     return [_file_response(db, row) for row in files]
 
 
@@ -505,7 +515,7 @@ def upload_file(
 @router.get("/engagements/{engagement_id}/evidence/files/{file_id}", response_model=EvidenceFileResponse)
 def get_file(engagement_id: int, file_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
-    return _file_response(db, _file(db, engagement, file_id))
+    return _file_response(db, _file(db, engagement, file_id, current_user))
 
 
 @router.post("/engagements/{engagement_id}/evidence/files/{file_id}/versions", response_model=EvidenceFileResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy)])
@@ -521,7 +531,7 @@ def upload_version(
     engagement = _engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer", "client")
-    row = _file(db, engagement, file_id)
+    row = _file(db, engagement, file_id, current_user)
     try:
         _upload_file(db=db, engagement=engagement, current_user=current_user, upload=file, existing_file=row, tags=tags, description=description)
         db.commit()
@@ -546,7 +556,7 @@ def _send_version(db: Session, version: EvidenceVersion) -> FileAfterDb:
 @router.get("/engagements/{engagement_id}/evidence/files/{file_id}/download")
 def download_file(engagement_id: int, file_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
-    row = _file(db, engagement, file_id)
+    row = _file(db, engagement, file_id, current_user)
     version = db.scalar(select(EvidenceVersion).where(EvidenceVersion.evidence_file_id == row.id).order_by(EvidenceVersion.version_number.desc()))
     if version is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence version not found")
@@ -559,6 +569,8 @@ def download_version(engagement_id: int, version_id: int, db: Session = Depends(
     version = db.scalar(select(EvidenceVersion).where(EvidenceVersion.id == version_id, EvidenceVersion.engagement_id == engagement.id, EvidenceVersion.organization_id == engagement.organization_id))
     if version is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence version not found")
+    if current_user.role == "client":
+        _file(db, engagement, version.evidence_file_id, current_user)
     return _send_version(db, version)
 
 
@@ -671,7 +683,7 @@ def update_request(engagement_id: int, request_id: int, payload: RequestUpdate, 
         setattr(row, key, value)
     # The UI files a request under its attached file's folder, so the file moves with it.
     if "folder_id" in payload.model_fields_set and row.evidence_file_id:
-        _file(db, engagement, row.evidence_file_id).folder_id = payload.folder_id
+        _file(db, engagement, row.evidence_file_id, current_user).folder_id = payload.folder_id
     _activity(db, engagement, current_user, "evidence.request_updated", "evidence_request", row.id, {"fields": sorted(payload.model_dump(exclude_unset=True))})
     db.commit()
     db.refresh(row)
@@ -761,7 +773,7 @@ def upload_request_evidence(
             folder_id=request_row.folder_id,
             tags=tags,
             description=description,
-            existing_file=_file(db, engagement, request_row.evidence_file_id) if request_row.evidence_file_id else None,
+            existing_file=_file(db, engagement, request_row.evidence_file_id, current_user) if request_row.evidence_file_id else None,
         )
         request_row.evidence_file_id = row.id
         if request_row.status == "requested":
@@ -784,7 +796,7 @@ def remove_request_evidence(engagement_id: int, request_id: int, db: Session = D
     # Once review starts, evidence is part of the audit record and stays; this only undoes a wrong upload.
     if request_row.status != "uploaded" or not request_row.evidence_file_id:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only an uploaded file that has not entered review can be removed")
-    file_row = _file(db, engagement, request_row.evidence_file_id)
+    file_row = _file(db, engagement, request_row.evidence_file_id, current_user)
     stored = [SimpleNamespace(storage_key=v.storage_key) for v in file_row.versions]
     name = file_row.name
     db.execute(delete(EvidenceLink).where(EvidenceLink.evidence_file_id == file_row.id))
@@ -821,7 +833,7 @@ def link_evidence(engagement_id: int, file_id: int, payload: LinkInput, db: Sess
     engagement = _engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)
     require_role(current_user, "admin", "partner", "manager", "preparer")
-    row = _file(db, engagement, file_id)
+    row = _file(db, engagement, file_id, current_user)
     if payload.target_type not in SUPPORTED_LINK_TYPES or not _target_exists(db, engagement, payload.target_type, payload.target_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence link target not found")
     link = EvidenceLink(organization_id=engagement.organization_id, engagement_id=engagement.id, evidence_file_id=row.id, target_type=payload.target_type, target_id=payload.target_id, created_by_user_id=current_user.id)
@@ -841,7 +853,7 @@ def link_evidence(engagement_id: int, file_id: int, payload: LinkInput, db: Sess
 def comment_on_file(engagement_id: int, file_id: int, payload: CommentInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     engagement = _engagement(db, engagement_id, current_user)
     require_mutable_engagement(engagement)
-    _file(db, engagement, file_id)
+    _file(db, engagement, file_id, current_user)
     if payload.evidence_request_id is not None:
         request_row = _request(db, engagement, payload.evidence_request_id, current_user)
         if request_row.evidence_file_id != file_id:

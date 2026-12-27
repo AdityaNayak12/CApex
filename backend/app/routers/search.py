@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.audit.activity import get_engagement
 from app.audit.controls import ReviewPoint
-from app.audit.evidence import EvidenceFile, EvidenceRequest
+from app.audit.evidence import EvidenceFile, EvidenceRequest, client_can_see_file
 from app.audit.reconciliations import Reconciliation
 from app.audit.workpapers import Workpaper
 from app.auth.security import get_current_user
@@ -43,11 +43,13 @@ def search_engagement(
 
     # Client users are evidence-only, so evidence is all they can find.
     requests = select(EvidenceRequest).where(EvidenceRequest.engagement_id == engagement.id, EvidenceRequest.title.icontains(text, autoescape=True))
+    files = select(EvidenceFile).where(EvidenceFile.engagement_id == engagement.id, EvidenceFile.name.icontains(text, autoescape=True))
     if current_user.role == "client":
         requests = requests.where(EvidenceRequest.published_at.is_not(None))  # drafts the firm has not sent
+        files = files.where(client_can_see_file())
     for row in db.scalars(requests.order_by(EvidenceRequest.id.desc()).limit(PER_KIND)):
         results.append({"kind": "evidence_request", "id": row.id, "title": _short(row.title), "detail": f"Evidence request · {row.status.replace('_', ' ')}"})
-    for row in db.scalars(select(EvidenceFile).where(EvidenceFile.engagement_id == engagement.id, EvidenceFile.name.icontains(text, autoescape=True)).order_by(EvidenceFile.id.desc()).limit(PER_KIND)):
+    for row in db.scalars(files.order_by(EvidenceFile.id.desc()).limit(PER_KIND)):
         results.append({"kind": "evidence_file", "id": row.id, "title": _short(row.name), "detail": "Evidence file"})
     if current_user.role == "client":
         return {"results": results}

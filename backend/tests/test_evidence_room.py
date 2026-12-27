@@ -459,7 +459,7 @@ def test_a_client_login_never_receives_staff_or_another_clients_people():
     # Every place a staff id appears in the room.
     assigned = client.post(f"/engagements/{engagement}/evidence/requests", headers=headers, json={"title": "Bank letter", "assigned_to_user_id": staff_member.id}).json()
     assert client.post(f"/engagements/{engagement}/evidence/requests/{assigned['id']}/comments", headers=headers, json={"body": "Please send the signed copy"}).status_code == 201
-    upload = client.post(f"/engagements/{engagement}/evidence/files", headers=headers, files={"file": ("bank.pdf", b"%PDF-1.4 bank", "application/pdf")})
+    upload = client.post(f"/engagements/{engagement}/evidence/requests/{assigned['id']}/upload", headers=headers, files={"file": ("bank.pdf", b"%PDF-1.4 bank", "application/pdf")})
     assert upload.status_code == 201, upload.text
 
     response = client.get(f"/engagements/{engagement}/evidence", headers=client_headers)
@@ -470,3 +470,55 @@ def test_a_client_login_never_receives_staff_or_another_clients_people():
     for hidden in (owner["email"], staff_member.email, other_client.email):
         assert hidden not in response.text
     assert client.get("/org/people", headers=client_headers).status_code == 403
+
+
+def _pdf(name: str, body: str = "x") -> dict:
+    return {"file": (name, f"%PDF-1.4 {body}".encode(), "application/pdf")}
+
+
+def test_a_client_login_never_receives_the_firms_internal_files():
+    headers = _register()
+    owner = client.get("/org/people", headers=headers).json()[0]
+    engagement = _engagement(headers)
+    client_headers, _ = _login(owner, "client", engagement)
+    base = f"/engagements/{engagement}/evidence"
+
+    def request(title: str, draft: bool) -> int:
+        return client.post(f"{base}/requests", headers=headers, json={"title": title, "draft": draft}).json()["id"]
+
+    def upload(path: str, name: str, who: dict = headers) -> dict:
+        response = client.post(f"{base}/{path}", headers=who, files=_pdf(name))
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    sent, draft = request("Bank letter", False), request("Fraud follow-up", True)
+    memo = upload("files", "memo internal.pdf")
+    unsent = upload(f"requests/{draft}/upload", "draft internal.pdf")
+    shared = upload(f"requests/{sent}/upload", "shared letter.pdf")
+    own = upload("files", "own ledger.pdf", client_headers)
+    for file in (memo, shared, own):
+        assert client.post(f"{base}/files/{file['id']}/comments", headers=headers, json={"body": f"on {file['name']}"}).status_code == 201
+        assert client.post(f"{base}/files/{file['id']}/links", headers=headers, json={"target_type": "engagement", "target_id": engagement}).status_code == 201
+
+    room = client.get(base, headers=client_headers).json()
+    visible = {shared["id"], own["id"]}
+    assert {f["id"] for f in room["files"]} == {f["id"] for f in client.get(f"{base}/files", headers=client_headers).json()} == visible
+    assert {c["evidence_file_id"] for c in room["comments"]} == visible
+    assert room["links"] == []
+    for file in (memo, unsent):
+        for path in (f"files/{file['id']}", f"files/{file['id']}/download", f"versions/{file['versions'][0]['id']}/download"):
+            assert client.get(f"{base}/{path}", headers=client_headers).status_code == 404, path
+        assert client.post(f"{base}/files/{file['id']}/versions", headers=client_headers, files=_pdf("swap.pdf")).status_code == 404
+        assert client.post(f"{base}/files/{file['id']}/comments", headers=client_headers, json={"body": "?"}).status_code == 404
+    for file in (shared, own):
+        assert client.get(f"{base}/files/{file['id']}/download", headers=client_headers).status_code == 200
+        assert client.get(f"{base}/versions/{file['versions'][0]['id']}/download", headers=client_headers).status_code == 200
+
+    assert client.get(f"/engagements/{engagement}/search?q=internal", headers=client_headers).json()["results"] == []
+    told = [n["action"] for n in client.get("/notifications", headers=client_headers).json()["items"]]
+    assert told.count("evidence.version_uploaded") == 1  # the shared letter; not the memo, the draft's file or their own
+    assert told.count("evidence.comment_added") == 2
+
+    assert len(client.get(base, headers=headers).json()["files"]) == 4  # the firm still sees everything
+    assert client.post(f"{base}/requests/send", headers=headers, json={"request_ids": [draft]}).status_code == 200
+    assert client.get(f"{base}/files/{unsent['id']}/download", headers=client_headers).status_code == 200
