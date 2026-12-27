@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
 import { useSession } from "./session";
 import { Progress } from "./ui/bits";
-import { formatServerTimestamp, getTallySync } from "../audit-api";
+import { formatServerTimestamp, getTallySync, parseServerTimestamp } from "../audit-api";
 import { syncJustEnded } from "../lib/live/connector";
 import { fiscalYearLabel } from "../lib/live/session";
 import type { TallySync } from "../types";
@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 
 const RUNNING_POLL_MS = 2000;
 const IDLE_POLL_MS = 10_000; // notices a sync started while this page was already open
+const SUCCESS_SHOWN_MS = 24 * 60 * 60_000; // after that the import is only a row under Imported files
 
 // Percent at which each step is finished: the connector reports up to 75, the import job the rest.
 const steps: [string, number][] = [
@@ -70,6 +71,7 @@ export default function TallySyncProgress({ entityId, onEnded }: { entityId: num
   }
 
   if (sync.status === "succeeded") {
+    if (Date.now() - parseServerTimestamp(sync.updated_at).getTime() > SUCCESS_SHOWN_MS) return null;
     return (
       <div className="flex items-start gap-2 rounded-md border border-success/30 bg-success/10 p-3 text-[12px]">
         <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" />
