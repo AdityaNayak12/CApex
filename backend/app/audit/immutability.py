@@ -54,14 +54,6 @@ def _engagement_id(target: Any, connection: Any) -> int | None:
     return None
 
 
-def _engagement_status(connection: Any, engagement_id: int | None) -> str | None:
-    if engagement_id is None:
-        return None
-    from app.audit.planning import Engagement
-
-    return connection.execute(select(Engagement.status).where(Engagement.id == engagement_id)).scalar_one_or_none()
-
-
 def _is_sanctioned(target: Any) -> bool:
     return bool(
         getattr(target, "_allow_successor_creation", False)
@@ -74,16 +66,19 @@ def _is_sanctioned(target: Any) -> bool:
 def _guard_locked_engagement_children(session: Session, flush_context: Any, instances: Any) -> None:
     # AuditActivity is the append-only record of the lock itself and remains
     # appendable after locking; its own mapper events guard update/delete.
+    from app.audit.planning import Engagement
     from app.db.models import AuditActivity
 
+    engagements: dict[int, Any] = {}  # read once per flush: a bulk save has thousands of rows of one engagement
     for target in (*session.new, *session.dirty, *session.deleted):
         if isinstance(target, AuditActivity) or _is_sanctioned(target):
             continue
         engagement_id = _engagement_id(target, session.connection())
         if engagement_id is None:
             continue
-        from app.audit.planning import Engagement
-        scope = session.connection().execute(select(Engagement.organization_id, Engagement.entity_id).where(Engagement.id == engagement_id)).one_or_none()
+        if engagement_id not in engagements:
+            engagements[engagement_id] = session.connection().execute(select(Engagement.organization_id, Engagement.entity_id, Engagement.status).where(Engagement.id == engagement_id)).one_or_none()
+        scope = engagements[engagement_id]
         if scope is not None:
             target_org = getattr(target, "organization_id", None)
             if target_org is not None and target_org != scope[0]:
@@ -91,8 +86,8 @@ def _guard_locked_engagement_children(session: Session, flush_context: Any, inst
             target_entity = getattr(target, "entity_id", None)
             if target_entity is not None and target_entity != scope[1]:
                 raise ValueError("record is outside the engagement entity")
-        if _engagement_status(session.connection(), engagement_id) == "locked":
-            raise ValueError(LOCKED_ENGAGEMENT_MESSAGE)
+            if scope[2] == "locked":
+                raise ValueError(LOCKED_ENGAGEMENT_MESSAGE)
 
 
 @event.listens_for(Session, "do_orm_execute")
