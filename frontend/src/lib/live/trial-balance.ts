@@ -13,6 +13,8 @@ export type TrialBalanceMapping = {
 };
 
 export type TrialBalancePreview = {
+  sheets: { name: string; hidden: boolean }[]; // empty for a .csv
+  sheet: string | null; // the one read; null for a .csv, or while a workbook with several waits for a choice
   rows: string[][];
   labels: string[][];
   mapping: TrialBalanceMapping | null;

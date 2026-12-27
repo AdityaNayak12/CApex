@@ -16,15 +16,17 @@ const originNote: Record<TrialBalancePreview["origin"], string> = {
   chosen: "",
 };
 
-/** Shows the top of a trial balance and which columns will be read, and lets the user correct them before importing. */
-export default function TrialBalanceColumns({ authFetch, entityId, file, initial, onImport, onCancel }: {
+/** Asks which sheet to read when the workbook has several, then shows its top rows and columns for the user to correct before importing. */
+export default function TrialBalanceColumns({ authFetch, entityId, file, initial, initialSheet, onImport, onCancel }: {
   authFetch: AuthFetch;
   entityId: number;
   file: File;
   initial: TrialBalanceMapping | null;
-  onImport: (mapping: TrialBalanceMapping) => void;
+  initialSheet: string | null;
+  onImport: (mapping: TrialBalanceMapping, sheet: string | null) => void;
   onCancel: () => void;
 }) {
+  const [sheet, setSheet] = useState(initialSheet);
   const [draft, setDraft] = useState<MappingDraft | null>(null);
   const [preview, setPreview] = useState<TrialBalancePreview | null>(null);
   const [note, setNote] = useState("");
@@ -33,15 +35,16 @@ export default function TrialBalanceColumns({ authFetch, entityId, file, initial
   const [failure, setFailure] = useState<string | null>(null);
   const latest = useRef(0);
 
-  const check = async (mapping: TrialBalanceMapping | null, first = false) => {
+  const check = async (mapping: TrialBalanceMapping | null, first = false, from = sheet) => {
     const request = ++latest.current;
     setChecking(true);
     setFailure(null);
     try {
-      const result = await previewTrialBalance(BASE_URL, authFetch, entityId, file, mapping);
+      const result = await previewTrialBalance(BASE_URL, authFetch, entityId, file, mapping, from);
       if (request !== latest.current) return; // a later choice is already being checked
       setPreview(result);
-      if (first) {
+      const unread = result.sheet === null && result.sheets.length > 1; // waiting for the user to choose a sheet
+      if (first && !unread) {
         setDraft(toDraft(result.mapping));
         setNote(originNote[result.origin]);
         setHierarchy(result.mapping && result.mapping.groups.length > 1 ? result.mapping.groups : []);
@@ -76,14 +79,33 @@ export default function TrialBalanceColumns({ authFetch, entityId, file, initial
     }
   };
 
+  const chooseSheet = (name: string) => {
+    setSheet(name);
+    setDraft(null);
+    void check(null, true, name);
+  };
+  const sheetPicker = preview && preview.sheets.length > 1 && (
+    <label className="block text-[12px]">
+      <span className="caps">Sheet to read</span>
+      <select value={sheet ?? ""} onChange={(e) => chooseSheet(e.target.value)} className={selectCls}>
+        <option value="" disabled>Choose a sheet</option>
+        {preview.sheets.map(({ name, hidden }) => <option key={name} value={name}>{name}{hidden ? " (hidden in Excel)" : ""}</option>)}
+      </select>
+    </label>
+  );
+
   const cancel = <button type="button" onClick={onCancel} className="rounded-md border px-3 py-2 text-sm hover:bg-elevated">Choose another file</button>;
 
   if (!draft || !preview) {
+    const asking = !checking && !failure && preview !== null;
     return (
       <div className="space-y-3 rounded-lg border p-4 text-[13px]">
         <div className="mono font-semibold">{file.name}</div>
-        <div role={failure ? "alert" : "status"} className={failure ? "text-high" : "text-muted-foreground"}>{failure ?? "Reading the file…"}</div>
-        {failure && cancel}
+        {sheetPicker}
+        <div role={failure ? "alert" : "status"} className={failure ? "text-high" : "text-muted-foreground"}>
+          {failure ?? (asking ? `This workbook has ${preview.sheets.length} sheets. Choose the one with the trial balance. Only that sheet is read.` : "Reading the file…")}
+        </div>
+        {(failure || asking) && cancel}
       </div>
     );
   }
@@ -136,6 +158,7 @@ export default function TrialBalanceColumns({ authFetch, entityId, file, initial
         {note && <p className="mt-1 text-[12px] text-muted-foreground">{note}</p>}
       </div>
 
+      {sheetPicker}
       <div className="grid gap-3 @lg:grid-cols-2">
         <label className="block text-[12px]">
           <span className="caps">Header row</span>
@@ -214,7 +237,7 @@ export default function TrialBalanceColumns({ authFetch, entityId, file, initial
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          onClick={() => mapping && onImport(mapping)}
+          onClick={() => mapping && onImport(mapping, preview.sheet)}
           disabled={!settled || problem !== null}
           className="rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:opacity-50"
         >
