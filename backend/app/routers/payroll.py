@@ -13,7 +13,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import case, extract, func, select
 from sqlalchemy.orm import Session
@@ -47,6 +47,7 @@ SCHEMES = {
     "esi": {"name": "ESI", "return": "ESI contribution file", "parse_return": parse_esi_return, "parse_return_pdf": parse_esi_history_pdf, "compute": compute_esi},
 }
 REGISTER = "payroll"  # scheme stored on register sources: one register serves PF and ESI
+CHECKS_VERSION = 2  # part of the run fingerprint: raise it when the engine's checks change, so a re-run on the same files applies them
 BASE = "/engagements/{engagement_id}/payroll"
 PREFIX = BASE + "/{scheme}"
 AMOUNTS = {
@@ -147,14 +148,14 @@ def _ledgers(db: Session, engagement: Engagement) -> list[dict[str, Any]]:
 
 def _books(db: Session, engagement: Engagement, scheme: str, payments: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The scheme's payroll as the imported books show it, in the shape app/payroll/engine.py _books takes: by month from
-    vouchers, or for the period from a trial balance. None when the books have no payable ledger for the scheme."""
+    vouchers, or for the period from a trial balance. None when no books are imported; no ledgers when they have no payable ledger."""
     by_role: dict[str, dict[int, str]] = defaultdict(dict)
     for row in _ledgers(db, engagement):
         by_role[row["role"]][row["ledger_account_id"]] = row["name"]
     payable, expense, salary = by_role[f"{scheme}_payable"], by_role[f"{scheme}_expense"], by_role["salary"]
-    if not payable:
-        return None
     _, active_ids, snapshots = _active_snapshots(db, engagement)
+    if not payable and not active_ids:
+        return None
     in_books = [JournalEntry.entity_id == engagement.entity_id, JournalEntry.import_batch_id.in_(active_ids)]
     if engagement.period_start is not None:
         in_books.append(JournalEntry.posting_date >= engagement.period_start)
@@ -205,9 +206,16 @@ def list_rule_packs(current_user: User = Depends(get_current_user)):
 
 
 @router.get(BASE + "/ledgers")
-def list_ledgers(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Ledgers the payroll is built from and tied out to: found by name and group, or mapped by a user."""
-    return _ledgers(db, _engagement(db, engagement_id, current_user))
+def list_ledgers(engagement_id: int, search: str = Query("", max_length=200), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Ledgers the payroll is built from and tied out to: found by name and group, or mapped by a user.
+    With `search`, the first 50 other ledgers whose name contains it, so that one the names miss can be mapped."""
+    engagement = _engagement(db, engagement_id, current_user)
+    listed = _ledgers(db, engagement)
+    if not search.strip():
+        return listed
+    others = select(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id, LedgerAccount.name.icontains(search.strip(), autoescape=True),
+                                         LedgerAccount.id.not_in([row["ledger_account_id"] for row in listed])).order_by(LedgerAccount.name, LedgerAccount.id).limit(50)
+    return [{"ledger_account_id": account.id, "name": account.name, "group_name": account.group_name, "role": "none", "mapping_source": None, "mapping_rationale": None} for account in db.scalars(others)]
 
 
 class LedgerMappingInput(BaseModel):
@@ -369,7 +377,7 @@ def create_run(engagement_id: int, scheme: Scheme, payload: RunInput, response: 
     if not register and not returns and not in_payable:
         raise HTTPException(status_code=422, detail=f"Upload the payroll register or the {SCHEMES[scheme]['return']}, or import books with a {name} payable ledger, before running {name}")
     config = {"as_of": as_of.isoformat(), "period_start": start.isoformat(), "period_end": end.isoformat()}
-    fingerprint = _digest({"pack": pack.sha256, "config": config, "register": register, "returns": returns, "challans": challans, "books": _jsonable(books)})
+    fingerprint = _digest({"checks": CHECKS_VERSION, "pack": pack.sha256, "config": config, "register": register, "returns": returns, "challans": challans, "books": _jsonable(books)})
     existing = db.scalar(select(PayrollRun).where(PayrollRun.engagement_id == engagement.id, PayrollRun.scheme == scheme, PayrollRun.input_fingerprint == fingerprint))
     if existing is not None:
         response.status_code = status.HTTP_200_OK

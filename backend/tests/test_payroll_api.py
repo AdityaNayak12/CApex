@@ -204,6 +204,21 @@ def test_books_tie_out_uses_named_or_mapped_payable_ledgers():
     assert next(g for g in body["gates"] if g["key"] == "books")["status"] == "failed"
     esi = client.post(root + "/esi/runs", headers=headers, json={})
     assert esi.status_code == 201 and esi.json()["summary"]["books"] is None  # the ESIC ledger is mapped out
+    assert "NO_PAYABLE_LEDGER" in {e["code"] for e in esi.json()["exceptions"]} and esi.json()["reconciled"] is False
+
+
+def test_a_ledger_the_names_miss_can_be_found_and_mapped():
+    headers = _register()
+    engagement_id = _engagement(headers)
+    ids = _seed_payables(engagement_id)
+    root = f"/engagements/{engagement_id}/payroll"
+    found = client.get(root + "/ledgers", headers=headers, params={"search": "hdfc"}).json()
+    assert [(row["ledger_account_id"], row["role"], row["mapping_source"]) for row in found] == [(ids["bank"], "none", None)]
+    assert client.get(root + "/ledgers", headers=headers, params={"search": "PF Payable"}).json() == []  # already on the list
+    assert client.get(root + "/ledgers", headers=headers, params={"search": "%"}).json() == []  # not a wildcard
+    assert client.get(root + "/ledgers", headers=_register(), params={"search": "hdfc"}).status_code == 404
+    client.put(root + "/ledger-mappings", headers=headers, json={"ledger_account_id": ids["bank"], "role": "pf_payable", "rationale": "Carries the PF dues"})
+    assert "HDFC Bank" in {row["name"] for row in client.get(root + "/ledgers", headers=headers).json() if row["role"] == "pf_payable"}
 
 
 def test_same_ecr_loads_for_two_wage_months():
