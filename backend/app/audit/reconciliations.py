@@ -913,8 +913,10 @@ def _date_month(value: Any) -> str | None:
     text = "" if value is None else str(value)
     if iso := re.match(r"(\d{4})-(\d{2})", text):
         return f"{iso[1]}-{iso[2]}"
-    dmy = re.match(r"\d{1,2}[-/.](\d{1,2})[-/.](\d{4})", text)
-    return f"{dmy[2]}-{int(dmy[1]):02d}" if dmy else None
+    if dmy := re.match(r"\d{1,2}[-/.](0?[1-9]|1[0-2])[-/.](\d{4})", text):
+        return f"{dmy[2]}-{int(dmy[1]):02d}"
+    parsed = _parse_date(text)  # "15-Apr-2026" and the other formats the matcher accepts
+    return parsed.strftime("%Y-%m") if parsed else None
 
 
 def _register_table(row: Mapping[str, Any]) -> str | None:
@@ -1061,11 +1063,17 @@ def _return_sheet(book: Any, summaries: list[dict[str, Any]]) -> None:
 _COMPARED_FIELDS = {"TAXABLE_MISMATCH": "taxable_amount", "TAX_MISMATCH": "tax_amount", "BASE_MISMATCH": "base"}
 
 
+def _row_month(*rows: Mapping[str, Any] | None) -> str | None:
+    return next((month for row in rows if row for key in _DATE_KEYS if (month := _date_month(row.get(key)))), None)
+
+
 def to_xlsx(reconciliation: Any) -> bytes:
     from openpyxl import Workbook
 
     rows_by_id = {(source.source_role, str(row.get("row_id"))): row for source in reconciliation.sources for row in (source.rows or [])}
     find = lambda role, ids: next((rows_by_id[(role, str(i))] for i in ids if (role, str(i)) in rows_by_id), None)
+    # A GSTR-2B row names its return period; the financial year is on the file it came from.
+    filed = {str(row.get("row_id")): _return_month(_str(row.get("return_period")), _str((source.evidence_reference or {}).get("financial_year"))) for source in reconciliation.sources if source.source_role == "statutory" for row in (source.rows or [])}
     tolerance = reconciliation.tolerance_config or {}
     book = Workbook()
     sheet = book.active
@@ -1092,7 +1100,7 @@ def to_xlsx(reconciliation: Any) -> bytes:
         _return_sheet(book, summaries)
 
     sheet = book.create_sheet("Exceptions")
-    _append(sheet, ("Code", "Reason", "Status", "Party", "Document", "Date", "Books amount", "Source amount", "Explanation", "Resolution"))
+    _append(sheet, ("Code", "Reason", "Status", "Party", "Document", "Date", "Books amount", "Source amount", "Explanation", "Resolution", "Month"))
     for item in reconciliation.exceptions:
         source_row, book_row = find("statutory", item.source_row_ids), find("book", item.book_row_ids)
         ref_row = book_row or source_row
@@ -1106,11 +1114,12 @@ def to_xlsx(reconciliation: Any) -> bytes:
             # source_amount is the row's amount on its first exception only (0 on the rest, so totals add up): show each row's own amount.
             books_amount = _number(_amount(book_row, reconciliation.kind)) if book_row else None
             source_amount = _number(_amount(source_row, reconciliation.kind)) if source_row else _number(item.source_amount)
+        month = next((filed[i] for i in map(str, item.source_row_ids) if filed.get(i)), None) or _row_month(book_row, source_row)
         _append(sheet, (
             item.code, item.rule_explanation, item.status,
             _pick(ref_row, _PARTY_KEYS), _pick(ref_row, _DOC_KEYS), _pick(ref_row, _DATE_KEYS),
             books_amount, source_amount,
-            item.explanation, item.resolution,
+            item.explanation, item.resolution, _month_label(month) if month else None,
         ))
 
     sheet = book.create_sheet("Matched")
