@@ -183,13 +183,15 @@ function returnMonth(period: string | null, financialYear: string | null): strin
   return `${month >= 4 ? start : start + 1}-${String(month).padStart(2, "0")}`;
 }
 
-// YYYY-MM of an ISO date or a dd-mm-yyyy / dd/mm/yyyy date.
+// YYYY-MM of an ISO, dd-mm-yyyy, dd/mm/yyyy or dd-Mon-yyyy date.
 function dateMonth(v: unknown): string | null {
   const text = String(v ?? "");
   const iso = /^(\d{4})-(\d{2})/.exec(text);
   if (iso) return `${iso[1]}-${iso[2]}`;
-  const dmy = /^\d{1,2}[-/.](\d{1,2})[-/.](\d{4})/.exec(text);
-  return dmy ? `${dmy[2]}-${dmy[1].padStart(2, "0")}` : null;
+  const dmy = /^\d{1,2}[-/. ](0?[1-9]|1[0-2]|[a-z]{3})[a-z]*[-/. ](\d{4}|\d{2})\b/i.exec(text);
+  if (!dmy) return null;
+  const month = Number(dmy[1]) || MONTH_NAMES.findIndex((name) => name.startsWith(dmy[1].toLowerCase())) + 1;
+  return month ? `${dmy[2].padStart(4, "20")}-${String(month).padStart(2, "0")}` : null;
 }
 
 // Column lookup ignoring case, spaces and punctuation: "IGST Amount" and "igst_amount" are the same column.
@@ -409,7 +411,7 @@ export function reconTransitionAllowed(role: PlanningRole | null, target: Reconc
 }
 
 const AMOUNT_KEYS = ["total_amount", "invoice_value", "tds_amount", "tax_amount", "amount"];
-const DATE_KEYS = ["invoice_date", "date", "posting_date", "txn_date", "deposit_date", "period"];
+const DATE_KEYS = ["invoice_date", "date", "posting_date", "txn_date", "transaction_date", "deduction_date", "deposit_date", "payment_date", "period"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function numeric(value: unknown): number | null {
@@ -436,17 +438,22 @@ function rowAmount(row: Record<string, unknown> | null): number | null {
   return null;
 }
 
+const shortMonth = (ym: string | null): string | null => (ym && MONTHS[Number(ym.slice(5)) - 1] ? `${MONTHS[Number(ym.slice(5)) - 1]} ${ym.slice(0, 4)}` : null);
+
 function rowMonth(row: Record<string, unknown> | null): string | null {
   if (!row) return null;
   for (const key of DATE_KEYS) {
-    const value = row[key];
-    const match = typeof value === "string" ? /^(\d{4})-(\d{2})/.exec(value) : null;
-    if (match) {
-      const month = MONTHS[Number(match[2]) - 1];
-      if (month) return `${month} ${match[1]}`;
-    }
+    const month = shortMonth(dateMonth(row[key]));
+    if (month) return month;
   }
   return null;
+}
+
+// The return the row was filed in: a GSTR-2B row names its period, and the financial year is on the file it came from.
+function filingMonth(r: Reconciliation, row: Record<string, unknown> | null): string | null {
+  if (!row?.return_period) return null;
+  const file = sourcesOf(r, "statutory").find((s) => s.rows.includes(row));
+  return shortMonth(returnMonth(str(row.return_period), str(file?.evidence_reference?.financial_year)));
 }
 
 function rowRef(row: Record<string, unknown> | null): string | null {
@@ -487,7 +494,7 @@ export function exceptionRows(r: Reconciliation): ExceptionRow[] {
     return {
       id: e.id,
       ref: rowRef(bookRow) ?? rowRef(srcRow) ?? e.book_row_ids[0] ?? e.source_row_ids[0] ?? e.code,
-      month: rowMonth(bookRow) ?? rowMonth(srcRow),
+      month: filingMonth(r, srcRow) ?? rowMonth(bookRow) ?? rowMonth(srcRow),
       books,
       source,
       delta: books !== null && source !== null ? books - source : null,

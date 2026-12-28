@@ -150,6 +150,22 @@ test("exceptionRows join row amounts, month and reference from source rows", () 
   assert.equal(row.explained, false);
 });
 
+test("an exception shows the month of its return, else of its date in any usual format", () => {
+  const r = recon({
+    sources: [
+      source("statutory", [{ row_id: "s1", invoice_date: "28/03/2026", return_period: "April" }], { evidence_reference: { financial_year: "2026-27" } }),
+      source("statutory", [{ row_id: "s2", invoice_date: "15/01/2026" }, { row_id: "s3", invoice_date: "5-Feb-26" }]),
+      source("book", [{ row_id: "b1", invoice_date: "2026-03-28" }]),
+    ],
+    exceptions: [
+      exception(1, { source_row_ids: ["s1"] }),
+      exception(2, { source_row_ids: ["s2"], book_row_ids: [] }),
+      exception(3, { source_row_ids: ["s3"], book_row_ids: [] }),
+    ],
+  });
+  assert.deepEqual(exceptionRows(r).map((e) => e.month), ["Apr 2026", "Jan 2026", "Feb 2026"]);
+});
+
 test("exceptionRows tolerate missing rows and mark non-open as explained", () => {
   const rows = exceptionRows(recon({ exceptions: [exception(1, { book_row_ids: ["zz1"] }), exception(2, { book_row_ids: ["zz2"], status: "resolved" })] }));
   assert.equal(rows[0].books, null);

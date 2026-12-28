@@ -40,6 +40,24 @@ def test_2b_against_tally_books_reports_exactly_the_planted_differences():
     assert {e["code"] for e in body["exceptions"]} == set().union(*fx.PLANTED.values())
 
 
+def _export_exceptions(client, headers, url, body):
+    import io
+
+    from openpyxl import load_workbook
+
+    export = client.get(f"{url.rsplit('/', 1)[0]}/{body['id']}/export", headers=headers)
+    header, *rows = load_workbook(io.BytesIO(export.content))["Exceptions"].iter_rows(values_only=True)
+    assert len(rows) == len(body["exceptions"])
+    return [dict(zip(header, row)) for row in rows]
+
+
+def test_2b_export_shows_the_return_month():
+    client, headers, url = _zenith_with_books()
+    body = _import(client, headers, url, "gst_2b_purchases", "2b.xlsx", fx.gstr2b_xlsx(), XLSX)
+    # The 2B return period where the row is in the 2B, else the books date.
+    assert {row["Month"] for row in _export_exceptions(client, headers, url, body)} == {"January 2026"}
+
+
 def test_gstr3b_pdf_gets_the_book_figures_beside_the_return():
     client, headers, url = _zenith_with_books()
     body = _import(client, headers, url, "gstr3b_books", "3b.pdf", fx.gstr3b_pdf(), "application/pdf")
