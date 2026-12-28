@@ -116,6 +116,11 @@ def _sum(lines: Iterable[Mapping[str, Any]], ids: set[int] | Mapping[int, Any]) 
     return sum((Decimal(l["amount"]) for l in lines if l["ledger_account_id"] in ids), ZERO)
 
 
+def _names(ledger_ids: Iterable[int], c: Ledgers) -> str:
+    """Ledger names for the reviewer to open in Tally, GST ledgers last."""
+    return ", ".join(c.name(i) for i in sorted(set(ledger_ids), key=lambda i: (i in c.gst_head, c.name(i))))
+
+
 def _party(lines: list[Mapping[str, Any]], c: Ledgers, sign: int = 0) -> Mapping[str, Any] | None:
     """The largest party line; sign 1 = debits only, -1 = credits only, 0 = either."""
     hits = [l for l in lines if l["ledger_account_id"] in c.party and l["ledger_account_id"] not in c.tds_receivable and (sign == 0 or Decimal(l["amount"]) * sign > 0)]
@@ -198,9 +203,13 @@ def purchase_register(entries: Iterable[Mapping[str, Any]], c: Ledgers) -> tuple
             "document_type": "Invoice" if sign > 0 else "Credit Note",
             # Tally's reference date is the supplier's invoice date; the posting date would raise false date differences.
             "invoice_date": entry["document_date"].isoformat() if entry.get("document_date") else "",
+            "posting_date": entry["posting_date"].isoformat(),
             "invoice_value": _money(-sign * Decimal(supplier["amount"]) + tds),
             "taxable_amount": _money(sign * _sum(_goods(entry, c), c.by_id)),
+            "taxable_ledger": _names((l["ledger_account_id"] for l in _goods(entry, c)), c),
+            "tax_ledger": _names((l["ledger_account_id"] for l in _gst_lines(entry, c)), c),
             "voucher": entry["source_document_id"],
+            "voucher_number": _voucher_number(entry),
             "voucher_type": entry.get("document_type"),
         }
         if tax:  # without GST in the voucher (reverse charge) the tax is not known here
@@ -231,16 +240,18 @@ def sales_register(entries: Iterable[Mapping[str, Any]], c: Ledgers) -> tuple[li
             "customer": c.name(party["ledger_account_id"]),
             "invoice_number": _voucher_number(entry),
             "invoice_date": entry["posting_date"].isoformat(),
+            "posting_date": entry["posting_date"].isoformat(),
             "invoice_value": _money(Decimal(party["amount"])),
             "voucher": entry["source_document_id"],
+            "voucher_number": _voucher_number(entry),
             "voucher_type": entry.get("document_type"),
         })
     return rows, {}
 
 
-def _summary_row(code: str, label: str, value_key: str, taxable: Decimal | None, heads: Mapping[str, Decimal] | None, vouchers: int) -> dict[str, Any]:
-    """value_key: the PDF parser's name for the taxable column (3B: taxable_value, GSTR-1: value)."""
-    row: dict[str, Any] = {"row_id": f"tally:{code}", "reference": code, "label": label, "vouchers": vouchers}
+def _summary_row(code: str, label: str, value_key: str, taxable: Decimal | None, heads: Mapping[str, Decimal] | None, vouchers: int, ledger: str) -> dict[str, Any]:
+    """value_key: the PDF parser's name for the taxable column (3B: taxable_value, GSTR-1: value). ledger: the ledgers the figure adds up."""
+    row: dict[str, Any] = {"row_id": f"tally:{code}", "reference": code, "label": label, "vouchers": vouchers, "ledger": ledger}
     if taxable is not None:
         row[value_key] = _money(taxable)
     if heads is not None:
@@ -269,6 +280,10 @@ def _no_gst_sale(entry: Mapping[str, Any], c: Ledgers) -> Decimal:
     return -_sum(entry["lines"], c.sales)
 
 
+def _touched(entry: Mapping[str, Any], ids: set[int]) -> set[int]:
+    return {l["ledger_account_id"] for l in entry["lines"]} & ids
+
+
 def _itc(entry: Mapping[str, Any], c: Ledgers) -> dict[str, Decimal] | None:
     """Net ITC a voucher books, or None. Reversals and supplier credit notes count negative."""
     if _is_outward(entry, c):
@@ -290,6 +305,7 @@ def gstr3b_figures(entries: Iterable[Mapping[str, Any]], c: Ledgers) -> tuple[li
     outward, outward_heads, n_out = ZERO, _heads([], c, 1), 0
     no_gst, n_no_gst = ZERO, 0
     itc_heads, n_itc = _heads([], c, 1), 0
+    out_ledgers, no_gst_ledgers, itc_ledgers = set(), set(), set()
     for entry in entries:
         if _is_outward(entry, c):
             if _journal_reversal(entry, c):
@@ -297,32 +313,36 @@ def gstr3b_figures(entries: Iterable[Mapping[str, Any]], c: Ledgers) -> tuple[li
             outward -= _sum(entry["lines"], c.revenue)
             for head, value in _heads(_gst_lines(entry, c), c, -1).items():
                 outward_heads[head] += value
+            out_ledgers |= _touched(entry, c.revenue | c.gst_head.keys())
             n_out += 1
         elif value := _no_gst_sale(entry, c):
             no_gst += value
+            no_gst_ledgers |= _touched(entry, c.sales)
             n_no_gst += 1
         if (heads := _itc(entry, c)) is not None:
             for head, value in heads.items():
                 itc_heads[head] += value
+            itc_ledgers |= _touched(entry, c.gst_input or set(c.gst_head))
             n_itc += 1
     rows = []
     if n_out:
-        rows.append(_summary_row("3.1(a)", "Outward taxable supplies", "taxable_value", outward, outward_heads, n_out))
+        rows.append(_summary_row("3.1(a)", "Outward taxable supplies", "taxable_value", outward, outward_heads, n_out, _names(out_ledgers, c)))
     if n_no_gst:
-        rows.append(_summary_row("3.1(c)", "Sales with no GST charged (nil, exempt, non-GST or LUT exports)", "taxable_value", no_gst, None, n_no_gst))
+        rows.append(_summary_row("3.1(c)", "Sales with no GST charged (nil, exempt, non-GST or LUT exports)", "taxable_value", no_gst, None, n_no_gst, _names(no_gst_ledgers, c)))
     if n_itc:
-        rows.append(_summary_row("4C", "Net ITC available", "taxable_value", None, itc_heads, n_itc))
+        rows.append(_summary_row("4C", "Net ITC available", "taxable_value", None, itc_heads, n_itc, _names(itc_ledgers, c)))
     return rows, {}
 
 
 def gstr1_figures(entries: Iterable[Mapping[str, Any]], c: Ledgers) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """GSTR-1 totals: 4A B2B invoices, 9B credit notes to registered parties, B2C (tables 5 + 7) net of notes, 8 no-GST sales."""
-    buckets = {code: {"taxable": ZERO, "heads": _heads([], c, 1), "n": 0} for code in ("4A", "9B-CDNR", "B2C", "8")}
+    buckets = {code: {"taxable": ZERO, "heads": _heads([], c, 1), "n": 0, "ledgers": set()} for code in ("4A", "9B-CDNR", "B2C", "8")}
     for entry in entries:
         if not _is_outward(entry, c):
             if value := _no_gst_sale(entry, c):
                 buckets["8"]["taxable"] += value
                 buckets["8"]["n"] += 1
+                buckets["8"]["ledgers"] |= _touched(entry, c.sales)
             continue
         if _journal_reversal(entry, c):
             continue
@@ -341,8 +361,9 @@ def gstr1_figures(entries: Iterable[Mapping[str, Any]], c: Ledgers) -> tuple[lis
         for head, value in heads.items():
             bucket["heads"][head] += sign * value
         bucket["n"] += 1
+        bucket["ledgers"] |= _touched(entry, c.revenue | c.gst_head.keys())
     labels = {"4A": "B2B supplies", "9B-CDNR": "Credit / debit notes (registered)", "B2C": "B2C supplies (tables 5 + 7)", "8": "Sales with no GST charged"}
-    return [_summary_row(code, labels[code], "value", b["taxable"], None if code == "8" else b["heads"], b["n"]) for code, b in buckets.items() if b["n"]], {}
+    return [_summary_row(code, labels[code], "value", b["taxable"], None if code == "8" else b["heads"], b["n"], _names(b["ledgers"], c)) for code, b in buckets.items() if b["n"]], {}
 
 
 def tds_receivable(entries: Iterable[Mapping[str, Any]], c: Ledgers) -> tuple[list[dict[str, Any]], dict[str, Any]]:
