@@ -1,8 +1,10 @@
 from datetime import date
 from decimal import Decimal
 
+from app.db.models import LedgerAccount
 from app.payroll import rulepack
 from app.payroll.engine import compute, compute_esi
+from app.payroll.ledgers import payroll_role
 from app.payroll.parsers import parse_challans, parse_ecr, parse_esi_return, parse_register
 from payroll_fixtures import challans_csv, ecr_text, esi_return_csv, register_csv
 
@@ -80,8 +82,9 @@ def test_books_tie_out_flags_monthly_and_year_end_differences():
     books = {"ledgers": ["PF Payable"], "months": {"2026-04": {"credits": Decimal("3600"), "debits": Decimal("3600")}, "2026-05": {"credits": Decimal("100"), "debits": Decimal("0")}},
              "closing_payable": Decimal("500")}
     result = compute(pack, register, ecrs, challans, as_of=date(2027, 3, 31), books=books, period_end=date(2027, 3, 31))
-    assert _codes(result) == [("BOOKS_VS_RETURN", "2026-05", None), ("YEAR_END_PAYABLE", "year-end", None)]
-    assert [e["amount"] for e in result["exceptions"]] == [Decimal("100.00"), Decimal("500.00")]
+    assert [(e["code"], e["period"], e["amount"]) for e in result["exceptions"]] == [
+        ("BOOKS_VS_RETURN", "2026-05", Decimal("100.00")), ("YEAR_END_PAYABLE", "year-end", Decimal("500.00")), ("BOOKS_EMPLOYER_COST", "year", Decimal("2375.00"))]
+    assert "No employer PF expense was found" in result["exceptions"][-1]["explanation"]
     tied = result["summary"]["books"]
     assert (tied["ledgers"], tied["closing_payable"], tied["expected_payable"], tied["includes_charges"], tied["challans_checked"]) == (["PF Payable"], Decimal("500"), Decimal("0"), False, False)
     gates = {g["key"]: g["passed"] for g in result["summary"]["gates"]}
@@ -130,6 +133,20 @@ def test_a_shortfall_outside_account_1_leaves_the_employee_share_paid():
     assert _one(("", 2425, 2350, 0, 0, 75, 0), ("", 1750, 0, 500, 1250, 0, 0))["exceptions"] == []
 
 
+def test_a_challan_above_the_dues_is_flagged():
+    over = _one(("", 5175, 3350, 500, 1250, 75, 0))
+    assert [(e["code"], e["amount"], e["lineage"]["trrns"]) for e in over["exceptions"]] == [("EXCESS_DEPOSIT", Decimal("1000.00"), ["T0"])]
+    assert "A/c 1 is over by 1000." in over["exceptions"][0]["explanation"] and over["disallowances"] == []
+    assert not next(g for g in over["summary"]["gates"] if g["key"] == "deposits")["passed"]
+    assert [(e["code"], e["amount"]) for e in _one(("", 5175))["exceptions"]] == [("EXCESS_DEPOSIT", Decimal("1000.00"))]  # total only
+    assert _one(("", 4177))["exceptions"] == []  # within the tolerance and the rounding of charges
+    # An excess in one account and a shortfall in another are both raised, and so is an account with no dues.
+    assert [(e["code"], e["amount"]) for e in _one(("", 4175, 2750, 500, 850, 75, 0))["exceptions"]] == [("NOT_DEPOSITED", Decimal("400.00")), ("EXCESS_DEPOSIT", Decimal("400.00"))]
+    assert "A/c 22 is over by 200." in _one(("", 4375, 2350, 500, 1250, 75, 200))["exceptions"][0]["explanation"]
+    # With no return or register the dues are not known, so nothing can be called an excess.
+    assert {e["code"] for e in _from_books({}, [("2026-05", "T1", "15/06/2026", "", 5175)])["exceptions"]} == {"NO_RETURN", "BOOKS_VS_CHALLANS"}
+
+
 def test_edli_is_rounded_for_each_member():
     # 0.5% of 10,100 is 50.50, so two members owe 51 + 51, not 101.
     rows = [("E1", "Asha", U1, "2026-05", 20200, 10100, 1212), ("E2", "Ravi", U2, "2026-05", 20200, 10100, 1212)]
@@ -155,7 +172,7 @@ def test_challans_stored_without_accounts_still_run():
 def test_books_that_carry_the_charges_are_compared_with_charges():
     pack = rulepack.pack_for_date(date(2026, 4, 1))
     challans = parse_challans(challans_csv([("2026-05", "T1", "15/06/2026", "", 4175, 2350, 500, 1250, 75, 0)]), "c.csv")
-    books = {"ledgers": ["PF Payable"], "months": {"2026-05": {"credits": Decimal("4175"), "debits": Decimal("4175")}}, "closing_payable": Decimal("0")}
+    books = {"ledgers": ["PF Payable"], "months": {"2026-05": {"credits": Decimal("4175"), "debits": Decimal("4175"), "expense": Decimal("2375")}}, "closing_payable": Decimal("0")}
     args = (pack, parse_register(register_csv(ONE), "r.csv"), {"2026-05": parse_ecr(ecr_text(ONE_ECR["2026-05"]))})
     paid = compute(*args, challans, as_of=date(2027, 3, 31), books=books, period_end=date(2027, 3, 31))
     assert paid["exceptions"] == [] and paid["summary"]["books"]["includes_charges"] is True
@@ -219,6 +236,48 @@ def test_book_payments_are_checked_against_challans():
     assert [(e["code"], e["period"]) for e in none["exceptions"]] == [("BOOKS_VS_CHALLANS", "year")] and "no challan paid then is loaded" in none["exceptions"][0]["explanation"]
 
 
+def test_employer_cost_in_the_books_is_checked_against_the_return():
+    split = ("2026-05", "T1", "15/06/2026", 1800, 4175, 2350, 500, 1250, 75, 0)
+
+    def found(may, june, **books):
+        result = _from_books({"2026-05": may, "2026-06": june}, [split], ecrs=ONE_ECR, closing_payable=Decimal("0"), **books)
+        return [(e["code"], e["period"], e["amount"], e["explanation"]) for e in result["exceptions"]]
+
+    assert found(_amounts(4175, 0, 2375), _amounts(0, 4175)) == []
+    assert found(_amounts(3600, 0, 1800), _amounts(0, 3600, 575)) == []  # charges booked to expense when paid, a month later
+    [(code, period, amount, why)] = found(_amounts(3600, 0, 1800), _amounts(0, 3600))
+    assert (code, period, amount) == ("BOOKS_EMPLOYER_COST", "year", Decimal("575.00")) and "no PF ledger carries them" in why
+    [(code, period, amount, why)] = found(_amounts(4175, 0, 3375), _amounts(0, 4175))
+    assert (code, period, amount) == ("BOOKS_EMPLOYER_COST", "2026-05", Decimal("1000.00")) and "employee share of 800.00 in the books against 1,800.00 per the ECR" in why
+    [(_, period, _, why)] = found(_amounts(3600, 0, 3375), _amounts(0, 3600))
+    assert period == "year" and "employee share of 800.00 in the books against 1,800.00" in why
+    # Opposite errors in two months do not cancel, and a cost in a month with no dues is raised.
+    assert [f[:3] for f in found(_amounts(4175, 0, 2275), _amounts(0, 4175, 100))] == [("BOOKS_EMPLOYER_COST", "2026-05", Decimal("100.00")), ("BOOKS_EMPLOYER_COST", "2026-06", Decimal("100.00"))]
+
+
+def test_refunds_of_advances_are_not_an_employer_cost():
+    ecr = [{**member, "refund": Decimal("400")} for member in parse_ecr(ecr_text(ONE_ECR["2026-05"]))]
+    challans = parse_challans(challans_csv([("2026-05", "T1", "15/06/2026", "", 4575, 2750, 500, 1250, 75, 0)]), "c.csv")
+    books = {"ledgers": ["PF Payable"], "months": {"2026-05": _amounts(4575, 0, 2375), "2026-06": _amounts(0, 4575)}, "payments": challans, "closing_payable": Decimal("0")}
+    result = compute(rulepack.pack_for_date(date(2026, 4, 1)), [], {"2026-05": ecr}, challans, as_of=date(2027, 3, 31), books=books, period_end=date(2027, 3, 31))
+    assert "BOOKS_EMPLOYER_COST" not in {e["code"] for e in result["exceptions"]}
+
+
+def test_imported_books_without_a_payable_ledger_are_raised():
+    result = _from_books({"2026-05": _amounts(salary=20000)}, [("2026-05", "T1", "15/06/2026", 1800, 4175)], ecrs=ONE_ECR, ledgers=[])
+    assert [(e["code"], e["period"]) for e in result["exceptions"]] == [("NO_PAYABLE_LEDGER", "year")] and result["summary"]["books"] is None
+    assert [(g["key"], g["passed"]) for g in result["summary"]["gates"]][-1] == ("books", False)
+
+
+def test_payable_ledgers_are_recognised_with_dots_and_spaces():
+    def role(name):
+        return payroll_role(LedgerAccount(name=name, group_name="Duties & Taxes"))
+
+    assert {role(name) for name in ("PF Payable", "EPF Payable", "P.F. Payable", "E.P.F. Payable", "P F Payable", "EPFO Payable", "Provident Fund")} == {"pf_payable"}
+    assert {role(name) for name in ("ESI Payable", "ESIC Payable", "E.S.I. Payable", "E.S.I.C. Payable", "E S I Payable")} == {"esi_payable"}
+    assert {role(name) for name in ("PPF Account", "Step Fund", "TDS Payable", "Profession Tax", "UPF Dues", "Design Dues")} == {None}
+
+
 def test_a_trial_balance_is_compared_for_the_year():
     challan = [("2027-03", "T1", "13/04/2027", 1800, 4175)]
     tb = {"basis": "trial_balance", "opening_payable": Decimal("4000"), "closing_payable": Decimal("4175"), "period_months": ["2027-02", "2027-03"]}
@@ -234,6 +293,8 @@ def test_a_trial_balance_is_compared_for_the_year():
     both = {**ecrs, "2027-02": ONE_ECR["2026-05"]}
     gap = _from_books({}, challan, ecrs=both, totals=_amounts(9000, 8175), **tb)
     assert [e["amount"] for e in gap["exceptions"] if e["code"] == "BOOKS_VS_RETURN"] == [Decimal("650.00")]
+    cost = _from_books({}, challan, ecrs=both, totals=_amounts(8350, 8175, 5750), **tb)
+    assert [(e["period"], e["amount"]) for e in cost["exceptions"] if e["code"] == "BOOKS_EMPLOYER_COST"] == [("year", Decimal("1000.00"))]
     unknown = _from_books({}, challan, ecrs=ecrs, totals=None, **tb)  # no Debit and Credit columns
     assert [e["code"] for e in unknown["exceptions"]] == ["NO_RETURN"] and unknown["summary"]["books"]["total"] is None
     assert "books_vs_challans" not in [g["key"] for g in unknown["summary"]["gates"]]

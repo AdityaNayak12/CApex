@@ -597,8 +597,9 @@ export async function deletePayrollSource(baseUrl: string, authFetch: AuthFetch,
   if (!response.ok) throw new Error(`Remove failed (HTTP ${response.status})`);
 }
 
-export function listPayrollLedgers(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
-  return requestJson<PayrollLedger[]>(authFetch, payrollUrl(baseUrl, engagementId, "/ledgers"));
+/** The payroll ledgers or, with `search`, the other ledgers whose name contains it. */
+export function listPayrollLedgers(baseUrl: string, authFetch: AuthFetch, engagementId: number, search = "") {
+  return requestJson<PayrollLedger[]>(authFetch, payrollUrl(baseUrl, engagementId, `/ledgers${search ? `?search=${encodeURIComponent(search)}` : ""}`));
 }
 
 export function setPayrollLedgerMapping(baseUrl: string, authFetch: AuthFetch, engagementId: number, payload: { ledger_account_id: number; role: PayrollLedger["role"]; rationale: string }) {
