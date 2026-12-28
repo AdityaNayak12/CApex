@@ -30,7 +30,7 @@ export type PayrollLedger = {
   name: string;
   group_name: string | null;
   role: "pf_payable" | "esi_payable" | "pf_expense" | "esi_expense" | "salary" | "none";
-  mapping_source: "user" | "name";
+  mapping_source: "user" | "name" | null; // null: found by a search, not a payroll ledger yet
   mapping_rationale: string | null;
 };
 
@@ -157,6 +157,9 @@ export const PAYROLL_CODE_LABELS: Record<string, string> = {
   LATE_DEPOSIT: "Late deposit",
   BOOKS_VS_RETURN: "Books ≠ return",
   BOOKS_VS_CHALLANS: "Books ≠ challans",
+  EXCESS_DEPOSIT: "Challan above dues",
+  BOOKS_EMPLOYER_COST: "Employer cost ≠ return",
+  NO_PAYABLE_LEDGER: "No payable ledger",
   YEAR_END_PAYABLE: "Year-end payable",
 };
 

@@ -20,8 +20,9 @@ OWNERS = {
     "NOT_ENROLLED": "client", "UNDER_DEDUCTED": "client", "WAGE_50PCT_ADDBACK": "client",
     "NO_RETURN": "client", "NOT_IN_RETURN": "client", "RETURN_VS_REGISTER": "client",
     "NOT_DEPOSITED": "client", "LATE_DEPOSIT": "client", "BOOKS_VS_RETURN": "client", "YEAR_END_PAYABLE": "client",
-    "BOOKS_VS_CHALLANS": "client",
+    "BOOKS_VS_CHALLANS": "client", "EXCESS_DEPOSIT": "client", "BOOKS_EMPLOYER_COST": "client", "NO_PAYABLE_LEDGER": "client",
 }
+CHALLAN_ACCOUNTS = ("ac1", "ac2", "ac10", "ac21", "ac22")
 # scheme -> (name, authority, return)
 LABELS = {"pf": ("PF", "EPFO", "ECR"), "esi": ("ESI", "ESIC", "ESI contribution file")}
 
@@ -180,7 +181,8 @@ def compute(pack: RulePack, register: list[Mapping[str, Any]], ecrs: Mapping[str
         due_total = employee_share + employer_share
         dues, rounding = _pf_dues(pack, ecr, rows, ceiling, due_total) if ecr is not None or has_register else ({}, ZERO)
         deposit = _deposits(pack, month, due_total=due_total, employee_share=employee_share, paid=paid, as_of=as_of,
-                            exceptions=exceptions, disallowances=disallowances, dues=dues, rounding=rounding, provisional=provisional.get(month, ()))
+                            exceptions=exceptions, disallowances=disallowances, dues=dues, rounding=rounding, provisional=provisional.get(month, ()),
+                            dues_known=ecr is not None or has_register)
         liabilities.append({
             "month": month, "employees": len(rows), "ceiling": ceiling, "statutory_employee_share": statutory,
             "deducted": sum((r["employee_pf"] for r in rows), ZERO), "employee_share": employee_share, "employer_share": employer_share,
@@ -305,7 +307,7 @@ def compute_esi(pack: RulePack, register: list[Mapping[str, Any]], returns: Mapp
             employer_share = esi_share(sum((r["gross"] for r in covered), ZERO), er_rate)
         due_total = employee_share + employer_share
         deposit = _deposits(pack, month, due_total=due_total, employee_share=employee_share, paid=paid, as_of=as_of,
-                            exceptions=exceptions, disallowances=disallowances, provisional=provisional.get(month, ()))
+                            exceptions=exceptions, disallowances=disallowances, provisional=provisional.get(month, ()), dues_known=filed is not None or has_register)
         liabilities.append({
             "month": month, "employees": len(covered) if has_register else len(filed or ()), "ceiling": ceiling, "statutory_employee_share": statutory,
             "deducted": sum((r["employee_esi"] for r in covered), ZERO), "employee_share": employee_share, "employer_share": employer_share,
@@ -326,9 +328,10 @@ def _contributions(challan: Mapping[str, Any], due_total: Decimal, charges: Deci
 
 def _deposits(pack: RulePack, month: str, *, due_total: Decimal, employee_share: Decimal, paid: list[Mapping[str, Any]], as_of: date,
               exceptions: list[dict[str, Any]], disallowances: list[dict[str, Any]], dues: Mapping[tuple[str, ...], Decimal] | None = None,
-              rounding: Decimal = ZERO, provisional: Iterable[str] = ()) -> dict[str, Any]:
+              rounding: Decimal = ZERO, provisional: Iterable[str] = (), dues_known: bool = True) -> dict[str, Any]:
     """Deposit checks, interest, estimated damages and the employee-share disallowance for one wage month.
-    dues (PF): amount due by challan account, so that admin and EDLI charges cannot cover for unpaid contributions."""
+    dues (PF): amount due by challan account, so that admin and EDLI charges cannot cover for unpaid contributions.
+    dues_known: False when no return or register gives the dues, so an excess cannot be told."""
     name, authority, _ = LABELS[pack.pack]
     tolerance = pack.tolerance
     dues = dues or {}
@@ -365,6 +368,18 @@ def _deposits(pack: RulePack, month: str, *, due_total: Decimal, employee_share:
         where += "".join(f" Provisional challan {trrn} was generated, but no payment receipt for it is loaded." for trrn in provisional)
         exceptions.append(_exception("NOT_DEPOSITED", period=month, amount=unpaid, interest=interest, damages=damages, trrns=trrns,
                                      explanation=f"{name} of {due_total + charges} for {month}{parts} was due by {due_on:%d %b %Y}; challans show {total}.{where} {days} days outstanding at {as_of:%d %b %Y}."))
+    if paid and dues_known:
+        if split:
+            over = {group: row["deposited"] - row["due"] for group, row in zip(dues, accounts)}
+            over |= {(account,): sum((c.get(account) or ZERO for c in paid), ZERO) for account in CHALLAN_ACCOUNTS if not any(account in group for group in dues)}
+            over = {group: extra for group, extra in over.items() if extra > tolerance + (ZERO if "ac1" in group or "ac10" in group else rounding)}
+            excess = sum(over.values(), ZERO)
+        else:
+            over, excess = {}, total - due_total - charges
+        if over or excess > tolerance + rounding:
+            where = "".join(f" A/c {' and '.join(a.removeprefix('ac') for a in group)} is over by {extra}." for group, extra in over.items())
+            exceptions.append(_exception("EXCESS_DEPOSIT", period=month, amount=excess, trrns=trrns,
+                                         explanation=f"Challans for {month} show {total} against {name} of {due_total + charges} due.{where} It may be interest, damages, arrears of another month or an overpayment."))
     if paid_on and paid_on > due_on:
         late = min(total, due_total + charges)
         days, interest, damages = _late(pack, late, due_on, paid_on)
@@ -407,6 +422,10 @@ def _books(pack: RulePack, liabilities: list[dict[str, Any]], paid_by_month: Map
     if books is None:
         return None
     name, _, return_name = LABELS[pack.pack]
+    if not books["ledgers"]:
+        exceptions.append(_exception("NO_PAYABLE_LEDGER", period="year", explanation=f"The imported books have no ledger recognised as {name} payable, so the {return_name} and the challans are not compared "
+                                                                                     "with the books. Find the ledger under Payroll ledgers and set its role, then run again."))
+        return None
     tolerance = pack.tolerance
     by_month = books["months"]
     monthly = books.get("basis") != "trial_balance"
@@ -454,6 +473,8 @@ def _books(pack: RulePack, liabilities: list[dict[str, Any]], paid_by_month: Map
         if abs(closing - expected) > margin:
             exceptions.append(_exception("YEAR_END_PAYABLE", period="year-end", amount=abs(closing - expected),
                                          explanation=f"{name} payable is {closing:,.2f} in the books at {period_end:%d %b %Y}; contributions due{basis} less challans paid by then leave {expected:,.2f}."))
+    if totals and credits_checked:
+        _employer_cost(pack, liabilities, by_month if monthly else None, totals, with_charges, exceptions)
     paid_rows = _books_vs_challans(pack, books, by_month if monthly else None, totals, contributions, charges, exceptions)
     return {
         "ledgers": list(books["ledgers"]), "expense_ledgers": list(books.get("expense_ledgers", ())), "salary_ledgers": list(books.get("salary_ledgers", ())),
@@ -462,6 +483,46 @@ def _books(pack: RulePack, liabilities: list[dict[str, Any]], paid_by_month: Map
         "months": [_payroll_row(pack, month, by_month.get(month, {}), (paid_rows or {}).get(month, ZERO)) for month in sorted(set(by_month) | set(paid_rows or {}))] if monthly else [],
         "total": _payroll_row(pack, "Total", totals, sum((paid_rows or {}).values(), ZERO)) if totals else None,
     }
+
+
+def _employer_cost(pack: RulePack, liabilities: list[dict[str, Any]], by_month: Mapping[str, Any] | None, totals: Mapping[str, Any], with_charges: bool,
+                   exceptions: list[dict[str, Any]]) -> None:
+    """The employer's expense in the books against the employer share plus admin and EDLI charges due. With the credits tied to
+    the return, this shows charges that no ledger carries and an employee share that differs from the return."""
+    name, _, return_name = LABELS[pack.pack]
+    known = [row for row in liabilities if row["source"] in ("return", "register")]
+    if not known:
+        return
+
+    def differ(period: str, amounts: Mapping[str, Any], rows: list[dict[str, Any]]) -> None:
+        employer, employee, rounding = (sum((row[key] for row in rows), ZERO) for key in ("employer_share", "employee_share", "charges_rounding"))
+        charges = sum((account["due"] for row in rows for account in row["accounts"] if account["accounts"][0] in ("2", "21")), ZERO)  # refunds of advances are no expense
+        booked, expected, margin = amounts.get("expense", ZERO), employer + charges, pack.tolerance * max(len(rows), 1) + rounding
+        gap = expected - booked
+        if abs(gap) <= margin:
+            return
+        if booked <= 0:
+            why = f"No employer {name} expense was found in the books, so the employer share and the charges are not traced. If another ledger carries them, set its role under Payroll ledgers."
+        elif charges and abs(gap - charges) <= margin:
+            why = f"The gap is the admin and EDLI charges: no {name} ledger carries them."
+        else:
+            implied = amounts.get("credits", ZERO) - booked + (ZERO if with_charges else charges)
+            why = f"That leaves an employee share of {implied:,.2f} in the books against {employee:,.2f} per the {return_name}."
+        parts = f" and admin and EDLI charges {charges:,.2f}" if charges else ""
+        exceptions.append(_exception("BOOKS_EMPLOYER_COST", period=period, amount=abs(gap),
+                                     explanation=f"The books charge {booked:,.2f} to the employer's {name} expense against {expected:,.2f} due (employer share {employer:,.2f}{parts}). {why}"))
+
+    # shortcut: charges booked straight to expense are often booked when paid, a month later, so then only the year is compared and opposite
+    # errors in two months cancel; compare by month once the charges can be told apart from the employer share.
+    charges_in_expense = not with_charges and any(row["charges_due"] for row in known)
+    if by_month is None or totals.get("expense", ZERO) <= 0 or charges_in_expense:
+        if len(known) == len(liabilities) or totals.get("expense", ZERO) <= 0:  # else NO_RETURN is raised, and the year has no figure to compare
+            differ("year", totals, known)
+        return
+    unknown = {row["month"] for row in liabilities} - {row["month"] for row in known}
+    due = {row["month"]: row for row in known}
+    for month in sorted((set(by_month) | set(due)) - unknown):
+        differ(month, by_month.get(month, {}), [due[month]] if month in due else [])
 
 
 def _payroll_row(pack: RulePack, label: str, amounts: Mapping[str, Any], challans: Decimal) -> dict[str, Any]:
@@ -550,10 +611,12 @@ def _gates(counts: Mapping[str, int], scheme: str, *, books: Mapping[str, Any] |
         gates.append(gate("statutory_minimum", f"Deductions meet the statutory minimum{tested}", ["NOT_ENROLLED", "UNDER_DEDUCTED", "WAGE_50PCT_ADDBACK"]))
     if has_register:
         gates.append(gate("returns_vs_register", f"{return_name[0].upper()}{return_name[1:]} agrees with the payroll register", ["NOT_IN_RETURN", "RETURN_VS_REGISTER"]))
-    gates.append(gate("deposits", "Every month deposited in full by the due date", ["NOT_DEPOSITED", "LATE_DEPOSIT"]))
+    gates.append(gate("deposits", "Every month deposited in full by the due date, with nothing above the dues", ["NOT_DEPOSITED", "LATE_DEPOSIT", "EXCESS_DEPOSIT"]))
+    if counts.get("NO_PAYABLE_LEDGER"):
+        gates.append(gate("books", f"The books have a {LABELS[scheme][0]} payable ledger to compare", ["NO_PAYABLE_LEDGER"]))
     if books is not None:
         if books["credits_checked"]:
-            gates.append(gate("books", "Payable ledgers agree with the returns and the year-end payable", ["BOOKS_VS_RETURN", "YEAR_END_PAYABLE"]))
+            gates.append(gate("books", "Payable and employer expense ledgers agree with the returns and the year-end payable", ["BOOKS_VS_RETURN", "BOOKS_EMPLOYER_COST", "YEAR_END_PAYABLE"]))
         elif books["expected_payable"] is not None:  # returns are missing, so only the closing balance could be compared
             gates.append(gate("books", "Year-end payable agrees with the contributions not yet paid", ["YEAR_END_PAYABLE"]))
         if books["challans_checked"]:

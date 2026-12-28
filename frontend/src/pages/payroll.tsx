@@ -61,6 +61,8 @@ export default function PayrollPage() {
   const [busy, setBusy] = useState(false);
   const [wageMonth, setWageMonth] = useState("");
   const [mapping, setMapping] = useState<Draft | null>(null);
+  const [ledgerSearch, setLedgerSearch] = useState("");
+  const [foundLedgers, setFoundLedgers] = useState<PayrollLedger[] | null>(null);
   const [disposition, setDisposition] = useState<Draft | null>(null);
   const [view, setView] = useState<View>(() => {
     const asked = new URLSearchParams(window.location.search).get("view");
@@ -90,6 +92,7 @@ export default function PayrollPage() {
       });
       setData(next);
       setLedgers(ledgerRows);
+      setFoundLedgers(null);
       // The schedule can be refused on its own (a run used a rule pack since replaced), so it must not hold back the rest of the page.
       let built: PayrollTaxSchedule | null = null;
       let refused: string | null = null;
@@ -191,6 +194,19 @@ export default function PayrollPage() {
     void act("Ledger mapping saved", () =>
       setPayrollLedgerMapping(BASE_URL, authFetch, engagementId, { ledger_account_id: mapping.id, role: mapping.value as PayrollLedger["role"], rationale: mapping.rationale.trim() }),
     ).then((ok) => ok && setMapping(null));
+  };
+
+  const findLedgers = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    if (!ledgerSearch.trim()) return setFoundLedgers(null);
+    setBusy(true);
+    try {
+      setFoundLedgers(await listPayrollLedgers(BASE_URL, authFetch, engagementId, ledgerSearch.trim()));
+    } catch (err: unknown) {
+      toast("Ledger search failed", requestErrorMessage(err), "info");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const download = () =>
@@ -341,7 +357,7 @@ export default function PayrollPage() {
           </Card>
 
           {run && run.gates.length > 0 && (
-            <Card className="mt-4" title="Gates" action={<Pill state={run.reconciled ? "pass" : "fail"}>{run.reconciled ? "Reconciled" : "Not reconciled"}</Pill>}>
+            <Card className="mt-4" title="Gates" action={<Pill state={run.reconciled ? "pass" : "fail"}>{!run.reconciled ? "Not reconciled" : run.summary.books ? "Reconciled" : "Reconciled, books not checked"}</Pill>}>
               <ul className="space-y-2 text-[12px]">
                 {run.gates.map((g) => (
                   <li key={g.key} className="flex flex-wrap items-center gap-2">
@@ -353,7 +369,7 @@ export default function PayrollPage() {
               </ul>
               <p className="mt-2 text-[11px] text-muted-foreground">
                 A failed gate is waived once every exception behind it is dispositioned. A missing return can never be waived.
-                {!run.summary.books && " No PF or ESI payable ledger was found in the books, so the books are not checked."}
+                {!run.summary.books && ` No ${labels.name} payable ledger was found in the books, so the books are not checked. If one has another name, find it under Payroll ledgers.`}
               </p>
             </Card>
           )}
@@ -517,8 +533,20 @@ export default function PayrollPage() {
           <div className="border-b px-4 py-2 text-[12px] text-muted-foreground">
             The payroll is built from these ledgers: PF and ESI payables, the employer's PF and ESI expense, and salaries. They are found by name and group. Change a role if the name does not say it, or set it to "Not a payroll ledger". Mappings apply to the whole entity.
           </div>
-          {ledgers.length === 0 ? (
-            <div className="p-4 text-[12px] text-muted-foreground">No payroll ledger found. Import the books first.</div>
+          {canWrite && (
+            <form onSubmit={(ev) => void findLedgers(ev)} className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
+              <label htmlFor="ledger-search" className="text-[12px]">Ledger missing from this list?</label>
+              <input id="ledger-search" value={ledgerSearch} onChange={(ev) => setLedgerSearch(ev.target.value)} maxLength={200} placeholder="Part of the ledger name" className={inputCls} />
+              <button type="submit" disabled={busy || !ledgerSearch.trim()} className="text-[12px] font-semibold text-teal disabled:opacity-50">Find</button>
+              {foundLedgers && (
+                <span role="status" className="text-[12px] text-muted-foreground">
+                  {foundLedgers.length === 0 ? "No other ledger has that in its name." : foundLedgers.length === 50 ? "First 50 matches are at the end of the list. Type more of the name to narrow them." : `${plural(foundLedgers.length, "other ledger")} found, at the end of the list.`}
+                </span>
+              )}
+            </form>
+          )}
+          {ledgers.length === 0 && !foundLedgers?.length ? (
+            <div className="p-4 text-[12px] text-muted-foreground">No payroll ledger found. Import the books first, or find the ledger by its name.</div>
           ) : (
             <table className="w-full">
               <thead>
@@ -530,7 +558,7 @@ export default function PayrollPage() {
                 </tr>
               </thead>
               <tbody>
-                {ledgers.map((l) => (
+                {[...ledgers, ...(foundLedgers ?? [])].map((l) => (
                   <tr key={l.ledger_account_id} className="border-b align-top last:border-0">
                     <Td>{l.name}</Td>
                     <Td className="text-muted-foreground">{l.group_name ?? "—"}</Td>
@@ -561,7 +589,7 @@ export default function PayrollPage() {
                         </div>
                       )}
                     </Td>
-                    <Td className="text-[12px] text-muted-foreground">{l.mapping_source === "user" ? `Mapped: ${l.mapping_rationale}` : "From the ledger name"}</Td>
+                    <Td className="text-[12px] text-muted-foreground">{l.mapping_source === "user" ? `Mapped: ${l.mapping_rationale}` : l.mapping_source === "name" ? "From the ledger name" : "Found by search"}</Td>
                   </tr>
                 ))}
               </tbody>

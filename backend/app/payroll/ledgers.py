@@ -9,8 +9,9 @@ from app.rules.account_groups import TALLY_GROUPS_NORMAL_BALANCES, account_in_gr
 LIABILITY_GROUPS = ("Current Liabilities", "Duties & Taxes", "Provisions")
 EXPENSE_GROUPS = ("Direct Expenses", "Indirect Expenses")
 SCHEME_NAMES = {
-    "pf": re.compile(r"\b(e?pf|provident)\b", re.IGNORECASE),
-    "esi": re.compile(r"\b(esic?|e\.s\.i\.?|employees'? state insurance)\b", re.IGNORECASE),
+    # Written with or without dots and spaces: PF, P.F., E P F, EPFO.
+    "pf": re.compile(r"\b((e[. ]*)?p[. ]*f|e[. ]*p[. ]*f[. ]*o|provident)\b", re.IGNORECASE),
+    "esi": re.compile(r"\b(e[. ]*s[. ]*i([. ]*c)?|employees'? state insurance)\b", re.IGNORECASE),
 }
 SALARY = re.compile(r"\b(salar(y|ies)|wages?|stipend|bonus)\b", re.IGNORECASE)
 NOT_SALARY = re.compile(r"\b(contract|tds|tax)\b", re.IGNORECASE)
