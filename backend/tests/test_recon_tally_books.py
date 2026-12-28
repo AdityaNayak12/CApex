@@ -58,6 +58,14 @@ def test_2b_export_shows_the_return_month():
     assert {row["Month"] for row in _export_exceptions(client, headers, url, body)} == {"January 2026"}
 
 
+def test_2b_book_rows_name_their_ledgers():
+    client, headers, url = _zenith_with_books()
+    body = _import(client, headers, url, "gst_2b_purchases", "2b.xlsx", fx.gstr2b_xlsx(), XLSX)
+    books = {row["row_id"]: row for s in body["sources"] if s["source_role"] == "book" for row in s["rows"]}
+    assert all("GST" in row["tax_ledger"] for row in books.values() if "tax_amount" in row)
+    assert all(row["taxable_ledger"] and "GST" not in row["taxable_ledger"] and row["posting_date"] and row["voucher_number"] for row in books.values())
+
+
 def test_gstr3b_pdf_gets_the_book_figures_beside_the_return():
     client, headers, url = _zenith_with_books()
     body = _import(client, headers, url, "gstr3b_books", "3b.pdf", fx.gstr3b_pdf(), "application/pdf")
@@ -161,6 +169,7 @@ def test_gstr1_figures_are_per_month_and_skip_a_journal_that_takes_sales_back():
     ]
     rows, _, _ = tally_books.build("gstr3b_books", [july, march, reversal, unbilled], ledgers, summary=True)
     assert [(r["row_id"], r["taxable_value"]) for r in rows] == [("tally:2025-07:3.1(a)", "100000.00"), ("tally:2026-03:3.1(a)", "200000.00")]
+    assert {r["ledger"] for r in rows} == {"Services @18%, Output IGST @18%"}
 
 
 def test_a_sale_is_b2b_when_only_the_voucher_carries_the_customer_gstin():
