@@ -558,6 +558,7 @@ export function ReconDetailPage() {
   const otherSteps = evidenceOnly ? next.filter((s) => s !== reviewStep && reconTransitionAllowed(role, s)) : [];
   const stepLabel = (s: ReconciliationStatus) => (s === "matched" ? "Figures agree with books" : s === "exceptions" ? "Differences found" : `Mark ${s.replace(/_/g, " ")}`);
   const guide = RECON_GUIDES[recon.kind];
+  const isGst = recon.kind.startsWith("gst");
   const summaries = returnSummaries(recon);
   const exportXlsx = () => {
     if (engagementId === null) return;
@@ -739,6 +740,7 @@ export function ReconDetailPage() {
                       <tr className="border-b text-[12px] text-muted-foreground last:border-0">
                         <Td>
                           <span className="ml-8">Books (Tally)</span>
+                          {r.ledger && <div className="ml-8 text-[11px]">Ledgers: {r.ledger}</div>}
                         </Td>
                         {sum.columns.map((c) => (
                           <Td key={c.key} right mono>
@@ -798,6 +800,7 @@ export function ReconDetailPage() {
                 <tr className="border-b">
                   <Th>Reference</Th>
                   <Th>Month</Th>
+                  {isGst && <Th>Books ledger</Th>}
                   <Th right>Books</Th>
                   <Th right>Source</Th>
                   <Th right>Δ</Th>
@@ -812,6 +815,12 @@ export function ReconDetailPage() {
                     <tr key={e.id} className={cn("border-b last:border-0 hover:bg-elevated/60", e.explained && "opacity-50")}>
                       <Td mono>{e.ref}</Td>
                       <Td className="whitespace-nowrap">{e.month ?? "—"}</Td>
+                      {isGst && (
+                        <Td>
+                          {e.ledger ?? (e.inBooks ? "—" : <span className="text-muted-foreground">Not in books</span>)}
+                          {e.voucher && <div className="text-[11px] text-muted-foreground">Voucher {e.voucher}</div>}
+                        </Td>
+                      )}
                       <Td right mono>
                         {e.books ? inr(e.books) : "—"}
                       </Td>
@@ -838,7 +847,7 @@ export function ReconDetailPage() {
                             </div>
                           </div>
                         ) : (
-                          <div className="flex gap-1">
+                          <div className="flex flex-wrap gap-1">
                             {canWrite && !closed && (
                               <button
                                 onClick={() => {

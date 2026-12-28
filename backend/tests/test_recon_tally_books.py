@@ -65,6 +65,12 @@ def test_2b_book_rows_name_their_ledgers():
     assert all("GST" in row["tax_ledger"] for row in books.values() if "tax_amount" in row)
     assert all(row["taxable_ledger"] and "GST" not in row["taxable_ledger"] and row["posting_date"] and row["voucher_number"] for row in books.values())
 
+    ledger_key = {"TAXABLE_MISMATCH": "taxable_ledger", "TAX_MISMATCH": "tax_ledger"}
+    for row, item in zip(_export_exceptions(client, headers, url, body), body["exceptions"]):
+        book = books[item["book_row_ids"][0]] if item["book_row_ids"] else {}
+        assert row["Books ledger"] == book.get(ledger_key.get(item["code"], "supplier"))
+        assert row["Books voucher"] == book.get("voucher_number")
+
 
 def test_gstr3b_pdf_gets_the_book_figures_beside_the_return():
     client, headers, url = _zenith_with_books()
@@ -211,6 +217,7 @@ def test_gstr1_pdf_export_lists_each_return_table_beside_the_tally_books():
     b2b = fx.figures()["gstr1"]["4A"]
     assert table["4A"]["Value (return)"] == table["4A"]["Value (books)"] == float(b2b["value"])
     assert table["4A"]["IGST difference"] == 0 and table["4A"]["Result"] == "Agrees"
+    assert "Output" in table["4A"]["Books ledgers"]
     assert table["5 + 7"]["Result"] == "Agrees"
 
 

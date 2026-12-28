@@ -166,6 +166,23 @@ test("an exception shows the month of its return, else of its date in any usual 
   assert.deepEqual(exceptionRows(r).map((e) => e.month), ["Apr 2026", "Jan 2026", "Feb 2026"]);
 });
 
+test("a GST exception names the books ledger holding the compared figure", () => {
+  const purchase = { row_id: "b1", supplier: "Acme Traders", taxable_ledger: "Purchase @18%", tax_ledger: "Input CGST, Input SGST", voucher_number: "PUR-7", posting_date: "2026-03-28" };
+  const r = recon({
+    sources: [source("statutory", [{ row_id: "s1" }]), source("book", [purchase])],
+    exceptions: [
+      exception(1, { code: "TAX_MISMATCH", source_row_ids: ["s1"] }),
+      exception(2, { code: "TAXABLE_MISMATCH", source_row_ids: ["s1"], book_row_ids: ["b1"] }),
+      exception(3, { code: "AMOUNT_MISMATCH", source_row_ids: ["s1"], book_row_ids: ["b1"] }),
+      exception(4, { code: "MISSING", source_row_ids: ["s1"], book_row_ids: [] }),
+    ],
+  });
+  const rows = exceptionRows(r);
+  assert.deepEqual(rows.map((e) => e.ledger), ["Input CGST, Input SGST", "Purchase @18%", "Acme Traders", null]);
+  assert.equal(rows[0].voucher, "PUR-7 · 28/03/2026");
+  assert.deepEqual(rows.map((e) => e.inBooks), [true, true, true, false]);
+});
+
 test("exceptionRows tolerate missing rows and mark non-open as explained", () => {
   const rows = exceptionRows(recon({ exceptions: [exception(1, { book_row_ids: ["zz1"] }), exception(2, { book_row_ids: ["zz2"], status: "resolved" })] }));
   assert.equal(rows[0].books, null);
@@ -302,7 +319,7 @@ test("each monthly PDF return is set beside the Tally figures of its own month",
       pdf("sep.pdf", "September", { "4A": { value: "556053.20", igst: "100089.58" } }),
       pdf("may.pdf", "May", { "4A": { value: "0.00", igst: "0.00" }, "6A": { value: "0.00", igst: "0.00" } }),
       source("book", [
-        { row_id: "tally:2025-09:4A", reference: "4A", month: "2025-09", value: "556053.00", igst: "100088.64" },
+        { row_id: "tally:2025-09:4A", reference: "4A", month: "2025-09", value: "556053.00", igst: "100088.64", ledger: "Sales, Output IGST" },
         { row_id: "tally:2026-03:4A", reference: "4A", month: "2026-03", value: "2941404.84", igst: "245679.72" },
       ]),
     ],
@@ -311,6 +328,7 @@ test("each monthly PDF return is set beside the Tally figures of its own month",
   assert.deepEqual(sep.rows[0].books, { value: "556053.00", igst: "100088.64" });
   assert.deepEqual(sep.rows[0].differs, ["value", "igst"]);
   assert.match(sep.booksFrom, /Tally vouchers for September 2025/);
+  assert.deepEqual([sep.rows[0].ledger, may.rows[0].ledger], ["Sales, Output IGST", null]);
   // no Tally sales in May: 0 for a table Tally works out, nothing for one it does not
   assert.deepEqual(may.rows[0].books, { value: "0.00", igst: "0.00" });
   assert.equal(may.rows[1].books, null);
