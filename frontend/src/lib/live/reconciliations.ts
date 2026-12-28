@@ -154,7 +154,7 @@ export interface ReturnSummaryView {
   booksNote: string | null;
   // Tables the PDF has but the reader does not take figures from.
   notRead: string | null;
-  rows: Array<{ code: string; label: string; values: Record<string, string | null>; books: Record<string, string | null> | null; differs: string[] }>;
+  rows: Array<{ code: string; label: string; values: Record<string, string | null>; books: Record<string, string | null> | null; differs: string[]; ledger: string | null }>;
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
@@ -169,7 +169,7 @@ function withB2c(rows: ReturnSummaryView["rows"], columns: ReturnSummaryView["co
     const found = parts.map((row) => amount(row.values[c.key])).filter((v): v is number => v !== null);
     return [c.key, found.length ? found.reduce((a, b) => a + b, 0).toFixed(2) : null];
   }));
-  return [...rows, { code: "5 + 7", label: "B2C supplies", values, books: null, differs: [] }];
+  return [...rows, { code: "5 + 7", label: "B2C supplies", values, books: null, differs: [], ledger: null }];
 }
 
 const MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -183,13 +183,15 @@ function returnMonth(period: string | null, financialYear: string | null): strin
   return `${month >= 4 ? start : start + 1}-${String(month).padStart(2, "0")}`;
 }
 
-// YYYY-MM of an ISO date or a dd-mm-yyyy / dd/mm/yyyy date.
+// YYYY-MM of an ISO, dd-mm-yyyy, dd/mm/yyyy or dd-Mon-yyyy date.
 function dateMonth(v: unknown): string | null {
   const text = String(v ?? "");
   const iso = /^(\d{4})-(\d{2})/.exec(text);
   if (iso) return `${iso[1]}-${iso[2]}`;
-  const dmy = /^\d{1,2}[-/.](\d{1,2})[-/.](\d{4})/.exec(text);
-  return dmy ? `${dmy[2]}-${dmy[1].padStart(2, "0")}` : null;
+  const dmy = /^\d{1,2}[-/. ](0?[1-9]|1[0-2]|[a-z]{3})[a-z]*[-/. ](\d{4}|\d{2})\b/i.exec(text);
+  if (!dmy) return null;
+  const month = Number(dmy[1]) || MONTH_NAMES.findIndex((name) => name.startsWith(dmy[1].toLowerCase())) + 1;
+  return month ? `${dmy[2].padStart(4, "20")}-${String(month).padStart(2, "0")}` : null;
 }
 
 // Column lookup ignoring case, spaces and punctuation: "IGST Amount" and "igst_amount" are the same column.
@@ -268,7 +270,7 @@ export function returnSummaries(r: Reconciliation): ReturnSummaryView[] {
       const tables = (summary?.tables ?? {}) as Record<string, Record<string, unknown>>;
       const present = new Set(Object.values(tables).flatMap((t) => Object.keys(t)));
       const columns = COLUMN_ORDER.filter((c) => present.has(c)).map((key) => ({ key, label: COLUMN_LABELS[key] }));
-      const read = Object.entries(tables).map(([code, values]) => ({ code, label: TABLE_LABELS[code] ?? code, values: Object.fromEntries(columns.map((c) => [c.key, str(values[c.key])])), books: null, differs: [] as string[] }));
+      const read = Object.entries(tables).map(([code, values]) => ({ code, label: TABLE_LABELS[code] ?? code, values: Object.fromEntries(columns.map((c) => [c.key, str(values[c.key])])), books: null, differs: [] as string[], ledger: null }));
       const month = returnMonth(str(summary?.period), str(summary?.financial_year));
       const monthTotals = register && month ? register.get(month) : undefined;
       const rows = withB2c(read, columns).map((row) => {
@@ -284,7 +286,7 @@ export function returnSummaries(r: Reconciliation): ReturnSummaryView[] {
           const [ret, bk] = [amount(row.values[c.key]), amount(bookValues[c.key])];
           return bk !== null && Math.abs((ret ?? 0) - bk) > tolerance;
         }).map((c) => c.key);
-        return { ...row, books: bookValues, differs };
+        return { ...row, books: bookValues, differs, ledger: str(book.ledger) };
       });
       const error = ref.extraction === "failed" ? `Figures could not be read: ${str(ref.extraction_error) ?? "unknown layout"}` : summary ? null : "Not a GSTR-3B or GSTR-1 PDF: kept as evidence only.";
       const registerName = bookSource?.original_filename ?? "the books register";
@@ -409,7 +411,7 @@ export function reconTransitionAllowed(role: PlanningRole | null, target: Reconc
 }
 
 const AMOUNT_KEYS = ["total_amount", "invoice_value", "tds_amount", "tax_amount", "amount"];
-const DATE_KEYS = ["invoice_date", "date", "posting_date", "txn_date", "deposit_date", "period"];
+const DATE_KEYS = ["invoice_date", "date", "posting_date", "txn_date", "transaction_date", "deduction_date", "deposit_date", "payment_date", "period"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function numeric(value: unknown): number | null {
@@ -436,17 +438,22 @@ function rowAmount(row: Record<string, unknown> | null): number | null {
   return null;
 }
 
+const shortMonth = (ym: string | null): string | null => (ym && MONTHS[Number(ym.slice(5)) - 1] ? `${MONTHS[Number(ym.slice(5)) - 1]} ${ym.slice(0, 4)}` : null);
+
 function rowMonth(row: Record<string, unknown> | null): string | null {
   if (!row) return null;
   for (const key of DATE_KEYS) {
-    const value = row[key];
-    const match = typeof value === "string" ? /^(\d{4})-(\d{2})/.exec(value) : null;
-    if (match) {
-      const month = MONTHS[Number(match[2]) - 1];
-      if (month) return `${month} ${match[1]}`;
-    }
+    const month = shortMonth(dateMonth(row[key]));
+    if (month) return month;
   }
   return null;
+}
+
+// The return the row was filed in: a GSTR-2B row names its period, and the financial year is on the file it came from.
+function filingMonth(r: Reconciliation, row: Record<string, unknown> | null): string | null {
+  if (!row?.return_period) return null;
+  const file = sourcesOf(r, "statutory").find((s) => s.rows.includes(row));
+  return shortMonth(returnMonth(str(row.return_period), str(file?.evidence_reference?.financial_year)));
 }
 
 function rowRef(row: Record<string, unknown> | null): string | null {
@@ -461,6 +468,10 @@ export interface ExceptionRow {
   id: number;
   ref: string;
   month: string | null;
+  // The books ledger holding the compared figure, and the voucher in it. Null when the row is not in the books.
+  ledger: string | null;
+  voucher: string | null;
+  inBooks: boolean;
   books: number | null;
   source: number | null;
   delta: number | null;
@@ -473,6 +484,14 @@ export interface ExceptionRow {
 
 // The field each rule compares, where it is not the row's total: showing the total there reads as a zero difference.
 const COMPARED_FIELDS: Record<string, string> = { TAXABLE_MISMATCH: "taxable_amount", TAX_MISMATCH: "tax_amount", BASE_MISMATCH: "base" };
+
+// The invoice value sits in the party's ledger; taxable value and tax sit in their own.
+const COMPARED_LEDGERS: Record<string, string> = { TAXABLE_MISMATCH: "taxable_ledger", TAX_MISMATCH: "tax_ledger" };
+
+function rowVoucher(row: Record<string, unknown> | null): string | null {
+  const posted = /^(\d{4})-(\d{2})-(\d{2})/.exec(str(row?.posting_date) ?? "");
+  return [str(row?.voucher_number), posted && `${posted[3]}/${posted[2]}/${posted[1]}`].filter(Boolean).join(" · ") || null;
+}
 
 export function exceptionRows(r: Reconciliation): ExceptionRow[] {
   return r.exceptions.map((e) => {
@@ -487,7 +506,10 @@ export function exceptionRows(r: Reconciliation): ExceptionRow[] {
     return {
       id: e.id,
       ref: rowRef(bookRow) ?? rowRef(srcRow) ?? e.book_row_ids[0] ?? e.source_row_ids[0] ?? e.code,
-      month: rowMonth(bookRow) ?? rowMonth(srcRow),
+      month: filingMonth(r, srcRow) ?? rowMonth(bookRow) ?? rowMonth(srcRow),
+      ledger: str(bookRow?.[COMPARED_LEDGERS[e.code]]) ?? str(bookRow?.supplier) ?? str(bookRow?.customer) ?? str(bookRow?.vendor),
+      voucher: rowVoucher(bookRow),
+      inBooks: bookRow !== null,
       books,
       source,
       delta: books !== null && source !== null ? books - source : null,
