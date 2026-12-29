@@ -743,6 +743,14 @@ def bank_summary(reconciliation: Any) -> dict[str, Any]:
     }
 
 
+def _check_unique_headers(file_type: str, headers: Sequence[str]) -> None:
+    seen: dict[str, str] = {}
+    for name in headers:
+        if _norm(name) in seen:
+            raise ValueError(f"{file_type} headers must be unique: '{seen[_norm(name)]}' and '{name}' read as the same column. Rename or delete one of them.")
+        seen[_norm(name)] = name
+
+
 def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[str, Any]], str, str, dict[str, Any], bytes | None]:
     """Validate CSV/XLSX rows; retain PDFs as opaque evidence only."""
     suffix = PurePath(filename).suffix.lower()
@@ -767,8 +775,7 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
                 raise ValueError("CSV must include a non-empty header row")
             if len(headers) > limits.MAX_CSV_COLUMNS:
                 raise ValueError("CSV exceeds the maximum column limit")
-            if len({_norm(name) for name in headers}) != len(headers):
-                raise ValueError("CSV headers must be unique")
+            _check_unique_headers("CSV", headers)
             rows = []
             for row_number, values in enumerate(reader, start=2):
                 if not any(_text(value) for value in values):
@@ -809,16 +816,17 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
             values = list(sheet.iter_rows(values_only=True))
         finally:
             workbook.close()
-        sap_header = sap_gst.header_row(values)
-        if sap_header is not None:
-            rows, sap_metadata = sap_gst.parse_purchase_register(values, sap_header)
+        for find_header, parse_register in ((sap_gst.header_row, sap_gst.parse_purchase_register), (sap_gst.sales_header_row, sap_gst.parse_sales_register)):
+            sap_header = find_header(values)
+            if sap_header is None:
+                continue
+            rows, sap_metadata = parse_register(values, sap_header)
             normalized = [_canonical_row(row, index, "source") for index, row in enumerate(rows)]
             return normalized, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "validated", {"row_count": len(normalized), "content_sha256": digest, **sap_metadata}, content
         if not values or not values[0] or any(value in (None, "") for value in values[0]):
             raise ValueError("XLSX must include a non-empty header row")
         headers = [str(value).strip() for value in values[0]]
-        if len({_norm(name) for name in headers}) != len(headers):
-            raise ValueError("XLSX headers must be unique")
+        _check_unique_headers("XLSX", headers)
         rows = []
         for row in values[1:]:
             if not any(value not in (None, "") for value in row):
@@ -997,7 +1005,7 @@ def _register_totals(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, d
         sign = -1 if note and str(_col(row, "creditdebitnotetype", "notetype") or "C").upper().startswith("C") else 1
         nil, exempted, non_gst = _num(_col(row, "totalnilratedoutwardsupplies", "nilrated")), _num(_col(row, "totalexemptedoutwardsupplies", "exempted")), _num(_col(row, "totalnongstoutwardsupplies", "nongst"))
         add = {
-            "value": nil + exempted + non_gst if table == "8" else _num(_col(row, "taxablevalueofgoodsorservice", "taxablevalue")),
+            "value": nil + exempted + non_gst if table == "8" else _num(_col(row, "taxablevalueofgoodsorservice", "taxablevalue", "taxableamount")),
             "igst": _num(_col(row, "igstamount", "igst")),
             "cgst": _num(_col(row, "cgstamount", "cgst")),
             "sgst": _num(_col(row, "sgstamount", "sgst")) + _num(_col(row, "utgstamount", "utgst")),
