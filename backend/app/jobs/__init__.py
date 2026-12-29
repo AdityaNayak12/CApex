@@ -1,6 +1,6 @@
 """Slow uploads and scrutiny runs on an RQ worker when REDIS_URL is set; inline in the request when it is not.
 
-Connector sync imports always run in the background: on the worker, or without Redis in a thread of the API process.
+Connector sync imports and statement head suggestions always run in the background: on the worker, or without Redis in a thread of the API process.
 """
 
 import logging

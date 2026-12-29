@@ -55,6 +55,7 @@ All of these except `FORWARDED_ALLOW_IPS` (read by uvicorn) are read in `backend
 | `SMTP_HOST`, `SMTP_FROM`, `APP_BASE_URL` | for password sign-up | Together they turn on email: the sign-up confirmation link and the "Forgot password" email. `APP_BASE_URL` is the public web app address the links point at (e.g. `https://app.example.com`); the Tally Connector also opens the browser there when a sync starts (unset: the first `CORS_ORIGINS` entry). Also `SMTP_PORT` (default 587, STARTTLS; 465 uses implicit TLS), `SMTP_USER`, `SMTP_PASSWORD`. A password sign-up cannot sign in until its address is confirmed. Unset: password sign-up answers 503 (people sign up with Google or join by invite), and "Forgot password" answers 503 (an admin issues a reset link) |
 | `EMAIL_OUTBOX_DIR` | no | Development and end-to-end tests only: each email is written to a text file in this directory instead of being sent, and counts as email being set up (with `APP_BASE_URL`). Never set it in production |
 | `REDIS_URL` | no | e.g. `redis://redis:6379/0`. Set: slow work goes to the worker (see below). Unset: it runs inside the request |
+| `HEAD_MODEL_URL` | no | Base URL of the suggestion model service (below), e.g. `http://model:8080`. Set it on the API and the worker. Unset: the statement mapping page does not offer model suggestions |
 | `SENTRY_DSN` | no | Set on the API and the worker: unhandled request errors, failed background jobs and every other `ERROR` log line go to Sentry as issues. Unset: errors stay in the container logs only. Only the error type, stack frames, method and path are sent: exception messages (they can quote client ledger data), query strings, headers, cookies, bodies, user details, SQL parameters, job arguments and local variables are not. Also `SENTRY_ENVIRONMENT` (default `production`) and `SENTRY_RELEASE`. In Sentry, add an alert rule "a new issue is created → email" so someone hears about failures |
 
 ## Background jobs (Redis + worker)
@@ -82,6 +83,20 @@ and the scrutiny run (`POST /entities/{id}/scrutiny-run`) can take several secon
   jobs never run; nothing else is lost, and the user uploads the file again. Each worker sweeps on start: a job
   `running` for more than the job timeout plus 5 minutes (its worker died) or `queued` for more than 24 hours is
   marked `failed` with "The background job did not finish."
+
+## Suggestion model
+
+`model-server/` is an optional service: a small language model (Qwen3.5-2B, 4-bit, run by llama.cpp on the CPU) that
+suggests a statement head for ledgers no rule covers. Ledger names, group names and the side of the balance are sent to
+it, amounts are not. A reviewer accepts each suggestion.
+
+- Build it with `docker build model-server`; the 1.3 GB model is downloaded once and checked against its SHA-256.
+- It has no login. Keep it on the private network and never give it a public address.
+- It takes about 3 GB of memory while working, and unloads the model after 10 idle minutes. Set `LLAMA_ARG_THREADS` to
+  the CPUs it may use. On 4 CPUs of a laptop a ledger takes about a second.
+- Runs go through the background jobs above; without `REDIS_URL` they run in a thread of the API process, and a
+  restart ends the run. Suggestions already saved stay.
+- Before changing the model, the prompt or the hints, score them with `backend/evals/statement_heads/run.py`.
 
 ## Upgrading an existing volume
 

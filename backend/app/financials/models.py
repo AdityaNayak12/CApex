@@ -119,3 +119,14 @@ class DraftApproval(Base):
     note: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     recorded_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, server_default=func.now())
+
+
+class HeadSuggestion(Base):
+    """The small model's answer for a ledger no rule covers (head_model.py)."""
+
+    __tablename__ = "fs_head_suggestions"
+
+    ledger_account_id: Mapped[int] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="CASCADE"), primary_key=True)
+    asked: Mapped[str] = mapped_column(String(64), nullable=False)  # digest of the format, name and groups: a ledger that moves is asked again
+    line_code: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)  # null: the model was not sure
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now())
