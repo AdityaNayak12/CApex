@@ -184,7 +184,7 @@ export default function FinancialsPage() {
     };
   }, [authFetch, engagementId, canWrite]);
 
-  // Follows the model's run: its suggestions fill in while it works.
+  // Follows the model's run: its heads fill in while it works, and are mapped when it ends.
   const suggestRun = suggester.status_url;
   useEffect(() => {
     if (!suggestRun || engagementId === null) return;
@@ -196,10 +196,17 @@ export default function FinancialsPage() {
     const timer = setInterval(() => void refresh().catch(() => {}), 10_000);
     void followFsSuggestions(BASE_URL, authFetch, suggestRun, leave.signal)
       .then(
-        ({ suggested, unsure, left }) => !leave.signal.aborted && toast(`${suggested} head${suggested === 1 ? "" : "s"} suggested`, `${unsure ? `Not sure about ${unsure}. ` : ""}${left ? `${left} not looked at yet: start it again. ` : ""}Check each one before you accept it.`),
-        (err: unknown) => !leave.signal.aborted && toast("Suggestions stopped", requestErrorMessage(err), "info"),
+        ({ mapped, unsure, left }) => !leave.signal.aborted && toast(`${mapped} ledger${mapped === 1 ? "" : "s"} mapped by the model`, `${unsure ? `Not sure about ${unsure}: map those yourself. ` : ""}${left ? `${left} not looked at yet: start it again. ` : ""}${mapped ? "Some can be wrong: search “model” to check them." : ""}`),
+        (err: unknown) => !leave.signal.aborted && toast("Mapping stopped", requestErrorMessage(err), "info"),
       )
       .then(refresh)
+      .then(() => {
+        if (leave.signal.aborted) return;
+        statementsRequest.current = null; // built from the old mappings
+        setStatementsLoading(false);
+        setStatements(null);
+        setStatementsVersion((v) => v + 1);
+      })
       .catch(() => {})
       .finally(() => {
         clearInterval(timer);
@@ -301,7 +308,7 @@ export default function FinancialsPage() {
     const q = mappingQuery.trim().toLowerCase();
     if (!q) return sortedRows;
     return sortedRows.filter((r) =>
-      [r.name, r.group_name, r.line_code && lineLabel[r.line_code], r.suggested_code && lineLabel[r.suggested_code], r.line_code ? null : "unmapped"].some((v) => typeof v === "string" && v.toLowerCase().includes(q)),
+      [r.name, r.group_name, r.line_code && lineLabel[r.line_code], r.suggested_code && lineLabel[r.suggested_code], r.suggestion_source === "model" && SOURCE_LABELS.model, r.line_code ? null : "unmapped"].some((v) => typeof v === "string" && v.toLowerCase().includes(q)),
     );
   }, [sortedRows, mappingQuery, lineLabel]);
   const mappingPages = Math.max(1, Math.ceil(filteredRows.length / MAPPING_PAGE_SIZE));
@@ -361,7 +368,7 @@ export default function FinancialsPage() {
     });
 
   const startSuggestions = () =>
-    void act("Suggesting heads in the background", async () => {
+    void act("Mapping ledgers in the background", async () => {
       const { status_url } = await startFsSuggestions(BASE_URL, authFetch, engagementId);
       setSuggester((s) => ({ ...s, status_url }));
     }, "none");
@@ -496,10 +503,10 @@ export default function FinancialsPage() {
           action={canWrite && (
             <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
             {suggestRun ? (
-              <span role="status" className="text-[12px] text-muted-foreground">Suggesting heads… {counts.unasked} to go</span>
-            ) : suggester.available && counts.unasked > 0 && (
+              <span role="status" className="text-[12px] text-muted-foreground">Mapping ledgers… {counts.unasked} to go</span>
+            ) : suggester.available && counts.unasked + counts.modelReady > 0 && (
               <button onClick={startSuggestions} disabled={busy} className="flex items-center gap-1.5 text-[12px] font-semibold text-teal disabled:opacity-50">
-                <Sparkles className="size-4" /> Suggest heads for {counts.unasked} ledger{counts.unasked === 1 ? "" : "s"} with no match
+                <Sparkles className="size-4" /> Map {counts.unasked + counts.modelReady} unmatched ledger{counts.unasked + counts.modelReady === 1 ? "" : "s"} with the model
               </button>
             )}
             {counts.bulkReady > 0 && (
@@ -514,8 +521,8 @@ export default function FinancialsPage() {
             <div className="p-4 text-[12px] text-muted-foreground">No trial balance for this period. Import or sync the books first.</div>
           ) : (
             <>
-            {rows.some((r) => !r.line_code && r.suggestion_source === "model") && (
-              <div className="border-b px-3 py-2 text-[12px] text-muted-foreground">Heads marked “{SOURCE_LABELS.model}” were suggested by a small language model on our own server. They can be wrong, and none is used until you accept it.</div>
+            {rows.some((r) => r.suggestion_source === "model") && (
+              <div className="border-b px-3 py-2 text-[12px] text-muted-foreground">Heads marked “{SOURCE_LABELS.model}” come from a small language model on our own server and are mapped without a review. Some can be wrong: search “model” to go through them.</div>
             )}
             <div className="border-b p-3">
               <input

@@ -217,7 +217,7 @@ def _model_heads(db: Session, engagement: Engagement, accounts: dict[int, Ledger
 
 
 def _suggestion(account: LedgerAccount, pack: formatpack.FormatPack, prior_code: str | None, modelled: dict[int, str | None]) -> tuple[str | None, str]:
-    """The rules' suggestion, else the model's. The one-click accept never uses this: a model's head needs a look."""
+    """The rules' suggestion, else the model's. The one-click accept takes only the rules'; a run of the model maps its own heads."""
     code, source = engine.suggest_line(_account_payload(account), pack, prior_code)
     if source == "none" and account.id in modelled:
         return modelled[account.id], "model" if modelled[account.id] else "model_unsure"
@@ -352,7 +352,7 @@ def get_head_suggester(engagement_id: int, db: Session = Depends(get_db), curren
 
 @router.post("/engagements/{engagement_id}/financials/mapping/suggest", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(limit_heavy)])
 def start_head_suggestions(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Ask the small model, in the background, about the ledgers no rule covers. Its answers show as suggestions; nothing is mapped."""
+    """Map the ledgers no rule covers with the small model's heads, in the background. They stay marked as the model's."""
     engagement = _engagement(db, engagement_id, current_user)
     require_role(current_user, *WRITE_ROLES)
     require_mutable_engagement(engagement)
@@ -364,8 +364,19 @@ def start_head_suggestions(engagement_id: int, db: Session = Depends(get_db), cu
     return enqueue_job(db, kind="head_suggestions", user=current_user, entity=db.get(Entity, engagement.entity_id), params={"engagement_id": engagement.id})
 
 
+def _map_model_heads(db: Session, engagement: Engagement, user: User) -> int:
+    """Map every ledger that has only the model's head, whichever run gave it. A head saved by hand meanwhile stays."""
+    items = [
+        MappingInput(ledger_account_id=row["ledger_account_id"], line_code=row["suggested_code"])
+        for row in _mapping_rows(db, engagement, _pack(db, engagement))["rows"] if row["suggestion_source"] == "model" and row["line_code"] is None
+    ]
+    _confirm_mappings(db, engagement, items, user)
+    db.commit()
+    return len(items)
+
+
 def suggest_heads(db: Session, user: User, engagement_id: int) -> dict[str, int]:
-    """The background job. Answers are saved as they come, so a run cut short keeps what it has."""
+    """The background job. Answers are saved as they come, so a run cut short keeps what it has; the next run maps those too."""
     engagement = _engagement(db, engagement_id, user)
     pack = _pack(db, engagement)
     accounts = _accounts(db, engagement)
@@ -376,7 +387,8 @@ def suggest_heads(db: Session, user: User, engagement_id: int) -> dict[str, int]
     waiting.sort(key=lambda ledger: -abs(ledger["closing_balance"]))  # the largest first, in case time runs out
     db.commit()  # hold no connection while the model works
     deadline = time.monotonic() + SUGGEST_SECONDS
-    done = suggested = 0
+    done = unsure = 0
+    stopped = None
     try:
         if waiting:
             head_model.wait_until_ready()
@@ -387,10 +399,13 @@ def suggest_heads(db: Session, user: User, engagement_id: int) -> dict[str, int]
                 db.merge(HeadSuggestion(ledger_account_id=ledger["id"], asked=ledger["asked"], line_code=code, updated_at=utcnow()))
             db.commit()
             done += len(batch)
-            suggested += sum(code is not None for code in codes)
+            unsure += codes.count(None)
     except head_model.HeadModelUnavailable as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
-    return {"suggested": suggested, "unsure": done - suggested, "left": len(waiting) - done}
+        stopped = exc
+    mapped = _map_model_heads(db, engagement, user)
+    if stopped:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(stopped)) from stopped
+    return {"mapped": mapped, "unsure": unsure, "left": len(waiting) - done}
 
 
 def _adjustment_payload(row: Adjustment) -> dict[str, Any]:

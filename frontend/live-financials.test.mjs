@@ -10,7 +10,7 @@ test("mapping counts split bulk-acceptable suggestions from row-by-row ones", ()
     { line_code: null, suggested_code: "PL.EX.EMP", suggestion_source: "keyword" },
     { line_code: null, suggested_code: null, suggestion_source: "none" },
   ];
-  assert.deepEqual(mappingCounts(rows), { unmapped: 4, bulkReady: 2, rowByRow: 2, unasked: 1 });
+  assert.deepEqual(mappingCounts(rows), { unmapped: 4, bulkReady: 2, rowByRow: 2, unasked: 1, modelReady: 0 });
 });
 
 test("a saved head updates its own row and flags a change from last year", () => {
@@ -122,19 +122,23 @@ test("ratio text shows times or percent, or why the ratio is missing", () => {
   assert.equal(ratioText(null, "times", "not applicable: base is zero"), "n/a");
 });
 
-test("the model's suggestions fill in without undoing a saved head, and overriding one needs no reason", () => {
+test("the model's heads fill in without undoing a saved head, and overriding one needs no reason", () => {
   const rows = [
     { ledger_account_id: 1, line_code: "PL.EX.OEX", suggested_code: null, suggestion_source: "none" }, // saved while the model ran
     { ledger_account_id: 2, line_code: null, suggested_code: null, suggestion_source: "none" },
     { ledger_account_id: 3, line_code: null, suggested_code: null, suggestion_source: "none" },
+    { ledger_account_id: 4, line_code: null, suggested_code: null, suggestion_source: "none" },
+    { ledger_account_id: 5, line_code: null, suggested_code: null, suggestion_source: "none" },
   ];
   const fresh = [
     { ledger_account_id: 1, line_code: null, suggested_code: "PL.EX.EMP", suggestion_source: "model" },
     { ledger_account_id: 2, line_code: null, suggested_code: null, suggestion_source: "model_unsure" },
+    { ledger_account_id: 4, line_code: "PL.IN.REV", suggested_code: "PL.IN.REV", suggestion_source: "model" }, // mapped when the run ended
+    { ledger_account_id: 5, line_code: null, suggested_code: "PL.IN.OI", suggestion_source: "model" },
   ];
   const next = applySuggestions(rows, fresh);
-  assert.deepEqual(next.map((r) => [r.line_code, r.suggested_code, r.suggestion_source]), [["PL.EX.OEX", "PL.EX.EMP", "model"], [null, null, "model_unsure"], [null, null, "none"]]);
-  assert.deepEqual(mappingCounts(next), { unmapped: 2, bulkReady: 0, rowByRow: 2, unasked: 1 });
+  assert.deepEqual(next.map((r) => [r.line_code, r.suggested_code, r.suggestion_source]), [["PL.EX.OEX", "PL.EX.EMP", "model"], [null, null, "model_unsure"], [null, null, "none"], ["PL.IN.REV", "PL.IN.REV", "model"], [null, "PL.IN.OI", "model"]]);
+  assert.deepEqual(mappingCounts(next), { unmapped: 3, bulkReady: 0, rowByRow: 3, unasked: 1, modelReady: 1 });
 
   assert.equal(headNeedsReason({ suggested_code: "PL.EX.EMP", suggestion_source: "model" }, "PL.EX.OEX"), false);
   assert.equal(headNeedsReason({ suggested_code: "PL.EX.EMP", suggestion_source: "reserved_group" }, "PL.EX.OEX"), true);
