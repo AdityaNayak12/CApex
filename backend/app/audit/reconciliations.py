@@ -439,6 +439,42 @@ def _candidate_rows(source: Mapping[str, Any], targets: Sequence[Mapping[str, An
     return []
 
 
+def _loose_number(row: Mapping[str, Any]) -> str:
+    """Invoice number without leading zeros: books often hold "1" for the supplier's "001"."""
+    return _norm(re.sub(r"(?<!\d)0+(?=\d)", "", _text(row.get("invoice_number") or row.get("invoice_no"))))
+
+
+def _gst_key(row: Mapping[str, Any], kind: str) -> tuple[str, str]:
+    return _norm(row.get("gstin")), _identifier(row, kind)
+
+
+def _gst_candidates(source: Mapping[str, Any], targets: Sequence[Mapping[str, Any]], candidates: list[int], kind: str, amount_tolerance: Decimal, source_keys: set[tuple[str, str]], loose: Mapping[tuple[str, str], list[int]], consumed: set[int]) -> list[int]:
+    """Many suppliers use numbers like "12", so number or amount alone does not pair two GST rows.
+
+    A book row that is another source row's own supplier and number is left for that row.
+    """
+    gstin, number = key = _gst_key(source, kind)
+
+    def may_pair(index: int) -> bool:
+        target = targets[index]
+        other_gstin, other_number = other = _gst_key(target, kind)
+        if other == key:
+            return True
+        if other in source_keys:
+            return False
+        if not gstin or not other_gstin:  # one side names its supplier and the other does not: the amount alone is not enough
+            return gstin == other_gstin or not number or not other_number or number == other_number
+        if gstin[2:12] == other_gstin[2:12]:  # same PAN: the supplier's GSTIN in another state
+            return True
+        return number == other_number and abs(_amount(source, kind) - _amount(target, kind)) <= amount_tolerance
+
+    kept = [i for i in candidates if may_pair(i)]
+    if any(_gst_key(targets[i], kind)[1] == number for i in kept):
+        return kept
+    unzeroed = [i for i in loose.get((gstin, _loose_number(source)), ()) if i not in consumed and may_pair(i)] if gstin else []
+    return unzeroed or kept
+
+
 def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *, amount_tolerance: Decimal) -> list[tuple[str, str]]:
     differences: list[tuple[str, str]] = []
     if kind in {ReconciliationKind.GST_2B_PURCHASES.value, ReconciliationKind.GSTR1_SALES.value, ReconciliationKind.GSTR3B_BOOKS.value}:
@@ -518,6 +554,12 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
         if identifier:
             target_identifiers[identifier].append(i)
             
+    is_gst = kind.startswith("gst")
+    source_keys = {_gst_key(row, kind) for row in source} if is_gst else set()
+    loose: defaultdict[tuple[str, str], list[int]] = defaultdict(list)
+    if is_gst:
+        for i, target_row in enumerate(target):
+            loose[_norm(target_row.get("gstin")), _loose_number(target_row)].append(i)
     consumed: set[int] = set()
     matches: list[MatchItem] = []
     exceptions: list[ExceptionItem] = []
@@ -527,6 +569,8 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
     for index, row in enumerate(source):
         amount = _amount(row, kind)
         candidates = _candidate_rows(row, target, index, kind, amount_tolerance, consumed, target_identifiers)
+        if is_gst:
+            candidates = _gst_candidates(row, target, candidates, kind, amount_tolerance, source_keys, loose, consumed)
         if len(candidates) > 1:
             exceptions.append(ExceptionItem("DUPLICATE", (row["row_id"],), tuple(target[i]["row_id"] for i in candidates), amount, "More than one target row has the same normalized identity." , dict(evidence_reference or {})))
             exception_total += amount

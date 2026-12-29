@@ -282,3 +282,32 @@ def test_tds_rounding_tolerance():
 
     # 2nd pair fails
     assert any(exc.code == "PAYABLE_MISMATCH" and exc.source_row_ids == ("src-2",) for exc in result.exceptions)
+
+
+S1, S2 = "09AAACS1111A1Z5", "27AAACT2222B1Z6"
+
+
+def _row(row_id, gstin, number, amount):
+    return {"row_id": row_id, "gstin": gstin, "invoice_number": number, "amount": amount}
+
+
+def _pairs(result):
+    return {match.source_row_ids[0]: match.book_row_ids[0] for match in result.matches}
+
+
+def test_the_same_number_from_another_supplier_is_not_paired():
+    result = match_gst([_row("s1", S1, "12", "100"), _row("s2", S2, "12", "900")], [_row("b2", S2, "12", "900")])
+    assert _pairs(result) == {"s2": "b2"}
+    assert [(item.code, item.source_row_ids) for item in result.exceptions] == [("MISSING", ("s1",))]
+
+
+def test_leading_zeros_do_not_matter_for_one_supplier_and_an_exact_number_comes_first():
+    result = match_gst([_row("s1", S1, "001", "100"), _row("s2", S1, "1", "200")], [_row("b1", S1, "1", "200"), _row("b2", S2, "1", "100")])
+    assert _pairs(result) == {"s2": "b1"}
+    result = match_gst([_row("s1", S1, "INV/001", "100")], [_row("b1", S1, "INV/1", "100")])
+    assert _pairs(result) == {"s1": "b1"}
+
+
+def test_an_equal_amount_alone_does_not_pair_a_supplier_with_a_row_that_has_no_gstin():
+    result = match_gst([_row("s1", S1, "282", "4550")], [_row("b1", "", "1521", "4550")])
+    assert not result.matches and {item.code for item in result.exceptions} == {"MISSING", "EXTRA_BOOK_ROW"}
