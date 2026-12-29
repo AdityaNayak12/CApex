@@ -69,7 +69,7 @@ PURCHASES = (
 )
 # What the 2B-vs-books reconciliation must report, by purchase key.
 PLANTED = {
-    "P08": {"TAXABLE_MISMATCH", "TAX_MISMATCH", "AMOUNT_MISMATCH"},
+    "P08": {"TAX_MISMATCH"},
     "P09": {"MISSING"},
     "P12": {"MISSING"},
     "P10": {"EXTRA_BOOK_ROW"},

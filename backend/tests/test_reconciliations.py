@@ -369,3 +369,23 @@ def test_an_amount_alone_does_not_pair_when_the_tax_differs():
 def test_an_amount_alone_leaves_a_row_that_has_another_gstin():
     result = match_gst([_row("s1", S1, "A1", "500")], [_row("b1", S2, "B1", "500")])
     assert not result.matches
+
+
+def _taxed(row_id, gstin, number, taxable, tax, total=None, **more):
+    return {**_row(row_id, gstin, number, total or str(Decimal(taxable) + Decimal(tax))), "taxable_amount": taxable, "tax_amount": tax, **more}
+
+
+@pytest.mark.parametrize(("book", "code"), [
+    (_taxed("b1", S1, "7", "15500", "2790"), "TAX_MISMATCH"),  # a wrong value makes the tax and the total wrong too
+    (_taxed("b1", S1, "7", "15500", "2700"), "TAXABLE_MISMATCH"),
+    ({**_row("b1", S1, "7", "17900"), "taxable_amount": "15000"}, "AMOUNT_MISMATCH"),  # no tax in the books: the total still compares
+])
+def test_one_invoice_is_one_difference_with_the_tax_first(book, code):
+    result = match_gst([_taxed("s1", S1, "7", "15000", "2700")], [book])
+    assert _codes(result) == {(code, ("s1",), ("b1",))}
+
+
+def test_an_invoice_value_that_includes_the_reverse_charge_tax_is_not_a_difference():
+    result = match_gst([_taxed("s1", S1, "9", "4050", "202.50", "4252.50", reverse_charge="Yes")], [_taxed("b1", S1, "9", "4050", "202.50", "4050", reverse_charge="YES")])
+    assert len(result.matches) == 1 and not result.exceptions
+    assert result.matches[0].amount_difference == Decimal("202.50")

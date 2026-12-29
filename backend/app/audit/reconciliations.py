@@ -546,6 +546,29 @@ def _amount_only_note(source: Mapping[str, Any], target: Mapping[str, Any]) -> d
     return {"note": f"{label(source)} was matched to {label(target)} in the books on the amount only."}
 
 
+def _gst_amount_difference(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, amount_tolerance: Decimal) -> tuple[str, str] | None:
+    """One difference per invoice: a wrong value makes the tax and the total wrong too, so the first of tax, taxable value and total is reported."""
+
+    def difference(field: str) -> Decimal:
+        if source.get(field) is None or target.get(field) is None:
+            return Decimal("0")
+        return abs(_decimal(source.get(field)) - _decimal(target.get(field)))
+
+    if difference("tax_amount") > amount_tolerance:
+        return "TAX_MISMATCH", "The tax amount is outside the configured tolerance. The taxable amount and the total are compared once the tax agrees."
+    if difference("taxable_amount") > amount_tolerance:
+        return "TAXABLE_MISMATCH", "The taxable amount is outside the configured tolerance, while the tax agrees."
+    total = abs(_amount(source, kind) - _amount(target, kind))
+    if _norm(source.get("reverse_charge")) in {"YES", "Y"}:
+        # Under reverse charge the books credit the supplier without tax and post the tax apart, so only taxable value compares.
+        if target.get("tax_amount") in (None, "") and target.get("taxable_amount") not in (None, ""):
+            return None
+        total = min(total, abs(total - abs(_decimal(source.get("tax_amount")))))  # some suppliers add that tax to the invoice value, some do not
+    if total > amount_tolerance:
+        return "AMOUNT_MISMATCH", "The invoice total is outside the configured tolerance, while the taxable amount and the tax agree."
+    return None
+
+
 def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *, amount_tolerance: Decimal) -> list[tuple[str, str]]:
     differences: list[tuple[str, str]] = []
     if kind in {ReconciliationKind.GST_2B_PURCHASES.value, ReconciliationKind.GSTR1_SALES.value, ReconciliationKind.GSTR3B_BOOKS.value}:
@@ -553,16 +576,8 @@ def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *,
             differences.append(("GSTIN_MISMATCH", "Normalized GSTIN differs between statutory and book rows."))
         if source.get("vendor") and target.get("vendor") and _norm(source.get("vendor")) != _norm(target.get("vendor")):
             differences.append(("VENDOR_MISMATCH", "Normalized vendor/customer differs between statutory and book rows."))
-        for source_key, target_key, code, label in (
-            ("taxable_amount", "taxable_amount", "TAXABLE_MISMATCH", "taxable amount"),
-            ("tax_amount", "tax_amount", "TAX_MISMATCH", "tax amount"),
-        ):
-            if source.get(source_key) is not None and target.get(target_key) is not None and abs(_decimal(source.get(source_key)) - _decimal(target.get(target_key))) > amount_tolerance:
-                differences.append((code, f"The {label} is outside the configured tolerance."))
-        # Under reverse charge the books credit the supplier without tax and post the tax apart, so only taxable value compares.
-        reverse_charge_books = _norm(source.get("reverse_charge")) in {"YES", "Y"} and target.get("tax_amount") in (None, "") and target.get("taxable_amount") not in (None, "")
-        if not reverse_charge_books and abs(_amount(source, kind) - _amount(target, kind)) > amount_tolerance:
-            differences.append(("AMOUNT_MISMATCH", "The selected GST amount basis is outside the configured tolerance."))
+        if amount_difference := _gst_amount_difference(source, target, kind, amount_tolerance):
+            differences.append(amount_difference)
         if source.get("tax_rate") is not None and target.get("tax_rate") is not None and _decimal(source.get("tax_rate")) != _decimal(target.get("tax_rate")):
             differences.append(("RATE_MISMATCH", "Tax rate differs; exact normalized rate comparison failed."))
         if source.get("itc") is not None and target.get("itc") is not None and _norm(source.get("itc")) != _norm(target.get("itc")):
