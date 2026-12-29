@@ -31,6 +31,7 @@ import {
   exceptionReasonCounts,
   exceptionRows,
   groupReconRows,
+  fileNotes,
   isEvidenceOnly,
   needsBooksFile,
   TALLY_BOOK_KINDS,
@@ -674,6 +675,17 @@ export function ReconDetailPage() {
           </div>
         </Card>
       )}
+
+      {fileNotes(recon).map(({ file, notes }) => (
+        <Card key={file} className="mb-4 border-high/50">
+          <div className="text-[12px]">
+            <div className="font-semibold wrap-anywhere">Check this file: {file}</div>
+            <ul className="mt-1 list-disc space-y-1 pl-4 text-muted-foreground wrap-anywhere">
+              {notes.map((note) => <li key={note}>{note}</li>)}
+            </ul>
+          </div>
+        </Card>
+      ))}
 
       {canWrite && needsBooksFile(recon) && (
         <Card className="mb-4 border-high/50">
