@@ -53,6 +53,7 @@ services:
       EVIDENCE_STORAGE_ROOT: /data/evidence
       EVIDENCE_GC_ON_START: ${EVIDENCE_GC_ON_START:-1}  # 0 for the first start after a restore (docs/deployment.md)
       REDIS_URL: redis://redis:6379/0
+      HEAD_MODEL_URL: ${HEAD_MODEL_URL:-}
       SENTRY_DSN: ${SENTRY_DSN:-}
       SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
     ports:
@@ -81,6 +82,7 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       EVIDENCE_STORAGE_ROOT: /data/evidence
       REDIS_URL: redis://redis:6379/0
+      HEAD_MODEL_URL: ${HEAD_MODEL_URL:-}
       SENTRY_DSN: ${SENTRY_DSN:-}
       SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
     command: ["python", "-m", "app.jobs.worker"]
