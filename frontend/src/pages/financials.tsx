@@ -13,8 +13,10 @@ import {
   deleteFsAdjustment,
   deleteFsReclassOverride,
   exportFsStatements,
+  followFsSuggestions,
   getFsMapping,
   getFsStatements,
+  getFsSuggester,
   listFsAdjustments,
   listFsDisclosures,
   listFsReclassOverrides,
@@ -26,6 +28,8 @@ import {
   saveFsDisclosure,
   setFsMapping,
   setFsMappings,
+  startFsSuggestions,
+  type FsSuggester,
   updateEntityConstitution,
   updateFsAdjustment,
   withdrawFsDraftApproval,
@@ -34,7 +38,7 @@ import { canWriteAudit } from "../permissions";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
 import { saveBlob } from "../lib/download";
-import { BULK_MAPPING_LIMIT, CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, applyMappings, bulkMappings, priorCashFlowAmount, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "../lib/live/financials";
+import { BULK_MAPPING_LIMIT, CONSTITUTION_LABELS, DISCLOSURE_LABELS, KIND_LABELS, SOURCE_LABELS, adjustmentLines, applyMappings, applySuggestions, bulkMappings, headNeedsReason, priorCashFlowAmount, ledgerIdFromKey, mappingCounts, openChecklist, packForConstitution, statementRows, withComparativeMark } from "../lib/live/financials";
 import { pickList } from "../lib/live/pick-list";
 import { PickOptions, SearchPick } from "../components/SearchPick";
 import type { FsAdjustment, FsAdjustmentKind, FsComparativeDifference, FsDisclosure, FsReclassOverride, FsDraft, FsFormatPack, FsMappingRow, FsNode, FsStatements } from "../lib/live/financials";
@@ -43,7 +47,7 @@ import { DraftComparison } from "./financials-compare";
 import { PriorYearFigures } from "./financials-prior-year";
 import { DisclosureEditor, NotesTab } from "./financials-notes";
 import type { DisclosureActions } from "./financials-notes";
-import { AlertTriangle, CheckCheck, Download, Plus, Send } from "lucide-react";
+import { AlertTriangle, CheckCheck, Download, Plus, Send, Sparkles } from "lucide-react";
 
 const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const btnCls = "flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated disabled:opacity-50";
@@ -118,6 +122,7 @@ export default function FinancialsPage() {
   const [mappingPage, setMappingPage] = useState(1);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [bulk, setBulk] = useState({ code: "", reason: "" });
+  const [suggester, setSuggester] = useState<FsSuggester>({ available: false, status_url: null });
   const sequence = useRef(0);
   const constitution = activeEntity?.constitution ?? null;
 
@@ -168,6 +173,43 @@ export default function FinancialsPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    setSuggester({ available: false, status_url: null });
+    if (engagementId === null || !canWrite) return;
+    let left = false;
+    getFsSuggester(BASE_URL, authFetch, engagementId).then((s) => !left && setSuggester(s), () => {}); // the page works without it
+    return () => {
+      left = true;
+    };
+  }, [authFetch, engagementId, canWrite]);
+
+  // Follows the model's run: its suggestions fill in while it works.
+  const suggestRun = suggester.status_url;
+  useEffect(() => {
+    if (!suggestRun || engagementId === null) return;
+    const leave = new AbortController();
+    const refresh = async () => {
+      const fresh = await getFsMapping(BASE_URL, authFetch, engagementId, leave.signal);
+      if (!leave.signal.aborted) setRows((current) => applySuggestions(current, fresh.rows));
+    };
+    const timer = setInterval(() => void refresh().catch(() => {}), 10_000);
+    void followFsSuggestions(BASE_URL, authFetch, suggestRun, leave.signal)
+      .then(
+        ({ suggested, unsure, left }) => !leave.signal.aborted && toast(`${suggested} head${suggested === 1 ? "" : "s"} suggested`, `${unsure ? `Not sure about ${unsure}. ` : ""}${left ? `${left} not looked at yet: start it again. ` : ""}Check each one before you accept it.`),
+        (err: unknown) => !leave.signal.aborted && toast("Suggestions stopped", requestErrorMessage(err), "info"),
+      )
+      .then(refresh)
+      .catch(() => {})
+      .finally(() => {
+        clearInterval(timer);
+        if (!leave.signal.aborted) setSuggester((s) => ({ ...s, status_url: null }));
+      });
+    return () => {
+      leave.abort();
+      clearInterval(timer);
+    };
+  }, [suggestRun, authFetch, engagementId, toast]);
 
   // The statements build reads the whole year's journal, so it runs only for the tabs that show it.
   const showsStatements = tab === "statements" || tab === "notes" || tab === "release";
@@ -306,16 +348,23 @@ export default function FinancialsPage() {
   };
 
   // Only ledgers still unmapped can be ticked, so a bulk save never overwrites a reviewed head.
-  const pickable = filteredRows.filter((r) => !r.line_code).slice(0, BULK_MAPPING_LIMIT);
+  // The model can be wrong, so its suggestions are ticked together only where they are on screen.
+  const pickable = filteredRows.filter((r) => !r.line_code && (r.suggestion_source !== "model" || mappingSlice.includes(r))).slice(0, BULK_MAPPING_LIMIT);
   const pickedRows = rows.filter((r) => !r.line_code && picked.has(r.ledger_account_id));
   const pickedSuggested = bulkMappings(pickedRows, "", "");
-  const bulkNeedsReason = bulk.code !== "" && pickedRows.some((r) => r.suggested_code && r.suggested_code !== bulk.code);
+  const bulkNeedsReason = bulk.code !== "" && pickedRows.some((r) => headNeedsReason(r, bulk.code));
   const saveBulk = (mappings: ReturnType<typeof bulkMappings>) =>
     void saveMappings(`${mappings.length} ledger${mappings.length === 1 ? "" : "s"} mapped`, () => setFsMappings(BASE_URL, authFetch, engagementId, mappings).then(() => mappings)).then((ok) => {
       if (!ok) return;
       setPicked(new Set());
       setBulk({ code: "", reason: "" });
     });
+
+  const startSuggestions = () =>
+    void act("Suggesting heads in the background", async () => {
+      const { status_url } = await startFsSuggestions(BASE_URL, authFetch, engagementId);
+      setSuggester((s) => ({ ...s, status_url }));
+    }, "none");
 
   const saveAdjustment = () => {
     const lines = adjustmentLines(form.entries);
@@ -444,18 +493,30 @@ export default function FinancialsPage() {
           className="mt-4"
           title="Ledger to statement head"
           pad={false}
-          action={
-            canWrite && counts.bulkReady > 0 && (
+          action={canWrite && (
+            <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
+            {suggestRun ? (
+              <span role="status" className="text-[12px] text-muted-foreground">Suggesting heads… {counts.unasked} to go</span>
+            ) : suggester.available && counts.unasked > 0 && (
+              <button onClick={startSuggestions} disabled={busy} className="flex items-center gap-1.5 text-[12px] font-semibold text-teal disabled:opacity-50">
+                <Sparkles className="size-4" /> Suggest heads for {counts.unasked} ledger{counts.unasked === 1 ? "" : "s"} with no match
+              </button>
+            )}
+            {counts.bulkReady > 0 && (
               <button onClick={() => void saveMappings("Suggestions accepted", () => acceptFsSuggestions(BASE_URL, authFetch, engagementId, ["carry_forward", "reserved_group"]).then((r) => r.accepted))} disabled={busy} className="flex items-center gap-1.5 text-[12px] font-semibold text-teal disabled:opacity-50">
                 <CheckCheck className="size-4" /> Accept {counts.bulkReady} last-year and group suggestions
               </button>
-            )
-          }
+            )}
+            </div>
+          )}
         >
           {rows.length === 0 ? (
             <div className="p-4 text-[12px] text-muted-foreground">No trial balance for this period. Import or sync the books first.</div>
           ) : (
             <>
+            {rows.some((r) => !r.line_code && r.suggestion_source === "model") && (
+              <div className="border-b px-3 py-2 text-[12px] text-muted-foreground">Heads marked “{SOURCE_LABELS.model}” were suggested by a small language model on our own server. They can be wrong, and none is used until you accept it.</div>
+            )}
             <div className="border-b p-3">
               <input
                 type="search"
@@ -521,7 +582,7 @@ export default function FinancialsPage() {
                 <tbody>
                   {mappingSlice.map((r) => {
                     const pick = choice[r.ledger_account_id];
-                    const needsReason = pick && r.suggested_code && pick.code !== r.suggested_code;
+                    const needsReason = pick && headNeedsReason(r, pick.code);
                     return (
                       <tr key={r.ledger_account_id} className="border-b align-top last:border-0">
                         {canWrite && (

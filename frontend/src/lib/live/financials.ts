@@ -18,7 +18,7 @@ export function packForConstitution(packs: FsFormatPack[], constitution: string 
   return constitution ? packs.find((p) => p.constitutions.includes(constitution)) ?? null : null;
 }
 
-export type FsSuggestionSource = "carry_forward" | "keyword" | "reserved_group" | "none";
+export type FsSuggestionSource = "carry_forward" | "keyword" | "reserved_group" | "model" | "model_unsure" | "none";
 
 export type FsMappingRow = {
   ledger_account_id: number;
@@ -205,6 +205,8 @@ export const SOURCE_LABELS: Record<FsSuggestionSource, string> = {
   carry_forward: "Last year",
   reserved_group: "Group",
   keyword: "Ledger name",
+  model: "Model, check it",
+  model_unsure: "Model not sure",
   none: "No match",
 };
 
@@ -215,14 +217,25 @@ export const KIND_LABELS: Record<FsAdjustmentKind, string> = {
   passed: "Passed (unadjusted)",
 };
 
-// Ledgers still needing a decision, and how many the bulk accept would clear.
+// Ledgers still needing a decision, how many the bulk accept would clear, and how many the model can be asked about.
 export function mappingCounts(rows: Pick<FsMappingRow, "line_code" | "suggested_code" | "suggestion_source">[]) {
   const open = rows.filter((r) => !r.line_code);
-  return {
-    unmapped: open.length,
-    bulkReady: open.filter((r) => r.suggested_code && (r.suggestion_source === "carry_forward" || r.suggestion_source === "reserved_group")).length,
-    rowByRow: open.filter((r) => r.suggestion_source === "keyword" || r.suggestion_source === "none").length,
-  };
+  const bulkReady = open.filter((r) => r.suggested_code && (r.suggestion_source === "carry_forward" || r.suggestion_source === "reserved_group")).length;
+  return { unmapped: open.length, bulkReady, rowByRow: open.length - bulkReady, unasked: open.filter((r) => r.suggestion_source === "none").length };
+}
+
+// A head other than the suggestion needs a reason, unless the suggestion was only the model's.
+export function headNeedsReason(row: Pick<FsMappingRow, "suggested_code" | "suggestion_source">, code: string) {
+  return !!code && !!row.suggested_code && row.suggestion_source !== "model" && row.suggested_code !== code;
+}
+
+/** Takes only the suggestions from newly read rows, so a head saved meanwhile is not undone. */
+export function applySuggestions<R extends Pick<FsMappingRow, "ledger_account_id" | "suggested_code" | "suggestion_source">>(rows: R[], fresh: R[]): R[] {
+  const byLedger = new Map(fresh.map((r) => [r.ledger_account_id, r]));
+  return rows.map((r) => {
+    const f = byLedger.get(r.ledger_account_id);
+    return f ? { ...r, suggested_code: f.suggested_code, suggestion_source: f.suggestion_source } : r;
+  });
 }
 
 // The bulk endpoint's cap per request.

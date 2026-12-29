@@ -56,7 +56,7 @@ import { formatErrorDetail } from "./lib/error-detail.ts";
 import type { ReviewPointInput } from "./lib/live/review";
 import type { WorkpaperReadiness } from "./lib/live/workpapers";
 import type { PreviewSheet } from "./lib/preview";
-import { settleJob } from "./lib/live/jobs.ts";
+import { followJob, settleJob } from "./lib/live/jobs.ts";
 import type { AisException, AisExceptionState, AisMappings, AisPartyLinks, AisRun, AisSource } from "./lib/live/ais";
 import type { TdsChallanSource, TdsClause34, TdsException, TdsExceptionState, TdsLedger, TdsRulePack, TdsRun, TdsSourceFile } from "./lib/live/tds";
 import type { PayrollException, PayrollExceptionState, PayrollLedger, PayrollRulePack, PayrollRun, PayrollScheme, PayrollSource, PayrollTaxSchedule } from "./lib/live/payroll";
@@ -1080,6 +1080,24 @@ export function setFsMappings(baseUrl: string, authFetch: AuthFetch, engagementI
 
 export function acceptFsSuggestions(baseUrl: string, authFetch: AuthFetch, engagementId: number, sources: Array<"carry_forward" | "reserved_group">) {
   return requestJson<{ accepted: Array<{ ledger_account_id: number; line_code: string }> }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping/accept`), json({ sources }));
+}
+
+export type FsSuggester = { available: boolean; status_url: string | null };
+
+/** Whether the server has the suggestion model, and the run to follow if one is going. */
+export function getFsSuggester(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<FsSuggester>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping/suggest`));
+}
+
+export function startFsSuggestions(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<{ status_url: string }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping/suggest`), { method: "POST" });
+}
+
+/** Resolves when the run ends; aborting the signal stops the polling, not the run. */
+export async function followFsSuggestions(baseUrl: string, authFetch: AuthFetch, statusUrl: string, signal: AbortSignal) {
+  const response = await followJob((path) => authFetch(endpoint(baseUrl, path), { signal }), statusUrl);
+  if (!response.ok) throw await failure(response);
+  return response.json() as Promise<{ suggested: number; unsure: number; left: number }>;
 }
 
 export function listFsAdjustments(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
