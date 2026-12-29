@@ -50,7 +50,12 @@ export async function settleJob(fetchPath: FetchPath, response: Response, onQueu
   if (response.status !== 202) return response;
   const { status_url } = (await response.json()) as { status_url: string };
   onQueued?.();
-  const job = await waitForJob(fetchPath, status_url, options);
+  return followJob(fetchPath, status_url, options);
+}
+
+/** The same for a job already started, by its status_url. */
+export async function followJob(fetchPath: FetchPath, statusUrl: string, options?: WaitOptions): Promise<Response> {
+  const job = await waitForJob(fetchPath, statusUrl, options);
   const headers = { "Content-Type": "application/json" };
   if (job.status === "succeeded") return new Response(JSON.stringify(job.result), { status: 200, headers });
   return new Response(JSON.stringify({ detail: job.error?.detail }), { status: job.error?.status_code ?? 500, headers });
