@@ -24,7 +24,7 @@ from app.db.models import ImportBatch, LedgerAccount, TrialBalanceSnapshot
 from app.ingestion.batches import activate_import_batch
 from app.ingestion.limits import validate_xlsx_zip
 from app.ingestion.schema import BatchStatus, SourceFamily
-from app.rules.account_groups import UnrecognizedAccountGroupError, resolve_normal_balance
+from app.rules.account_groups import UnrecognizedAccountGroupError, account_group_path, knows_reserved_names, resolve_normal_balance
 
 BalanceColumn = Literal["opening", "closing"]
 
@@ -94,6 +94,7 @@ class TrialBalanceRow:
     debits: Decimal | None = None  # during the period
     credits: Decimal | None = None
     side: str | None = None  # the side its headings normally stand on; None when none of them says
+    headings: tuple[str, ...] = ()  # every group level above it, closest first
 
     def balance(self, column: BalanceColumn) -> Decimal | None:
         return self.opening if column == "opening" else self.closing
@@ -404,6 +405,7 @@ def _read_rows(rows: list[tuple[Any, ...]], mapping: TrialBalanceMapping | None 
             debits=debits,
             credits=credits,
             side=next((side for heading in headings if (side := _heading_side(heading))), None),  # the closest heading decides
+            headings=tuple(dict.fromkeys(headings)),
         ))
     if not result:
         raise TrialBalanceFormatError("The trial balance has no ledger rows under its header.")
@@ -791,7 +793,7 @@ def normalize_trial_balance(
         ImportBatch.entity_id == batch.entity_id,
         ImportBatch.status != BatchStatus.FAILED.value,
         ImportBatch.source_family.is_distinct_from(SourceFamily.TRIAL_BALANCE.value),
-    ).limit(1)) is None and not any(account.group_path for account in accounts.values())
+    ).limit(1)) is None and not any(knows_reserved_names(account.group_path) for account in accounts.values())
     renumbered = [
         f"{account.name} ({row.code} in the file, {code} in the books)"
         for account, row in ((accounts[account_id], row) for account_id, row in plan.matched.items())
@@ -802,11 +804,12 @@ def normalize_trial_balance(
         account = accounts[account_id]
         if row.group and (tb_only or not account.group_name):
             account.group_name = row.group  # never overwrite the books' chart
+            account.group_path = account_group_path(list(row.headings))
         if row.group and (tb_only or not account.normal_balance):
             account.normal_balance = row.side
         kept.append((account, row))
     for row in plan.new:
-        account = LedgerAccount(entity_id=batch.entity_id, name=row.name, external_code=row.code, group_name=row.group, normal_balance=row.side)
+        account = LedgerAccount(entity_id=batch.entity_id, name=row.name, external_code=row.code, group_name=row.group, group_path=account_group_path(list(row.headings)), normal_balance=row.side)
         session.add(account)
         kept.append((account, row))
     session.flush()

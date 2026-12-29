@@ -1,9 +1,10 @@
+import re
 from datetime import date
 from decimal import Decimal
 from typing import List
 
 from app.db.models import AuditException, Entity, LedgerAccount, TrialBalanceSnapshot
-from app.rules.account_groups import account_group_text, account_in_group
+from app.rules.account_groups import account_group_names, account_in_group
 
 
 def tds_liability_check(entity: Entity, accounts: List[LedgerAccount], snapshots: List[TrialBalanceSnapshot], period_start: date, period_end: date) -> List[AuditException]:
@@ -49,14 +50,16 @@ def sa_570_going_concern_check(entity: Entity, accounts: List[LedgerAccount], sn
         if not snapshot:
             continue
         
-        group_lower = account_group_text(account).lower()
+        # "Non-Current Assets" are not current; "current" and "asset" count only within one group's name
+        groups = [re.sub(r"non[- ]?current", "", name.lower()) for name in account_group_names(account)]
+        group_lower = " ".join(groups)
         # simplified check based on common group names
-        if "asset" in group_lower and "current" in group_lower:
+        if any("asset" in name and "current" in name for name in groups):
             current_assets += snapshot.closing_balance
         elif "debtor" in group_lower or "bank" in group_lower or "cash" in group_lower:
             current_assets += snapshot.closing_balance
         
-        if "liabilit" in group_lower and "current" in group_lower:
+        if any("liabilit" in name and "current" in name for name in groups):
             # liabilities usually have negative closing balances in trial balance
             current_liabilities += abs(snapshot.closing_balance)
         elif "creditor" in group_lower or "payable" in group_lower:

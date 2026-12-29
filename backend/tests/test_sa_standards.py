@@ -72,3 +72,21 @@ def test_sa_570_going_concern_passing():
     
     gc_findings = [f for f in findings if f.rule_name == "SA-570-GOING-CONCERN"]
     assert len(gc_findings) == 0
+
+
+def test_sa_570_reads_current_from_one_group_name_at_a_time():
+    def findings(*groups):
+        accounts = [
+            LedgerAccount(id=1, entity_id=1, name="Ledger", group_name=groups[0], group_path=[{"name": group} for group in groups], normal_balance="debit"),
+            LedgerAccount(id=2, entity_id=1, name="Short Term Loan", group_name="Current Liabilities", normal_balance="credit"),
+        ]
+        snapshots = [
+            TrialBalanceSnapshot(entity_id=1, ledger_account_id=number, period_start=START, period_end=END, opening_balance=Decimal("0"), closing_balance=Decimal(closing), total_debits=Decimal("0"), total_credits=Decimal("0"))
+            for number, closing in ((1, "150000"), (2, "-50000"))
+        ]
+        entity = Entity(id=1, name="Example", materiality_threshold=Decimal("10000"))
+        return [f for f in run_compliance_checks(entity, accounts, snapshots, START, END) if f.rule_name == "SA-570-GOING-CONCERN"]
+
+    assert not findings("Stock", "Current Assets", "Assets")
+    assert len(findings("Machinery", "Non-Current Assets", "Assets")) == 1
+    assert len(findings("Current Projects", "Assets")) == 1

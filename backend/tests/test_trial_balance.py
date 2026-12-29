@@ -456,6 +456,7 @@ def test_revised_trial_balance_corrects_groups_only_when_the_chart_came_from_one
     supplier = session.scalar(select(LedgerAccount).where(LedgerAccount.name == "Supplier"))
     expected = ("Bank Accounts", "debit") if other_source else ("Sundry Creditors", "credit")
     assert (supplier.group_name, supplier.normal_balance) == expected
+    assert supplier.group_path == [{"name": expected[0]}]
 
 
 def test_group_hierarchy_columns_and_glued_balance_headers(baseline_session):  # noqa: F811
@@ -480,6 +481,8 @@ def test_group_hierarchy_columns_and_glued_balance_headers(baseline_session):  #
     assert report["skipped_rows"] == [{"row": 4, "name": "Ever Green  Clothing"}]  # a nil copy of a name
     accounts = {a.name: a.group_name for a in session.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == entity_id, LedgerAccount.name.in_(["Axis Bank", "FREIGHT INWARD", "Ever Green Clothing"])))}
     assert accounts == {"Axis Bank": "BANK BALANCES", "FREIGHT INWARD": "FREIGHT INWARD", "Ever Green Clothing": "CREDITORS"}
+    paths = {a.name: [level["name"] for level in a.group_path] for a in session.scalars(select(LedgerAccount).where(LedgerAccount.entity_id == entity_id, LedgerAccount.name.in_(accounts)))}
+    assert paths == {"Axis Bank": ["BANK BALANCES", "CURRENT ASSETS", "ASSETS"], "FREIGHT INWARD": ["FREIGHT INWARD", "INCOME"], "Ever Green Clothing": ["CREDITORS", "LIABILITIES"]}
 
     ungrouped = _xlsx([header, ["ASSETS", "CURRENT ASSETS", "BANK BALANCES", "Axis Bank", 100, 0, 0, 0, 100, 0, 100], [None, None, None, "Audit Fee", 0, 100, 0, 0, 0, 100, -100]])
     report = normalize_trial_balance(session, _stage_tb(session, entity_id, ungrouped, "second.xlsx"), ungrouped)
