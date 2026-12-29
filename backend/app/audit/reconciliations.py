@@ -816,9 +816,11 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
             values = list(sheet.iter_rows(values_only=True))
         finally:
             workbook.close()
-        sap_header = sap_gst.header_row(values)
-        if sap_header is not None:
-            rows, sap_metadata = sap_gst.parse_purchase_register(values, sap_header)
+        for find_header, parse_register in ((sap_gst.header_row, sap_gst.parse_purchase_register), (sap_gst.sales_header_row, sap_gst.parse_sales_register)):
+            sap_header = find_header(values)
+            if sap_header is None:
+                continue
+            rows, sap_metadata = parse_register(values, sap_header)
             normalized = [_canonical_row(row, index, "source") for index, row in enumerate(rows)]
             return normalized, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "validated", {"row_count": len(normalized), "content_sha256": digest, **sap_metadata}, content
         if not values or not values[0] or any(value in (None, "") for value in values[0]):
@@ -1003,7 +1005,7 @@ def _register_totals(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, d
         sign = -1 if note and str(_col(row, "creditdebitnotetype", "notetype") or "C").upper().startswith("C") else 1
         nil, exempted, non_gst = _num(_col(row, "totalnilratedoutwardsupplies", "nilrated")), _num(_col(row, "totalexemptedoutwardsupplies", "exempted")), _num(_col(row, "totalnongstoutwardsupplies", "nongst"))
         add = {
-            "value": nil + exempted + non_gst if table == "8" else _num(_col(row, "taxablevalueofgoodsorservice", "taxablevalue")),
+            "value": nil + exempted + non_gst if table == "8" else _num(_col(row, "taxablevalueofgoodsorservice", "taxablevalue", "taxableamount")),
             "igst": _num(_col(row, "igstamount", "igst")),
             "cgst": _num(_col(row, "cgstamount", "cgst")),
             "sgst": _num(_col(row, "sgstamount", "sgst")) + _num(_col(row, "utgstamount", "utgst")),

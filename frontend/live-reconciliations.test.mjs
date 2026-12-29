@@ -346,7 +346,7 @@ test("an uploaded GSTR-1 register is totalled into the return's tables for the P
     // a credit note falls in its own month and counts negative; a debit note counts positive
     line("CDNR", "2026-09-28T00:00:00", { "credit/debit note type": "C", "credit/debit note date": "2026-10-08T00:00:00", "taxable value of goods or service": 200, "igst amount": 36 }),
     line("CDNR", "2026-10-01T00:00:00", { "credit/debit note type": "D", "credit/debit note date": "2026-10-09T00:00:00", "taxable value of goods or service": 50, "igst amount": 9 }),
-    line("B2B", "2027-01-15", { "taxable value of goods or service": 7 }),
+    { type: "B2B", invoice_date: "2027-01-15", taxable_amount: "7.00" }, // as the server stores a SAP sales register
   ];
   const r = recon({
     kind: "gstr1_sales",
