@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   fileNotes,
+  matchNotes,
   RECON_KIND_OPTIONS,
   exceptionReasonCounts,
   exceptionRows,
@@ -409,4 +410,9 @@ test("an exception on taxable value or tax shows those figures, not equal invoic
 test("fileNotes lists only the files the server left a note on", () => {
   const source = (id, evidence_reference) => ({ id, original_filename: `f${id}.xlsx`, evidence_reference });
   assert.deepEqual(fileNotes({ sources: [source(1, { notes: ["Totals not checked."] }), source(2, { notes: [] }), source(3, {})] }), [{ file: "f1.xlsx", notes: ["Totals not checked."] }]);
+});
+
+test("matchNotes lists only the matches that carry a note", () => {
+  const match = (id, comparison) => ({ id, source_row_ids: [`s${id}`], book_row_ids: [`b${id}`], comparison });
+  assert.deepEqual(matchNotes({ matches: [match(1, { identity: "12", note: "Matched on the amount only." }), match(2, { identity: "13" }), match(3, undefined)] }), ["Matched on the amount only."]);
 });
