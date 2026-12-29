@@ -504,6 +504,10 @@ def create_reconciliation(engagement_id: int, payload: ReconciliationInput, resp
     return _response(_create(db, _engagement(db, engagement_id, current_user), current_user, payload, response=response))
 
 
+# extraction (PDF) or source_family (workbook) of a file that can only be a return; "failed" is a GST return whose layout has changed
+RETURN_FORMS = {"gstr1": "GSTR-1", "gstr3b": "GSTR-3B", "gstr2b_portal": "GSTR-2B", "failed": "GST return"}
+
+
 def _read_book_files(uploads: list[UploadFile]) -> list[tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]]:
     """Several books files (e.g. a purchase register per quarter) make one books side: rows only, no file twice, row ids made unique per file."""
     if len(uploads) > MAX_SOURCE_FILES:
@@ -530,6 +534,9 @@ def _read_book_files(uploads: list[UploadFile]) -> list[tuple[list[dict[str, Any
             rows, media, validation_status, metadata, evidence = parse_reconciliation_file(name, content)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=named(public_detail(exc))) from exc
+        form = RETURN_FORMS.get(metadata.get("extraction") or metadata.get("source_family"))
+        if form:
+            raise HTTPException(status_code=422, detail=f"{name} is a {form}, not books. Upload it as the return.")
         if validation_status == "evidence_only" and len(uploads) > 1:
             raise HTTPException(status_code=422, detail=named("Books files must be CSV or XLSX with rows; a PDF cannot be matched."))
         parts.append((rows, (name, media, {**metadata, "validation_status": validation_status}, evidence)))
@@ -632,6 +639,10 @@ def import_reconciliation(
                 raise ValueError("Unsupported reconciliation source adapter")
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=named(name, public_detail(exc))) from exc
+    for name, _, _, _, metadata, _ in parsed:
+        if metadata.get("source_family") in SAP_REGISTERS:
+            register, _, form, _ = SAP_REGISTERS[metadata["source_family"]]
+            raise HTTPException(status_code=422, detail=f"{name} is a SAP {register} register, not a return. Upload it as the books of a {form} reconciliation.")
     if len(parsed) > 1:
         _check_portal_files(parsed)
     mark_amended_invoices([(metadata, rows) for _, rows, _, _, metadata, _ in parsed])
