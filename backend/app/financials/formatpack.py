@@ -30,6 +30,20 @@ def _canon(value: str | None) -> str:
     return " ".join(str(value or "").split()).casefold()
 
 
+# Zoho Books gives an account's type as its group. Income, Expense, Equity and the 'Other' asset and liability types are
+# left out: each holds ledgers of several heads (Interest Income can be of type Income).
+ZOHO_ACCOUNT_TYPES = {
+    "Accounts Receivable": "BS.CA.TR", "Cash": "BS.CA.CCE", "Bank": "BS.CA.CCE", "Stock": "BS.CA.INV", "Other Current Asset": "BS.CA.OCA",
+    "Fixed Asset": "BS.NCA.PPE", "Deferred Tax Asset": "BS.NCA.DTA", "Accounts Payable": "BS.CL.TP", "Other Current Liability": "BS.CL.OCL",
+    "Long Term Liability": "BS.NCL.LTB", "Deferred Tax Liability": "BS.NCL.DTL", "Cost Of Goods Sold": "PL.EX.PUR",
+}
+
+
+def plain_group(value: str | None) -> str:
+    """A group name without the ways a statement caption is respelt: 'Property, Plant & Equipment', 'Long term borrowings'."""
+    return _canon(re.sub(r"\(net\)|[-,]", " ", _canon(value).replace("&", " and ")))
+
+
 @dataclass(frozen=True)
 class FormatPack:
     pack: str
@@ -48,7 +62,9 @@ class FormatPack:
 
     @cached_property
     def group_rules(self) -> dict[str, str]:
-        return {_canon(name): code for name, code in self.data["group_rules"].items()}
+        """Line code by plain_group: the pack's Tally groups, then the statement's own captions, then Zoho's account types."""
+        captions = {item["label"]: code for code, item in self.line_items.items()}
+        return {plain_group(name): code for names in (ZOHO_ACCOUNT_TYPES, captions, self.data["group_rules"]) for name, code in names.items()}
 
     @property
     def keyword_rules(self) -> list[dict[str, Any]]:
@@ -127,7 +143,7 @@ def _build(raw: bytes) -> FormatPack:
         if section is None or item["code"] in line_items:
             raise FormatPackError(f"line item {item['code']} is duplicated or names an unknown section")
         line_items[item["code"]] = {**item, "statement": section["statement"], "side": section["side"]}
-    referenced = [data["profit_carried_to"], *data["group_rules"].values(), *(rule["code"] for rule in data["keyword_rules"])]
+    referenced = [data["profit_carried_to"], *data["group_rules"].values(), *ZOHO_ACCOUNT_TYPES.values(), *(rule["code"] for rule in data["keyword_rules"])]
     for rule in data["reclassifications"]:
         if rule["when"] not in SIDES:
             raise FormatPackError(f"reclassification {rule['code']} has an unknown side")

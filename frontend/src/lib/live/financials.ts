@@ -203,7 +203,7 @@ export function defaultComparison(drafts: Pick<FsDraft, "id" | "version">[]): { 
 
 export const SOURCE_LABELS: Record<FsSuggestionSource, string> = {
   carry_forward: "Last year",
-  reserved_group: "Tally group",
+  reserved_group: "Group",
   keyword: "Ledger name",
   none: "No match",
 };
