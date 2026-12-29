@@ -39,10 +39,10 @@ _OPTIONAL = {
 }
 _DOCUMENT = ("company_code", "voucher_year", "voucher_number", "receiver_gstin", "gstin", "invoice_number")
 _TAXES = ("igst", "cgst", "sgst", "utgst", "cess")
-# Matched on the heading as written, not on its letters: this export has both "Doc Type" and "DOCTYPE", with different contents.
+# Matched on the words of the heading, not on its letters: this export has both "Doc Type" and "DOCTYPE", with different contents.
 _SALES_REQUIRED = {
-    "GSTIN_SUPPLIER": "supplier_gstin",
-    "GSTIN_RECEIVER": "gstin",
+    "GSTIN SUPPLIER": "supplier_gstin",
+    "GSTIN RECEIVER": "gstin",
     "REFERENCE/ODN NO.": "invoice_number",
     "DOCUMENTDATE": "invoice_date",
     "INVOICECATEGORY": "category",
@@ -62,6 +62,7 @@ _SALES_OPTIONAL = {
     "UGST AMOUN": "utgst",
     "CESS AMOUN": "cess",
 }
+_SALES_COLUMNS = {**_SALES_REQUIRED, **_SALES_OPTIONAL}
 _SALES_CODES = {"SAL-I", "SAL-BOS", "SAL-CDN", "R", "B2B", "EUB", ""}
 # Alcoholic liquor and spirit, crude, petrol, diesel, jet fuel and natural gas: sold without GST, they are non-GST supplies.
 _NON_GST_HSN = {"2203", "2204", "2205", "2206", "2207", "2208", "2709", "2710", "2711"}
@@ -74,7 +75,20 @@ def header_row(values: Sequence[Sequence[Any]]) -> int | None:
 
 def sales_header_row(values: Sequence[Sequence[Any]]) -> int | None:
     """Index of the SAP sales register's heading row, or None when it is another kind of file."""
-    return next((index for index, row in enumerate(values[:15]) if _SALES_REQUIRED.keys() <= {_text(cell).upper() for cell in row}), None)
+    for index, row in enumerate(values[:15]):
+        found = {_sales_field(cell) for cell in row}
+        missing = [name for name, field in _SALES_REQUIRED.items() if field not in found]
+        if not missing:
+            return index
+        if len(missing) <= 3:  # read as an ordinary table it would compare nothing, because its own type column is blank
+            raise ValueError(f"This looks like a SAP sales register, but has no column {', '.join(missing)}. Add the missing column(s) under these headings, or export the register again.")
+    return None
+
+
+def _sales_field(heading: Any) -> str | None:
+    """SAP writes one heading as GSTIN_SUPPLIER or GSTIN SUPPLIER, and cuts long ones to ten letters (Taxable Va) in a narrow column."""
+    name = " ".join(_text(heading).upper().replace("_", " ").split())
+    return _SALES_COLUMNS.get(name) or _SALES_COLUMNS.get(name[:10])
 
 
 def _text(value: Any) -> str:
@@ -166,11 +180,10 @@ def _sales_type(text: Mapping[str, str], note: bool, taxed: bool) -> str:
 
 def parse_sales_register(values: Sequence[Sequence[Any]], header: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """One row per SAP document and GSTR-1 section (an invoice with taxed and untaxed items falls in two), credit notes positive."""
-    names = {**_SALES_REQUIRED, **_SALES_OPTIONAL}
     columns: dict[str, int] = {}
     for index, heading in enumerate(values[header]):
-        if _text(heading).upper() in names:
-            columns.setdefault(names[_text(heading).upper()], index)
+        if field := _sales_field(heading):
+            columns.setdefault(field, index)
     documents: dict[tuple[str, ...], dict[str, Any]] = {}
     unnumbered: list[int] = []
     unknown: Counter[str] = Counter()

@@ -89,3 +89,18 @@ def test_sap_sales_register_is_totalled_beside_the_gstr1_pdf():
 def test_sap_sales_register_that_cannot_be_the_books_is_refused(own, kind, message):
     response = _import(_sheet([_line("A1", C1, 100, (5, 0, 0), own=own)]), kind)
     assert response.status_code == 422 and message in response.text
+
+
+@pytest.mark.parametrize("respell", [
+    lambda name: name.replace("_", " "),
+    lambda name: {"Taxable Va": "Taxable Value"}.get(name, name + "t" if name.endswith("Amoun") else name),  # not cut to ten letters
+])
+def test_the_register_is_read_however_sap_spells_its_headings(respell):
+    lines = [_line("A1", C1, 1000, (50, 0, 0)), _line("A3", "", 3000, country="NP", code="EUB"), _line("A4", "", 400, hsn="22084092")]
+    assert parse_reconciliation_file("sap.xlsx", _sheet(lines, [respell(name) for name in HEADINGS]))[0] == parse_reconciliation_file("sap.xlsx", _sheet(lines))[0]
+
+
+def test_a_sales_register_without_a_needed_column_names_it():
+    headings = [{"HSNCODE": "Tariff", "INVOICECATEGORY": "Kind"}.get(name, name) for name in HEADINGS]
+    with pytest.raises(ValueError, match="looks like a SAP sales register, but has no column INVOICECATEGORY, HSNCODE"):
+        parse_reconciliation_file("sap.xlsx", _sheet([_line("A1", C1, 1000, (50, 0, 0))], headings))
