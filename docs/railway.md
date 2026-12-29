@@ -15,6 +15,7 @@ Create one Railway project from the GitHub repo, then add three services.
 | `Postgres` | Railway's Postgres template | none |
 | `backend` | the repo | Root Directory `backend`, Config file path `/backend/railway.json`, a volume mounted at `/data/evidence` |
 | `frontend` | the repo | Root Directory `frontend`, Config file path `/frontend/railway.json` |
+| `model` | the repo | Root Directory `model-server`; no public domain, ever: it has no login |
 
 Name the services exactly `Postgres`, `backend` and `frontend`: the variables below refer to them by name.
 Generate a public domain for `backend` and for `frontend` (Settings > Networking) before the first real deploy.
@@ -40,6 +41,16 @@ RAILWAY_RUN_UID=0
 - `FORWARDED_ALLOW_IPS=*` trusts `X-Forwarded-*` from any caller. Only Railway's edge reaches the container,
   but the login rate limiter reads the client IP from that header.
 - Leave `ENABLE_API_DOCS` and `REDIS_URL` unset.
+
+**model** (optional: suggests statement heads)
+
+```
+PORT=8080
+LLAMA_ARG_THREADS=8
+```
+
+and on **backend**, `HEAD_MODEL_URL=http://${{model.RAILWAY_PRIVATE_DOMAIN}}:8080`. Remove that variable to turn the
+suggestions off. A cold start loads the model for about a minute; it unloads itself after 10 idle minutes.
 
 **frontend** (the value is baked into the bundle at build time; deploy the backend and generate its domain first)
 
