@@ -1,4 +1,4 @@
-"""The GST purchase register SAP exports: one row per invoice item, headings cut to ten letters, all GSTINs of the company in one file."""
+"""The GST purchase and sales registers SAP exports: one row per invoice item, most headings cut to ten letters, all GSTINs of the company in one file."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Any, Iterator, Mapping, Sequence
 from app.ingestion.gst_returns import TAX_HEADS, _filled, _key, _money
 
 SOURCE_FAMILY = "sap_purchase_register"
+SALES_FAMILY = "sap_sales_register"
 # shortcut: headings are those of one client's SAP export; add another layout's names here when one is uploaded.
 _REQUIRED = {
     "docnum": "voucher_number",
@@ -38,11 +39,42 @@ _OPTIONAL = {
 }
 _DOCUMENT = ("company_code", "voucher_year", "voucher_number", "receiver_gstin", "gstin", "invoice_number")
 _TAXES = ("igst", "cgst", "sgst", "utgst", "cess")
+# Matched on the heading as written, not on its letters: this export has both "Doc Type" and "DOCTYPE", with different contents.
+_SALES_REQUIRED = {
+    "GSTIN_SUPPLIER": "supplier_gstin",
+    "GSTIN_RECEIVER": "gstin",
+    "REFERENCE/ODN NO.": "invoice_number",
+    "DOCUMENTDATE": "invoice_date",
+    "INVOICECATEGORY": "category",
+    "DRCRNOTETYPE": "note_type",
+    "BCOUNTRYNAME": "country",
+    "HSNCODE": "hsn",
+    "TAXABLE VA": "taxable_amount",
+    "IGST AMOUN": "igst",
+    "CGST AMOUN": "cgst",
+    "SGST AMOUN": "sgst",
+}
+_SALES_OPTIONAL = {
+    "DOC NUM": "voucher_number",
+    "LEGALNAME": "customer",
+    "DOCTYPE": "supply_code",
+    "ISREVERSECHORPREGST": "reverse_charge",
+    "UGST AMOUN": "utgst",
+    "CESS AMOUN": "cess",
+}
+_SALES_CODES = {"SAL-I", "SAL-BOS", "SAL-CDN", "R", "B2B", "EUB", ""}
+# Alcoholic liquor and spirit, crude, petrol, diesel, jet fuel and natural gas: sold without GST, they are non-GST supplies.
+_NON_GST_HSN = {"2203", "2204", "2205", "2206", "2207", "2208", "2709", "2710", "2711"}
 
 
 def header_row(values: Sequence[Sequence[Any]]) -> int | None:
     """Index of the SAP heading row in the first rows of a sheet, or None when it is another kind of file."""
     return next((index for index, row in enumerate(values[:15]) if _REQUIRED.keys() <= {_key(cell) for cell in row}), None)
+
+
+def sales_header_row(values: Sequence[Sequence[Any]]) -> int | None:
+    """Index of the SAP sales register's heading row, or None when it is another kind of file."""
+    return next((index for index, row in enumerate(values[:15]) if _SALES_REQUIRED.keys() <= {_text(cell).upper() for cell in row}), None)
 
 
 def _text(value: Any) -> str:
@@ -117,3 +149,65 @@ def parse_purchase_register(values: Sequence[Sequence[Any]], header: int) -> tup
         document["invoice_value"] = document["taxable_amount"] + (Decimal("0") if reverse_charge else document["tax_amount"])
         document["taxable_ledger"] = ", ".join(ledgers[key])
     return list(documents.values()), {"source_family": SOURCE_FAMILY, "receiver_gstins": dict(Counter(row["receiver_gstin"] for row in documents.values())), "notes": _unnumbered_note(unnumbered, "a document")}
+
+
+def _sales_type(text: Mapping[str, str], note: bool, taxed: bool) -> str:
+    """The GSTR-1 section an item belongs to. The tax and the parties decide it: SAP's own type column is blank in this export."""
+    abroad = text["country"].upper() not in ("", "IN")
+    if note:
+        # A note to an unregistered customer in India is netted in table 7, not listed in 9B.
+        return "CDNR" if text["gstin"] else "CDNUR" if abroad else "B2CS"
+    if abroad and not text["gstin"]:
+        return "EXP"
+    if not taxed and not text.get("reverse_charge", "").upper().startswith("Y"):
+        return "NIL"
+    return "B2B" if text["gstin"] else "B2CS"
+
+
+def parse_sales_register(values: Sequence[Sequence[Any]], header: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """One row per SAP document and GSTR-1 section (an invoice with taxed and untaxed items falls in two), credit notes positive."""
+    names = {**_SALES_REQUIRED, **_SALES_OPTIONAL}
+    columns: dict[str, int] = {}
+    for index, heading in enumerate(values[header]):
+        if _text(heading).upper() in names:
+            columns.setdefault(names[_text(heading).upper()], index)
+    documents: dict[tuple[str, ...], dict[str, Any]] = {}
+    unnumbered: list[int] = []
+    unknown: Counter[str] = Counter()
+    for number, item, text, amounts in _items(values, header, columns, "invoice_number", unnumbered):
+        unknown.update({code for code in (text["category"].upper(), text.get("supply_code", "").upper()) if code not in _SALES_CODES})
+        note = text["category"].upper().endswith("CDN")
+        section = _sales_type(text, note, any(amounts[head] for head in TAX_HEADS))
+        credit = note and not text["note_type"].upper().startswith("D")
+        key = (text["supplier_gstin"], text["gstin"], text["invoice_number"], text.get("voucher_number", ""), section)
+        document = documents.get(key)
+        if document is None:
+            document = documents[key] = {
+                "row_id": f"SAP:{text['invoice_number']}:{number}",
+                "type": section,
+                **{field: text.get(field, "") for field in ("supplier_gstin", "gstin", "customer", "invoice_number", "voucher_number", "reverse_charge")},
+                "document_type": ("Credit Note" if credit else "Debit Note") if note else "Invoice",
+                "note_type": ("C" if credit else "D") if note else "",
+                "invoice_date": _date(item["invoice_date"]),
+                **dict.fromkeys(("taxable_amount", *TAX_HEADS), Decimal("0")),
+                **(dict.fromkeys(("nil_rated", "non_gst"), Decimal("0")) if section == "NIL" else {}),
+            }
+        sign = -1 if credit and section == "B2CS" else 1  # netted into the B2C sales
+        for field, amount in amounts.items():
+            document[field] += sign * amount
+        if section == "NIL":
+            document["non_gst" if text["hsn"][:4] in _NON_GST_HSN else "nil_rated"] += amounts["taxable_amount"]
+    for document in documents.values():
+        document["tax_amount"] = sum((document[head] for head in TAX_HEADS), Decimal("0"))
+        reverse_charge = document["reverse_charge"].upper().startswith("Y")
+        document["invoice_value"] = document["taxable_amount"] + (Decimal("0") if reverse_charge else document["tax_amount"])
+    notes = _unnumbered_note(unnumbered, "an invoice")
+    if unknown:
+        notes.append(f"Codes this reader does not know in INVOICECATEGORY or DOCTYPE: {', '.join(f'{code} ({count} rows)' for code, count in sorted(unknown.items()))}. Those rows were placed by customer GSTIN, country and tax: check them for SEZ supplies and deemed exports.")
+    if any(row["type"] == "NIL" for row in documents.values()):
+        notes.append("The register does not say whether a sale without GST is nil rated, exempt or non-GST. Liquor, spirit, petrol, diesel and gas (by HSN) are shown as non-GST, everything else as nil rated.")
+    # Same state and PAN: a transfer within one registration is no supply, but another registration in the state is, so they stay in.
+    own = [row for row in documents.values() if row["gstin"] and row["gstin"][:12] == row["supplier_gstin"][:12]]
+    if own:
+        notes.append(f"{len(own)} document(s) of {sum((row['taxable_amount'] for row in own), Decimal('0')):.2f} are billed to the company's own PAN in the same state ({', '.join(sorted({row['gstin'] for row in own}))}). They are counted as sales: check whether they are stock transfers, which GSTR-1 does not report.")
+    return list(documents.values()), {"source_family": SALES_FAMILY, "notes": notes}

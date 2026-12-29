@@ -540,20 +540,28 @@ def _read_book_files(uploads: list[UploadFile]) -> list[tuple[list[dict[str, Any
     return parts
 
 
+# source_family -> (register, reconciliation kind it is the books of, return, field with the company's own GSTIN)
+SAP_REGISTERS = {
+    sap_gst.SOURCE_FAMILY: ("purchase", "gst_2b_purchases", "GSTR-2B", "receiver_gstin"),
+    sap_gst.SALES_FAMILY: ("sales", "gstr1_sales", "GSTR-1", "supplier_gstin"),
+}
+
+
 def _own_gstin_books(kind: str, parts: list[tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]], gstin: str | None) -> list[tuple[list[dict[str, Any]], tuple[str, str, dict[str, Any], bytes | None]]]:
-    """A SAP register holds every GSTIN of the company, a GSTR-2B one: the other GSTINs' documents are left out, and counted in the file's notes."""
+    """A SAP register holds every GSTIN of the company, a return one: the other GSTINs' documents are left out, and counted in the file's notes."""
     kept = []
     for rows, (name, media, metadata, evidence) in parts:
-        if metadata.get("source_family") == sap_gst.SOURCE_FAMILY:
-            if kind != "gst_2b_purchases":
-                raise HTTPException(status_code=422, detail=f"{name} is a SAP purchase register. Use it as the books of a GSTR-2B reconciliation.")
+        if metadata.get("source_family") in SAP_REGISTERS:
+            register, needs, form, own_field = SAP_REGISTERS[metadata["source_family"]]
+            if kind != needs:
+                raise HTTPException(status_code=422, detail=f"{name} is a SAP {register} register. Use it as the books of a {form} reconciliation.")
             if gstin:
-                own = [row for row in rows if row["receiver_gstin"] == gstin]
-                others = sorted({row["receiver_gstin"] or "blank" for row in rows} - {gstin})
+                own = [row for row in rows if row[own_field] == gstin]
+                others = sorted({row[own_field] or "blank" for row in rows} - {gstin})
                 if not own:
-                    raise HTTPException(status_code=422, detail=f"{name} has no documents for GSTIN {gstin}, the one in the GSTR-2B. It has: {', '.join(others) or 'none'}.")
+                    raise HTTPException(status_code=422, detail=f"{name} has no documents for GSTIN {gstin}, the one in the {form}. It has: {', '.join(others) or 'none'}.")
                 if others:
-                    metadata = {**metadata, "row_count": len(own), "notes": [*metadata["notes"], f"{len(rows) - len(own)} documents booked under other GSTINs were left out, because this GSTR-2B is for {gstin}: {', '.join(others)}."]}
+                    metadata = {**metadata, "row_count": len(own), "notes": [*metadata["notes"], f"{len(rows) - len(own)} documents booked under other GSTINs were left out, because this {form} is for {gstin}: {', '.join(others)}."]}
                 rows = own
         kept.append((rows, (name, media, metadata, evidence)))
     return kept
@@ -659,7 +667,7 @@ def import_reconciliation(
         # Without books every source row would be reported MISSING; a PDF source is evidence only and needs none.
         raise HTTPException(status_code=422, detail="A books file (book_file) is required to reconcile the source rows.")
     if selected_books:
-        read = _own_gstin_books(normalized_kind, _read_book_files(selected_books), next((metadata["gstin"] for *_, metadata, _ in parsed if metadata.get("gstin")), None))
+        read = _own_gstin_books(normalized_kind, _read_book_files(selected_books), next((gstin for *_, metadata, _ in parsed if (gstin := _portal_identity(metadata)[0])), None))
         if len(read) == 1:  # one file keeps the single-file fingerprint
             book_rows, book_data = read[0]
         else:
@@ -801,7 +809,7 @@ def add_reconciliation_books(engagement_id: int, reconciliation_id: int, book_fi
         raise HTTPException(status_code=409, detail="This reconciliation already has a books file; import a new reconciliation to use a different one")
     if len(parts) > 1 and row.kind == "bank":
         raise HTTPException(status_code=422, detail="Upload one books file for a bank reconciliation.")
-    gstin = next((source.evidence_reference["gstin"] for source in row.sources if (source.evidence_reference or {}).get("gstin")), None)
+    gstin = next((gstin for source in row.sources if (gstin := _portal_identity(source.evidence_reference or {})[0])), None)
     parts = [(_row_payload(rows, "book"), file_data) for rows, file_data in _own_gstin_books(row.kind, parts, gstin)]
     try:  # validate the books (e.g. numeric fields) before anything is stored
         _match(row, _statutory_rows(row), [item for rows, _ in parts for item in rows], [])

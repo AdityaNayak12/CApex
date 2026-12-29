@@ -67,7 +67,7 @@ export const RECON_GUIDES: Record<ReconciliationKind, ReconGuide> = {
   },
   gstr1_sales: {
     source: "GSTR-1 Excel / CSV export from the GST portal. A filed GSTR-1 PDF is read and its table totals shown, but not matched line by line.",
-    books: "Taken from the sales vouchers imported from Tally: B2B and large B2C invoices for an export; for a filed GSTR-1 PDF, the table totals (4A, 5 + 7, 8, 9B) worked out from the books and shown beside the return. A sales register can be uploaded instead.",
+    books: "Taken from the sales vouchers imported from Tally: B2B and large B2C invoices for an export; for a filed GSTR-1 PDF, the table totals (4A, 5 + 7, 8, 9B) worked out from the books and shown beside the return. A sales register can be uploaded instead; a SAP GST sales register is read as exported.",
     matchedOn: "Customer GSTIN + invoice number, then invoice value within the amount tolerance.",
   },
   gstr3b_books: {
@@ -232,7 +232,7 @@ function registerTotals(rows: Array<Record<string, unknown>>): Map<string, Map<s
     const sign = note && String(field(row, "creditdebitnotetype", "notetype") ?? "C").toUpperCase().startsWith("C") ? -1 : 1;
     const [nil, exempted, nonGst] = [num(field(row, "totalnilratedoutwardsupplies", "nilrated")), num(field(row, "totalexemptedoutwardsupplies", "exempted")), num(field(row, "totalnongstoutwardsupplies", "nongst"))];
     const add = {
-      value: table === "8" ? nil + exempted + nonGst : num(field(row, "taxablevalueofgoodsorservice", "taxablevalue")),
+      value: table === "8" ? nil + exempted + nonGst : num(field(row, "taxablevalueofgoodsorservice", "taxablevalue", "taxableamount")),
       igst: num(field(row, "igstamount", "igst")),
       cgst: num(field(row, "cgstamount", "cgst")),
       sgst: num(field(row, "sgstamount", "sgst")) + num(field(row, "utgstamount", "utgst")),
