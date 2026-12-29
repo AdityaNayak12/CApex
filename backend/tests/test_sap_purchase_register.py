@@ -9,6 +9,7 @@ from openpyxl import Workbook
 from sqlalchemy import select
 
 from app.audit.reconciliations import ReconciliationSource, parse_reconciliation_file
+from app.ingestion.sap_gst import ROUNDING_NOTE
 from test_gst_returns import PORTAL_NAME, _2b_without_summaries
 from test_reconciliation_api import _entity_and_engagement, _register, client
 
@@ -64,7 +65,11 @@ def test_sap_items_become_one_row_per_document():
     assert [(row["voucher_number"], row["invoice_value"], row["tax_amount"], row["document_type"]) for row in rows] == [
         ("1", "1770.00", "270.00", "Invoice"), ("2", "2000.00", "100.00", "Invoice"), ("3", "354.00", "54.00", "Debit Note")]
     assert rows[0]["taxable_ledger"] == "4085000, 4086001" and rows[0]["invoice_date"] == "2026-01-05"
-    assert metadata["notes"] == ["1 row(s) without a document number were not read (first: row 7)."]
+    assert metadata["notes"] == ["1 row(s) without a document number were not read (first: row 7).", ROUNDING_NOTE]
+    # Half a rupee for each figure SAP rounded: two items, one tax head each.
+    assert rows[0]["rounding"] == {"taxable_amount": "1", "tax_amount": "1"} and rows[1]["rounding"] == {"taxable_amount": "0.5", "tax_amount": "0.5"}
+    paise, *_ = parse_reconciliation_file("sap.xlsx", _sheet([_line("1", "7", S1, 1000.5, (180, 0, 0)), _line("2", "8", S1, 2000, (100, 0, 0))]))
+    assert not any("rounding" in row for row in paise)  # a register that holds paise is not rounded
 
 
 def test_sap_register_against_the_2b_reports_the_planted_differences():
