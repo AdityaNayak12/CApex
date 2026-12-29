@@ -37,6 +37,7 @@ _OPTIONAL = {
     "cessamount": "cess",
     "glaccount": "gl_account",
 }
+ROUNDING_NOTE = "All amounts are in whole rupees, so half a rupee per rounded figure is allowed on top of what the tolerance covers: a smaller difference is not an exception."
 _DOCUMENT = ("company_code", "voucher_year", "voucher_number", "receiver_gstin", "gstin", "invoice_number")
 _TAXES = ("igst", "cgst", "sgst", "utgst", "cess")
 # Matched on the words of the heading, not on its letters: this export has both "Doc Type" and "DOCTYPE", with different contents.
@@ -137,6 +138,8 @@ def parse_purchase_register(values: Sequence[Sequence[Any]], header: int) -> tup
             columns.setdefault(names[_key(heading)], index)
     documents: dict[tuple[str, ...], dict[str, Any]] = {}
     ledgers: dict[tuple[str, ...], list[str]] = {}
+    figures: Counter[tuple[tuple[str, ...], str]] = Counter()
+    whole_rupees = True
     unnumbered: list[int] = []
     for number, item, text, amounts in _items(values, header, columns, "voucher_number", unnumbered):
         key = tuple(text.get(field, "") for field in _DOCUMENT)
@@ -154,6 +157,8 @@ def parse_purchase_register(values: Sequence[Sequence[Any]], header: int) -> tup
             ledgers[key] = []
         for field, amount in amounts.items():
             document[field] += amount
+            whole_rupees = whole_rupees and amount == amount.to_integral_value()
+            figures[key, "taxable_amount" if field == "taxable_amount" else "tax_amount"] += bool(amount)
         if text.get("gl_account") and text["gl_account"] not in ledgers[key]:
             ledgers[key].append(text["gl_account"])
     for key, document in documents.items():
@@ -162,7 +167,9 @@ def parse_purchase_register(values: Sequence[Sequence[Any]], header: int) -> tup
         reverse_charge = document["reverse_charge"].upper().startswith("Y")
         document["invoice_value"] = document["taxable_amount"] + (Decimal("0") if reverse_charge else document["tax_amount"])
         document["taxable_ledger"] = ", ".join(ledgers[key])
-    return list(documents.values()), {"source_family": SOURCE_FAMILY, "receiver_gstins": dict(Counter(row["receiver_gstin"] for row in documents.values())), "notes": _unnumbered_note(unnumbered, "a document")}
+        if whole_rupees:  # each figure SAP rounded can be half a rupee off
+            document["rounding"] = {field: format(Decimal(figures[key, field]) / 2, "f") for field in ("taxable_amount", "tax_amount")}
+    return list(documents.values()), {"source_family": SOURCE_FAMILY, "receiver_gstins": dict(Counter(row["receiver_gstin"] for row in documents.values())), "notes": [*_unnumbered_note(unnumbered, "a document"), *([ROUNDING_NOTE] if whole_rupees else [])]}
 
 
 def _sales_type(text: Mapping[str, str], note: bool, taxed: bool) -> str:

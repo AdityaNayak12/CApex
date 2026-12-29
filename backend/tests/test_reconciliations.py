@@ -389,3 +389,10 @@ def test_an_invoice_value_that_includes_the_reverse_charge_tax_is_not_a_differen
     result = match_gst([_taxed("s1", S1, "9", "4050", "202.50", "4252.50", reverse_charge="Yes")], [_taxed("b1", S1, "9", "4050", "202.50", "4050", reverse_charge="YES")])
     assert len(result.matches) == 1 and not result.exceptions
     assert result.matches[0].amount_difference == Decimal("202.50")
+
+
+def test_books_in_whole_rupees_are_allowed_their_own_rounding_only():
+    rounding = {"taxable_amount": "0.5", "tax_amount": "1"}
+    source = [_taxed("s1", S1, "1", "7560.57", "1360.90")]
+    assert match_gst(source, [_taxed("b1", S1, "1", "7561", "1360", rounding=rounding)]).matches
+    assert _codes(match_gst(source, [_taxed("b1", S1, "1", "7561", "1359", rounding=rounding)])) == {("TAX_MISMATCH", ("s1",), ("b1",))}

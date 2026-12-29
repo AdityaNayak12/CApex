@@ -548,15 +548,16 @@ def _amount_only_note(source: Mapping[str, Any], target: Mapping[str, Any]) -> d
 
 def _gst_amount_difference(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, amount_tolerance: Decimal) -> tuple[str, str] | None:
     """One difference per invoice: a wrong value makes the tax and the total wrong too, so the first of tax, taxable value and total is reported."""
+    rounding = target["rounding"] if isinstance(target.get("rounding"), dict) else {}  # what whole-rupee books may be off by
 
     def difference(field: str) -> Decimal:
         if source.get(field) is None or target.get(field) is None:
             return Decimal("0")
         return abs(_decimal(source.get(field)) - _decimal(target.get(field)))
 
-    if difference("tax_amount") > amount_tolerance:
+    if difference("tax_amount") > max(amount_tolerance, _decimal(rounding.get("tax_amount"))):
         return "TAX_MISMATCH", "The tax amount is outside the configured tolerance. The taxable amount and the total are compared once the tax agrees."
-    if difference("taxable_amount") > amount_tolerance:
+    if difference("taxable_amount") > max(amount_tolerance, _decimal(rounding.get("taxable_amount"))):
         return "TAXABLE_MISMATCH", "The taxable amount is outside the configured tolerance, while the tax agrees."
     total = abs(_amount(source, kind) - _amount(target, kind))
     if _norm(source.get("reverse_charge")) in {"YES", "Y"}:
@@ -564,7 +565,7 @@ def _gst_amount_difference(source: Mapping[str, Any], target: Mapping[str, Any],
         if target.get("tax_amount") in (None, "") and target.get("taxable_amount") not in (None, ""):
             return None
         total = min(total, abs(total - abs(_decimal(source.get("tax_amount")))))  # some suppliers add that tax to the invoice value, some do not
-    if total > amount_tolerance:
+    if total > max(amount_tolerance, sum(map(_decimal, rounding.values()), Decimal("0"))):
         return "AMOUNT_MISMATCH", "The invoice total is outside the configured tolerance, while the taxable amount and the tax agree."
     return None
 
