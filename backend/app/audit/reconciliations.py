@@ -26,7 +26,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.audit.planning import Engagement
 from app.db.base import Base
 from app.db.models import Entity, JournalLine, User
-from app.ingestion import gst_returns, limits
+from app.ingestion import gst_returns, limits, sap_gst
 from app.clock import utcnow
 
 
@@ -809,6 +809,11 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
             values = list(sheet.iter_rows(values_only=True))
         finally:
             workbook.close()
+        sap_header = sap_gst.header_row(values)
+        if sap_header is not None:
+            rows, sap_metadata = sap_gst.parse_purchase_register(values, sap_header)
+            normalized = [_canonical_row(row, index, "source") for index, row in enumerate(rows)]
+            return normalized, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "validated", {"row_count": len(normalized), "content_sha256": digest, **sap_metadata}, content
         if not values or not values[0] or any(value in (None, "") for value in values[0]):
             raise ValueError("XLSX must include a non-empty header row")
         headers = [str(value).strip() for value in values[0]]
