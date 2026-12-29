@@ -743,6 +743,14 @@ def bank_summary(reconciliation: Any) -> dict[str, Any]:
     }
 
 
+def _check_unique_headers(file_type: str, headers: Sequence[str]) -> None:
+    seen: dict[str, str] = {}
+    for name in headers:
+        if _norm(name) in seen:
+            raise ValueError(f"{file_type} headers must be unique: '{seen[_norm(name)]}' and '{name}' read as the same column. Rename or delete one of them.")
+        seen[_norm(name)] = name
+
+
 def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[str, Any]], str, str, dict[str, Any], bytes | None]:
     """Validate CSV/XLSX rows; retain PDFs as opaque evidence only."""
     suffix = PurePath(filename).suffix.lower()
@@ -767,8 +775,7 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
                 raise ValueError("CSV must include a non-empty header row")
             if len(headers) > limits.MAX_CSV_COLUMNS:
                 raise ValueError("CSV exceeds the maximum column limit")
-            if len({_norm(name) for name in headers}) != len(headers):
-                raise ValueError("CSV headers must be unique")
+            _check_unique_headers("CSV", headers)
             rows = []
             for row_number, values in enumerate(reader, start=2):
                 if not any(_text(value) for value in values):
@@ -817,8 +824,7 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
         if not values or not values[0] or any(value in (None, "") for value in values[0]):
             raise ValueError("XLSX must include a non-empty header row")
         headers = [str(value).strip() for value in values[0]]
-        if len({_norm(name) for name in headers}) != len(headers):
-            raise ValueError("XLSX headers must be unique")
+        _check_unique_headers("XLSX", headers)
         rows = []
         for row in values[1:]:
             if not any(value not in (None, "") for value in row):
