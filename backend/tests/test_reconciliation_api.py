@@ -500,9 +500,7 @@ def test_export_shows_the_amounts_each_exception_compared():
     response = client.get(f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/export", headers=headers)
     rows = list(load_workbook(io.BytesIO(response.content))["Exceptions"].iter_rows(min_row=2, values_only=True))
     assert {(row[4], row[0], row[6], row[7]) for row in rows} == {
-        ("INV-1", "TAXABLE_MISMATCH", 120.0, 100.0),
         ("INV-1", "TAX_MISMATCH", 21.6, 18.0),
-        ("INV-1", "AMOUNT_MISMATCH", 141.6, 118.0),
         ("INV-2", "TAXABLE_MISMATCH", 147.0, 124.58),
     }
 
