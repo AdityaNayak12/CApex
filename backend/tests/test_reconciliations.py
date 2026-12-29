@@ -369,3 +369,47 @@ def test_an_amount_alone_does_not_pair_when_the_tax_differs():
 def test_an_amount_alone_leaves_a_row_that_has_another_gstin():
     result = match_gst([_row("s1", S1, "A1", "500")], [_row("b1", S2, "B1", "500")])
     assert not result.matches
+
+
+def _taxed(row_id, gstin, number, taxable, tax, total=None, **more):
+    return {**_row(row_id, gstin, number, total or str(Decimal(taxable) + Decimal(tax))), "taxable_amount": taxable, "tax_amount": tax, **more}
+
+
+@pytest.mark.parametrize(("book", "code"), [
+    (_taxed("b1", S1, "7", "15500", "2790"), "TAX_MISMATCH"),  # a wrong value makes the tax and the total wrong too
+    (_taxed("b1", S1, "7", "15500", "2700"), "TAXABLE_MISMATCH"),
+    ({**_row("b1", S1, "7", "17900"), "taxable_amount": "15000"}, "AMOUNT_MISMATCH"),  # no tax in the books: the total still compares
+])
+def test_one_invoice_is_one_difference_with_the_tax_first(book, code):
+    result = match_gst([_taxed("s1", S1, "7", "15000", "2700")], [book])
+    assert _codes(result) == {(code, ("s1",), ("b1",))}
+
+
+def test_an_invoice_value_that_includes_the_reverse_charge_tax_is_not_a_difference():
+    result = match_gst([_taxed("s1", S1, "9", "4050", "202.50", "4252.50", reverse_charge="Yes")], [_taxed("b1", S1, "9", "4050", "202.50", "4050", reverse_charge="YES")])
+    assert len(result.matches) == 1 and not result.exceptions
+    assert result.matches[0].amount_difference == Decimal("202.50")
+
+
+def test_books_in_whole_rupees_are_allowed_their_own_rounding_only():
+    rounding = {"taxable_amount": "0.5", "tax_amount": "1"}
+    source = [_taxed("s1", S1, "1", "7560.57", "1360.90")]
+    assert match_gst(source, [_taxed("b1", S1, "1", "7561", "1360", rounding=rounding)]).matches
+    assert _codes(match_gst(source, [_taxed("b1", S1, "1", "7561", "1359", rounding=rounding)])) == {("TAX_MISMATCH", ("s1",), ("b1",))}
+
+
+def test_the_same_supplier_and_amounts_pair_although_another_supplier_uses_the_number():
+    books = [_taxed("b1", S1, "AP/26-27/16", "1350", "243"), _taxed("b2", S2, "16", "900", "162")]
+    result = match_gst([_taxed("s1", S1, "16", "1350", "243"), _taxed("s2", S2, "16", "900", "162")], books)
+    assert _pairs(result) == {"s1": "b1", "s2": "b2"} and not result.exceptions
+    # A credit note is not the invoice of the same amount.
+    assert not match_gst([_taxed("s1", S1, "16", "1350", "243", document_type="Credit Note")], [*books[1:], {**books[0], "document_type": "Invoice"}]).matches
+
+
+def test_reverse_charge_purchases_without_a_gstin_are_one_exception_on_a_gstr2b():
+    books = [_taxed(f"b{i}", "", f"X{i}", "100", "5", "100", reverse_charge="YES") for i in range(3)]
+    books += [_taxed("b8", "", "X8", "100", "5", reverse_charge="NO"), _taxed("b9", S1, "X9", "100", "5", "100", reverse_charge="YES")]
+    result = match_gst([], books)
+    assert _codes(result) == {("NOT_IN_GSTR2B", (), ("b0", "b1", "b2")), ("EXTRA_BOOK_ROW", (), ("b8",)), ("EXTRA_BOOK_ROW", (), ("b9",))}
+    # A 2B that does list the purchase still pairs with it.
+    assert _pairs(match_gst([_taxed("s1", S1, "X1", "100", "5", "100", reverse_charge="Yes")], books[:3])) == {"s1": "b1"}

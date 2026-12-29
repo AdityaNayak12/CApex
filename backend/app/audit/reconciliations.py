@@ -531,11 +531,30 @@ def _pair_without_gstin(source: Sequence[Mapping[str, Any]], target: Sequence[Ma
             consumed.add(hits[0])
 
 
+def _pair_same_supplier(source: Sequence[Mapping[str, Any]], target: Sequence[Mapping[str, Any]], found: list[list[int]], consumed: set[int], kind: str, amount_tolerance: Decimal) -> None:
+    """Fill found for rows left over on both sides with the same GSTIN and the same amounts, where only the invoice number differs."""
+    def is_note(row: Mapping[str, Any]) -> bool:
+        return "NOTE" in _text(row.get("document_type")).upper()
+
+    left = defaultdict(list)
+    for index, row in enumerate(target):
+        if index not in consumed and _norm(row.get("gstin")):
+            left[_norm(row.get("gstin")), is_note(row)].append(index)
+    fits = {
+        index: [i for i in left.get((_norm(row.get("gstin")), is_note(row)), ()) if not _compare(row, target[i], kind, amount_tolerance=amount_tolerance)]
+        for index, row in enumerate(source) if not found[index] and _amount(row, kind)
+    }
+    wanted = Counter(i for hits in fits.values() for i in hits)
+    for index, hits in fits.items():
+        if len(hits) == 1 and wanted[hits[0]] == 1:
+            found[index] = hits
+            consumed.add(hits[0])
+
+
 def _amount_only_note(source: Mapping[str, Any], target: Mapping[str, Any]) -> dict[str, str]:
-    """A note for a pair that rests on the amount: a GSTIN is missing, and neither the name nor the invoice number agrees."""
-    if _norm(source.get("gstin")) and _norm(target.get("gstin")):
-        return {}
-    if any(value(source) and value(source) == value(target) for value in (_party_name, _loose_number)):
+    """A note for a pair that rests on the amount: the invoice number differs, and so does the name where a GSTIN is missing."""
+    same_supplier = _norm(source.get("gstin")) and _norm(target.get("gstin"))
+    if _loose_number(source) == _loose_number(target) or not same_supplier and _party_name(source) and _party_name(source) == _party_name(target):
         return {}
 
     def label(row: Mapping[str, Any]) -> str:
@@ -543,7 +562,31 @@ def _amount_only_note(source: Mapping[str, Any], target: Mapping[str, Any]) -> d
         voucher = _text(row.get("voucher_number"))
         return f"{name}, invoice {_pick(row, ('invoice_number', 'invoice_no')) or 'without a number'}{f', voucher {voucher}' if voucher else ''}"
 
-    return {"note": f"{label(source)} was matched to {label(target)} in the books on the amount only."}
+    return {"note": f"{label(source)} was matched to {label(target)} in the books on {'the GSTIN and the amount' if same_supplier else 'the amount only'}."}
+
+
+def _gst_amount_difference(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, amount_tolerance: Decimal) -> tuple[str, str] | None:
+    """One difference per invoice: a wrong value makes the tax and the total wrong too, so the first of tax, taxable value and total is reported."""
+    rounding = target["rounding"] if isinstance(target.get("rounding"), dict) else {}  # what whole-rupee books may be off by
+
+    def difference(field: str) -> Decimal:
+        if source.get(field) is None or target.get(field) is None:
+            return Decimal("0")
+        return abs(_decimal(source.get(field)) - _decimal(target.get(field)))
+
+    if difference("tax_amount") > max(amount_tolerance, _decimal(rounding.get("tax_amount"))):
+        return "TAX_MISMATCH", "The tax amount is outside the configured tolerance. The taxable amount and the total are compared once the tax agrees."
+    if difference("taxable_amount") > max(amount_tolerance, _decimal(rounding.get("taxable_amount"))):
+        return "TAXABLE_MISMATCH", "The taxable amount is outside the configured tolerance, while the tax agrees."
+    total = abs(_amount(source, kind) - _amount(target, kind))
+    if _norm(source.get("reverse_charge")) in {"YES", "Y"}:
+        # Under reverse charge the books credit the supplier without tax and post the tax apart, so only taxable value compares.
+        if target.get("tax_amount") in (None, "") and target.get("taxable_amount") not in (None, ""):
+            return None
+        total = min(total, abs(total - abs(_decimal(source.get("tax_amount")))))  # some suppliers add that tax to the invoice value, some do not
+    if total > max(amount_tolerance, sum(map(_decimal, rounding.values()), Decimal("0"))):
+        return "AMOUNT_MISMATCH", "The invoice total is outside the configured tolerance, while the taxable amount and the tax agree."
+    return None
 
 
 def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *, amount_tolerance: Decimal) -> list[tuple[str, str]]:
@@ -553,16 +596,8 @@ def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *,
             differences.append(("GSTIN_MISMATCH", "Normalized GSTIN differs between statutory and book rows."))
         if source.get("vendor") and target.get("vendor") and _norm(source.get("vendor")) != _norm(target.get("vendor")):
             differences.append(("VENDOR_MISMATCH", "Normalized vendor/customer differs between statutory and book rows."))
-        for source_key, target_key, code, label in (
-            ("taxable_amount", "taxable_amount", "TAXABLE_MISMATCH", "taxable amount"),
-            ("tax_amount", "tax_amount", "TAX_MISMATCH", "tax amount"),
-        ):
-            if source.get(source_key) is not None and target.get(target_key) is not None and abs(_decimal(source.get(source_key)) - _decimal(target.get(target_key))) > amount_tolerance:
-                differences.append((code, f"The {label} is outside the configured tolerance."))
-        # Under reverse charge the books credit the supplier without tax and post the tax apart, so only taxable value compares.
-        reverse_charge_books = _norm(source.get("reverse_charge")) in {"YES", "Y"} and target.get("tax_amount") in (None, "") and target.get("taxable_amount") not in (None, "")
-        if not reverse_charge_books and abs(_amount(source, kind) - _amount(target, kind)) > amount_tolerance:
-            differences.append(("AMOUNT_MISMATCH", "The selected GST amount basis is outside the configured tolerance."))
+        if amount_difference := _gst_amount_difference(source, target, kind, amount_tolerance):
+            differences.append(amount_difference)
         if source.get("tax_rate") is not None and target.get("tax_rate") is not None and _decimal(source.get("tax_rate")) != _decimal(target.get("tax_rate")):
             differences.append(("RATE_MISMATCH", "Tax rate differs; exact normalized rate comparison failed."))
         if source.get("itc") is not None and target.get("itc") is not None and _norm(source.get("itc")) != _norm(target.get("itc")):
@@ -612,6 +647,13 @@ _REPORT_ONLY = {
 }
 
 
+NOT_IN_2B = "NOT_IN_GSTR2B"
+
+
+def _never_in_2b(row: Mapping[str, Any], kind: str) -> bool:
+    return kind == ReconciliationKind.GST_2B_PURCHASES.value and not _norm(row.get("gstin")) and _norm(row.get("reverse_charge")) in {"YES", "Y"}
+
+
 def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[Mapping[str, Any]], kind: str, *, amount_tolerance: Decimal = Decimal("0.01"), evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
     listed = [_canonical_row(row, index, "source") for index, row in enumerate(source_rows) if not row.get("superseded_by_row")]
     source = tuple(row for row in listed if row.get("report_as") not in _REPORT_ONLY)
@@ -647,6 +689,7 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
         found.append(candidates)
     if is_gst:
         _pair_without_gstin(source, target, found, consumed, kind, amount_tolerance)
+        _pair_same_supplier(source, target, found, consumed, kind, amount_tolerance)
     for row, candidates in zip(source, found):
         amount = _amount(row, kind)
         if len(candidates) > 1:
@@ -669,6 +712,10 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
         book_amount = _amount(target_row, kind)
         matches.append(MatchItem((row["row_id"],), (target_row["row_id"],), amount, book_amount, amount - book_amount, {"identity": _identifier(row, kind) or "row_order", **(_amount_only_note(row, target_row) if is_gst else {})}, journal_line_id=_journal_line_id(target_row)))
         matched_total += amount
+    never_listed = [index for index, row in enumerate(target) if index not in consumed and _never_in_2b(row, kind)]
+    if never_listed:
+        exceptions.append(ExceptionItem(NOT_IN_2B, (), tuple(target[i]["row_id"] for i in never_listed), Decimal("0"), "Reverse charge purchases without a supplier GSTIN: a GSTR-2B lists only what registered suppliers file. Check the self-invoices and the reverse charge tax in GSTR-3B. The Excel export lists them.", dict(evidence_reference or {})))
+        consumed.update(never_listed)
     for index, row in enumerate(target):
         if index not in consumed:
             exceptions.append(ExceptionItem("EXTRA_BOOK_ROW", (), (row["row_id"],), Decimal("0"), "Book row has no corresponding statutory/source row.", dict(evidence_reference or {}), journal_line_id=_journal_line_id(row)))
@@ -1246,7 +1293,11 @@ def to_xlsx(reconciliation: Any) -> bytes:
     for item in reconciliation.exceptions:
         source_row, book_row = find("statutory", item.source_row_ids), find("book", item.book_row_ids)
         ref_row = book_row or source_row
-        if reconciliation.kind == ReconciliationKind.BANK.value:
+        grouped = [rows_by_id.get(("book", str(i))) or {} for i in item.book_row_ids] if item.code == NOT_IN_2B else []
+        if grouped:
+            book_row = ref_row = None
+            books_amount, source_amount = float(sum(_amount(row, reconciliation.kind) for row in grouped)), None
+        elif reconciliation.kind == ReconciliationKind.BANK.value:
             # One side only: a books-only item carries its signed books amount in source_amount.
             books_only = item.code == BOOKS_ONLY
             books_amount, source_amount = (_number(item.source_amount), None) if books_only else (None, _number(item.source_amount))
@@ -1259,11 +1310,18 @@ def to_xlsx(reconciliation: Any) -> bytes:
         month = next((filed[i] for i in map(str, item.source_row_ids) if filed.get(i)), None) or _row_month(book_row, source_row)
         _append(sheet, (
             item.code, item.rule_explanation, item.status,
-            _pick(ref_row, _PARTY_KEYS), _pick(ref_row, _DOC_KEYS), _pick(ref_row, _DATE_KEYS),
+            _pick(ref_row, _PARTY_KEYS), f"{len(grouped)} purchase{'' if len(grouped) == 1 else 's'}" if grouped else _pick(ref_row, _DOC_KEYS), _pick(ref_row, _DATE_KEYS),
             books_amount, source_amount,
             item.explanation, item.resolution, _month_label(month) if month else None,
             *((_books_ledger(book_row, item.code), _pick(book_row, ("voucher_number",))) if is_gst else ()),
         ))
+
+    never_listed = [rows_by_id.get(("book", str(i))) or {} for item in reconciliation.exceptions if item.code == NOT_IN_2B for i in item.book_row_ids]
+    if never_listed:
+        sheet = book.create_sheet("Not in GSTR-2B")
+        _append(sheet, ("Supplier", "Document", "Date", "Taxable value", "Tax", "Books ledger", "Books voucher"))
+        for row in never_listed:
+            _append(sheet, (_pick(row, _PARTY_LEDGER_KEYS), _pick(row, _DOC_KEYS), _pick(row, _DATE_KEYS), _number(row.get("taxable_amount")), _number(row.get("tax_amount")), _pick(row, ("taxable_ledger",)), _pick(row, ("voucher_number",))))
 
     sheet = book.create_sheet("Matched")
     _append(sheet, ("Party", "Document", "Date", "Source amount", "Books amount", "Difference", "Note"))
