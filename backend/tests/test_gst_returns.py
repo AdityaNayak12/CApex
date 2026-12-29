@@ -685,3 +685,39 @@ def test_import_takes_several_return_pdfs_as_evidence(monkeypatch):
     monkeypatch.setattr(fx, "MONTH", "January")
     again = client.post(url, headers=headers, data={"kind": "gstr3b_books"}, files=[("files", ("3B_jan.pdf", jan, "application/pdf")), ("files", ("3B_jan_2.pdf", fx.gstr3b_pdf() + b"\n", "application/pdf"))])
     assert again.status_code == 422 and "is already in 3B_jan.pdf" in again.json()["detail"]
+
+
+PORTAL_NAME = f"012026_{fx.COMPANY['gstin']}_GSTR2B_14022026_1.xlsx"
+
+
+def _2b_without_summaries(total_igst=None):
+    workbook = load_workbook(io.BytesIO(fx.gstr2b_xlsx()))
+    for name in ("Read me", "ITC Available", "ITC not available", "ITC Reversal", "ITC Rejected"):
+        if name in workbook.sheetnames:
+            del workbook[name]
+    sheet = workbook["B2B"]
+    column = next(cell.column for cell in sheet[6] if str(cell.value or "").startswith("Integrated Tax"))
+    total = sum(float(sheet.cell(row, column).value or 0) for row in range(7, sheet.max_row + 1))
+    sheet.cell(sheet.max_row + 1, column, total if total_igst is None else total_igst)
+    output = io.BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
+def test_2b_without_its_summary_sheets_is_read_and_says_what_was_not_checked():
+    full, _, _, full_metadata, _ = parse_reconciliation_file("2b.xlsx", fx.gstr2b_xlsx())
+    rows, _, _, metadata, _ = parse_reconciliation_file(PORTAL_NAME, _2b_without_summaries())
+    assert [row["row_id"] for row in rows] == [row["row_id"] for row in full]
+    assert {key: metadata[key] for key in ("financial_year", "tax_period", "gstin")} == {key: full_metadata[key] for key in ("financial_year", "tax_period", "gstin")}
+    assert "not checked" in metadata["notes"][0] and "is a total added" in metadata["notes"][1]
+    assert "notes" not in full_metadata
+
+
+def test_2b_without_summary_sheets_needs_the_portal_file_name():
+    with pytest.raises(ValueError, match="file name does not give the month and GSTIN"):
+        parse_reconciliation_file("april.xlsx", _2b_without_summaries())
+
+
+def test_an_added_total_that_does_not_agree_is_an_error():
+    with pytest.raises(ValueError, match="sheet 'B2B' row"):
+        parse_reconciliation_file(PORTAL_NAME, _2b_without_summaries(total_igst=1))

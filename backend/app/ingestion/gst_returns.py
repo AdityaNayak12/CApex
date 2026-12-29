@@ -8,6 +8,7 @@ partial file.
 
 from __future__ import annotations
 
+import calendar
 import io
 import re
 from datetime import datetime
@@ -113,10 +114,10 @@ def _money(value: Any, where: str) -> Decimal:
 
 
 def is_gstr2b_workbook(workbook: Any) -> bool:
-    names = set(workbook.sheetnames)
-    if not {"Read me", "ITC Available", "B2B"} <= names:
+    """True too when the summary sheets were deleted from the file: every portal sheet names the return in its first cell."""
+    if "B2B" not in workbook.sheetnames:
         return False
-    first = next(workbook["Read me"].iter_rows(min_row=1, max_row=1, values_only=True), ())
+    first = next(workbook["Read me" if "Read me" in workbook.sheetnames else "B2B"].iter_rows(min_row=1, max_row=1, values_only=True), ())
     return bool(first) and "GSTR-2B" in str(first[0] or "")
 
 
@@ -179,12 +180,30 @@ def _read_me(workbook: Any) -> dict[str, str]:
     return found
 
 
+def _header_from_name(filename: str) -> dict[str, str]:
+    """The portal names the file 042026_<GSTIN>_GSTR2B_<date>: month, year and taxpayer, as on the "Read me" sheet."""
+    found = re.search(r"(0[1-9]|1[0-2])(20\d{2})_([0-9A-Z]{15})_GSTR2B", filename.upper())
+    if found is None:
+        raise ValueError("GSTR-2B 'Read me' sheet is missing and the file name does not give the month and GSTIN. Upload the file as downloaded from the portal, or keep its portal name (042026_<GSTIN>_GSTR2B_...)")
+    month, year = int(found[1]), int(found[2])
+    start = year if month >= 4 else year - 1
+    return {"financial_year": f"{start}-{(start + 1) % 100:02d}", "tax_period": calendar.month_name[month], "gstin": found[3]}
+
+
+def _is_added_total(item: dict[str, Any], above: list[dict[str, Any]], where: str) -> bool:
+    """A total typed under the portal's rows: amounts only, each equal to the rows above. Anything else without an identity is an error."""
+    if any(str(item.get(field) or "").strip() for field in ("gstin", "invoice_number", "invoice_date")):
+        return False
+    totals = {field: _money(item[field], f"{where} {field}") for field in ("invoice_value", "taxable_amount", *TAX_HEADS) if item.get(field) not in (None, "")}
+    return bool(totals) and all(abs(total - sum((row[field] for row in above), Decimal("0"))) <= Decimal("0.01") for field, total in totals.items())
+
+
 def _is_amended(rows: list[tuple]) -> bool:
     """Amendment sheets have one more header row, with "Original Details" and "Revised Details"."""
     return len(rows) > 4 and "originaldetails" in {_key(value) for value in rows[4]}
 
 
-def _detail_rows(sheet_name: str, rows: list[tuple], header: dict[str, str]) -> list[dict[str, Any]]:
+def _detail_rows(sheet_name: str, rows: list[tuple], header: dict[str, str], notes: list[str]) -> list[dict[str, Any]]:
     amended = _is_amended(rows)
     top = 5 if amended else 4
     required = _REQUIRED[sheet_name]
@@ -202,6 +221,9 @@ def _detail_rows(sheet_name: str, rows: list[tuple], header: dict[str, str]) -> 
         for index, field in fields.items():
             value = values[index] if index < len(values) else None
             item[field] = str(value).strip() if isinstance(value, str) else value
+        if _is_added_total(item, parsed, where):
+            notes.append(f"Row {excel_row} of sheet {sheet_name} is a total added to the portal file; it agrees with the rows above it and was left out.")
+            continue
         for field in values_required:
             if item.get(field) in (None, ""):
                 raise ValueError(f"{where}: {field} is blank")  # the tie-out covers tax heads only, so a deleted value would pass as zero
@@ -287,8 +309,9 @@ def _check_tie_out(workbook: Any, parsed: list[dict[str, Any]]) -> dict[str, dic
     return result
 
 
-def parse_gstr2b_workbook(workbook: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    header = _read_me(workbook)
+def parse_gstr2b_workbook(workbook: Any, filename: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    header = _read_me(workbook) if "Read me" in workbook.sheetnames else _header_from_name(filename)
+    notes: list[str] = []
     rows: list[dict[str, Any]] = []
     sections: dict[str, int] = {}
     for name in workbook.sheetnames:
@@ -298,13 +321,17 @@ def parse_gstr2b_workbook(workbook: Any) -> tuple[list[dict[str, Any]], dict[str
         filled = sum(1 for row in sheet_rows[7 if _is_amended(sheet_rows) else 6:] if _filled(row))
         if name in _REQUIRED:
             # An empty sheet is not checked further, so a changed header there cannot block the file.
-            parsed = _detail_rows(name, sheet_rows, header) if filled or name == "B2B" else []
+            parsed = _detail_rows(name, sheet_rows, header, notes) if filled or name == "B2B" else []
             rows.extend(parsed)
             sections[name] = len(parsed)
         elif filled:
             raise ValueError(f"GSTR-2B sheet '{name}' has {filled} row(s); this section is not supported yet")
-    tie_out = _check_tie_out(workbook, rows)
-    return rows, {"source_family": "gstr2b_portal", **header, "sections": sections, **tie_out}
+    if "ITC Available" in workbook.sheetnames:
+        tie_out = _check_tie_out(workbook, rows)
+    else:
+        tie_out = {}
+        notes.insert(0, f"The portal's summary sheet (ITC Available) is not in this file, so its totals were not checked and deleted rows cannot be noticed. Only these sheets were read: {', '.join(sections)}.")
+    return rows, {"source_family": "gstr2b_portal", **header, "sections": sections, **({"notes": notes} if notes else {}), **tie_out}
 
 
 # GSTR-3B / GSTR-1 PDFs ---------------------------------------------------------
