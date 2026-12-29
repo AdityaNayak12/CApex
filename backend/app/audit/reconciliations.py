@@ -647,6 +647,13 @@ _REPORT_ONLY = {
 }
 
 
+NOT_IN_2B = "NOT_IN_GSTR2B"
+
+
+def _never_in_2b(row: Mapping[str, Any], kind: str) -> bool:
+    return kind == ReconciliationKind.GST_2B_PURCHASES.value and not _norm(row.get("gstin")) and _norm(row.get("reverse_charge")) in {"YES", "Y"}
+
+
 def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[Mapping[str, Any]], kind: str, *, amount_tolerance: Decimal = Decimal("0.01"), evidence_reference: Mapping[str, Any] | None = None) -> ReconciliationResult:
     listed = [_canonical_row(row, index, "source") for index, row in enumerate(source_rows) if not row.get("superseded_by_row")]
     source = tuple(row for row in listed if row.get("report_as") not in _REPORT_ONLY)
@@ -705,6 +712,10 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
         book_amount = _amount(target_row, kind)
         matches.append(MatchItem((row["row_id"],), (target_row["row_id"],), amount, book_amount, amount - book_amount, {"identity": _identifier(row, kind) or "row_order", **(_amount_only_note(row, target_row) if is_gst else {})}, journal_line_id=_journal_line_id(target_row)))
         matched_total += amount
+    never_listed = [index for index, row in enumerate(target) if index not in consumed and _never_in_2b(row, kind)]
+    if never_listed:
+        exceptions.append(ExceptionItem(NOT_IN_2B, (), tuple(target[i]["row_id"] for i in never_listed), Decimal("0"), "Reverse charge purchases without a supplier GSTIN: a GSTR-2B lists only what registered suppliers file. Check the self-invoices and the reverse charge tax in GSTR-3B. The Excel export lists them.", dict(evidence_reference or {})))
+        consumed.update(never_listed)
     for index, row in enumerate(target):
         if index not in consumed:
             exceptions.append(ExceptionItem("EXTRA_BOOK_ROW", (), (row["row_id"],), Decimal("0"), "Book row has no corresponding statutory/source row.", dict(evidence_reference or {}), journal_line_id=_journal_line_id(row)))
@@ -1282,7 +1293,11 @@ def to_xlsx(reconciliation: Any) -> bytes:
     for item in reconciliation.exceptions:
         source_row, book_row = find("statutory", item.source_row_ids), find("book", item.book_row_ids)
         ref_row = book_row or source_row
-        if reconciliation.kind == ReconciliationKind.BANK.value:
+        grouped = [rows_by_id.get(("book", str(i))) or {} for i in item.book_row_ids] if item.code == NOT_IN_2B else []
+        if grouped:
+            book_row = ref_row = None
+            books_amount, source_amount = float(sum(_amount(row, reconciliation.kind) for row in grouped)), None
+        elif reconciliation.kind == ReconciliationKind.BANK.value:
             # One side only: a books-only item carries its signed books amount in source_amount.
             books_only = item.code == BOOKS_ONLY
             books_amount, source_amount = (_number(item.source_amount), None) if books_only else (None, _number(item.source_amount))
@@ -1295,11 +1310,18 @@ def to_xlsx(reconciliation: Any) -> bytes:
         month = next((filed[i] for i in map(str, item.source_row_ids) if filed.get(i)), None) or _row_month(book_row, source_row)
         _append(sheet, (
             item.code, item.rule_explanation, item.status,
-            _pick(ref_row, _PARTY_KEYS), _pick(ref_row, _DOC_KEYS), _pick(ref_row, _DATE_KEYS),
+            _pick(ref_row, _PARTY_KEYS), f"{len(grouped)} purchase{'' if len(grouped) == 1 else 's'}" if grouped else _pick(ref_row, _DOC_KEYS), _pick(ref_row, _DATE_KEYS),
             books_amount, source_amount,
             item.explanation, item.resolution, _month_label(month) if month else None,
             *((_books_ledger(book_row, item.code), _pick(book_row, ("voucher_number",))) if is_gst else ()),
         ))
+
+    never_listed = [rows_by_id.get(("book", str(i))) or {} for item in reconciliation.exceptions if item.code == NOT_IN_2B for i in item.book_row_ids]
+    if never_listed:
+        sheet = book.create_sheet("Not in GSTR-2B")
+        _append(sheet, ("Supplier", "Document", "Date", "Taxable value", "Tax", "Books ledger", "Books voucher"))
+        for row in never_listed:
+            _append(sheet, (_pick(row, _PARTY_LEDGER_KEYS), _pick(row, _DOC_KEYS), _pick(row, _DATE_KEYS), _number(row.get("taxable_amount")), _number(row.get("tax_amount")), _pick(row, ("taxable_ledger",)), _pick(row, ("voucher_number",))))
 
     sheet = book.create_sheet("Matched")
     _append(sheet, ("Party", "Document", "Date", "Source amount", "Books amount", "Difference", "Note"))

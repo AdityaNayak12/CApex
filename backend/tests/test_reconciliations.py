@@ -404,3 +404,12 @@ def test_the_same_supplier_and_amounts_pair_although_another_supplier_uses_the_n
     assert _pairs(result) == {"s1": "b1", "s2": "b2"} and not result.exceptions
     # A credit note is not the invoice of the same amount.
     assert not match_gst([_taxed("s1", S1, "16", "1350", "243", document_type="Credit Note")], [*books[1:], {**books[0], "document_type": "Invoice"}]).matches
+
+
+def test_reverse_charge_purchases_without_a_gstin_are_one_exception_on_a_gstr2b():
+    books = [_taxed(f"b{i}", "", f"X{i}", "100", "5", "100", reverse_charge="YES") for i in range(3)]
+    books += [_taxed("b8", "", "X8", "100", "5", reverse_charge="NO"), _taxed("b9", S1, "X9", "100", "5", "100", reverse_charge="YES")]
+    result = match_gst([], books)
+    assert _codes(result) == {("NOT_IN_GSTR2B", (), ("b0", "b1", "b2")), ("EXTRA_BOOK_ROW", (), ("b8",)), ("EXTRA_BOOK_ROW", (), ("b9",))}
+    # A 2B that does list the purchase still pairs with it.
+    assert _pairs(match_gst([_taxed("s1", S1, "X1", "100", "5", "100", reverse_charge="Yes")], books[:3])) == {"s1": "b1"}

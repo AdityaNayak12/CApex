@@ -416,3 +416,12 @@ test("matchNotes lists only the matches that carry a note", () => {
   const match = (id, comparison) => ({ id, source_row_ids: [`s${id}`], book_row_ids: [`b${id}`], comparison });
   assert.deepEqual(matchNotes({ matches: [match(1, { identity: "12", note: "Matched on the amount only." }), match(2, { identity: "13" }), match(3, undefined)] }), ["Matched on the amount only."]);
 });
+
+test("the purchases a GSTR-2B never lists are one row with their total", () => {
+  const r = recon({
+    sources: [source("book", [{ row_id: "b1", supplier: "Grower 1", invoice_value: "100" }, { row_id: "b2", supplier: "Grower 2", invoice_value: "250.5" }])],
+    exceptions: [exception(1, { code: "NOT_IN_GSTR2B", source_row_ids: [], book_row_ids: ["b1", "b2"] })],
+  });
+  const [row] = exceptionRows(r);
+  assert.deepEqual([row.ref, row.books, row.source, row.delta, row.ledger, row.inBooks], ["2 purchases", 350.5, null, null, null, true]);
+});

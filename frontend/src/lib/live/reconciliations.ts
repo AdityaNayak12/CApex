@@ -500,12 +500,33 @@ function rowVoucher(row: Record<string, unknown> | null): string | null {
   return [str(row?.voucher_number), posted && `${posted[3]}/${posted[2]}/${posted[1]}`].filter(Boolean).join(" · ") || null;
 }
 
+// One exception for all the reverse charge purchases a GSTR-2B can never list; the Excel export names each.
+function neverListedRow(r: Reconciliation, e: Reconciliation["exceptions"][number]): ExceptionRow {
+  return {
+    id: e.id,
+    ref: `${e.book_row_ids.length} purchase${e.book_row_ids.length === 1 ? "" : "s"}`,
+    month: null,
+    ledger: null,
+    voucher: null,
+    inBooks: true,
+    books: e.book_row_ids.reduce((sum, id) => sum + (rowAmount(findRow(r, "book", [id])) ?? 0), 0),
+    source: null,
+    delta: null,
+    reason: e.rule_explanation || e.code,
+    code: e.code,
+    status: e.status,
+    explained: e.status !== "open",
+    explanation: e.explanation,
+  };
+}
+
 export function exceptionRows(r: Reconciliation): ExceptionRow[] {
   return r.exceptions.map((e) => {
     const srcRow = findRow(r, "statutory", e.source_row_ids);
     const bookRow = findRow(r, "book", e.book_row_ids);
     // A bank BOOKS_ONLY item carries its signed books amount in source_amount; there is no bank side.
     const booksOnly = e.code === "BOOKS_ONLY";
+    if (e.code === "NOT_IN_GSTR2B") return neverListedRow(r, e);
     const field = COMPARED_FIELDS[e.code];
     const books = booksOnly ? numeric(e.source_amount) : field ? numeric(bookRow?.[field]) : rowAmount(bookRow);
     // source_amount is the row's amount on its first exception only (0 on the rest, so totals add up): prefer the row itself.
