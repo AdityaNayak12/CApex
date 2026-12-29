@@ -692,9 +692,9 @@ export function ReconDetailPage() {
       {amountOnly.length > 0 && (
         <Card className="mb-4 border-high/50">
           <div className="text-[12px]">
-            <div className="font-semibold">Matched on amount only: check {amountOnly.length === 1 ? "this pair" : `these ${amountOnly.length} pairs`}</div>
-            <div className="text-muted-foreground">A GSTIN is missing, and neither the name nor the invoice number agrees. Make sure each pair is the same invoice.</div>
-            <ul className="mt-1 list-disc space-y-1 pl-4 text-muted-foreground wrap-anywhere">
+            <div className="font-semibold">Matched on the amount: check {amountOnly.length === 1 ? "this pair" : `these ${amountOnly.length} pairs`}</div>
+            <div className="text-muted-foreground">The invoice number differs, or a GSTIN is missing and the name differs too. Make sure each pair is the same invoice.</div>
+            <ul className="mt-1 max-h-48 list-disc space-y-1 overflow-y-auto pl-4 text-muted-foreground wrap-anywhere">
               {amountOnly.map((note) => <li key={note}>{note}</li>)}
             </ul>
           </div>

@@ -396,3 +396,11 @@ def test_books_in_whole_rupees_are_allowed_their_own_rounding_only():
     source = [_taxed("s1", S1, "1", "7560.57", "1360.90")]
     assert match_gst(source, [_taxed("b1", S1, "1", "7561", "1360", rounding=rounding)]).matches
     assert _codes(match_gst(source, [_taxed("b1", S1, "1", "7561", "1359", rounding=rounding)])) == {("TAX_MISMATCH", ("s1",), ("b1",))}
+
+
+def test_the_same_supplier_and_amounts_pair_although_another_supplier_uses_the_number():
+    books = [_taxed("b1", S1, "AP/26-27/16", "1350", "243"), _taxed("b2", S2, "16", "900", "162")]
+    result = match_gst([_taxed("s1", S1, "16", "1350", "243"), _taxed("s2", S2, "16", "900", "162")], books)
+    assert _pairs(result) == {"s1": "b1", "s2": "b2"} and not result.exceptions
+    # A credit note is not the invoice of the same amount.
+    assert not match_gst([_taxed("s1", S1, "16", "1350", "243", document_type="Credit Note")], [*books[1:], {**books[0], "document_type": "Invoice"}]).matches
