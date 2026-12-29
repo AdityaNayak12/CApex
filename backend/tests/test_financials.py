@@ -20,7 +20,7 @@ from app.ingestion import datasets
 from app.jobs import runner
 from app.jobs.models import BackgroundJob
 from app.main import app
-from app.routers import analytics as analytics_router
+from app.routers import analytics as analytics_router, financials
 from conftest import TestingSessionLocal, engine as db_engine, sign_up
 
 client = TestClient(app)
@@ -1156,7 +1156,7 @@ def _suggest_heads(headers, engagement_id, monkeypatch):
     return result
 
 
-def test_the_model_suggests_heads_only_for_ledgers_no_rule_covers(monkeypatch):
+def test_the_model_maps_only_ledgers_no_rule_covers(monkeypatch):
     headers = _register()
     engagement_id, ledgers = _setup(headers)
     base = f"/engagements/{engagement_id}/financials"
@@ -1172,7 +1172,7 @@ def test_the_model_suggests_heads_only_for_ledgers_no_rule_covers(monkeypatch):
     assert blank == {"Beta Traders", "Acme Supplies", "Customer X", "Furniture"}
 
     assert client.get(f"{base}/mapping/suggest", headers=headers).json() == {"available": True, "status_url": None}
-    assert _suggest_heads(headers, engagement_id, monkeypatch) == {"suggested": 2, "unsure": 2, "left": 0}
+    assert _suggest_heads(headers, engagement_id, monkeypatch) == {"mapped": 2, "unsure": 2, "left": 0}
     assert {name for name, _heads in asked} == blank
     offered = {name: heads for name, heads in asked}
     assert "Employee benefits expense" in offered["Beta Traders"] and "Trade payables" not in offered["Beta Traders"]  # its group is an expense
@@ -1180,37 +1180,75 @@ def test_the_model_suggests_heads_only_for_ledgers_no_rule_covers(monkeypatch):
 
     after = {r["name"]: r for r in client.get(f"{base}/mapping", headers=headers).json()["rows"]}
     assert {name: (after[name]["suggested_code"], after[name]["suggestion_source"], after[name]["line_code"]) for name in blank} == {
-        "Beta Traders": ("PL.EX.EMP", "model", None), "Furniture": ("BS.NCA.PPE", "model", None),
+        "Beta Traders": ("PL.EX.EMP", "model", "PL.EX.EMP"), "Furniture": ("BS.NCA.PPE", "model", "BS.NCA.PPE"),
         "Acme Supplies": (None, "model_unsure", None), "Customer X": (None, "model_unsure", None),
     }
     assert all(after[name] == before[name] for name in set(before) - blank)
 
     # Answered ledgers are not asked again, one that moved to another group is.
     asked.clear()
-    assert _suggest_heads(headers, engagement_id, monkeypatch) == {"suggested": 0, "unsure": 0, "left": 0}
-    _regroup(ledgers, {"Furniture": ["Stores Dept"]})
-    assert {r["name"] for r in client.get(f"{base}/mapping", headers=headers).json()["rows"] if r["suggestion_source"] == "none"} == {"Furniture"}
+    assert _suggest_heads(headers, engagement_id, monkeypatch) == {"mapped": 0, "unsure": 0, "left": 0}
+    _regroup(ledgers, {"Acme Supplies": ["Stores Dept"]})
+    assert {r["name"] for r in client.get(f"{base}/mapping", headers=headers).json()["rows"] if r["suggestion_source"] == "none"} == {"Acme Supplies"}
     _suggest_heads(headers, engagement_id, monkeypatch)
-    assert {name for name, _heads in asked} == {"Furniture"}
+    assert {name for name, _heads in asked} == {"Acme Supplies"}
 
 
-def test_a_model_suggestion_is_never_accepted_in_one_click(monkeypatch):
+def _heads(engagement_id):
+    with TestingSessionLocal() as db:
+        return {row.ledger_account_id: (row.line_code, row.mapping_source) for row in db.query(AccountMapping).filter_by(engagement_id=engagement_id)}
+
+
+def test_the_models_heads_are_marked_and_never_replace_one_saved_by_hand(monkeypatch):
     headers = _register()
     engagement_id, ledgers = _setup(headers)
     base = f"/engagements/{engagement_id}/financials"
+    beta, furniture = ledgers["Beta Traders"], ledgers["Furniture"]
     _regroup(ledgers, {"Beta Traders": ["PTEB", "Expense"], "Furniture": ["Stores Dept"]})
     _fake_model(monkeypatch, {"Beta Traders": "Employee benefits expense", "Furniture": "Property, Plant and Equipment"})
-    _suggest_heads(headers, engagement_id, monkeypatch)
-    accepted = client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["carry_forward", "reserved_group"]}).json()["accepted"]
-    assert not {ledgers["Beta Traders"], ledgers["Furniture"]} & {row["ledger_account_id"] for row in accepted}
+    ask = head_model.suggest
+
+    def saved_by_hand_meanwhile(pack, ledger):
+        client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": furniture, "line_code": "BS.CA.INV"})
+        return ask(pack, ledger)
+
+    monkeypatch.setattr(head_model, "suggest", saved_by_hand_meanwhile)
+    assert _suggest_heads(headers, engagement_id, monkeypatch)["mapped"] == 1
+    assert (_heads(engagement_id)[beta], _heads(engagement_id)[furniture]) == (("PL.EX.EMP", "model"), ("BS.CA.INV", "manual"))
+
+    # The model is no authority: another head needs no reason. The rules' one-click accept still cannot take the model's.
+    assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": beta, "line_code": "PL.EX.OEX"}).status_code == 200
+    assert _heads(engagement_id)[beta] == ("PL.EX.OEX", "manual")
     assert client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["model"]}).status_code == 422
 
-    # Taking it is recorded as the model's; choosing another head needs no reason, the model is no authority.
-    assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": ledgers["Beta Traders"], "line_code": "PL.EX.EMP"}).status_code == 200
-    assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": ledgers["Furniture"], "line_code": "BS.CA.INV"}).status_code == 200
+
+def test_heads_the_model_gave_before_it_stopped_are_mapped(monkeypatch):
+    headers = _register()
+    engagement_id, ledgers = _setup(headers)
+    _regroup(ledgers, {"Beta Traders": ["PTEB", "Expense"], "Furniture": ["Stores Dept"]})
+    _fake_model(monkeypatch, {"Beta Traders": "Employee benefits expense", "Furniture": "Property, Plant and Equipment"})
+    monkeypatch.setattr(financials, "SUGGEST_BATCH", 1)
+    ask, answered = head_model.suggest, []
+
+    def stops_after_one(pack, ledger):
+        if answered:
+            raise head_model.HeadModelUnavailable("The suggestion model stopped answering.")
+        answered.append(ledger["id"])
+        return ask(pack, ledger)
+
+    monkeypatch.setattr(head_model, "suggest", stops_after_one)
+    with pytest.raises(HTTPException) as stopped:
+        _suggest_heads(headers, engagement_id, monkeypatch)
+    assert stopped.value.status_code == 503
+    assert [ledger for ledger, (_code, source) in _heads(engagement_id).items() if source == "model"] == answered
+
+    # Heads left as suggestions, as runs before this did, are mapped by the next run without asking again.
     with TestingSessionLocal() as db:
-        sources = {row.ledger_account_id: row.mapping_source for row in db.query(AccountMapping).filter_by(engagement_id=engagement_id)}
-    assert (sources[ledgers["Beta Traders"]], sources[ledgers["Furniture"]]) == ("model", "manual")
+        db.query(AccountMapping).filter_by(engagement_id=engagement_id).delete()
+        db.query(BackgroundJob).update({"status": "failed"})
+        db.commit()
+    monkeypatch.setattr(head_model, "suggest", lambda pack, ledger: None if ledger["id"] not in answered else pytest.fail("asked twice"))
+    assert _suggest_heads(headers, engagement_id, monkeypatch) == {"mapped": 1, "unsure": 1, "left": 0}
 
 
 def test_head_suggestions_need_the_model_a_writer_and_the_right_firm(monkeypatch):

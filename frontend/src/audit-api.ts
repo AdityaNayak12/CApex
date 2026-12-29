@@ -1097,7 +1097,7 @@ export function startFsSuggestions(baseUrl: string, authFetch: AuthFetch, engage
 export async function followFsSuggestions(baseUrl: string, authFetch: AuthFetch, statusUrl: string, signal: AbortSignal) {
   const response = await followJob((path) => authFetch(endpoint(baseUrl, path), { signal }), statusUrl);
   if (!response.ok) throw await failure(response);
-  return response.json() as Promise<{ suggested: number; unsure: number; left: number }>;
+  return response.json() as Promise<{ mapped: number; unsure: number; left: number }>;
 }
 
 export function listFsAdjustments(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
