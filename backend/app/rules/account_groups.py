@@ -136,6 +136,11 @@ def account_group_path(hierarchy_records: list[dict] | list[str] | None) -> list
     return path or None
 
 
+def knows_reserved_names(path: list | None) -> bool:
+    """True for a hierarchy read from Tally, which names the reserved group behind a renamed one. A trial balance's cannot."""
+    return any(isinstance(item, dict) and "reserved_name" in item for item in path or [])
+
+
 def account_in_group(account, *groups: str) -> bool:
     """
     True when the account sits in any of the given groups at any level of its hierarchy.
@@ -148,7 +153,7 @@ def account_in_group(account, *groups: str) -> bool:
     getter = account.get if isinstance(account, dict) else lambda key, default=None: getattr(account, key, default)
     path = getter("group_path", None) or []
     if path:
-        knows_reserved = any(isinstance(item, dict) and "reserved_name" in item for item in path)
+        knows_reserved = knows_reserved_names(path)
         for item in path:
             record = item if isinstance(item, dict) else {"name": item}
             candidate = record.get("reserved_name") if knows_reserved else record.get("name")
