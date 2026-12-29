@@ -159,11 +159,15 @@ def account_in_group(account, *groups: str) -> bool:
     return _canonical_group(getter("group_name", None)) in wanted
 
 
-def account_group_text(account) -> str:
+def account_group_names(account) -> list[str]:
     """Direct group plus every group name in the chain, for substring heuristics."""
     getter = account.get if isinstance(account, dict) else lambda key, default=None: getattr(account, key, default)
     parts = [str(getter("group_name", None) or "")]
     for item in getter("group_path", None) or []:
         record = item if isinstance(item, dict) else {"name": item}
         parts += [str(record.get("name") or ""), str(record.get("reserved_name") or "")]
-    return " ".join(part for part in parts if part)
+    return [part for part in parts if part]
+
+
+def account_group_text(account) -> str:
+    return " ".join(account_group_names(account))
