@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 from app.ingestion.gst_returns import TAX_HEADS, _filled, _key, _money
 
@@ -63,6 +63,25 @@ def _amount(value: Any, where: str) -> Decimal:
     return _money(f"-{text[:-1]}" if text.endswith("-") else text, where)  # SAP writes the minus sign last
 
 
+def _items(values: Sequence[Sequence[Any]], header: int, columns: Mapping[str, int], number_field: str, unnumbered: list[int]) -> Iterator[tuple[int, dict[str, Any], dict[str, str], dict[str, Decimal]]]:
+    """Each item row as (sheet row, cells, texts, amounts); rows without a document number go to unnumbered."""
+    for number, cells in enumerate(values[header + 1:], start=header + 2):
+        if not _filled(cells):
+            continue
+        item = {field: cells[index] if index < len(cells) else None for field, index in columns.items()}
+        if not _text(item[number_field]):
+            unnumbered.append(number)
+            continue
+        text = {field: _text(value).upper() if field.endswith("gstin") else _text(value) for field, value in item.items()}
+        amounts = {field: _amount(item.get(field), f"SAP register row {number} {field}") for field in ("taxable_amount", *_TAXES)}
+        amounts["sgst"] += amounts.pop("utgst")
+        yield number, item, text, amounts
+
+
+def _unnumbered_note(rows: list[int], what: str) -> list[str]:
+    return [f"{len(rows)} row(s) without {what} number were not read (first: row {rows[0]})."] if rows else []
+
+
 def parse_purchase_register(values: Sequence[Sequence[Any]], header: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """One row per SAP document, in 2B terms (credit notes positive)."""
     names = {**_REQUIRED, **_OPTIONAL}
@@ -72,20 +91,8 @@ def parse_purchase_register(values: Sequence[Sequence[Any]], header: int) -> tup
             columns.setdefault(names[_key(heading)], index)
     documents: dict[tuple[str, ...], dict[str, Any]] = {}
     ledgers: dict[tuple[str, ...], list[str]] = {}
-    unnumbered = []
-    for number, cells in enumerate(values[header + 1:], start=header + 2):
-        if not _filled(cells):
-            continue
-        item = {field: cells[index] if index < len(cells) else None for field, index in columns.items()}
-        if not _text(item["voucher_number"]):
-            unnumbered.append(number)
-            continue
-        text = {field: _text(value) for field, value in item.items()}
-        for field in ("gstin", "receiver_gstin"):
-            text[field] = text[field].upper()
-        where = f"SAP register row {number}"
-        amounts = {field: _amount(item.get(field), f"{where} {field}") for field in ("taxable_amount", *_TAXES)}
-        amounts["sgst"] += amounts.pop("utgst")
+    unnumbered: list[int] = []
+    for number, item, text, amounts in _items(values, header, columns, "voucher_number", unnumbered):
         key = tuple(text.get(field, "") for field in _DOCUMENT)
         document = documents.get(key)
         if document is None:
@@ -109,7 +116,4 @@ def parse_purchase_register(values: Sequence[Sequence[Any]], header: int) -> tup
         reverse_charge = document["reverse_charge"].upper().startswith("Y")
         document["invoice_value"] = document["taxable_amount"] + (Decimal("0") if reverse_charge else document["tax_amount"])
         document["taxable_ledger"] = ", ".join(ledgers[key])
-    notes = []
-    if unnumbered:
-        notes.append(f"{len(unnumbered)} row(s) without a document number were not read (first: row {unnumbered[0]}).")
-    return list(documents.values()), {"source_family": SOURCE_FAMILY, "receiver_gstins": dict(Counter(row["receiver_gstin"] for row in documents.values())), "notes": notes}
+    return list(documents.values()), {"source_family": SOURCE_FAMILY, "receiver_gstins": dict(Counter(row["receiver_gstin"] for row in documents.values())), "notes": _unnumbered_note(unnumbered, "a document")}
