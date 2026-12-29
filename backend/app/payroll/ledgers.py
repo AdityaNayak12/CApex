@@ -4,7 +4,7 @@ and group (a user mapping overrides this)."""
 import re
 from typing import Any
 
-from app.rules.account_groups import TALLY_GROUPS_NORMAL_BALANCES, account_in_group
+from app.rules.account_groups import TALLY_GROUPS_NORMAL_BALANCES, account_in_group, knows_reserved_names
 
 LIABILITY_GROUPS = ("Current Liabilities", "Duties & Taxes", "Provisions")
 EXPENSE_GROUPS = ("Direct Expenses", "Indirect Expenses")
@@ -25,7 +25,7 @@ def _side(account: Any) -> str | None:
         return "liability"
     if account_in_group(account, *EXPENSE_GROUPS):
         return "expense"
-    if account.group_path or account_in_group(account, *TALLY_GROUPS_NORMAL_BALANCES):
+    if knows_reserved_names(account.group_path) or account_in_group(account, *TALLY_GROUPS_NORMAL_BALANCES):
         return None  # a known group that holds neither
     return "liability" if PAYABLE.search(f"{account.name or ''} {account.group_name or ''}") else "expense"
 

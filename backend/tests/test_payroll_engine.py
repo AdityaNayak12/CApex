@@ -278,6 +278,15 @@ def test_payable_ledgers_are_recognised_with_dots_and_spaces():
     assert {role(name) for name in ("PPF Account", "Step Fund", "TDS Payable", "Profession Tax", "UPF Dues", "Design Dues")} == {None}
 
 
+def test_a_trial_balances_own_group_names_leave_the_ledger_name_to_decide():
+    def role(name, *groups):
+        return payroll_role(LedgerAccount(name=name, group_name=groups[0], group_path=[{"name": group} for group in groups]))
+
+    assert role("PF Payable", "Statutory Dues", "Liabilities") == "pf_payable"
+    assert role("PF Contribution", "Employee Cost", "Expenses") == "pf_expense"
+    assert role("PF Deposit", "Deposits", "Current Assets") is None
+
+
 def test_a_trial_balance_is_compared_for_the_year():
     challan = [("2027-03", "T1", "13/04/2027", 1800, 4175)]
     tb = {"basis": "trial_balance", "opening_payable": Decimal("4000"), "closing_payable": Decimal("4175"), "period_months": ["2027-02", "2027-03"]}
