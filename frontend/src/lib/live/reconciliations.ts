@@ -63,12 +63,12 @@ export const RECON_GUIDES: Record<ReconciliationKind, ReconGuide> = {
   gst_2b_purchases: {
     source: "GSTR-2B Excel from the GST portal (Returns Dashboard → GSTR-2B → Download Excel). Pick all months together.",
     books: "Taken from the purchase vouchers imported from Tally: supplier GSTIN from the party ledger, invoice number and date from the voucher's supplier invoice reference. One or more purchase registers (Excel / CSV), e.g. one per quarter, can be uploaded instead. A SAP GST purchase register is read as exported; it is in whole rupees, so set the amount tolerance to 1 or more.",
-    matchedOn: "Supplier GSTIN + invoice number (leading zeros ignored), then invoice value within the amount tolerance.",
+    matchedOn: "Supplier GSTIN + invoice number (leading zeros ignored), then invoice value within the amount tolerance. Where the books have no GSTIN: party name with the number or the amount, then invoice number with the amount, then an amount left over on both sides, shown with a note.",
   },
   gstr1_sales: {
     source: "GSTR-1 Excel / CSV export from the GST portal. A filed GSTR-1 PDF is read and its table totals shown, but not matched line by line.",
     books: "Taken from the sales vouchers imported from Tally: B2B and large B2C invoices for an export; for a filed GSTR-1 PDF, the table totals (4A, 5 + 7, 8, 9B) worked out from the books and shown beside the return. A sales register can be uploaded instead; a SAP GST sales register is read as exported.",
-    matchedOn: "Customer GSTIN + invoice number, then invoice value within the amount tolerance.",
+    matchedOn: "Customer GSTIN + invoice number, then invoice value within the amount tolerance. Where the books have no GSTIN: party name with the number or the amount, then invoice number with the amount, then an amount left over on both sides, shown with a note.",
   },
   gstr3b_books: {
     source: "Filed GSTR-3B PDF from the GST portal (its table figures are read and shown), or a CSV / XLSX summary to match.",
@@ -100,6 +100,9 @@ export const RECON_GUIDES: Record<ReconciliationKind, ReconGuide> = {
 // What the server left out of a file or could not check in it.
 export const fileNotes = (r: Reconciliation): Array<{ file: string; notes: string[] }> =>
   r.sources.flatMap((s) => (Array.isArray(s.evidence_reference?.notes) && s.evidence_reference.notes.length ? [{ file: s.original_filename, notes: s.evidence_reference.notes.map(String) }] : []));
+
+// Pairs that rest on the amount alone, because a GSTIN is missing and neither the name nor the invoice number agrees.
+export const matchNotes = (r: Reconciliation): string[] => r.matches.flatMap((m) => (typeof m.comparison?.note === "string" ? [m.comparison.note] : []));
 
 // A PDF source is kept as evidence: nothing is matched, so the matched / exceptions state is the reviewer's call.
 export const isEvidenceOnly = (r: Reconciliation): boolean => sourcesOf(r, "statutory").some((s) => s.validation_status === "evidence_only");

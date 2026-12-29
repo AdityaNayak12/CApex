@@ -12,7 +12,8 @@ import hashlib
 import io
 import json
 import re
-from collections import defaultdict
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -462,8 +463,8 @@ def _gst_candidates(source: Mapping[str, Any], targets: Sequence[Mapping[str, An
             return True
         if other in source_keys:
             return False
-        if not gstin or not other_gstin:  # one side names its supplier and the other does not: the amount alone is not enough
-            return gstin == other_gstin or not number or not other_number or number == other_number
+        if not gstin or not other_gstin:  # one side has no GSTIN: _pair_without_gstin decides, once every GSTIN is matched
+            return gstin == other_gstin
         if gstin[2:12] == other_gstin[2:12]:  # same PAN: the supplier's GSTIN in another state
             return True
         return number == other_number and abs(_amount(source, kind) - _amount(target, kind)) <= amount_tolerance
@@ -473,6 +474,76 @@ def _gst_candidates(source: Mapping[str, Any], targets: Sequence[Mapping[str, An
         return kept
     unzeroed = [i for i in loose.get((gstin, _loose_number(source)), ()) if i not in consumed and may_pair(i)] if gstin else []
     return unzeroed or kept
+
+
+def _party_name(row: Mapping[str, Any]) -> str:
+    name = _text(_pick(row, ("supplier_name", "supplier", "customer", "vendor"))).upper()
+    return _norm(re.sub(r"\b(M/S|MESSRS|PVT|PRIVATE|LTD|LIMITED)\b", " ", name))
+
+
+def _pair_without_gstin(source: Sequence[Mapping[str, Any]], target: Sequence[Mapping[str, Any]], found: list[list[int]], consumed: set[int], kind: str, amount_tolerance: Decimal) -> None:
+    """Fill found for rows where one side has no GSTIN: the party's name first, then the invoice number, then an amount left over on both sides.
+
+    Many suppliers use numbers like "12", so without the name a number counts only when the amount agrees too.
+    """
+    near = max(amount_tolerance, Decimal("1"))  # books are often in whole rupees
+    amounts = [_amount(row, kind) for row in target]
+    names, numbers = defaultdict(list), defaultdict(list)
+    for index, row in enumerate(target):
+        names[_party_name(row)].append(index)
+        numbers[_loose_number(row)].append(index)
+
+    def free(row: Mapping[str, Any], indexes: Iterable[int]) -> list[int]:
+        return [i for i in indexes if i not in consumed and bool(_norm(row.get("gstin"))) != bool(_norm(target[i].get("gstin")))]
+
+    def close(row: Mapping[str, Any], indexes: Iterable[int]) -> list[int]:
+        return [i for i in indexes if abs(_amount(row, kind) - amounts[i]) <= near]
+
+    def by_name_and_number(row: Mapping[str, Any]) -> list[int]:
+        number = _loose_number(row)
+        return [i for i in names.get(_party_name(row), ()) if number and _loose_number(target[i]) == number]
+
+    steps = (
+        (_party_name, by_name_and_number),
+        (_party_name, lambda row: close(row, names.get(_party_name(row), ()))),
+        (_loose_number, lambda row: close(row, numbers.get(_loose_number(row), ()))),
+    )
+    for present, candidates in steps:
+        for index, row in enumerate(source):
+            if found[index] or not present(row):
+                continue
+            found[index] = free(row, candidates(row))
+            if len(found[index]) == 1:
+                consumed.add(found[index][0])
+
+    # The amount alone: only where it is the one such amount left on each side, and the taxable value and tax agree as well.
+    left = sorted((amounts[i], i) for i in range(len(target)) if i not in consumed and amounts[i] and not _norm(target[i].get("gstin")))
+    fits: dict[int, list[int]] = {}
+    for index, row in enumerate(source):
+        amount = _amount(row, kind)
+        if found[index] or not amount or not _norm(row.get("gstin")):
+            continue
+        fits[index] = [i for _, i in left[bisect_left(left, (amount - amount_tolerance, -1)):bisect_right(left, (amount + amount_tolerance, len(target)))]]
+    wanted = Counter(i for hits in fits.values() for i in hits)
+    for index, hits in fits.items():
+        if len(hits) == 1 and wanted[hits[0]] == 1 and not _compare(source[index], target[hits[0]], kind, amount_tolerance=amount_tolerance):
+            found[index] = hits
+            consumed.add(hits[0])
+
+
+def _amount_only_note(source: Mapping[str, Any], target: Mapping[str, Any]) -> dict[str, str]:
+    """A note for a pair that rests on the amount: a GSTIN is missing, and neither the name nor the invoice number agrees."""
+    if _norm(source.get("gstin")) and _norm(target.get("gstin")):
+        return {}
+    if any(value(source) and value(source) == value(target) for value in (_party_name, _loose_number)):
+        return {}
+
+    def label(row: Mapping[str, Any]) -> str:
+        name = _pick(row, ("supplier_name", "supplier", "customer", "vendor", "gstin")) or "an unnamed party"
+        voucher = _text(row.get("voucher_number"))
+        return f"{name}, invoice {_pick(row, ('invoice_number', 'invoice_no')) or 'without a number'}{f', voucher {voucher}' if voucher else ''}"
+
+    return {"note": f"{label(source)} was matched to {label(target)} in the books on the amount only."}
 
 
 def _compare(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, *, amount_tolerance: Decimal) -> list[tuple[str, str]]:
@@ -566,11 +637,18 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
     source_total = sum((_amount(row, kind) for row in source), Decimal("0"))
     matched_total = Decimal("0")
     exception_total = Decimal("0")
+    found: list[list[int]] = []
     for index, row in enumerate(source):
-        amount = _amount(row, kind)
         candidates = _candidate_rows(row, target, index, kind, amount_tolerance, consumed, target_identifiers)
         if is_gst:
             candidates = _gst_candidates(row, target, candidates, kind, amount_tolerance, source_keys, loose, consumed)
+        if len(candidates) == 1:
+            consumed.add(candidates[0])
+        found.append(candidates)
+    if is_gst:
+        _pair_without_gstin(source, target, found, consumed, kind, amount_tolerance)
+    for row, candidates in zip(source, found):
+        amount = _amount(row, kind)
         if len(candidates) > 1:
             exceptions.append(ExceptionItem("DUPLICATE", (row["row_id"],), tuple(target[i]["row_id"] for i in candidates), amount, "More than one target row has the same normalized identity." , dict(evidence_reference or {})))
             exception_total += amount
@@ -579,9 +657,7 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
             exceptions.append(ExceptionItem("MISSING", (row["row_id"],), (), amount, "No target row matched the normalized identity within configured tolerances.", dict(evidence_reference or {})))
             exception_total += amount
             continue
-        target_index = candidates[0]
-        consumed.add(target_index)
-        target_row = target[target_index]
+        target_row = target[candidates[0]]
         differences = _compare(row, target_row, kind, amount_tolerance=amount_tolerance)
         if differences:
             first = True
@@ -591,7 +667,7 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
             exception_total += amount
             continue
         book_amount = _amount(target_row, kind)
-        matches.append(MatchItem((row["row_id"],), (target_row["row_id"],), amount, book_amount, amount - book_amount, {"identity": _identifier(row, kind) or "row_order"}, journal_line_id=_journal_line_id(target_row)))
+        matches.append(MatchItem((row["row_id"],), (target_row["row_id"],), amount, book_amount, amount - book_amount, {"identity": _identifier(row, kind) or "row_order", **(_amount_only_note(row, target_row) if is_gst else {})}, journal_line_id=_journal_line_id(target_row)))
         matched_total += amount
     for index, row in enumerate(target):
         if index not in consumed:
@@ -1190,10 +1266,10 @@ def to_xlsx(reconciliation: Any) -> bytes:
         ))
 
     sheet = book.create_sheet("Matched")
-    _append(sheet, ("Party", "Document", "Date", "Source amount", "Books amount", "Difference"))
+    _append(sheet, ("Party", "Document", "Date", "Source amount", "Books amount", "Difference", "Note"))
     for match in reconciliation.matches:
         ref_row = find("statutory", match.source_row_ids) or find("book", match.book_row_ids)
-        _append(sheet, (_pick(ref_row, _PARTY_KEYS), _pick(ref_row, _DOC_KEYS), _pick(ref_row, _DATE_KEYS), _number(match.source_amount), _number(match.book_amount), _number(match.amount_difference)))
+        _append(sheet, (_pick(ref_row, _PARTY_KEYS), _pick(ref_row, _DOC_KEYS), _pick(ref_row, _DATE_KEYS), _number(match.source_amount), _number(match.book_amount), _number(match.amount_difference), (match.comparison or {}).get("note")))
 
     buffer = io.BytesIO()
     book.save(buffer)
