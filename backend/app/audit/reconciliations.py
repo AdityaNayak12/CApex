@@ -800,7 +800,7 @@ def parse_reconciliation_file(filename: str, content: bytes) -> tuple[list[dict[
             raise ValueError("XLSX file could not be opened or is corrupt") from exc
         try:
             if gst_returns.is_gstr2b_workbook(workbook):
-                portal_rows, portal_metadata = gst_returns.parse_gstr2b_workbook(workbook)
+                portal_rows, portal_metadata = gst_returns.parse_gstr2b_workbook(workbook, filename)
                 normalized = [_canonical_row(row, index, "source") for index, row in enumerate(portal_rows)]
                 return normalized, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "validated", {"row_count": len(normalized), "content_sha256": digest, **portal_metadata}, content
             sheet = workbook.active
