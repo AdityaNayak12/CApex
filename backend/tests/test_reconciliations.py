@@ -308,6 +308,64 @@ def test_leading_zeros_do_not_matter_for_one_supplier_and_an_exact_number_comes_
     assert _pairs(result) == {"s1": "b1"}
 
 
-def test_an_equal_amount_alone_does_not_pair_a_supplier_with_a_row_that_has_no_gstin():
-    result = match_gst([_row("s1", S1, "282", "4550")], [_row("b1", "", "1521", "4550")])
+def _named(row_id, gstin, name, number, amount):
+    return {**_row(row_id, gstin, number, amount), "supplier_name" if gstin else "supplier": name}
+
+
+def _codes(result):
+    return {(item.code, item.source_row_ids, item.book_row_ids) for item in result.exceptions}
+
+
+def test_a_short_invoice_number_does_not_pair_a_supplier_with_rows_that_have_no_gstin():
+    # One supplier's invoice 12 is not every other supplier's invoice 12.
+    result = match_gst(
+        [_named("s1", S1, "Alpha Mills", "12", "1180")],
+        [_named("b1", "", "", "12", "40000"), _named("b2", "", "Beta Carriers", "12", "70000")],
+    )
+    assert _codes(result) == {("MISSING", ("s1",), ()), ("EXTRA_BOOK_ROW", (), ("b1",)), ("EXTRA_BOOK_ROW", (), ("b2",))}
+
+
+def test_without_a_gstin_the_name_comes_first_then_the_number_then_the_amount():
+    result = match_gst(
+        [_named("amount", S1, "Third Party", "77", "500"), _named("number", S2, "Second Party", "12", "500"), _named("name", S1, "First Party Pvt. Ltd.", "12", "500")],
+        [_named("b1", "", "Someone Else", "99", "500"), _named("b2", "", "", "12", "500"), _named("b3", "", "M/s First Party Private Limited", "12", "500")],
+    )
+    assert _pairs(result) == {"name": "b3", "number": "b2", "amount": "b1"} and not result.exceptions
+    # Only the pair that rests on the amount carries a note, and the note names both sides.
+    notes = {match.source_row_ids[0]: match.comparison.get("note") for match in result.matches}
+    assert notes["name"] is None and notes["number"] is None
+    assert all(text in notes["amount"] for text in ("Third Party", "77", "Someone Else", "99"))
+
+
+def test_a_named_row_without_a_gstin_still_shows_its_difference():
+    result = match_gst([_named("s1", S1, "Gamma Tools", "87", "1180")], [_named("b1", "", "GAMMA TOOLS", "87", "1080")])
+    assert _codes(result) == {("AMOUNT_MISMATCH", ("s1",), ("b1",))}
+
+
+def test_a_row_with_the_same_gstin_is_taken_before_one_without():
+    result = match_gst([_named("s1", S1, "First Party", "12", "500")], [_named("b1", "", "First Party", "12", "500"), _named("b2", S1, "First Party", "12", "500")])
+    assert _pairs(result) == {"s1": "b2"} and "note" not in result.matches[0].comparison
+
+
+@pytest.mark.parametrize(("source", "book"), [
+    (["500"], ["500", "500"]),
+    (["500", "500"], ["500"]),
+    (["0"], ["0"]),
+])
+def test_an_amount_that_is_not_the_only_one_left_pairs_nothing(source, book):
+    result = match_gst(
+        [_named(f"s{i}", S1, "Supplier", f"A{i}", amount) for i, amount in enumerate(source)],
+        [_named(f"b{i}", "", "Other", f"B{i}", amount) for i, amount in enumerate(book)],
+    )
     assert not result.matches and {item.code for item in result.exceptions} == {"MISSING", "EXTRA_BOOK_ROW"}
+
+
+def test_an_amount_alone_does_not_pair_when_the_tax_differs():
+    source = {**_named("s1", S1, "Supplier", "A1", "1180"), "taxable_amount": "1000", "tax_amount": "180"}
+    book = {**_named("b1", "", "Other", "B1", "1180"), "taxable_amount": "1123.81", "tax_amount": "56.19"}
+    assert not match_gst([source], [book]).matches
+
+
+def test_an_amount_alone_leaves_a_row_that_has_another_gstin():
+    result = match_gst([_row("s1", S1, "A1", "500")], [_row("b1", S2, "B1", "500")])
+    assert not result.matches

@@ -505,3 +505,27 @@ def test_export_shows_the_amounts_each_exception_compared():
         ("INV-1", "AMOUNT_MISMATCH", 141.6, 118.0),
         ("INV-2", "TAXABLE_MISMATCH", 147.0, 124.58),
     }
+
+
+def test_an_amount_only_match_is_returned_and_exported_with_its_note():
+    import io
+
+    from openpyxl import load_workbook
+
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = client.post(
+        f"/engagements/{engagement_id}/reconciliations",
+        headers=headers,
+        json={
+            "kind": "gst_2b_purchases",
+            "source_rows": [{"row_id": "s1", "gstin": "27AAAAA0000A1Z5", "supplier_name": "Delta Services", "invoice_number": "501", "total_amount": "118"}],
+            "book_rows": [{"row_id": "b1", "gstin": "", "supplier": "", "invoice_number": "OTHER", "voucher_number": "V7", "total_amount": "118"}],
+        },
+    )
+    assert created.status_code == 201, created.text
+    note = "Delta Services, invoice 501 was matched to an unnamed party, invoice OTHER, voucher V7 in the books on the amount only."
+    assert [match["comparison"]["note"] for match in created.json()["matches"]] == [note]
+    response = client.get(f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/export", headers=headers)
+    header, row = load_workbook(io.BytesIO(response.content))["Matched"].iter_rows(values_only=True)
+    assert dict(zip(header, row))["Note"] == note

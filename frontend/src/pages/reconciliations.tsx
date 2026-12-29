@@ -32,6 +32,7 @@ import {
   exceptionRows,
   groupReconRows,
   fileNotes,
+  matchNotes,
   isEvidenceOnly,
   needsBooksFile,
   TALLY_BOOK_KINDS,
@@ -533,6 +534,7 @@ export function ReconDetailPage() {
   const row = useMemo(() => (recon ? reconRow(recon) : null), [recon]);
   const exceptions = useMemo(() => (recon ? exceptionRows(recon) : []), [recon]);
   const reasons = useMemo(() => (recon ? exceptionReasonCounts(recon) : []), [recon]);
+  const amountOnly = useMemo(() => (recon ? matchNotes(recon) : []), [recon]);
 
   if (!activeEngagement || reconId === null || !recon || !row) {
     return (
@@ -686,6 +688,18 @@ export function ReconDetailPage() {
           </div>
         </Card>
       ))}
+
+      {amountOnly.length > 0 && (
+        <Card className="mb-4 border-high/50">
+          <div className="text-[12px]">
+            <div className="font-semibold">Matched on amount only: check {amountOnly.length === 1 ? "this pair" : `these ${amountOnly.length} pairs`}</div>
+            <div className="text-muted-foreground">A GSTIN is missing, and neither the name nor the invoice number agrees. Make sure each pair is the same invoice.</div>
+            <ul className="mt-1 list-disc space-y-1 pl-4 text-muted-foreground wrap-anywhere">
+              {amountOnly.map((note) => <li key={note}>{note}</li>)}
+            </ul>
+          </div>
+        </Card>
+      )}
 
       {canWrite && needsBooksFile(recon) && (
         <Card className="mb-4 border-high/50">
