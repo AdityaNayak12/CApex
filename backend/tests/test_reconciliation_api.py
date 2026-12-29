@@ -527,3 +527,32 @@ def test_an_amount_only_match_is_returned_and_exported_with_its_note():
     response = client.get(f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/export", headers=headers)
     header, row = load_workbook(io.BytesIO(response.content))["Matched"].iter_rows(values_only=True)
     assert dict(zip(header, row))["Note"] == note
+
+
+def test_purchases_a_gstr2b_never_lists_are_exported_on_their_own_sheet():
+    import io
+
+    from openpyxl import load_workbook
+
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = client.post(
+        f"/engagements/{engagement_id}/reconciliations",
+        headers=headers,
+        json={
+            "kind": "gst_2b_purchases",
+            "source_rows": [{"row_id": "s1", "gstin": "27AAAAA0000A1Z5", "invoice_number": "INV-1", "total_amount": "118"}],
+            "book_rows": [{"row_id": f"b{i}", "gstin": "", "supplier": f"Grower {i}", "invoice_number": f"G{i}", "voucher_number": f"V{i}", "invoice_date": "2025-05-01",
+                           "taxable_amount": "100", "tax_amount": "5", "invoice_value": "100", "reverse_charge": "YES"} for i in range(2)],
+        },
+    )
+    assert created.status_code == 201, created.text
+    response = client.get(f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/export", headers=headers)
+    book = load_workbook(io.BytesIO(response.content))
+    row = next(row for row in book["Exceptions"].iter_rows(min_row=2, values_only=True) if row[0] == "NOT_IN_GSTR2B")
+    assert row[3:8] == (None, "2 purchases", None, 200, None)
+    assert list(book["Not in GSTR-2B"].iter_rows(values_only=True)) == [
+        ("Supplier", "Document", "Date", "Taxable value", "Tax", "Books ledger", "Books voucher"),
+        ("Grower 0", "G0", "2025-05-01", 100, 5, None, "V0"),
+        ("Grower 1", "G1", "2025-05-01", 100, 5, None, "V1"),
+    ]
