@@ -414,7 +414,7 @@ export default function FinancialsPage() {
       )}
 
       <div className="grid gap-4 @lg:grid-cols-2 @5xl:grid-cols-4">
-        <Stat label="Ledgers to map" value={counts.unmapped} tone={counts.unmapped ? "high" : "success"} sub={counts.bulkReady ? `${counts.bulkReady} match last year or a Tally group` : canWrite && counts.unmapped ? "Tick ledgers to map several at once" : undefined} />
+        <Stat label="Ledgers to map" value={counts.unmapped} tone={counts.unmapped ? "high" : "success"} sub={counts.bulkReady ? `${counts.bulkReady} match last year or a known group` : canWrite && counts.unmapped ? "Tick ledgers to map several at once" : undefined} />
         <Stat label="Profit for the year" value={statements ? amount(statements.profit.profit_for_the_year) : "—"} sub={!statements ? statementsHint : statements.prior_profit ? `last year ${amount(statements.prior_profit.profit_for_the_year)}` : undefined} />
         <Stat label="Adjustments" value={adjustments.length} sub={`${adjustments.filter((a) => a.kind === "proposed").length} proposed`} />
         <Stat label="Release checks" value={statements ? (statements.ready ? "All pass" : `${failing.length} failing`) : "—"} tone={statements?.ready ? "success" : "high"} sub={!statements ? statementsHint : drafts.length ? `latest draft v${drafts[drafts.length - 1].version}` : "No draft released"} />
@@ -447,7 +447,7 @@ export default function FinancialsPage() {
           action={
             canWrite && counts.bulkReady > 0 && (
               <button onClick={() => void saveMappings("Suggestions accepted", () => acceptFsSuggestions(BASE_URL, authFetch, engagementId, ["carry_forward", "reserved_group"]).then((r) => r.accepted))} disabled={busy} className="flex items-center gap-1.5 text-[12px] font-semibold text-teal disabled:opacity-50">
-                <CheckCheck className="size-4" /> Accept {counts.bulkReady} last-year and Tally-group suggestions
+                <CheckCheck className="size-4" /> Accept {counts.bulkReady} last-year and group suggestions
               </button>
             )
           }
@@ -465,7 +465,7 @@ export default function FinancialsPage() {
                   setMappingQuery(ev.target.value);
                   setMappingPage(1);
                 }}
-                placeholder="Search by ledger, Tally group or head"
+                placeholder="Search by ledger, group or head"
                 className={`${inputCls} w-full`}
               />
             </div>

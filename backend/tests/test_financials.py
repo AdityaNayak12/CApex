@@ -269,6 +269,40 @@ def test_suggestions_match_whole_words_and_groups(name, group, expected):
     assert engine.suggest_line({"name": name, "group_path": _reserved(group)}, PACK) == expected
 
 
+@pytest.mark.parametrize("name,groups,expected", [  # groups closest first
+    ("Lathe", ["Property, Plant & Equipment", "Non-Current Assets"], ("BS.NCA.PPE", "reserved_group")),  # captions, however spelt
+    ("ICICI", ["Long term borrowings"], ("BS.NCL.LTB", "reserved_group")),
+    ("DTL", ["Deferred Tax Liabilities"], ("BS.NCL.DTL", "reserved_group")),
+    ("Basic Salary", ["Employee Cost", "Indirect Expenses"], ("PL.EX.EMP", "keyword")),  # a level above opens the keywords
+    ("Lathe", ["Machinery", "Fixed Assets"], ("BS.NCA.PPE", "reserved_group")),
+    ("HDFC", ["Bank", "Current Assets"], ("BS.CA.CCE", "reserved_group")),
+    ("HDFC", ["Bank", "Secured Loans"], ("BS.NCL.LTB", "reserved_group")),  # the lender, not a bank balance
+    ("HDFC", ["Bank Balances", "Current Assets"], (None, "none")),  # not known, and Current Assets is too broad to say
+    ("Prepaid Rent", ["Current Assets"], ("BS.CA.OCA", "reserved_group")),
+    ("Basic Salary", ["Payroll", "Expenses"], ("PL.EX.EMP", "keyword")),
+    ("Salary Consultants", ["Expenses", "Sundry Creditors"], ("BS.CL.TP", "reserved_group")),  # creditors for expenses
+])
+def test_suggestions_read_every_group_level_of_a_trial_balance(name, groups, expected):
+    assert engine.suggest_line({"name": name, "group_path": [{"name": group} for group in groups]}, PACK) == expected
+
+
+@pytest.mark.parametrize("name,account_type,expected", [
+    ("Kotak 4410", "Bank", ("BS.CA.CCE", "reserved_group")),
+    ("Delivery Van", "Fixed Asset", ("BS.NCA.PPE", "reserved_group")),
+    ("Late Fee Income", "Other Income", ("PL.IN.OI", "reserved_group")),
+    ("Depreciation Expense", "Expense", ("PL.EX.DEP", "keyword")),
+    ("Telephone Expense", "Expense", (None, "none")),
+    ("Interest Income", "Income", (None, "none")),  # may share the type with sales
+])
+def test_suggestions_know_zoho_account_types(name, account_type, expected):
+    assert engine.suggest_line({"name": name, "group_name": account_type}, PACK) == expected
+
+
+def test_a_clients_own_group_in_tally_still_takes_the_group_above_it():
+    path = [{"name": "Prepaid", "reserved_name": ""}, {"name": "Current Assets", "reserved_name": "Current Assets"}]
+    assert engine.suggest_line({"name": "Insurance", "group_path": path}, PACK) == ("BS.CA.OCA", "reserved_group")
+
+
 def test_drafts_compare_and_feed_the_workpapers():
     headers = _register("manager")
     engagement_id, ids = _setup(headers)

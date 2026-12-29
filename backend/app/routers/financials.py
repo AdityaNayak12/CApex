@@ -283,7 +283,7 @@ def put_mappings(engagement_id: int, payload: BulkMappingInput, db: Session = De
 
 @router.post("/engagements/{engagement_id}/financials/mapping/accept")
 def accept_suggestions(engagement_id: int, payload: BulkAcceptInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Bulk-accept carry-forward and Tally-group suggestions; the reviewer picks the ledgers for the rest."""
+    """Bulk-accept carry-forward and group suggestions; the reviewer picks the ledgers for the rest."""
     engagement = _engagement(db, engagement_id, current_user)
     require_role(current_user, *WRITE_ROLES)
     require_mutable_engagement(engagement)

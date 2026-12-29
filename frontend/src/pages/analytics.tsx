@@ -371,7 +371,7 @@ export default function AnalyticsPage() {
             )}
           </Card>
 
-          <Card className="@5xl:col-span-2" title="Mapping exceptions" action={<div className="flex items-center gap-2">{canWrite && bulkReady > 0 && <button onClick={acceptAll} disabled={saving !== null} className={btnCls}>{saving === -1 ? "Accepting…" : `Accept ${bulkReady} carry-forward / Tally-group suggestion${bulkReady === 1 ? "" : "s"}`}</button>}<Pill state={view.exceptions.length ? "warn" : "pass"}>{view.exceptions.length} account{view.exceptions.length === 1 ? "" : "s"}</Pill></div>}>
+          <Card className="@5xl:col-span-2" title="Mapping exceptions" action={<div className="flex items-center gap-2">{canWrite && bulkReady > 0 && <button onClick={acceptAll} disabled={saving !== null} className={btnCls}>{saving === -1 ? "Accepting…" : `Accept ${bulkReady} carry-forward / group suggestion${bulkReady === 1 ? "" : "s"}`}</button>}<Pill state={view.exceptions.length ? "warn" : "pass"}>{view.exceptions.length} account{view.exceptions.length === 1 ? "" : "s"}</Pill></div>}>
             {view.exceptions.length === 0 ? (
               <div className="text-[12px] text-muted-foreground">Every account has a reviewed Schedule III mapping.</div>
             ) : (

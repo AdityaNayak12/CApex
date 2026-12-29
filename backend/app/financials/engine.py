@@ -17,11 +17,13 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from app.financials import cash_flow
-from app.financials.formatpack import FormatPack, _canon
+from app.financials.formatpack import FormatPack, _canon, plain_group
 from app.financials.notes import build_notes
+from app.rules.account_groups import knows_reserved_names
 
 ZERO = Decimal("0")
 APPLIED_KINDS = {"agreed", "reclassification"}
+BROAD_GROUPS = {"current assets", "current liabilities"}
 
 
 def _d(value: Any) -> Decimal:
@@ -58,24 +60,40 @@ def _group_chain(account: Mapping[str, Any]) -> list[set[str]]:
     return levels
 
 
+def _group_line(chain: list[set[str]], pack: FormatPack, from_tally: bool) -> str | None:
+    """Line of the closest group the pack knows, on the side of the topmost one: 'Bank' under Secured Loans is a lender."""
+    rules = pack.group_rules
+    known = [(depth, name) for depth, level in enumerate(chain) for name in sorted(map(plain_group, level)) if name in rules]
+    if not known:
+        return None
+
+    def side(name: str) -> tuple[str, str]:
+        line = pack.line(rules[name])
+        return line["statement"], line["side"]
+
+    depth, group = next(item for item in known if side(item[1]) == side(known[-1][1]))
+    # Outside Tally, a client's own group under Current Assets may be its banks, debtors or stock: leave it to the reviewer.
+    if depth and group in BROAD_GROUPS and not from_tally:
+        return None
+    return rules[group]
+
+
 def suggest_line(account: Mapping[str, Any], pack: FormatPack, prior_code: str | None = None) -> tuple[str | None, str]:
-    """Return (line code, source). Order: last year's reviewed mapping, ledger-name keyword, Tally group."""
+    """Return (line code, source). Order: last year's reviewed mapping, ledger-name keyword, group."""
     if prior_code and prior_code in pack.line_items:
         return prior_code, "carry_forward"
     chain = _group_chain(account)
-    in_chain = set().union(*chain) if chain else set()
+    in_chain = set().union(*chain)
+    if chain and chain[-1] & {"expense", "expenses"}:  # Zoho's account type, or a trial balance's section heading
+        in_chain.add("indirect expenses")
     name = _canon(account.get("name"))
     for code, groups, pattern in pack.keyword_matchers:
         if groups and not groups & in_chain:
             continue
         if pattern.search(name):
             return code, "keyword"
-    rules = pack.group_rules
-    for level in chain:
-        for group in sorted(level):
-            if group in rules:
-                return rules[group], "reserved_group"
-    return None, "none"
+    code = _group_line(chain, pack, knows_reserved_names(account.get("group_path")))
+    return (code, "reserved_group") if code else (None, "none")
 
 
 # ---------------------------------------------------------------- statements
