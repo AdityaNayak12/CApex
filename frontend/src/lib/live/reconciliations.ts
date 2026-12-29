@@ -62,8 +62,8 @@ const TDS_PAGE_NOTE = { text: "TDS this entity deducts (26Q, challans, 201(1A) i
 export const RECON_GUIDES: Record<ReconciliationKind, ReconGuide> = {
   gst_2b_purchases: {
     source: "GSTR-2B Excel from the GST portal (Returns Dashboard → GSTR-2B → Download Excel). Pick all months together.",
-    books: "Taken from the purchase vouchers imported from Tally: supplier GSTIN from the party ledger, invoice number and date from the voucher's supplier invoice reference. One or more purchase registers (Excel / CSV), e.g. one per quarter, can be uploaded instead.",
-    matchedOn: "Supplier GSTIN + invoice number, then invoice value within the amount tolerance.",
+    books: "Taken from the purchase vouchers imported from Tally: supplier GSTIN from the party ledger, invoice number and date from the voucher's supplier invoice reference. One or more purchase registers (Excel / CSV), e.g. one per quarter, can be uploaded instead. A SAP GST purchase register is read as exported; it is in whole rupees, so set the amount tolerance to 1 or more.",
+    matchedOn: "Supplier GSTIN + invoice number (leading zeros ignored), then invoice value within the amount tolerance.",
   },
   gstr1_sales: {
     source: "GSTR-1 Excel / CSV export from the GST portal. A filed GSTR-1 PDF is read and its table totals shown, but not matched line by line.",
@@ -96,6 +96,10 @@ export const RECON_GUIDES: Record<ReconciliationKind, ReconGuide> = {
     matchedOn: "Amount within the amount tolerance, at any date in the year; same-amount ties go to the same cheque number, then the nearest date.",
   },
 };
+
+// What the server left out of a file or could not check in it.
+export const fileNotes = (r: Reconciliation): Array<{ file: string; notes: string[] }> =>
+  r.sources.flatMap((s) => (Array.isArray(s.evidence_reference?.notes) && s.evidence_reference.notes.length ? [{ file: s.original_filename, notes: s.evidence_reference.notes.map(String) }] : []));
 
 // A PDF source is kept as evidence: nothing is matched, so the matched / exceptions state is the reviewer's call.
 export const isEvidenceOnly = (r: Reconciliation): boolean => sourcesOf(r, "statutory").some((s) => s.validation_status === "evidence_only");
