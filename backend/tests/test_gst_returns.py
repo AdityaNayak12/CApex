@@ -4,7 +4,7 @@ from collections import defaultdict
 from decimal import Decimal
 
 import pytest
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 
 from app.audit.reconciliations import mark_amended_invoices, parse_reconciliation_file, result_for_kind
 from app.ingestion import gst_returns
@@ -721,3 +721,15 @@ def test_2b_without_summary_sheets_needs_the_portal_file_name():
 def test_an_added_total_that_does_not_agree_is_an_error():
     with pytest.raises(ValueError, match="sheet 'B2B' row"):
         parse_reconciliation_file(PORTAL_NAME, _2b_without_summaries(total_igst=1))
+
+
+@pytest.mark.parametrize("headings", [("Doc Type", "DOCTYPE"), ("amount", "amount")])
+def test_clashing_headings_are_named(headings):
+    workbook, output = Workbook(), io.BytesIO()
+    workbook.active.append(headings)
+    workbook.active.append((1, 2))
+    workbook.save(output)
+    message = f"headers must be unique: '{headings[0]}' and '{headings[1]}' read as the same column"
+    for name, content in (("other.xlsx", output.getvalue()), ("other.csv", (",".join(headings) + "\n1,2\n").encode())):
+        with pytest.raises(ValueError, match=message):
+            parse_reconciliation_file(name, content)
