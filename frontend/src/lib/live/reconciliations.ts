@@ -63,12 +63,12 @@ export const RECON_GUIDES: Record<ReconciliationKind, ReconGuide> = {
   gst_2b_purchases: {
     source: "GSTR-2B Excel from the GST portal (Returns Dashboard → GSTR-2B → Download Excel). Pick all months together.",
     books: "Taken from the purchase vouchers imported from Tally: supplier GSTIN from the party ledger, invoice number and date from the voucher's supplier invoice reference. One or more purchase registers (Excel / CSV), e.g. one per quarter, can be uploaded instead. A SAP GST purchase register is read as exported; where it is in whole rupees, its rounding is allowed for, and an amount tolerance of 1 covers the rest.",
-    matchedOn: "Supplier GSTIN + invoice number (leading zeros ignored), then invoice value within the amount tolerance. An invoice that differs is one exception: the tax, else the taxable amount, else the total. Where the books have no GSTIN: party name with the number or the amount, then invoice number with the amount, then an amount left over on both sides, shown with a note.",
+    matchedOn: "Supplier GSTIN + invoice number (leading zeros ignored), then the same supplier's equal amount under another number, shown with a note. An invoice that differs is one exception: the tax, else the taxable amount, else the total. Where the books have no GSTIN: party name with the number or the amount, then invoice number with the amount, then an amount left over on both sides, shown with a note.",
   },
   gstr1_sales: {
     source: "GSTR-1 Excel / CSV export from the GST portal. A filed GSTR-1 PDF is read and its table totals shown, but not matched line by line.",
     books: "Taken from the sales vouchers imported from Tally: B2B and large B2C invoices for an export; for a filed GSTR-1 PDF, the table totals (4A, 5 + 7, 8, 9B) worked out from the books and shown beside the return. A sales register can be uploaded instead; a SAP GST sales register is read as exported.",
-    matchedOn: "Customer GSTIN + invoice number, then invoice value within the amount tolerance. An invoice that differs is one exception: the tax, else the taxable amount, else the total. Where the books have no GSTIN: party name with the number or the amount, then invoice number with the amount, then an amount left over on both sides, shown with a note.",
+    matchedOn: "Customer GSTIN + invoice number, then the same customer's equal amount under another number, shown with a note. An invoice that differs is one exception: the tax, else the taxable amount, else the total. Where the books have no GSTIN: party name with the number or the amount, then invoice number with the amount, then an amount left over on both sides, shown with a note.",
   },
   gstr3b_books: {
     source: "Filed GSTR-3B PDF from the GST portal (its table figures are read and shown), or a CSV / XLSX summary to match.",

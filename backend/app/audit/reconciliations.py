@@ -531,11 +531,30 @@ def _pair_without_gstin(source: Sequence[Mapping[str, Any]], target: Sequence[Ma
             consumed.add(hits[0])
 
 
+def _pair_same_supplier(source: Sequence[Mapping[str, Any]], target: Sequence[Mapping[str, Any]], found: list[list[int]], consumed: set[int], kind: str, amount_tolerance: Decimal) -> None:
+    """Fill found for rows left over on both sides with the same GSTIN and the same amounts, where only the invoice number differs."""
+    def is_note(row: Mapping[str, Any]) -> bool:
+        return "NOTE" in _text(row.get("document_type")).upper()
+
+    left = defaultdict(list)
+    for index, row in enumerate(target):
+        if index not in consumed and _norm(row.get("gstin")):
+            left[_norm(row.get("gstin")), is_note(row)].append(index)
+    fits = {
+        index: [i for i in left.get((_norm(row.get("gstin")), is_note(row)), ()) if not _compare(row, target[i], kind, amount_tolerance=amount_tolerance)]
+        for index, row in enumerate(source) if not found[index] and _amount(row, kind)
+    }
+    wanted = Counter(i for hits in fits.values() for i in hits)
+    for index, hits in fits.items():
+        if len(hits) == 1 and wanted[hits[0]] == 1:
+            found[index] = hits
+            consumed.add(hits[0])
+
+
 def _amount_only_note(source: Mapping[str, Any], target: Mapping[str, Any]) -> dict[str, str]:
-    """A note for a pair that rests on the amount: a GSTIN is missing, and neither the name nor the invoice number agrees."""
-    if _norm(source.get("gstin")) and _norm(target.get("gstin")):
-        return {}
-    if any(value(source) and value(source) == value(target) for value in (_party_name, _loose_number)):
+    """A note for a pair that rests on the amount: the invoice number differs, and so does the name where a GSTIN is missing."""
+    same_supplier = _norm(source.get("gstin")) and _norm(target.get("gstin"))
+    if _loose_number(source) == _loose_number(target) or not same_supplier and _party_name(source) and _party_name(source) == _party_name(target):
         return {}
 
     def label(row: Mapping[str, Any]) -> str:
@@ -543,7 +562,7 @@ def _amount_only_note(source: Mapping[str, Any], target: Mapping[str, Any]) -> d
         voucher = _text(row.get("voucher_number"))
         return f"{name}, invoice {_pick(row, ('invoice_number', 'invoice_no')) or 'without a number'}{f', voucher {voucher}' if voucher else ''}"
 
-    return {"note": f"{label(source)} was matched to {label(target)} in the books on the amount only."}
+    return {"note": f"{label(source)} was matched to {label(target)} in the books on {'the GSTIN and the amount' if same_supplier else 'the amount only'}."}
 
 
 def _gst_amount_difference(source: Mapping[str, Any], target: Mapping[str, Any], kind: str, amount_tolerance: Decimal) -> tuple[str, str] | None:
@@ -663,6 +682,7 @@ def _reconcile(source_rows: Iterable[Mapping[str, Any]], target_rows: Iterable[M
         found.append(candidates)
     if is_gst:
         _pair_without_gstin(source, target, found, consumed, kind, amount_tolerance)
+        _pair_same_supplier(source, target, found, consumed, kind, amount_tolerance)
     for row, candidates in zip(source, found):
         amount = _amount(row, kind)
         if len(candidates) > 1:
