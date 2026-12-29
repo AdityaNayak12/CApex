@@ -7,15 +7,18 @@ from decimal import Decimal
 ZERO = Decimal("0")
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from sqlalchemy import event
 
-from app import build_process
+from app import build_process, jobs
 from app.audit.planning import Engagement
 from app.db.models import AccountMapping, User, FinancialPeriod, ImportBatch, LedgerAccount, TrialBalanceSnapshot
-from app.financials import engine, formatpack
+from app.financials import engine, formatpack, head_model
 from app.ingestion import datasets
+from app.jobs import runner
+from app.jobs.models import BackgroundJob
 from app.main import app
 from app.routers import analytics as analytics_router
 from conftest import TestingSessionLocal, engine as db_engine, sign_up
@@ -1100,3 +1103,136 @@ def test_pdf_ageing_amounts_fit_their_columns():
         for col, text in enumerate(table._cellvalues[1][1:], start=1):
             style = table._cellStyles[1][col]
             assert stringWidth(text, style.fontname, style.fontsize) + style.leftPadding + style.rightPadding <= table._argW[col] + 0.01, text
+
+
+class _FakeModelReply:
+    ok = True
+
+    def __init__(self, label):
+        self.label = label
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return {"choices": [{"message": {"content": json.dumps(self.label)}}]}
+
+
+def _fake_model(monkeypatch, answers):
+    """The model service: `answers` gives a ledger's label, or one per order of the heads. Records what was asked."""
+    asked = []
+
+    def post(url, json, timeout):
+        name = json["messages"][1]["content"].split("\n")[0].removeprefix("Ledger: ")
+        asked.append((name, json["response_format"]["schema"]["enum"]))
+        label = answers[name]
+        return _FakeModelReply(label if isinstance(label, str) else label[json["id_slot"]])
+
+    monkeypatch.setenv("HEAD_MODEL_URL", "http://model.test:8080/")
+    monkeypatch.setattr(head_model.requests, "get", lambda url, timeout: _FakeModelReply(None))
+    monkeypatch.setattr(head_model.requests, "post", post)
+    return asked
+
+
+def _regroup(ledgers, groups):
+    with TestingSessionLocal() as db:
+        for name, path in groups.items():
+            account = db.get(LedgerAccount, ledgers[name])
+            account.group_path = [{"name": group} for group in path] or None
+            account.group_name = path[0] if path else None
+        db.commit()
+
+
+def _suggest_heads(headers, engagement_id, monkeypatch):
+    """Start a run over the API and do its work here, as the thread would."""
+    monkeypatch.setattr(jobs, "start_thread", lambda job_id: None)
+    started = client.post(f"/engagements/{engagement_id}/financials/mapping/suggest", headers=headers)
+    assert started.status_code == 202, started.text
+    with TestingSessionLocal() as db:
+        job = db.get(BackgroundJob, started.json()["job_id"])
+        result = runner._execute(db, job)
+        job.status = "succeeded"
+        db.commit()
+    return result
+
+
+def test_the_model_suggests_heads_only_for_ledgers_no_rule_covers(monkeypatch):
+    headers = _register()
+    engagement_id, ledgers = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    _regroup(ledgers, {"Beta Traders": ["PTEB", "Expense"], "Acme Supplies": ["OFCD A1", "Liability"], "Customer X": ["Room Dept"], "Furniture": []})
+    asked = _fake_model(monkeypatch, {
+        "Beta Traders": "Employee benefits expense",
+        "Acme Supplies": ["Long-term borrowings", "Other current liabilities"],  # the answer changes with the order of the heads
+        "Customer X": "Trade payables",  # a debit balance and no group to explain a liability
+        "Furniture": "Property, Plant and Equipment",
+    })
+    before = {r["name"]: r for r in client.get(f"{base}/mapping", headers=headers).json()["rows"]}
+    blank = {name for name, row in before.items() if row["suggestion_source"] == "none"}
+    assert blank == {"Beta Traders", "Acme Supplies", "Customer X", "Furniture"}
+
+    assert client.get(f"{base}/mapping/suggest", headers=headers).json() == {"available": True, "status_url": None}
+    assert _suggest_heads(headers, engagement_id, monkeypatch) == {"suggested": 2, "unsure": 2, "left": 0}
+    assert {name for name, _heads in asked} == blank
+    offered = {name: heads for name, heads in asked}
+    assert "Employee benefits expense" in offered["Beta Traders"] and "Trade payables" not in offered["Beta Traders"]  # its group is an expense
+    assert len(offered["Furniture"]) == len(PACK.line_items)
+
+    after = {r["name"]: r for r in client.get(f"{base}/mapping", headers=headers).json()["rows"]}
+    assert {name: (after[name]["suggested_code"], after[name]["suggestion_source"], after[name]["line_code"]) for name in blank} == {
+        "Beta Traders": ("PL.EX.EMP", "model", None), "Furniture": ("BS.NCA.PPE", "model", None),
+        "Acme Supplies": (None, "model_unsure", None), "Customer X": (None, "model_unsure", None),
+    }
+    assert all(after[name] == before[name] for name in set(before) - blank)
+
+    # Answered ledgers are not asked again, one that moved to another group is.
+    asked.clear()
+    assert _suggest_heads(headers, engagement_id, monkeypatch) == {"suggested": 0, "unsure": 0, "left": 0}
+    _regroup(ledgers, {"Furniture": ["Stores Dept"]})
+    assert {r["name"] for r in client.get(f"{base}/mapping", headers=headers).json()["rows"] if r["suggestion_source"] == "none"} == {"Furniture"}
+    _suggest_heads(headers, engagement_id, monkeypatch)
+    assert {name for name, _heads in asked} == {"Furniture"}
+
+
+def test_a_model_suggestion_is_never_accepted_in_one_click(monkeypatch):
+    headers = _register()
+    engagement_id, ledgers = _setup(headers)
+    base = f"/engagements/{engagement_id}/financials"
+    _regroup(ledgers, {"Beta Traders": ["PTEB", "Expense"], "Furniture": ["Stores Dept"]})
+    _fake_model(monkeypatch, {"Beta Traders": "Employee benefits expense", "Furniture": "Property, Plant and Equipment"})
+    _suggest_heads(headers, engagement_id, monkeypatch)
+    accepted = client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["carry_forward", "reserved_group"]}).json()["accepted"]
+    assert not {ledgers["Beta Traders"], ledgers["Furniture"]} & {row["ledger_account_id"] for row in accepted}
+    assert client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["model"]}).status_code == 422
+
+    # Taking it is recorded as the model's; choosing another head needs no reason, the model is no authority.
+    assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": ledgers["Beta Traders"], "line_code": "PL.EX.EMP"}).status_code == 200
+    assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": ledgers["Furniture"], "line_code": "BS.CA.INV"}).status_code == 200
+    with TestingSessionLocal() as db:
+        sources = {row.ledger_account_id: row.mapping_source for row in db.query(AccountMapping).filter_by(engagement_id=engagement_id)}
+    assert (sources[ledgers["Beta Traders"]], sources[ledgers["Furniture"]]) == ("model", "manual")
+
+
+def test_head_suggestions_need_the_model_a_writer_and_the_right_firm(monkeypatch):
+    headers = _register()
+    engagement_id, ledgers = _setup(headers)
+    url = f"/engagements/{engagement_id}/financials/mapping/suggest"
+    monkeypatch.delenv("HEAD_MODEL_URL", raising=False)
+    assert client.get(url, headers=headers).json() == {"available": False, "status_url": None}
+    assert client.post(url, headers=headers).status_code == 503
+
+    _regroup(ledgers, {"Beta Traders": ["PTEB", "Expense"]})
+    _fake_model(monkeypatch, {"Beta Traders": "Employee benefits expense"})
+    monkeypatch.setattr(jobs, "start_thread", lambda job_id: None)
+    other = _register()
+    assert (client.get(url, headers=other).status_code, client.post(url, headers=other).status_code) == (404, 404)
+    first = client.post(url, headers=headers).json()
+    assert client.post(url, headers=headers).json()["status_url"] == first["status_url"] == client.get(url, headers=headers).json()["status_url"]  # one run at a time
+
+    # The service stops part way: the run fails with a message the page can show.
+    monkeypatch.setattr(head_model.requests, "post", lambda *args, **kwargs: (_ for _ in ()).throw(head_model.requests.ConnectionError()))
+    with TestingSessionLocal() as db, pytest.raises(HTTPException) as stopped:
+        runner._execute(db, db.get(BackgroundJob, first["job_id"]))
+    assert stopped.value.status_code == 503 and "stopped answering" in stopped.value.detail
+    _set_role(headers["X-Test-Email"], "client")
+    assert client.post(url, headers=headers).status_code in (403, 404)

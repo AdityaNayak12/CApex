@@ -20,6 +20,12 @@ from app.jobs.models import BackgroundJob
 
 logger = logging.getLogger(__name__)
 
+# Kinds that run in a thread of the API process without Redis, and what to say when a restart cuts one off.
+THREAD_KINDS = {
+    "tally_sync": {"code": "import_interrupted", "message": "The server restarted during the import. Sync again."},
+    "head_suggestions": {"code": "suggestions_interrupted", "message": "The server restarted before every ledger was looked at. Start the suggestions again to do the rest."},
+}
+
 
 def _date(value: str | None) -> date | None:
     return date.fromisoformat(value) if value else None
@@ -67,6 +73,10 @@ def _execute(db: Session, job: BackgroundJob) -> Any:
             period_end=_date(params["period_end"]),
             engagement_id=params["engagement_id"],
         )
+    if job.kind == "head_suggestions":
+        from app.routers.financials import suggest_heads
+
+        return suggest_heads(db, user, params["engagement_id"])
     raise ValueError(f"Unknown job kind {job.kind!r}")
 
 
@@ -122,23 +132,20 @@ def fail_stuck_jobs(db: Session) -> int:
 
 
 def fail_orphaned_thread_jobs() -> int:
-    """At API start without Redis: a sync import still queued or running ran in a thread of the process that stopped."""
+    """At API start without Redis: a job of these kinds still queued or running ran in a thread of the process that stopped."""
     from app.jobs import async_enabled
 
     if async_enabled():
         return 0
     with SessionLocal() as db:
-        closed = db.execute(
+        closed = sum(db.execute(
             update(BackgroundJob)
-            .where(BackgroundJob.kind == "tally_sync", BackgroundJob.status.in_(("queued", "running")))
-            .values(status="failed", error_status=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    error_detail={"code": "import_interrupted",
-                                  "message": "The server restarted during the import. Sync again."},
-                    finished_at=utcnow(), payload=None)
-        ).rowcount
+            .where(BackgroundJob.kind == kind, BackgroundJob.status.in_(("queued", "running")))
+            .values(status="failed", error_status=status.HTTP_503_SERVICE_UNAVAILABLE, error_detail=detail, finished_at=utcnow(), payload=None)
+        ).rowcount for kind, detail in THREAD_KINDS.items())
         db.commit()
     if closed:
-        logger.warning("Closed %s connector imports interrupted by a restart", closed)
+        logger.warning("Closed %s background jobs interrupted by a restart", closed)
     return closed
 
 

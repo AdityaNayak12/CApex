@@ -133,6 +133,11 @@ def redis_url() -> str | None:
     return os.getenv("REDIS_URL") or None
 
 
+def head_model_url() -> str | None:
+    """Base URL of the model service (model-server/) that suggests statement heads. Unset: the page does not offer it."""
+    return (os.getenv("HEAD_MODEL_URL") or "").strip().rstrip("/") or None
+
+
 # --- HTTP ---
 
 def allowed_hosts() -> list[str]:

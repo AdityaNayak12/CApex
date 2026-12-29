@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, defer
 
-from app import build_process
+from app import build_process, settings
 from app.audit.activity import append_activity, require_role
 from app.audit.immutability import require_mutable_engagement
 from app.audit.planning import Engagement
@@ -18,11 +21,13 @@ from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.db.models import AccountMapping, AuditException, Entity, LedgerAccount, User
 from app.db.session import get_db
-from app.financials import compare, disclosures, engine, formatpack
-from app.financials.models import Adjustment, Disclosure, FinancialStatementDraft, ReclassOverride
+from app.financials import compare, disclosures, engine, formatpack, head_model
+from app.financials.models import Adjustment, Disclosure, FinancialStatementDraft, HeadSuggestion, ReclassOverride
 from app.financials.pdf import to_pdf
 from app.financials.render import to_xlsx
 from app.ingestion.datasets import dataset_summary
+from app.jobs import enqueue_job
+from app.jobs.models import BackgroundJob
 from app.rendered_json import cached_json, encode, prepare
 from app.routers.analytics import _dataset_for_engagement, _financial_year, _inputs_stamp, one_heavy_build_at_a_time
 from app.routers.reconciliations import WRITE_ROLES, _engagement
@@ -34,6 +39,8 @@ router = APIRouter(tags=["financials"])
 APPROVER_ROLES = ("admin", "partner", "manager")
 REVIEWED_STATES = ("APPROVED", "REVIEWED")
 BULK_SOURCES = {"carry_forward", "reserved_group"}
+SUGGEST_SECONDS = 25 * 60  # one run of the model, inside the job timeout; the page then offers the ledgers left
+SUGGEST_BATCH = 10
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 Format = Literal["json", "xlsx", "pdf"]
 
@@ -185,7 +192,8 @@ def prepare_mapping(db: Session, engagement: Engagement) -> None:
 
 
 def _mapping_stamp(db: Session, engagement: Engagement) -> str:
-    return engine.digest(["mapping", _books_stamp(db, engagement, _pack(db, engagement))])
+    modelled = db.execute(select(func.count(), func.max(HeadSuggestion.updated_at)).join(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id)).one()
+    return engine.digest(["mapping", _books_stamp(db, engagement, _pack(db, engagement)), list(modelled)])
 
 
 def mapping_body(db: Session, engagement_id: int) -> bytes:
@@ -198,6 +206,24 @@ def _books_stamp(db: Session, engagement: Engagement, pack: formatpack.FormatPac
     return [_inputs_stamp(db, engagement), dataset_summary(db, engagement.entity_id, _year(engagement), store=True), pack.sha256]
 
 
+def _asked(account: LedgerAccount, pack: formatpack.FormatPack) -> str:
+    return engine.digest([pack.pack, account.name, account.group_name, account.group_path])
+
+
+def _model_heads(db: Session, engagement: Engagement, accounts: dict[int, LedgerAccount], pack: formatpack.FormatPack) -> dict[int, str | None]:
+    """The model's answers for the ledgers as they are named and grouped now; None where it was not sure."""
+    rows = db.scalars(select(HeadSuggestion).join(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id))
+    return {row.ledger_account_id: row.line_code for row in rows if row.asked == _asked(accounts[row.ledger_account_id], pack)}
+
+
+def _suggestion(account: LedgerAccount, pack: formatpack.FormatPack, prior_code: str | None, modelled: dict[int, str | None]) -> tuple[str | None, str]:
+    """The rules' suggestion, else the model's. The one-click accept never uses this: a model's head needs a look."""
+    code, source = engine.suggest_line(_account_payload(account), pack, prior_code)
+    if source == "none" and account.id in modelled:
+        return modelled[account.id], "model" if modelled[account.id] else "model_unsure"
+    return code, source
+
+
 def _mapping_rows(db: Session, engagement: Engagement, pack: formatpack.FormatPack) -> dict[str, Any]:
     year = _year(engagement)
     accounts = _accounts(db, engagement)
@@ -208,12 +234,13 @@ def _mapping_rows(db: Session, engagement: Engagement, pack: formatpack.FormatPa
     prior_ids = {snap["ledger_account_id"] for snap in dataset["prior_snapshots"] or ()}
     mappings = _mappings(db, engagement, year)
     prior = _prior_codes(db, engagement, year)
+    modelled = _model_heads(db, engagement, accounts, pack)
     rows = []
     for ledger_id in sorted(closing, key=lambda i: accounts[i].name if i in accounts else ""):
         account = accounts.get(ledger_id)
         if account is None:
             continue
-        code, source = engine.suggest_line(_account_payload(account), pack, prior.get(ledger_id))
+        code, source = _suggestion(account, pack, prior.get(ledger_id), modelled)
         mapping = mappings.get(ledger_id)
         reviewed = mapping is not None and mapping.line_code in pack.line_items and str(mapping.review_state).upper() in REVIEWED_STATES
         rows.append({
@@ -240,6 +267,7 @@ def _confirm_mappings(db: Session, engagement: Engagement, items: list[MappingIn
     pack = _pack(db, engagement)
     accounts = _accounts(db, engagement)
     prior = _prior_codes(db, engagement, year)
+    modelled = _model_heads(db, engagement, accounts, pack)
     checked = []
     for item in items:
         if item.line_code not in pack.line_items:
@@ -247,20 +275,20 @@ def _confirm_mappings(db: Session, engagement: Engagement, items: list[MappingIn
         account = accounts.get(item.ledger_account_id)
         if account is None:
             raise HTTPException(status_code=404, detail="Ledger account not found")
-        suggested, _ = engine.suggest_line(_account_payload(account), pack, prior.get(account.id))
-        if suggested and item.line_code != suggested and not (item.reason or "").strip():
+        suggested, source = _suggestion(account, pack, prior.get(account.id), modelled)
+        if suggested and source != "model" and item.line_code != suggested and not (item.reason or "").strip():
             raise HTTPException(status_code=422, detail="A reason is required when the head differs from the suggestion")
-        checked.append((item, account, suggested))
+        checked.append((item, account, suggested, source))
     own = {row.ledger_account_id: row for row in db.scalars(select(AccountMapping).where(
         AccountMapping.entity_id == engagement.entity_id,
         AccountMapping.engagement_id == engagement.id,
         AccountMapping.financial_year == year,
         AccountMapping.ledger_account_id.in_([item.ledger_account_id for item in items]),
     ))}
-    saved = [_set_mapping(db, engagement, year, pack, own, account, item.line_code, "manual" if item.line_code != suggested else "suggestion", user, item.reason) for item, account, suggested in checked]
+    saved = [_set_mapping(db, engagement, year, pack, own, account, item.line_code, "manual" if item.line_code != suggested else "model" if source == "model" else "suggestion", user, item.reason) for item, account, suggested, source in checked]
     db.flush()  # the log below needs the ids
-    for (item, account, suggested), mapping in zip(checked, saved):
-        _log(db, user, engagement, "financials.mapping.confirmed", "account_mapping", mapping.id, {"ledger_account_id": account.id, "line_code": item.line_code, "suggested": suggested, "reason": item.reason})
+    for (item, account, suggested, source), mapping in zip(checked, saved):
+        _log(db, user, engagement, "financials.mapping.confirmed", "account_mapping", mapping.id, {"ledger_account_id": account.id, "line_code": item.line_code, "suggested": suggested, "suggestion_source": source, "reason": item.reason})
     return saved
 
 
@@ -307,6 +335,62 @@ def accept_suggestions(engagement_id: int, payload: BulkAcceptInput, db: Session
     _log(db, current_user, engagement, "financials.mapping.bulk_accepted", "engagement", engagement.id, {"sources": payload.sources, "count": len(accepted)})
     db.commit()
     return {"accepted": accepted}
+
+
+def _running_suggestions(db: Session, engagement: Engagement) -> str | None:
+    return db.scalar(select(BackgroundJob.id).where(
+        BackgroundJob.entity_id == engagement.entity_id, BackgroundJob.kind == "head_suggestions", BackgroundJob.status.in_(("queued", "running")),
+    ).order_by(BackgroundJob.created_at.desc()))
+
+
+@router.get("/engagements/{engagement_id}/financials/mapping/suggest")
+def get_head_suggester(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Whether this server has the suggestion model, and the run to follow if one is going."""
+    job_id = _running_suggestions(db, _engagement(db, engagement_id, current_user))
+    return {"available": settings.head_model_url() is not None, "status_url": f"/jobs/{job_id}" if job_id else None}
+
+
+@router.post("/engagements/{engagement_id}/financials/mapping/suggest", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(limit_heavy)])
+def start_head_suggestions(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Ask the small model, in the background, about the ledgers no rule covers. Its answers show as suggestions; nothing is mapped."""
+    engagement = _engagement(db, engagement_id, current_user)
+    require_role(current_user, *WRITE_ROLES)
+    require_mutable_engagement(engagement)
+    _pack(db, engagement)
+    if settings.head_model_url() is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The suggestion model is not set up on this server.")
+    if job_id := _running_suggestions(db, engagement):
+        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"job_id": job_id, "status_url": f"/jobs/{job_id}"})
+    return enqueue_job(db, kind="head_suggestions", user=current_user, entity=db.get(Entity, engagement.entity_id), params={"engagement_id": engagement.id})
+
+
+def suggest_heads(db: Session, user: User, engagement_id: int) -> dict[str, int]:
+    """The background job. Answers are saved as they come, so a run cut short keeps what it has."""
+    engagement = _engagement(db, engagement_id, user)
+    pack = _pack(db, engagement)
+    accounts = _accounts(db, engagement)
+    waiting = [
+        {**_account_payload(accounts[row["ledger_account_id"]]), "closing_balance": Decimal(row["closing_balance"]), "asked": _asked(accounts[row["ledger_account_id"]], pack)}
+        for row in _mapping_rows(db, engagement, pack)["rows"] if row["suggestion_source"] == "none" and row["line_code"] is None
+    ]
+    waiting.sort(key=lambda ledger: -abs(ledger["closing_balance"]))  # the largest first, in case time runs out
+    db.commit()  # hold no connection while the model works
+    deadline = time.monotonic() + SUGGEST_SECONDS
+    done = suggested = 0
+    try:
+        if waiting:
+            head_model.wait_until_ready()
+        while done < len(waiting) and time.monotonic() < deadline:
+            batch = waiting[done:done + SUGGEST_BATCH]
+            codes = [head_model.suggest(pack, ledger) for ledger in batch]
+            for ledger, code in zip(batch, codes):
+                db.merge(HeadSuggestion(ledger_account_id=ledger["id"], asked=ledger["asked"], line_code=code, updated_at=utcnow()))
+            db.commit()
+            done += len(batch)
+            suggested += sum(code is not None for code in codes)
+    except head_model.HeadModelUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    return {"suggested": suggested, "unsure": done - suggested, "left": len(waiting) - done}
 
 
 def _adjustment_payload(row: Adjustment) -> dict[str, Any]:
