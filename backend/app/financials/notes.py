@@ -8,14 +8,14 @@ optional tie of a form total to the face (paid-up capital, net block).
 
 from __future__ import annotations
 
-import re
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Mapping
 
 from app.financials.ageing import age
 from app.financials.disclosures import TIES, ZERO
-from app.financials.formatpack import SUB_HEAD_FORM, FormatPack, FormatPackError, _canon, load, sub_head_option
+from app.financials.formatpack import SUB_HEAD_FORM, FormatPack, FormatPackError, load, sub_head_option
 from app.financials.ratios import compute as compute_ratios
+from app.rules.account_groups import plain_name
 
 CENT = Decimal("0.01")
 CHECKLIST_STATUS = {"confirmed": "filled", "not_applicable": "not_applicable", "draft": "draft"}
@@ -79,15 +79,15 @@ def _ageing_flags(disclosures: Mapping[str, Mapping[str, Any]]) -> dict[int, dic
 
 
 def _has_word(name: str, words: Any) -> bool:
-    return any(re.search(rf"(?<!\w){re.escape(_canon(word))}(?!\w)", name) for word in words)
+    return any(f" {plain_name(word)} " in f" {name} " for word in words)
 
 
 def _sub_head(setup: Mapping[str, Any], ledger: Mapping[str, Any], groups: set[str], reclassed: set[str]) -> str:
     """The first rule that matches the ledger's key, reclassification, Tally group or name; else the default head."""
-    name = _canon(ledger["name"])
+    name = plain_name(ledger["name"])
     for rule in setup.get("rules", ()):
         if (ledger["key"] in rule.get("keys", ()) or reclassed & set(rule.get("reclass", ()))
-                or groups & {_canon(group) for group in rule.get("groups", ())} or _has_word(name, rule.get("contains", ()))):
+                or {plain_name(group) for group in groups} & {plain_name(group) for group in rule.get("groups", ())} or _has_word(name, rule.get("contains", ()))):
             return rule["head"]
     return setup["default"]
 
