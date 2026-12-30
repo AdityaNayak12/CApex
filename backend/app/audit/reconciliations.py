@@ -1327,6 +1327,17 @@ def _gst_cells(source: Mapping[str, Any] | None, books: Sequence[Mapping[str, An
     )
 
 
+# The exception about each group of three amount columns that end _gst_header, in their order.
+_AMOUNT_CODES = ("TAXABLE_MISMATCH", "TAX_MISMATCH", "AMOUNT_MISMATCH")
+
+
+def _amounts_once(cells: tuple[Any, ...], code: str, codes: Sequence[str]) -> tuple[Any, ...]:
+    """Where an invoice has several exceptions, each amount goes on the line about it, else on the first line, so that a column's sum counts the invoice once."""
+    start = len(cells) - 3 * len(_AMOUNT_CODES)
+    shown_on = [about if about in codes else codes[0] for about in _AMOUNT_CODES for _ in range(3)]
+    return (*cells[:start], *(cell if cell is None or on == code else "See other line" for cell, on in zip(cells[start:], shown_on)))
+
+
 def _gst_table(book: Any, title: str, header: Sequence[str], rows: Sequence[Sequence[Any]], frozen: str) -> None:
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -1370,6 +1381,12 @@ def _gst_sheets(book: Any, reconciliation: Any, rows_by_id: Mapping[tuple[str, s
         month = next((filed[i] for i in map(str, item.source_row_ids) if filed.get(i)), None) or _row_month(*books[:1], source)
         return source, books, month
 
+    def pair(item: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        return tuple(map(str, item.source_row_ids)), tuple(map(str, item.book_row_ids))
+
+    codes: defaultdict[Any, list[str]] = defaultdict(list)
+    for item in reconciliation.exceptions:
+        codes[pair(item)].append(item.code)
     never_listed: list[Mapping[str, Any]] = []
     rows: list[tuple[Any, ...]] = []
     for item in reconciliation.exceptions:
@@ -1378,7 +1395,7 @@ def _gst_sheets(book: Any, reconciliation: Any, rows_by_id: Mapping[tuple[str, s
             never_listed += books
             month = None
             books = [{"invoice_number": f"{len(books)} purchase{'' if len(books) == 1 else 's'}", "invoice_value": sum((_amount(row, kind) for row in books), Decimal("0")), **{field: sum((_num(row.get(field)) for row in books), Decimal("0")) for field in ("taxable_amount", "tax_amount")}}]
-        rows.append((item.code, item.status, *_gst_cells(source, books, month, kind), _books_ledger(books[0] if books else None, item.code), item.rule_explanation, item.explanation, item.resolution))
+        rows.append((item.code, item.status, *_amounts_once(_gst_cells(source, books, month, kind), item.code, codes[pair(item)]), _books_ledger(books[0] if books else None, item.code), item.rule_explanation, item.explanation, item.resolution))
     _gst_table(book, "Exceptions", ("Code", "Status", *_gst_header(kind), "Books ledger", "Reason", "Explanation", "Resolution"), rows, "D2")
 
     if never_listed:

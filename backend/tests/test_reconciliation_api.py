@@ -615,6 +615,30 @@ def test_a_gst_export_gives_the_references_and_amounts_of_both_sides():
     assert {formats[name] for name in formats if "date" in name} == {"dd-mmm-yyyy"} and formats["Books tax"] == "#,##0.00"
 
 
+def test_a_gst_export_counts_an_invoice_with_two_lines_once():
+    source = {"gstin": "27AAAAA0000A1Z5", "taxable_amount": "1000", "tax_amount": "180", "invoice_value": "1180"}
+    books = {"gstin": "27AAAAA0000A1Z5", "taxable_amount": "1100", "tax_amount": "198", "invoice_value": "1298"}
+    rows = _sheet_rows(_exported("gst_2b_purchases", [
+        {**source, "row_id": "s1", "invoice_number": "1"},
+        {**source, "row_id": "s2", "invoice_number": "2", "tax_rate": "18"},
+        {**source, "row_id": "s3", "invoice_number": "3"},
+    ], [
+        {**books, "row_id": "b1", "invoice_number": "1", "voucher_number": "V1"},
+        {**books, "row_id": "b2", "invoice_number": "2", "tax_amount": "180", "tax_rate": "12"},
+        {"row_id": "b3", "gstin": "27AAAAA0000A1Z5", "invoice_number": "3", "taxable_amount": "1100", "invoice_value": "1298"},
+    ])["Exceptions"])
+    figures = {(row["GSTR-2B invoice number"], row["Code"]): [row[f"GSTR-2B {name}"] for name in ("taxable value", "tax", "invoice value")] for row in rows}
+    other = "See other line"
+    assert figures == {
+        ("1", "TAX_MISMATCH"): [other, 180, 1180], ("1", "TAXABLE_MISMATCH"): [1000, other, other],
+        ("2", "TAXABLE_MISMATCH"): [1000, 180, 1180], ("2", "RATE_MISMATCH"): [other, other, other],
+        ("3", "TAXABLE_MISMATCH"): [1000, 180, 1180],  # one line keeps every figure
+    }
+    assert [(row["Books taxable value"], row["Books voucher"], row["Taxable value: GSTR-2B less books"]) for row in rows if row["GSTR-2B invoice number"] == "1"] == [(other, "V1", other), (1100, "V1", -100)]
+    for name, total in (("GSTR-2B taxable value", 3000), ("GSTR-2B tax", 540), ("GSTR-2B invoice value", 3540), ("Books taxable value", 3300), ("Books tax", 378), ("Books invoice value", 3894)):
+        assert sum(row[name] for row in rows if isinstance(row[name], (int, float))) == total  # as Excel's SUM, which skips text
+
+
 def test_a_gst_export_of_an_older_row_leaves_what_it_lacks_empty():
     book = _exported("gst_2b_purchases", [{"row_id": "s1", "invoice_number": 45, "amount": "118", "igst": "18"}], [{"row_id": "b1", "invoice_number": "45", "amount": "118", "sheet_rows": 7}])
     match, = _sheet_rows(book["Matched"])
