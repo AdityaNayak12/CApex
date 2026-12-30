@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat, SegTabs } from "../components/ui/bits";
@@ -151,6 +152,7 @@ export default function AuditPackPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={busy ? "Updating the audit pack…" : downloading ? "Preparing the download…" : null} />
       <FlowRail active="pack" />
       <PageHeader
         eyebrow="Partner only"

@@ -3,6 +3,7 @@ import { Link } from "wouter";
 import { Mail, MessageCircle, Plus, Send, Trash2, Upload, X } from "lucide-react";
 import { useSession } from "./session";
 import { useToast } from "./toast";
+import { LoadingScreen } from "./LoadingScreen";
 import { Card, Pill } from "./ui/bits";
 import {
   createEvidenceRequest,
@@ -99,6 +100,7 @@ export function DocumentsRequired({ engagementId, periodEnd }: { engagementId: n
       }
       pad={false}
     >
+      <LoadingScreen title={busy ? "Working…" : null} />
       {rows === null && <div className="px-4 py-4 text-[12px] text-muted-foreground">Loading documents…</div>}
       {rows?.length === 0 && <div className="px-4 py-4 text-[12px] text-muted-foreground">No documents to request. Add one if the client owes you something.</div>}
       <ul>
