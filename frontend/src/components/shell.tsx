@@ -202,7 +202,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <UserMenu onShortcuts={() => setHelpOpen(true)} />
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div id="page-column" className="relative flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center gap-3 whitespace-nowrap border-b bg-card px-5">
           <button
             onClick={toggleSidebar}
