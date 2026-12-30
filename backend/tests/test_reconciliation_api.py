@@ -1,5 +1,5 @@
 import uuid
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -440,6 +440,11 @@ def test_discard_frees_the_idempotency_key_for_a_corrected_import():
     assert again.json()["id"] != first["id"]
 
 
+def _sheet_rows(sheet):
+    header, *rows = sheet.iter_rows(values_only=True)
+    return [dict(zip(header, row)) for row in rows]
+
+
 def test_export_writes_summary_exceptions_and_matches_without_live_formulas():
     import io
 
@@ -468,11 +473,12 @@ def test_export_writes_summary_exceptions_and_matches_without_live_formulas():
     assert book.sheetnames == ["Summary", "Exceptions", "Matched"]
     summary = {row[0]: row[1] for row in book["Summary"].iter_rows(values_only=True) if row and row[0]}
     assert summary["Kind"] == "gst_2b_purchases" and summary["Matched pairs"] == 1 and summary["Exceptions"] == 1
-    exception = list(book["Exceptions"].iter_rows(min_row=2, values_only=True))
-    assert len(exception) == 1 and exception[0][4] == "INV-2" and exception[0][7] == 50
+    exception, = _sheet_rows(book["Exceptions"])
+    assert exception["GSTR-2B invoice number"] == "INV-2" and exception["GSTR-2B invoice value"] == 50
     party = book["Exceptions"]["D2"]
     assert party.data_type == "s" and party.value.startswith("=")  # client text stays text
-    assert list(book["Matched"].iter_rows(min_row=2, values_only=True))[0][:2] == ("27AAAAA0000A1Z5", "INV-1")
+    match, = _sheet_rows(book["Matched"])
+    assert (match["GSTIN"], match["GSTR-2B invoice number"], match["Books invoice number"]) == ("27AAAAA0000A1Z5", "INV-1", "inv-1")
     foreign = _register()
     assert client.get(f"/engagements/{engagement_id}/reconciliations/{recon_id}/export", headers=foreign).status_code == 404
 
@@ -498,11 +504,11 @@ def test_export_shows_the_amounts_each_exception_compared():
     )
     assert created.status_code == 201, created.text
     response = client.get(f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/export", headers=headers)
-    rows = list(load_workbook(io.BytesIO(response.content))["Exceptions"].iter_rows(min_row=2, values_only=True))
-    assert {(row[4], row[0], row[6], row[7]) for row in rows} == {
-        ("INV-1", "TAX_MISMATCH", 21.6, 18.0),
-        ("INV-2", "TAXABLE_MISMATCH", 147.0, 124.58),
-    }
+    first, second = _sheet_rows(load_workbook(io.BytesIO(response.content))["Exceptions"])
+    assert (first["Code"], first["Books tax"], first["GSTR-2B tax"], first["Tax: GSTR-2B less books"]) == ("TAX_MISMATCH", 21.6, 18, -3.6)
+    assert (second["Code"], second["Books taxable value"], second["GSTR-2B taxable value"], second["Taxable value: GSTR-2B less books"]) == ("TAXABLE_MISMATCH", 147, 124.58, -22.42)
+    # Books that do not give the tax show none, not 0, and no difference.
+    assert second["GSTR-2B tax"] == 22.42 and second["Books tax"] is None and second["Tax: GSTR-2B less books"] is None
 
 
 def test_an_amount_only_match_is_returned_and_exported_with_its_note():
@@ -549,10 +555,80 @@ def test_purchases_a_gstr2b_never_lists_are_exported_on_their_own_sheet():
     assert created.status_code == 201, created.text
     response = client.get(f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/export", headers=headers)
     book = load_workbook(io.BytesIO(response.content))
-    row = next(row for row in book["Exceptions"].iter_rows(min_row=2, values_only=True) if row[0] == "NOT_IN_GSTR2B")
-    assert row[3:8] == (None, "2 purchases", None, 200, None)
-    assert list(book["Not in GSTR-2B"].iter_rows(values_only=True)) == [
-        ("Supplier", "Document", "Date", "Taxable value", "Tax", "Books ledger", "Books voucher"),
-        ("Grower 0", "G0", "2025-05-01", 100, 5, None, "V0"),
-        ("Grower 1", "G1", "2025-05-01", 100, 5, None, "V1"),
-    ]
+    row = next(row for row in _sheet_rows(book["Exceptions"]) if row["Code"] == "NOT_IN_GSTR2B")
+    assert {name: value for name, value in row.items() if value is not None and name not in ("Code", "Status", "Reason", "Explanation")} == {
+        "Books invoice number": "2 purchases", "Books taxable value": 200, "Books tax": 10, "Books invoice value": 200}
+    assert [{name: value for name, value in row.items() if value is not None} for row in _sheet_rows(book["Not in GSTR-2B"])] == [
+        {"Supplier": f"Grower {i}", "Books invoice number": f"G{i}", "Books invoice date": datetime(2025, 5, 1), "Books voucher": f"V{i}",
+         "Books taxable value": 100, "Books tax": 5, "Books invoice value": 100} for i in range(2)]
+
+
+def _exported(kind, source_rows, book_rows):
+    import io
+
+    from openpyxl import load_workbook
+
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    created = client.post(f"/engagements/{engagement_id}/reconciliations", headers=headers, json={"kind": kind, "source_rows": source_rows, "book_rows": book_rows})
+    assert created.status_code == 201, created.text
+    response = client.get(f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/export", headers=headers)
+    assert response.status_code == 200, response.text
+    return load_workbook(io.BytesIO(response.content))
+
+
+def test_a_gst_export_gives_the_references_and_amounts_of_both_sides():
+    source = {"gstin": "27AAAAA0000A1Z5", "supplier_name": "Delta Services", "taxable_amount": "1000.40", "tax_amount": "180.07", "invoice_value": "1180.47"}
+    books = {"gstin": "27AAAAA0000A1Z5", "supplier": "Delta", "taxable_amount": "1000.40", "tax_amount": "180.07", "invoice_value": "1180.47", "posting_date": "2026-05-02"}
+    book = _exported("gst_2b_purchases", [
+        {**source, "row_id": "s1", "invoice_number": "001", "invoice_date": "10/04/2026"},
+        {**source, "row_id": "s2", "invoice_number": "2", "invoice_date": "11/04/2026", "tax_amount": "200"},
+        {**source, "row_id": "s3", "invoice_number": "3", "invoice_date": "12/04/2026", "invoice_value": "77"},
+    ], [
+        {**books, "row_id": "b1", "invoice_number": "1", "invoice_date": "2026-04-09T00:00:00", "voucher_number": "V1", "sheet_rows": [5, 6, 7, 9]},
+        {**books, "row_id": "b2", "invoice_number": "2", "invoice_date": "2026-04-11", "voucher_number": "V2", "sheet_rows": [8]},
+        {**books, "row_id": "b4", "invoice_number": "4", "invoice_date": "not a date", "voucher_number": "V4", "invoice_value": "55"},
+    ])
+    match, = _sheet_rows(book["Matched"])
+    assert match == {
+        "Supplier": "Delta Services", "GSTIN": "27AAAAA0000A1Z5", "Books GSTIN": "27AAAAA0000A1Z5", "Month": "April 2026",
+        "GSTR-2B invoice number": "001", "GSTR-2B invoice date": datetime(2026, 4, 10),
+        "Books invoice number": "1", "Books invoice date": datetime(2026, 4, 9), "Posting date": datetime(2026, 5, 2), "Books voucher": "V1", "Books file rows": "5-7, 9",
+        "GSTR-2B taxable value": 1000.4, "Books taxable value": 1000.4, "Taxable value: GSTR-2B less books": 0,
+        "GSTR-2B tax": 180.07, "Books tax": 180.07, "Tax: GSTR-2B less books": 0,
+        "GSTR-2B invoice value": 1180.47, "Books invoice value": 1180.47, "Invoice value: GSTR-2B less books": 0, "Note": None,
+    }
+    rows = {row["Code"]: row for row in _sheet_rows(book["Exceptions"])}
+    assert rows["TAX_MISMATCH"]["Tax: GSTR-2B less books"] == 19.93 and rows["TAX_MISMATCH"]["Books file rows"] == "8"
+    # One side only: the other side's cells and the differences stay empty.
+    missing, extra = rows["MISSING"], rows["EXTRA_BOOK_ROW"]
+    assert missing["GSTR-2B invoice date"] == datetime(2026, 4, 12) and missing["GSTR-2B invoice value"] == 77
+    assert extra["Supplier"] == "Delta" and extra["Books voucher"] == "V4" and extra["Books invoice date"] == "not a date"
+    assert not any(value for name, value in missing.items() if name.startswith("Books") or "less books" in name or name == "Posting date")
+    assert not any(value for name, value in extra.items() if name.startswith("GSTR-2B") or "less books" in name)
+
+    for title, frozen in (("Exceptions", "D2"), ("Matched", "B2")):
+        sheet = book[title]
+        assert sheet.freeze_panes == frozen and sheet.auto_filter.ref == sheet.dimensions
+    formats = {cell.value: book["Matched"].cell(2, cell.column).number_format for cell in book["Matched"][1]}
+    assert {formats[name] for name in formats if "date" in name} == {"dd-mmm-yyyy"} and formats["Books tax"] == "#,##0.00"
+
+
+def test_a_gst_export_of_an_older_row_leaves_what_it_lacks_empty():
+    book = _exported("gst_2b_purchases", [{"row_id": "s1", "invoice_number": 45, "amount": "118", "igst": "18"}], [{"row_id": "b1", "invoice_number": "45", "amount": "118", "sheet_rows": 7}])
+    match, = _sheet_rows(book["Matched"])
+    assert {name: value for name, value in match.items() if value is not None} == {
+        "GSTR-2B invoice number": "45", "Books invoice number": "45", "GSTR-2B tax": 18, "GSTR-2B invoice value": 118, "Books invoice value": 118, "Invoice value: GSTR-2B less books": 0}
+
+
+def test_a_gst_export_names_every_books_row_an_invoice_could_be():
+    rows = [{"row_id": f"b{i}", "gstin": "27AAAAA0000A1Z5", "invoice_number": "A", "voucher_number": f"V{i}", "invoice_date": "2026-04-10", "taxable_amount": 100 + i, "total_amount": "118"} for i in (1, 2)]
+    exception, = [row for row in _sheet_rows(_exported("gst_2b_purchases", [{"row_id": "s1", "gstin": "27AAAAA0000A1Z5", "invoice_number": "A", "taxable_amount": "100", "total_amount": "118"}], rows)["Exceptions"]) if row["Code"] == "DUPLICATE"]
+    assert exception["Books voucher"] == "V1, V2" and exception["Books invoice date"] == datetime(2026, 4, 10)
+    assert exception["Books taxable value"] is None and exception["Books invoice value"] == 118  # the two disagree on the first
+
+
+def test_a_gstr1_export_names_the_customer_not_the_company():
+    book = _exported("gstr1_sales", [], [{"row_id": "b1", "supplier_gstin": "27AAAAA0000A1Z5", "gstin": "", "customer": "Walk-in", "invoice_number": "S1", "invoice_value": "10"}])
+    row, = _sheet_rows(book["Exceptions"])
+    assert row["Customer"] == "Walk-in" and row["GSTIN"] is None and row["Books invoice value"] == 10 and "GSTR-1 invoice number" in row

@@ -1240,8 +1240,6 @@ def _return_sheet(book: Any, summaries: list[dict[str, Any]]) -> None:
             _append(sheet, (*cells, result, row["ledger"]))
 
 
-# The field each rule compares, where it is not the row's total: showing the total there reads as a zero difference.
-_COMPARED_FIELDS = {"TAXABLE_MISMATCH": "taxable_amount", "TAX_MISMATCH": "tax_amount", "BASE_MISMATCH": "base"}
 # The books ledger holding the compared figure; the invoice value sits in the party's ledger.
 _COMPARED_LEDGERS = {"TAXABLE_MISMATCH": "taxable_ledger", "TAX_MISMATCH": "tax_ledger"}
 _PARTY_LEDGER_KEYS = ("supplier", "customer", "vendor")
@@ -1255,14 +1253,184 @@ def _row_month(*rows: Mapping[str, Any] | None) -> str | None:
     return next((month for row in rows if row for key in _DATE_KEYS if (month := _date_month(row.get(key)))), None)
 
 
+# --- GST kinds: both sides of every invoice, so a line can be found again in the return and in the books file. ---
+
+# kind -> (the return, who the other party is, where the row keeps that party's GSTIN)
+_GST_SHEETS = {
+    ReconciliationKind.GST_2B_PURCHASES.value: ("GSTR-2B", "Supplier", ("gstin", "supplier_gstin")),
+    ReconciliationKind.GSTR1_SALES.value: ("GSTR-1", "Customer", ("gstin", "customer_gstin")),  # supplier_gstin is the company itself
+    ReconciliationKind.GSTR3B_BOOKS.value: ("GSTR-3B", "Party", ("gstin", "supplier_gstin", "customer_gstin")),
+}
+_NAME_KEYS = ("supplier_name", "supplier", "customer_name", "customer", "vendor")
+_NUMBER_KEYS = ("invoice_number", "invoice_no", "document_no", "reference")
+
+
+def _date_cell(value: Any) -> date | str | None:
+    """A real date, whichever way the file wrote it. Text that is not a date stays as it is."""
+    text = _text(value)
+    return _parse_date(text) or _parse_date(text[:10]) or text or None  # [:10]: a date with a time
+
+
+def _row_spans(numbers: Iterable[int]) -> str | None:
+    """Sheet rows 5, 6, 7 and 9 as "5-7, 9"."""
+    spans: list[list[int]] = []
+    for number in numbers:
+        if spans and number == spans[-1][1] + 1:
+            spans[-1][1] = number
+        else:
+            spans.append([number, number])
+    return ", ".join(str(first) if first == last else f"{first}-{last}" for first, last in spans) or None
+
+
+def _taxable(row: Mapping[str, Any]) -> float | None:
+    return float(_decimal(row["taxable_amount"])) if row.get("taxable_amount") not in (None, "") else None
+
+
+def _tax(row: Mapping[str, Any]) -> float | None:
+    """The row's tax; the sum of its heads where the file gives only those; None where it gives neither."""
+    keys = ("tax_amount",) if row.get("tax_amount") not in (None, "") else gst_returns.TAX_HEADS
+    given = [row[key] for key in keys if row.get(key) not in (None, "")]
+    return float(sum(map(_decimal, given), Decimal("0"))) if given else None
+
+
+def _gst_header(kind: str) -> tuple[str, ...]:
+    form, party, _ = _GST_SHEETS[kind]
+    amounts = (name for field in ("taxable value", "tax", "invoice value") for name in (f"{form} {field}", f"Books {field}", f"{field.capitalize()}: {form} less books"))
+    return (party, "GSTIN", "Books GSTIN", "Month", f"{form} invoice number", f"{form} invoice date", "Books invoice number", "Books invoice date", "Posting date", "Books voucher", "Books file rows", *amounts)
+
+
+def _gst_cells(source: Mapping[str, Any] | None, books: Sequence[Mapping[str, Any]], month: str | None, kind: str) -> tuple[Any, ...]:
+    """The cells under _gst_header. Where several books rows could be the invoice, their names and numbers are listed, and a date or amount only if they share it."""
+    gstin_keys = _GST_SHEETS[kind][2]
+
+    def listed(keys: Sequence[str], rows: Sequence[Mapping[str, Any]] = books) -> str | None:
+        return ", ".join(dict.fromkeys(str(value) for row in rows if (value := _pick(row, keys)) is not None)) or None  # str: an invoice number is no amount
+
+    def shared(value: Any) -> Any:
+        found = {value(row) for row in books}
+        return found.pop() if len(found) == 1 else None
+
+    amounts: list[float | None] = []
+    for value in (_taxable, _tax, lambda row: float(_amount(row, kind))):
+        in_return, in_books = value(source) if source else None, shared(value)
+        amounts += [in_return, in_books, None if in_return is None or in_books is None else round(in_return - in_books, 2)]
+    return_rows = [source] if source else []
+    return (
+        listed(_NAME_KEYS, return_rows) or listed(_NAME_KEYS), listed(gstin_keys, return_rows) or listed(gstin_keys), listed(gstin_keys), _month_label(month) if month else None,
+        listed(_NUMBER_KEYS, return_rows), _date_cell(_pick(source, ("invoice_date", "date"))),
+        listed(_NUMBER_KEYS), shared(lambda row: _date_cell(_pick(row, ("invoice_date", "date")))), shared(lambda row: _date_cell(row.get("posting_date"))),
+        listed(("voucher_number",)), _row_spans(number for row in books if isinstance(row.get("sheet_rows"), list) for number in row["sheet_rows"] if isinstance(number, int)),
+        *amounts,
+    )
+
+
+def _gst_table(book: Any, title: str, header: Sequence[str], rows: Sequence[Sequence[Any]], frozen: str) -> None:
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    sheet = book.create_sheet(title)
+    widths = [max(map(len, name.split())) + 4 for name in header]  # a heading wraps between words, beside its filter button
+    for number, values in enumerate((header, *rows), 1):
+        for column, value in enumerate(values, 1):
+            if value in (None, ""):
+                continue
+            cell = sheet.cell(number, column, value)
+            if number == 1:
+                cell.font, cell.fill, cell.alignment = Font(bold=True), PatternFill("solid", start_color="E2E8F0"), Alignment(wrap_text=True, vertical="top")
+                continue
+            if isinstance(value, str):
+                cell.data_type = "s"  # client file text is data: a value starting with "=" must not become a live formula
+                length = len(value)
+            elif isinstance(value, float):
+                cell.number_format = "#,##0.00"
+                length = len(f"{value:,.2f}")
+            else:
+                cell.number_format = "dd-mmm-yyyy"
+                length = 11
+            widths[column - 1] = max(widths[column - 1], length + 3)
+    for column, width in enumerate(widths, 1):
+        sheet.column_dimensions[get_column_letter(column)].width = min(width, 45)
+    sheet.row_dimensions[1].height = 48
+    sheet.freeze_panes = frozen
+    sheet.auto_filter.ref = f"A1:{get_column_letter(len(header))}{len(rows) + 1}"
+
+
+def _gst_sheets(book: Any, reconciliation: Any, rows_by_id: Mapping[tuple[str, str], Mapping[str, Any]]) -> None:
+    kind = reconciliation.kind
+    # A GSTR-2B row names its return period; the financial year is on the file it came from.
+    filed = {str(row.get("row_id")): _return_month(_str(row.get("return_period")), _str((source.evidence_reference or {}).get("financial_year"))) for source in reconciliation.sources if source.source_role == "statutory" for row in (source.rows or [])}
+
+    def both_sides(item: Any, books_amount: Any = None) -> tuple[Mapping[str, Any] | None, list[Mapping[str, Any]], str | None]:
+        """The return row, the books rows and the month of a match or an exception; the stored amount where a row is gone."""
+        source = next((rows_by_id[("statutory", str(i))] for i in item.source_row_ids if ("statutory", str(i)) in rows_by_id), None) or ({"total_amount": item.source_amount} if item.source_row_ids else None)
+        books = [rows_by_id[("book", str(i))] for i in item.book_row_ids if ("book", str(i)) in rows_by_id] or ([{"total_amount": books_amount}] if item.book_row_ids and books_amount is not None else [])
+        month = next((filed[i] for i in map(str, item.source_row_ids) if filed.get(i)), None) or _row_month(*books[:1], source)
+        return source, books, month
+
+    never_listed: list[Mapping[str, Any]] = []
+    rows: list[tuple[Any, ...]] = []
+    for item in reconciliation.exceptions:
+        source, books, month = both_sides(item)
+        if item.code == NOT_IN_2B:  # one line for all of them; their own sheet lists each
+            never_listed += books
+            month = None
+            books = [{"invoice_number": f"{len(books)} purchase{'' if len(books) == 1 else 's'}", "invoice_value": sum((_amount(row, kind) for row in books), Decimal("0")), **{field: sum((_num(row.get(field)) for row in books), Decimal("0")) for field in ("taxable_amount", "tax_amount")}}]
+        rows.append((item.code, item.status, *_gst_cells(source, books, month, kind), _books_ledger(books[0] if books else None, item.code), item.rule_explanation, item.explanation, item.resolution))
+    _gst_table(book, "Exceptions", ("Code", "Status", *_gst_header(kind), "Books ledger", "Reason", "Explanation", "Resolution"), rows, "D2")
+
+    if never_listed:
+        columns = ("Supplier", "Books invoice number", "Books invoice date", "Posting date", "Books voucher", "Books file rows", "Books taxable value", "Books tax", "Books invoice value")
+        rows = []
+        for row in never_listed:
+            cells = dict(zip(_gst_header(kind), _gst_cells(None, [row], None, kind)))
+            rows.append((*(cells[name] for name in columns), _pick(row, ("taxable_ledger",))))
+        _gst_table(book, "Not in GSTR-2B", (*columns, "Books ledger"), rows, "B2")
+
+    rows = []
+    for match in reconciliation.matches:
+        source, books, month = both_sides(match, match.book_amount)
+        rows.append((*_gst_cells(source, books, month, kind), (match.comparison or {}).get("note")))
+    _gst_table(book, "Matched", (*_gst_header(kind), "Note"), rows, "B2")
+
+
+def _plain_sheets(book: Any, reconciliation: Any, find: Any) -> None:
+    """The bank, TDS and payroll kinds."""
+    sheet = book.create_sheet("Exceptions")
+    _append(sheet, ("Code", "Reason", "Status", "Party", "Document", "Date", "Books amount", "Source amount", "Explanation", "Resolution", "Month"))
+    for item in reconciliation.exceptions:
+        source_row, book_row = find("statutory", item.source_row_ids), find("book", item.book_row_ids)
+        ref_row = book_row or source_row
+        if reconciliation.kind == ReconciliationKind.BANK.value:
+            # One side only: a books-only item carries its signed books amount in source_amount.
+            books_only = item.code == BOOKS_ONLY
+            books_amount, source_amount = (_number(item.source_amount), None) if books_only else (None, _number(item.source_amount))
+        elif item.code == "BASE_MISMATCH":  # it compares the base: showing the total there reads as a zero difference
+            books_amount, source_amount = _number((book_row or {}).get("base")), _number((source_row or {}).get("base"))
+        else:
+            # source_amount is the row's amount on its first exception only (0 on the rest, so totals add up): show each row's own amount.
+            books_amount = _number(_amount(book_row, reconciliation.kind)) if book_row else None
+            source_amount = _number(_amount(source_row, reconciliation.kind)) if source_row else _number(item.source_amount)
+        month = _row_month(book_row, source_row)
+        _append(sheet, (
+            item.code, item.rule_explanation, item.status,
+            _pick(ref_row, _PARTY_KEYS), _pick(ref_row, _DOC_KEYS), _pick(ref_row, _DATE_KEYS),
+            books_amount, source_amount,
+            item.explanation, item.resolution, _month_label(month) if month else None,
+        ))
+
+    sheet = book.create_sheet("Matched")
+    _append(sheet, ("Party", "Document", "Date", "Source amount", "Books amount", "Difference", "Note"))
+    for match in reconciliation.matches:
+        ref_row = find("statutory", match.source_row_ids) or find("book", match.book_row_ids)
+        _append(sheet, (_pick(ref_row, _PARTY_KEYS), _pick(ref_row, _DOC_KEYS), _pick(ref_row, _DATE_KEYS), _number(match.source_amount), _number(match.book_amount), _number(match.amount_difference), (match.comparison or {}).get("note")))
+
+
 def to_xlsx(reconciliation: Any) -> bytes:
     from openpyxl import Workbook
 
     rows_by_id = {(source.source_role, str(row.get("row_id"))): row for source in reconciliation.sources for row in (source.rows or [])}
     find = lambda role, ids: next((rows_by_id[(role, str(i))] for i in ids if (role, str(i)) in rows_by_id), None)
-    # A GSTR-2B row names its return period; the financial year is on the file it came from.
-    filed = {str(row.get("row_id")): _return_month(_str(row.get("return_period")), _str((source.evidence_reference or {}).get("financial_year"))) for source in reconciliation.sources if source.source_role == "statutory" for row in (source.rows or [])}
-    is_gst = reconciliation.kind.startswith("gst")
+    is_gst = reconciliation.kind in _GST_SHEETS
     tolerance = reconciliation.tolerance_config or {}
     book = Workbook()
     sheet = book.active
@@ -1284,50 +1452,19 @@ def to_xlsx(reconciliation: Any) -> bytes:
     _append(sheet, ("Input files", "Side", "Rows", "Status"))
     for source in reconciliation.sources:
         _append(sheet, (source.original_filename, "Books" if source.source_role == "book" else "Source", source.row_count, source.validation_status))
+    if is_gst and (notes := [(source.original_filename, note) for source in reconciliation.sources for note in (source.evidence_reference or {}).get("notes") or ()]):
+        _append(sheet, ())
+        _append(sheet, ("Notes on the files",))
+        for name_and_note in notes:
+            _append(sheet, name_and_note)
     # A PDF return has no rows to match: its comparison is table figures against the books.
     if summaries := return_summaries(reconciliation):
         _return_sheet(book, summaries)
 
-    sheet = book.create_sheet("Exceptions")
-    _append(sheet, ("Code", "Reason", "Status", "Party", "Document", "Date", "Books amount", "Source amount", "Explanation", "Resolution", "Month", *(("Books ledger", "Books voucher") if is_gst else ())))
-    for item in reconciliation.exceptions:
-        source_row, book_row = find("statutory", item.source_row_ids), find("book", item.book_row_ids)
-        ref_row = book_row or source_row
-        grouped = [rows_by_id.get(("book", str(i))) or {} for i in item.book_row_ids] if item.code == NOT_IN_2B else []
-        if grouped:
-            book_row = ref_row = None
-            books_amount, source_amount = float(sum(_amount(row, reconciliation.kind) for row in grouped)), None
-        elif reconciliation.kind == ReconciliationKind.BANK.value:
-            # One side only: a books-only item carries its signed books amount in source_amount.
-            books_only = item.code == BOOKS_ONLY
-            books_amount, source_amount = (_number(item.source_amount), None) if books_only else (None, _number(item.source_amount))
-        elif field := _COMPARED_FIELDS.get(item.code):
-            books_amount, source_amount = _number((book_row or {}).get(field)), _number((source_row or {}).get(field))
-        else:
-            # source_amount is the row's amount on its first exception only (0 on the rest, so totals add up): show each row's own amount.
-            books_amount = _number(_amount(book_row, reconciliation.kind)) if book_row else None
-            source_amount = _number(_amount(source_row, reconciliation.kind)) if source_row else _number(item.source_amount)
-        month = next((filed[i] for i in map(str, item.source_row_ids) if filed.get(i)), None) or _row_month(book_row, source_row)
-        _append(sheet, (
-            item.code, item.rule_explanation, item.status,
-            _pick(ref_row, _PARTY_KEYS), f"{len(grouped)} purchase{'' if len(grouped) == 1 else 's'}" if grouped else _pick(ref_row, _DOC_KEYS), _pick(ref_row, _DATE_KEYS),
-            books_amount, source_amount,
-            item.explanation, item.resolution, _month_label(month) if month else None,
-            *((_books_ledger(book_row, item.code), _pick(book_row, ("voucher_number",))) if is_gst else ()),
-        ))
-
-    never_listed = [rows_by_id.get(("book", str(i))) or {} for item in reconciliation.exceptions if item.code == NOT_IN_2B for i in item.book_row_ids]
-    if never_listed:
-        sheet = book.create_sheet("Not in GSTR-2B")
-        _append(sheet, ("Supplier", "Document", "Date", "Taxable value", "Tax", "Books ledger", "Books voucher"))
-        for row in never_listed:
-            _append(sheet, (_pick(row, _PARTY_LEDGER_KEYS), _pick(row, _DOC_KEYS), _pick(row, _DATE_KEYS), _number(row.get("taxable_amount")), _number(row.get("tax_amount")), _pick(row, ("taxable_ledger",)), _pick(row, ("voucher_number",))))
-
-    sheet = book.create_sheet("Matched")
-    _append(sheet, ("Party", "Document", "Date", "Source amount", "Books amount", "Difference", "Note"))
-    for match in reconciliation.matches:
-        ref_row = find("statutory", match.source_row_ids) or find("book", match.book_row_ids)
-        _append(sheet, (_pick(ref_row, _PARTY_KEYS), _pick(ref_row, _DOC_KEYS), _pick(ref_row, _DATE_KEYS), _number(match.source_amount), _number(match.book_amount), _number(match.amount_difference), (match.comparison or {}).get("note")))
+    if is_gst:
+        _gst_sheets(book, reconciliation, rows_by_id)
+    else:
+        _plain_sheets(book, reconciliation, find)
 
     buffer = io.BytesIO()
     book.save(buffer)
