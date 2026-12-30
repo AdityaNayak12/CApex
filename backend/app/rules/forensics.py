@@ -388,25 +388,27 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
 
     account_totals: dict[str, Decimal] = defaultdict(Decimal)
     account_rows: dict[str, list[Any]] = defaultdict(list)
+    account_names: dict[str, str] = {}
     for row in rows:
         for line in _lines(row):
             account = str(_account_id(line) or _account_name(line))
             account_totals[account] += _decimal(_value(line, "amount")).copy_abs()
             account_rows[account].append(row)
+            account_names[account] = _account_name(line) or account
     account_limit = _decimal(_setting(configured, "account_concentration_share"))
     total_account_movement = sum(account_totals.values(), Decimal("0"))
     if total_account_movement and len(rows) >= minimum:
         for account, amount in sorted(account_totals.items()):
             if amount / total_account_movement >= account_limit and len(account_rows[account]) >= minimum:
                 row = account_rows[account][-1]
-                findings.append(_finding(entity, "FOR-ACCOUNT-CONCENTRATION", row, period_start, period_end, f"Account '{account}' contains {(amount / total_account_movement * 100):.2f}% of posted value.", action="Review the account population and unusual concentration drivers.", key=("account", account), account_id=account if str(account).isdigit() else None))
+                findings.append(_finding(entity, "FOR-ACCOUNT-CONCENTRATION", row, period_start, period_end, f"Account '{account_names[account]}' contains {(amount / total_account_movement * 100):.2f}% of posted value.", action="Review the account population and unusual concentration drivers.", key=("account", account), account_id=account if str(account).isdigit() else None))
 
     movement_threshold = configured.get("account_movement_threshold")
     if movement_threshold is not None:
         movement_threshold = _decimal(movement_threshold)
         for account, amount in sorted(account_totals.items()):
             if amount >= movement_threshold and account_rows[account]:
-                findings.append(_finding(entity, "FOR-UNUSUAL-MOVEMENT", account_rows[account][-1], period_start, period_end, f"Account '{account}' movement of {amount:.2f} exceeds the configured movement threshold.", action="Compare movement to prior periods and investigate unusual drivers.", key=("movement", account), account_id=account if str(account).isdigit() else None))
+                findings.append(_finding(entity, "FOR-UNUSUAL-MOVEMENT", account_rows[account][-1], period_start, period_end, f"Account '{account_names[account]}' movement of {amount:.2f} exceeds the configured movement threshold.", action="Compare movement to prior periods and investigate unusual drivers.", key=("movement", account), account_id=account if str(account).isdigit() else None))
 
     balances: dict[str, Decimal] = defaultdict(Decimal)
     balance_rows: dict[str, Any] = {}

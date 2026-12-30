@@ -225,6 +225,14 @@ def test_account_concentration_uses_total_line_movement(entity):
     assert "FOR-ACCOUNT-CONCENTRATION" not in rules
 
 
+def test_concentration_and_movement_name_the_ledger_not_its_id(entity):
+    rows = [entry(number, date(2025, 5, number), amount="50000", account_name="Freight outward", account_id=5) for number in (1, 2, 6)]
+    found = {f.rule_name: f for f in run_case(entity, rows)}
+    for rule in ("FOR-ACCOUNT-CONCENTRATION", "FOR-UNUSUAL-MOVEMENT"):
+        assert found[rule].message.startswith("Account 'Freight outward' ")
+        assert str(found[rule].ledger_account_id) == "5"
+
+
 def _near_duplicates(findings):
     return [row for row in findings if row.rule_name == "FOR-NEAR-DUPLICATE"]
 
