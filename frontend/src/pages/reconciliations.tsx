@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import type { FormEvent } from "react";
 import { Link, useParams } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, StateFlow, Stat, Th, Td, SegTabs } from "../components/ui/bits";
@@ -216,6 +217,7 @@ export default function ReconciliationsPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={importing ? "Matching with the books…" : null} />
       <FlowRail active="analytics" />
       <PageHeader
         title="Reconciliations"
@@ -480,7 +482,8 @@ export function ReconDetailPage() {
 
   const [recon, setRecon] = useState<Reconciliation | null>(null);
   const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [working, setWorking] = useState<string | null>(null); // what is running, for the loading screen
+  const saving = working !== null;
   const [side, setSide] = useState<"reasons" | "inputs">("reasons");
   const [explainId, setExplainId] = useState<number | null>(null);
   const [explainText, setExplainText] = useState("");
@@ -514,10 +517,10 @@ export function ReconDetailPage() {
     void load();
   }, [load]);
 
-  const run = async (action: () => Promise<unknown>, done: string): Promise<boolean> => {
+  const run = async (action: () => Promise<unknown>, done: string, title = "Working…"): Promise<boolean> => {
     if (engagementId === null || !canWrite) return false;
     const engagementAtStart = engagementId;
-    setSaving(true);
+    setWorking(title);
     try {
       await action();
       toast(done);
@@ -527,7 +530,7 @@ export function ReconDetailPage() {
       toast("Reconciliation update failed", requestErrorMessage(err), "info");
       return false;
     } finally {
-      setSaving(false);
+      setWorking(null);
     }
   };
 
@@ -565,9 +568,11 @@ export function ReconDetailPage() {
   const summaries = returnSummaries(recon);
   const exportXlsx = () => {
     if (engagementId === null) return;
+    setWorking("Preparing the Excel file…");
     void exportReconciliation(BASE_URL, authFetch, engagementId, recon.id)
       .then((blob) => saveBlob(blob, `${reconCode(recon.id)}-${recon.kind}.xlsx`))
-      .catch((err: unknown) => toast("Export failed", requestErrorMessage(err), "info"));
+      .catch((err: unknown) => toast("Export failed", requestErrorMessage(err), "info"))
+      .finally(() => setWorking(null));
   };
   const transition = (s: ReconciliationStatus) => {
     if (engagementId === null) return;
@@ -592,7 +597,7 @@ export function ReconDetailPage() {
   const addBooks = async () => {
     if (engagementId === null || !booksFiles.length) return;
     if (explained > 0 && !window.confirm("Adding the books file re-matches this reconciliation and clears the explanations already given. Continue?")) return;
-    const ok = await run(() => addReconciliationBooks(BASE_URL, authFetch, engagementId, recon.id, booksFiles), booksFiles.length > 1 ? "Books files added and re-matched" : "Books file added and re-matched");
+    const ok = await run(() => addReconciliationBooks(BASE_URL, authFetch, engagementId, recon.id, booksFiles), booksFiles.length > 1 ? "Books files added and re-matched" : "Books file added and re-matched", "Reading the books and matching again…");
     if (ok) {
       setBooksFiles([]);
       setBooksInput((n) => n + 1);
@@ -614,6 +619,7 @@ export function ReconDetailPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={working} />
       <FlowRail active="analytics" />
       <Link to="/app/reconciliations" className="mb-3 flex items-center gap-1 text-[12px] text-muted-foreground hover:text-teal">
         <ArrowLeft className="size-3.5" /> Reconciliations
@@ -655,7 +661,7 @@ export function ReconDetailPage() {
             {canWrite && !closed && (
               <button disabled={saving} onClick={() => {
                   if (!window.confirm("Re-matching rebuilds exceptions and clears explanations and review status. Continue?")) return;
-                  void run(() => runReconciliation(BASE_URL, authFetch, engagementId!, recon.id), "Re-matched");
+                  void run(() => runReconciliation(BASE_URL, authFetch, engagementId!, recon.id), "Re-matched", "Matching with the books…");
                 }} className="rounded-md border px-2 py-1 hover:bg-elevated disabled:opacity-50">
                 Re-match
               </button>
