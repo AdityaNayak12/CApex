@@ -299,3 +299,52 @@ def test_missing_text_summary_caps_linked_entries_and_keeps_a_stable_fingerprint
 def test_missing_text_ignores_entries_with_line_text_or_reference(entity):
     rows = [entry(1, date(2025, 5, 1), narration=None, text="Rent May"), entry(2, date(2025, 5, 2), narration=None, reference="INV-9")]
     assert _missing(run_case(entity, rows)) == []
+
+
+def test_every_forensic_finding_explains_itself_beyond_its_message(entity):
+    """The finding page shows the explanation next to the message, and the client's correction list shows it alone."""
+    rows = [
+        entry(1, date(2025, 5, 1)), entry(2, date(2025, 5, 1)), entry(3, date(2025, 5, 2)),
+        entry(4, date(2025, 7, 1), amount="340", account_id=2, narration="Freight"),
+        entry(5, date(2025, 7, 3), amount="340", account_id=2, narration="Freight back", side="credit"),
+        entry(6, date(2025, 8, 5), amount="200000", kind="journal"), entry(7, date(2025, 8, 6), amount="200001"),
+        entry(8, date(2025, 8, 7), amount="200002"), entry(9, date(2026, 3, 30), amount="77", kind="memo"),
+        entry(10, date(2025, 9, 10), amount="81", document_date=date(2025, 3, 1)), entry(11, date(2026, 4, 6), amount="82"),
+        entry(12, date(2025, 5, 3), amount="83"), entry(13, date(2025, 9, 11), amount="84", narration="Reversal of JV"),
+        entry(14, date(2025, 9, 15), amount="86", account_id=3, account_name="Suspense"), entry(15, date(2025, 9, 16), amount="87", narration=None),
+        entry(16, date(2025, 9, 17), amount="1500", account_id=4, account_name="Director loan", account_group="Related Party"),
+        entry(17, date(2025, 9, 18), amount="913", account_id=5, account_name="Rent", side="credit"),
+        entry(18, date(2025, 9, 19), amount="914", account_id=6, account_name="Capital"),
+        entry(19, date(2025, 9, 22), amount="915", account_id=7, account_name="Welfare fund", side="credit"),
+    ]
+    rows[17].lines[0].ledger_account.normal_balance = "credit"
+    rows[18].lines[0].ledger_account.normal_balance = None
+    for row in rows[5:8]:
+        row.lines[0].source_metadata = {"created_by": "asha"}
+    findings = run_case(entity, rows)
+    assert {f.rule_name for f in findings} == {
+        "FOR-DUPLICATE", "FOR-NEAR-DUPLICATE", "FOR-REVERSAL", "FOR-ROUND", "FOR-MANUAL", "FOR-PERIOD-END", "FOR-BACKDATED", "FOR-WEEKEND",
+        "FOR-VOUCHER-TYPE", "FOR-SUSPENSE", "FOR-MISSING-TEXT", "SA-550-RELATED-PARTY", "FOR-HIGH-VALUE", "FOR-USER-CONCENTRATION",
+        "FOR-ACCOUNT-CONCENTRATION", "FOR-UNUSUAL-MOVEMENT", "FOR-NEGATIVE-BALANCE", "FOR-ABNORMAL-BALANCE",
+    }
+    for finding in findings:
+        assert finding.message not in finding.explanation, finding.rule_name
+        assert finding.suggested_action not in finding.explanation, finding.rule_name
+        assert "signed" not in f"{finding.message} {finding.explanation} {finding.suggested_action}", finding.rule_name
+    text = {(f.rule_name, f.journal_entry_id): f.explanation for f in findings}
+    assert "document DOC-1 dated 1 May 2025" in text["FOR-DUPLICATE", 2]
+    assert "within 3 days of the period end on 31 Mar 2026" in text["FOR-PERIOD-END", 9]
+    assert "dated 1 Mar 2025, 193 days before the posting date" in text["FOR-BACKDATED", 10]
+    assert "posted on 6 Apr 2026, after the period ends" in text["FOR-BACKDATED", 11]
+    assert "Saturday, 3 May 2025" in text["FOR-WEEKEND", 12]
+    assert "leaves out any opening balance" in text["FOR-NEGATIVE-BALANCE", 17]
+
+
+def test_a_generated_document_id_is_not_shown_as_a_document_number(entity):
+    rows = [entry(1, date(2025, 5, 1)), entry(2, date(2025, 5, 1))]
+    rows[0].source_document_id = "generated:" + "0" * 64
+    found = next(f for f in run_case(entity, rows) if f.rule_name == "FOR-DUPLICATE")
+    assert "as the entry dated 1 May 2025." in found.explanation
+    rows[0].lines[0].source_metadata = {"tally_voucher_number": "PUR/12"}
+    found = next(f for f in run_case(entity, rows) if f.rule_name == "FOR-DUPLICATE")
+    assert "as document PUR/12 dated 1 May 2025." in found.explanation
