@@ -4,6 +4,8 @@ from itertools import combinations
 
 import pytest
 
+from app.ais.service import gst_ledger_ids, round_off_ledger_ids
+from app.audit import tally_books
 from app.db.models import LedgerAccount
 from app.rules.account_groups import (
     TALLY_GROUPS_NORMAL_BALANCES, _canonical_group, account_in_group, get_normal_balance, is_deposit_paid, is_input_tax, names_input_tax, plain_name,
@@ -23,6 +25,9 @@ CHECKS = {
     "in Duties & Taxes": lambda group: account_in_group(_ledger("Any", group), "Duties & Taxes"),
     "in Sundry Creditors": lambda group: account_in_group(_ledger("Any", group), "Sundry Creditors"),
     "in Cash-in-hand": lambda group: account_in_group(_ledger("Any", group), "Cash-in-hand"),
+    "GST ledger": lambda name: bool(gst_ledger_ids([_ledger(name)])),
+    "input GST in the books": lambda name: bool(tally_books.classify([_ledger(name)]).gst_input),
+    "round-off": lambda name: bool(round_off_ledger_ids([_ledger(name, "Indirect Expenses")])),
 }
 INPUT_TAX = ("Input CGST", "INPUT_CGST", "CGST_INPUT", "ITC_IGST", "InputCGST", "CGSTInput", "Input-SGST@9%", "InPut CGST")
 SPELLINGS = [
@@ -39,6 +44,11 @@ SPELLINGS = [
     ("in Sundry Creditors", True, ("Sundry_Creditors", "SUNDRY-CREDITORS", "SunDry Creditors")),
     ("in Sundry Creditors", False, ("Sundry_Debtors", "Creditors")),
     ("in Cash-in-hand", True, ("Cash in Hand", "CASH_IN_HAND")),
+    ("GST ledger", True, (*INPUT_TAX, "OUTPUT_CGST", "OutputSGST", "GST_CESS")),
+    ("GST ledger", False, ("INPUT_TDS", "TDS_PAYABLE")),
+    ("input GST in the books", True, INPUT_TAX),
+    ("input GST in the books", False, ("OUTPUT_CGST", "OutputCGST", "CGST", "INPUT_TDS")),
+    ("round-off", True, ("ROUND_OFF", "RoundOff", "Short & Excess", "SHORT_&_EXCESS")),
 ]
 
 
