@@ -137,16 +137,18 @@ export interface AgeingView {
   buckets: Array<{ bucket: string; amount: number; count: number }>;
   over180: number | null;
   parties: Array<{ name: string; amount: number; days: number }>;
-  // Set when ageing runs from voucher dates because the source has no due dates.
+  // Set when ageing is worked out from journal lines rather than read from open balances.
   basisNote: string | null;
   // Balances on the wrong side (credit on debtors, debit on creditors), which are shown here but not aged.
   oppositeSide: number;
+  // Aged by ledger, because the books link it to no party: the opening balance of a control account, or entries with no name.
+  unidentified: number;
 }
 
 export function ageingView(block: unknown): AgeingView {
   const b = asObj(block);
   const missing = Array.isArray(b.missing_inputs) ? (b.missing_inputs as unknown[]).map(String) : [];
-  if (b.status !== "ready") return { ready: false, missing, total: 0, buckets: [], over180: null, parties: [], basisNote: null, oppositeSide: 0 };
+  if (b.status !== "ready") return { ready: false, missing, total: 0, buckets: [], over180: null, parties: [], basisNote: null, oppositeSide: 0, unidentified: 0 };
   const rows = asRows(b.rows);
   const buckets = Object.entries(asObj(b.buckets)).map(([bucket, amount]) => ({
     bucket: bucket.replace("-", "–"),
@@ -166,7 +168,7 @@ export function ageingView(block: unknown): AgeingView {
     byParty.set(name, hit);
   }
   const parties = [...byParty.values()].sort((x, y) => y.amount - x.amount).slice(0, 4);
-  return { ready: true, missing, total, buckets, over180, parties, basisNote: typeof b.basis_note === "string" ? b.basis_note : null, oppositeSide: num(b.opposite_side_balances) ?? 0 };
+  return { ready: true, missing, total, buckets, over180, parties, basisNote: typeof b.basis_note === "string" ? b.basis_note : null, oppositeSide: num(b.opposite_side_balances) ?? 0, unidentified: num(b.unidentified) ?? 0 };
 }
 
 export function analyticsStats(report: AnalyticsReport) {

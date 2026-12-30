@@ -178,4 +178,6 @@ test("ageingView carries the voucher-date basis note and nothing when due dates 
   assert.equal(ageingView(undefined).basisNote, null);
   assert.equal(ageingView({ ...base, opposite_side_balances: 12 }).oppositeSide, 12);
   assert.equal(ageingView(base).oppositeSide, 0);
+  assert.equal(ageingView({ ...base, unidentified: "30.00" }).unidentified, 30);
+  assert.equal(ageingView(base).unidentified, 0);
 });

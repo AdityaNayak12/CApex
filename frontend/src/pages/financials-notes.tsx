@@ -240,7 +240,7 @@ function RatiosTable({ ratios }: { ratios: FsRatio[] }) {
 function AgeingTable({ ageing }: { ageing: FsAgeing }) {
   return (
     <div className="overflow-x-auto border-t">
-      <div className="px-4 pt-3 text-[12px] font-semibold">Ageing as at {ageing.as_of}, from the voucher date (first in, first out)</div>
+      <div className="px-4 pt-3 text-[12px] font-semibold">Ageing as at {ageing.as_of}, from the {ageing.dated_from ?? "voucher date"} (first in, first out)</div>
       <table className="w-full">
         <thead>
           <tr className="border-b">
@@ -266,6 +266,11 @@ function AgeingTable({ ageing }: { ageing: FsAgeing }) {
       {ageing.unaged.length > 0 && (
         <p className="px-4 py-2 text-[12px] text-critical">
           Not aged, no vouchers imported: {ageing.unaged.map((u) => `${u.name} ${amount(u.amount)}`).join(", ")}. Give the oldest unpaid bill date in the ageing inputs below.
+        </p>
+      )}
+      {Number(ageing.unidentified ?? 0) !== 0 && (
+        <p className="px-4 py-2 text-[12px] text-high">
+          {amount(ageing.unidentified ?? "0")} is not linked to a party in the books (opening balance or entries with no name). It is aged by ledger, so its age is an estimate.
         </p>
       )}
       {ageing.brought_forward_note && <p className="px-4 py-2 text-[11px] text-muted-foreground">{ageing.brought_forward_note}</p>}

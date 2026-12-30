@@ -100,6 +100,9 @@ export type FsAgeing = {
   credit_balances: string;
   total: string;
   unaged: Array<{ name: string; amount: string }>;
+  // Absent on drafts released before ageing ran party by party.
+  unidentified?: string;
+  dated_from?: string;
   brought_forward_note: string | null;
 };
 

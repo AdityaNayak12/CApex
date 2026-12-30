@@ -554,6 +554,7 @@ export default function AnalyticsPage() {
               <>
                 {view.receivables.basisNote && <div className="mb-3 text-[11px] text-muted-foreground">{view.receivables.basisNote}</div>}
                 {view.receivables.oppositeSide > 0 && <div className="mb-3 text-[11px] text-high">{money(view.receivables.oppositeSide)} sits on credit balances of debtors and is not aged.</div>}
+                {view.receivables.unidentified > 0 && <div className="mb-3 text-[11px] text-high">{money(view.receivables.unidentified)} {NO_PARTY_TEXT}</div>}
                 <ReceivablesAgeing view={view.receivables} />
               </>
             )}
@@ -582,6 +583,7 @@ export default function AnalyticsPage() {
                   <div className="text-[12px] text-muted-foreground">Trade payables {money(view.payables.total)}</div>
                   {view.payables.basisNote && <div className="mt-1 text-[11px] text-muted-foreground">{view.payables.basisNote}</div>}
                   {view.payables.oppositeSide > 0 && <div className="mt-1 text-[11px] text-high">{money(view.payables.oppositeSide)} sits on debit balances of creditors and is not aged.</div>}
+                  {view.payables.unidentified > 0 && <div className="mt-1 text-[11px] text-high">{money(view.payables.unidentified)} {NO_PARTY_TEXT}</div>}
                   <div className="mt-2 flex h-3 overflow-hidden rounded-full">
                     {view.payables.buckets.map((b, i) => (
                       <div key={b.bucket} className={cn(i < 2 ? "bg-teal" : i < 4 ? "bg-teal/60" : i === 4 ? "bg-high" : "bg-critical")} style={{ width: `${view.payables.total ? (b.amount / view.payables.total) * 100 : 0}%` }} />
@@ -682,6 +684,8 @@ export default function AnalyticsPage() {
     </Shell>
   );
 }
+
+const NO_PARTY_TEXT = "is not linked to a party in the books (opening balance or entries with no name). It is aged by ledger, so its age is an estimate.";
 
 function ReceivablesAgeing({ view }: { view: ReturnType<typeof ageingView> }) {
   const max = Math.max(...view.buckets.map((b) => b.amount), 1);
