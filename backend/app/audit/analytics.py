@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from app.financials.ageing import fifo_parts
+from app.financials.ageing import DUE_DATE, VOUCHER_DATE, ageing_posting, party_parts
 
 
 class AnalyticsRow(dict[str, Any]):
@@ -352,40 +352,13 @@ def _age_bucket(days: int) -> str:
     return "366+"
 
 
-def _canonical_journal_ageing_rows(source: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
-    """Flatten active canonical JournalEntry/JournalLine payloads for ageing."""
-    if "active_batch_ids" in source and not _as_rows(_field(source, "active_batch_ids")):
-        return []
-    entries = _as_rows(_field(source, "journal_entries", ()))
-    rows: list[dict[str, Any]] = []
-    for entry in entries:
-        for line in _as_rows(_field(entry, "lines", ())):
-            party = _field(line, "customer" if kind == "receivables" else "supplier")
-            if not party:
-                continue
-            dimensions = _field(line, "dimensions", {}) or {}
-            metadata = _field(line, "source_metadata", {}) or {}
-            due_date = _field(line, "due_date")
-            for values in (dimensions, metadata):
-                if due_date is None and isinstance(values, Mapping):
-                    due_date = values.get("due_date") or values.get("invoice_due_date") or values.get("payment_due_date")
-            rows.append({
-                **(line if isinstance(line, Mapping) else {}),
-                "account": _field(line, "account_name", _field(line, "account", party)),
-                "amount": _field(line, "amount"),
-                "due_date": due_date,
-                "source_ref": _field(line, "source_ref", _field(line, "id", _field(entry, "id"))),
-            })
-    return rows
-
-
 def _ageing_rows(source: Any, kind: str = "receivables") -> list[Any]:
     if isinstance(source, Mapping):
         explicit = _field(source, f"{kind}_ageing_rows")
         if explicit is not None:
             source = explicit
         elif _field(source, "journal_entries") is not None:
-            source = _canonical_journal_ageing_rows(source, kind)
+            return []  # journal lines are invoices and payments, not open balances: _journal_ageing reads them
         else:
             source = _field(source, "ageing_rows", _field(source, "journal_lines", source))
     rows = _as_rows(source)
@@ -414,11 +387,11 @@ def _ageing_rows(source: Any, kind: str = "receivables") -> list[Any]:
 _TRADE_LINE = {"receivables": "trade receivables", "payables": "trade payables"}
 
 
-def _voucher_date_ageing(source: Any, kind: str, as_of: date, rollforward: Iterable[Any]) -> AnalyticsResult | None:
-    """Age the balances of ledgers reviewed as trade receivables or payables from their voucher dates.
+def _journal_ageing(source: Any, kind: str, as_of: date, rollforward: Iterable[Any]) -> AnalyticsResult | None:
+    """Age the balances of ledgers reviewed as trade receivables or payables from the year's journal lines.
 
-    Tally lines carry no party or due date, so each ledger's closing balance is made up of its newest
-    invoice-side postings (see app.financials.ageing). Returns None when this basis cannot apply.
+    Each ledger's closing balance is split by the customer or supplier its lines name, and each party's part is made up
+    of that party's newest invoices (see app.financials.ageing). Returns None when this basis cannot apply.
     """
     if not isinstance(source, Mapping):
         return None
@@ -426,34 +399,35 @@ def _voucher_date_ageing(source: Any, kind: str, as_of: date, rollforward: Itera
         return None
     entries = _as_rows(_field(source, "journal_entries", ()))
     start = _date(_field(source, "period_start"))
-    parties = {row.account_id: row for row in rollforward if str(row.line_item or "").strip().lower() == _TRADE_LINE[kind]}
-    if not entries or start is None or not parties:
+    ledgers = {row.account_id: row for row in rollforward if str(row.line_item or "").strip().lower() == _TRADE_LINE[kind]}
+    if not entries or start is None or not ledgers:
         return None
-    side = "debit" if kind == "receivables" else "credit"
-    postings: dict[Any, list[tuple[date, Decimal]]] = defaultdict(list)
+    postings: dict[Any, list[tuple[str | None, date, Decimal]]] = defaultdict(list)
+    from_due_dates = False
     for entry in entries:
-        when = _date(_field(entry, "posting_date"))
-        if when is None:
+        posted = _date(_field(entry, "posting_date"))
+        if posted is None:
             continue
         for line in _as_rows(_field(entry, "lines", ())):
             account_id = _field(line, "ledger_account_id")
-            if account_id in parties and str(_field(line, "side", "")).lower() == side:
-                postings[account_id].append((when, abs(_decimal(_field(line, "amount")))))
+            if account_id in ledgers:
+                due = _date(_field(line, "due_date"))
+                from_due_dates = from_due_dates or due is not None
+                postings[account_id].append(ageing_posting(kind, line, due or posted))
     bucket_totals = {bucket: Decimal("0") for bucket in AGE_BUCKETS}
     output_rows: list[dict[str, Any]] = []
-    opposite_side = Decimal("0")
-    for account_id, row in parties.items():
+    opposite_side = unidentified = Decimal("0")
+    for account_id, row in ledgers.items():
         closing = _decimal(row.closing_balance)
-        balance = closing if kind == "receivables" else -closing
-        if balance <= 0:
-            opposite_side += -balance
-            continue
-        for when, amount, from_opening in fifo_parts(balance, postings[account_id], start - timedelta(days=1)):
+        parts, no_party, wrong_side = party_parts(closing if kind == "receivables" else -closing, postings[account_id], start - timedelta(days=1))
+        unidentified += no_party
+        opposite_side += wrong_side
+        for party, when, amount, from_opening in parts:
             age_days = max(0, (as_of - when).days)
             bucket = _age_bucket(age_days)
             bucket_totals[bucket] += amount
             output_rows.append({
-                "account": row.account_name, "amount": _money(amount), "due_date": None, "voucher_date": when,
+                "account": party or row.account_name, "ledger": row.account_name, "amount": _money(amount), "aged_from": when,
                 "age_days": age_days, "bucket": bucket, "from_opening": from_opening,
                 "source_ref": (row.source_refs or [None])[0],
             })
@@ -461,13 +435,18 @@ def _voucher_date_ageing(source: Any, kind: str, as_of: date, rollforward: Itera
         "status": "ready",
         "kind": kind,
         "as_of": as_of,
-        "basis": "voucher_date_fifo",
-        "basis_note": "Aged from voucher dates, newest postings first, because the source has no due dates. Balances brought forward are aged from the opening date.",
+        "basis": "due_date_fifo" if from_due_dates else "voucher_date_fifo",
+        "basis_note": (
+            f"Aged from the {DUE_DATE if from_due_dates else VOUCHER_DATE}, newest invoices first. "
+            "A ledger whose entries name no customer or supplier, or only one, is aged as one party. "
+            "Balances brought forward are aged from the opening date."
+        ),
         "missing_inputs": [],
         "unsupported": [],
         "buckets": {key: _money(value) for key, value in bucket_totals.items()},
         "rows": output_rows,
         "opposite_side_balances": _money(opposite_side),
+        "unidentified": _money(unidentified),
         "total": _money(sum(bucket_totals.values(), Decimal("0"))),
     })
 
@@ -479,11 +458,11 @@ def build_ageing(
     kind: str = "receivables",
     rollforward: Iterable[Any] | None = None,
 ) -> dict[str, Any]:
-    """Build ageing from explicit due dates; with a reviewed `rollforward`, fall back to voucher dates."""
+    """Build ageing from open balances with due dates; with a reviewed `rollforward`, from the journal lines."""
     rows = _ageing_rows(source, kind)
     as_of_date = _date(as_of) or date.today()
     if not rows and rollforward is not None:
-        fallback = _voucher_date_ageing(source, kind, as_of_date, rollforward)
+        fallback = _journal_ageing(source, kind, as_of_date, rollforward)
         if fallback is not None:
             return fallback
     missing = ["due_date"] if rows and any(row["due_date"] is None for row in rows) else []

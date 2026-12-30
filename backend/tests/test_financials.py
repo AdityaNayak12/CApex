@@ -9,7 +9,7 @@ ZERO = Decimal("0")
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 from sqlalchemy import event
 
 from app import build_process, jobs
@@ -747,7 +747,7 @@ def test_fifo_ageing_uses_latest_invoices_then_the_opening_balance():
     from datetime import date
     from app.financials.ageing import age
     buckets = PACK.data["ageing"]["receivables"]["buckets"]
-    invoices = {1: [(date(2026, 3, 1), Decimal("300")), (date(2025, 6, 1), Decimal("500")), (date(2025, 12, 1), Decimal("400"))]}
+    invoices = {1: [(None, date(2026, 3, 1), Decimal("300")), (None, date(2025, 6, 1), Decimal("500")), (None, date(2025, 12, 1), Decimal("400"))]}
     ledgers = [{"key": "ledger:1", "name": "A", "amount": Decimal("1000")}, {"key": "ledger:2", "name": "B", "amount": Decimal("-50")}, {"key": "ledger:3", "name": "C", "amount": Decimal("200")}]
     result = age("receivables", buckets, ledgers, invoices, {}, as_of=date(2026, 3, 31), opening_date=date(2025, 3, 31), has_journals=True)
     good = result["rows"][0]["amounts"]
@@ -759,12 +759,32 @@ def test_fifo_ageing_uses_latest_invoices_then_the_opening_balance():
     assert [u["name"] for u in tb_only["unaged"]] == ["A", "C"]
 
 
+def test_ageing_note_splits_a_control_account_by_customer():
+    from datetime import date
+    accounts = [{"id": 1, "name": "Debtors control"}, {"id": 2, "name": "Capital"}]
+    snapshots = [{"ledger_account_id": 1, "closing_balance": "60"}, {"ledger_account_id": 2, "closing_balance": "-60"}]
+    line = lambda customer, when, side, amount: {"ledger_account_id": 1, "posting_date": when, "side": side, "amount": amount, "customer": customer, "supplier": None, "due_date": None}
+    lines = [line("A", date(2025, 4, 10), "debit", "100"), line("B", date(2026, 3, 10), "debit", "100"), line("B", date(2026, 3, 28), "credit", "140")]
+
+    def ageing():
+        built = engine.build(accounts=accounts, snapshots=snapshots, prior_snapshots=None, mappings={1: "BS.CA.TR", 2: "BS.SF.SC"}, adjustments=[], pack=PACK, journals=lines, period=(date(2025, 4, 1), date(2026, 3, 31)))
+        return next(note["ageing"] for note in built["notes"] if note["ageing"])
+
+    by_voucher = ageing()
+    # A's 100 is 6 months to 1 year old, though B's bills are newer. B is 40 in advance, shown apart, so the table ties to the face line.
+    assert by_voucher["rows"][0]["amounts"] == [ZERO, ZERO, Decimal("100"), ZERO, ZERO, ZERO]
+    assert (by_voucher["credit_balances"], by_voucher["total"], by_voucher["unidentified"], by_voucher["dated_from"]) == (Decimal("-40"), Decimal("60"), ZERO, "voucher date")
+    lines[0]["due_date"] = date(2026, 1, 10)
+    by_due_date = ageing()
+    assert by_due_date["rows"][0]["amounts"][1] == Decimal("100") and by_due_date["dated_from"].startswith("due date")
+
+
 def test_unbilled_parties_go_to_their_own_column_and_row():
     from datetime import date
     from app.financials.ageing import age
     buckets = PACK.data["ageing"]["payables"]["buckets"]
     ledgers = [{"key": "ledger:1", "name": "Accrued freight", "amount": Decimal("120")}, {"key": "ledger:2", "name": "Supplier", "amount": Decimal("80")}]
-    result = age("payables", buckets, ledgers, {2: [(date(2026, 2, 1), Decimal("80"))]}, {1: {"unbilled": True}}, as_of=date(2026, 3, 31), opening_date=date(2025, 3, 31), has_journals=True)
+    result = age("payables", buckets, ledgers, {2: [(None, date(2026, 2, 1), Decimal("80"))]}, {1: {"unbilled": True}}, as_of=date(2026, 3, 31), opening_date=date(2025, 3, 31), has_journals=True)
     assert result["buckets"][0] == "Unbilled" and len(result["buckets"]) == 5
     rows = {row["category"]: row for row in result["rows"]}
     assert rows["Unbilled dues"]["amounts"] == [Decimal("120"), ZERO, ZERO, ZERO, ZERO] and rows["Others"]["amounts"][1] == Decimal("80")
@@ -1378,3 +1398,50 @@ def test_head_suggestions_need_the_model_a_writer_and_the_right_firm(monkeypatch
     assert stopped.value.status_code == 503 and "stopped answering" in stopped.value.detail
     _set_role(headers["X-Test-Email"], "client")
     assert client.post(url, headers=headers).status_code in (403, 404)
+
+
+def test_an_uploaded_gl_dump_ages_payables_by_vendor_on_both_reports():
+    headers = _register()
+    entity = client.post("/entities", headers=headers, json={"name": "Control account client", "materiality_threshold": "100", "constitution": "company"}).json()
+    engagement_id = client.post("/engagements", headers=headers, json={"entity_id": entity["id"], "name": "FY25", "period_start": "2025-04-01", "period_end": "2026-03-31"}).json()["id"]
+    xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    def workbook(rows):
+        book, content = Workbook(), io.BytesIO()
+        for row in rows:
+            book.active.append(row)
+        book.save(content)
+        return content.getvalue()
+
+    opening = date(2025, 3, 31)
+    baseline = [("Account Code", "Balance Date", "Signed Balance", "Currency"), ("2100", opening, -30, "INR"), ("1000", opening, 30, "INR"), ("5000", opening, 0, "INR")]
+    rows = [
+        ("Document Number", "G/L Account", "Account Name", "Posting Date", "Amount in local currency", "Vendor", "Net due date"),
+        ("1", "2100", "Creditors control", date(2025, 4, 10), -100, "Vendor A", date(2025, 5, 10)),
+        ("1", "5000", "Purchases", date(2025, 4, 10), 100, None, None),
+        ("2", "2100", "Creditors control", date(2026, 3, 10), -100, "Vendor B", date(2026, 3, 25)),
+        ("2", "5000", "Purchases", date(2026, 3, 10), 100, None, None),
+        ("3", "2100", "Creditors control", date(2026, 3, 28), 100, "Vendor B", None),
+        ("3", "1000", "Bank", date(2026, 3, 28), -100, None, None),
+    ]
+    period = {"target_period_start": "2025-04-01", "target_period_end": "2026-03-31"}
+    uploaded = client.post(f"/entities/{entity['id']}/upload-xlsx/confirm", headers=headers, data={**period, "column_mapping": "{}"}, files={"file": ("dump.xlsx", workbook(rows), xlsx)})
+    assert uploaded.status_code == 200, uploaded.text
+    based = client.post(f"/entities/{entity['id']}/upload-xlsx/baseline", headers=headers, data={**period, "expected_currency": "INR", "expected_balance_date": "2025-03-31"}, files={"file": ("opening.xlsx", workbook(baseline), xlsx)})
+    assert based.status_code == 200, based.text
+    with TestingSessionLocal() as db:
+        ids = {account.external_code: account.id for account in db.query(LedgerAccount).filter_by(entity_id=entity["id"])}
+    codes = {"2100": "BS.CL.TP", "5000": "PL.EX.PUR", "1000": "BS.CA.CCE"}
+    mapped = client.put(f"/engagements/{engagement_id}/financials/mapping/bulk", headers=headers, json={"mappings": [{"ledger_account_id": ids[code], "line_code": line} for code, line in codes.items()]})
+    assert mapped.status_code == 200, mapped.text
+
+    ageing = client.get(f"/engagements/{engagement_id}/analytics", headers=headers).json()["payables_ageing"]
+    aged = {row["account"]: (Decimal(row["amount"]), row["aged_from"], row["bucket"]) for row in ageing["rows"]}
+    assert aged.pop("Vendor A") == (100, "2025-05-10", "151-365")
+    # The baseline gives one opening figure for all vendors, so its 30 is aged by ledger and shown apart.
+    assert list(aged) == ["Party not identified"] and Decimal(ageing["unidentified"]) == 30 and Decimal(ageing["total"]) == 130
+    statements = client.get(f"/engagements/{engagement_id}/financials/statements", headers=headers).json()
+    note = next(note["ageing"] for note in statements["notes"] if note["ageing"])
+    assert (note["total"], note["unidentified"], Decimal(note["credit_balances"])) == ("130.00", "30.00", 0) and note["dated_from"].startswith("due date")
+    for kind in ("xlsx", "pdf"):
+        assert client.get(f"/engagements/{engagement_id}/financials/statements?format={kind}", headers=headers).status_code == 200

@@ -190,12 +190,14 @@ def _note_sheet(book: Workbook, note: Mapping[str, Any], has_prior: bool, info: 
     ageing = note.get("ageing")
     if ageing:
         sheet.append([])
-        sheet.append([f"Ageing as at {ageing['as_of']} (from voucher date)", *ageing["buckets"], "Total"])
+        sheet.append([f"Ageing as at {ageing['as_of']} (from {ageing.get('dated_from') or 'voucher date'})", *ageing["buckets"], "Total"])
         _bold_last(sheet)
         for row in ageing["rows"]:
             sheet.append([row["category"], *(_u(a, divisor) for a in row["amounts"]), _u(row["total"], divisor)])
         if Decimal(str(ageing["credit_balances"])):
             sheet.append(["Credit balances (not aged)", *([None] * len(ageing["buckets"])), _u(ageing["credit_balances"], divisor)])
+        if Decimal(str(ageing.get("unidentified") or 0)):
+            sheet.append(["Not linked to a party (included above, aged by ledger)", *([None] * len(ageing["buckets"])), _u(ageing["unidentified"], divisor)])
     if note.get("inputs"):
         sheet.append([])
         _inputs(sheet, note["inputs"], form, divisor)

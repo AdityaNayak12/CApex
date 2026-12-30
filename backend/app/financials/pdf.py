@@ -357,7 +357,8 @@ def _note(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units:
         parts.append(_table(rows, [42 * mm, 24 * mm, *([24 * mm, 18 * mm] if has_prior else []), 62 * mm]))
     ageing = note.get("ageing")
     if ageing:
-        parts.append(_p(f"Ageing as at {ageing['as_of']}, from the date of the transaction (no due dates specified).", SMALL))
+        due_dates = (ageing.get("dated_from") or "").startswith("due date")
+        parts.append(_p(f"Ageing as at {ageing['as_of']}, from the {'due date, or the date of the transaction where no due date is specified' if due_dates else 'date of the transaction (no due dates specified)'}.", SMALL))
         n = len(ageing["buckets"]) + 1
         shown = [r for r in ageing["rows"] if _d(r["total"])]
         amounts = [[units.show(a) for a in r["amounts"]] + [units.show(r["total"])] for r in shown]
@@ -371,6 +372,8 @@ def _note(note: Mapping[str, Any], face: Mapping[str, Mapping[str, Any]], units:
         table.setStyle(TableStyle([("LEFTPADDING", (1, 1), (-1, -1), 3), ("RIGHTPADDING", (1, 1), (-1, -1), 3),
                                    ("FONTSIZE", (1, 1), (-1, -1), min(8.5, 8.5 * (width - 6) / need) if need else 8.5)]))
         parts.append(table)
+        if _d(ageing.get("credit_balances") or 0):
+            parts.append(_p(f"Balances on the opposite side, {units.show(ageing['credit_balances'])}, are not aged.", SMALL))
         if ageing.get("brought_forward_note"):
             parts.append(_p(ageing["brought_forward_note"], SMALL))
     if note.get("inputs"):
