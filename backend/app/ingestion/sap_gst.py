@@ -13,29 +13,29 @@ SOURCE_FAMILY = "sap_purchase_register"
 SALES_FAMILY = "sap_sales_register"
 # shortcut: headings are those of one client's SAP export; add another layout's names here when one is uploaded.
 _REQUIRED = {
-    "docnum": "voucher_number",
-    "gstinsupplier": "gstin",
-    "gstinreceiver": "receiver_gstin",
-    "reference": "invoice_number",
-    "documentda": "invoice_date",
-    "taxableval": "taxable_amount",
-    "igstamount": "igst",
-    "cgstamount": "cgst",
-    "sgstamount": "sgst",
+    "Doc Num": "voucher_number",
+    "GSTIN_SUPPLIER": "gstin",
+    "GSTIN_RECEIVER": "receiver_gstin",
+    "Reference": "invoice_number",
+    "DOCUMENTDA": "invoice_date",
+    "TAXABLEVAL": "taxable_amount",
+    "IGSTAMOUNT": "igst",
+    "CGSTAMOUNT": "cgst",
+    "SGSTAMOUNT": "sgst",
 }
 _OPTIONAL = {
-    "docyear": "voucher_year",
-    "cocode": "company_code",
-    "documentt": "voucher_type",
-    "legalname": "supplier",
-    "postingda": "posting_date",
-    "invoicecat": "category",
-    "drcrnotety": "note_type",
-    "isreversec": "reverse_charge",
-    "itceligibi": "itc_eligibility",
-    "ugstamount": "utgst",
-    "cessamount": "cess",
-    "glaccount": "gl_account",
+    "DOC_YEAR": "voucher_year",
+    "CO_CODE": "company_code",
+    "DOCUMENT_T": "voucher_type",
+    "LEGALNAME": "supplier",
+    "POSTING_DA": "posting_date",
+    "INVOICECAT": "category",
+    "DRCRNOTETY": "note_type",
+    "ISREVERSEC": "reverse_charge",
+    "ITCELIGIBI": "itc_eligibility",
+    "UGSTAMOUNT": "utgst",
+    "CESSAMOUNT": "cess",
+    "GL_ACCOUNT": "gl_account",
 }
 ROUNDING_NOTE = "All amounts are in whole rupees, so half a rupee per rounded figure is allowed on top of what the tolerance covers: a smaller difference is not an exception."
 _DOCUMENT = ("company_code", "voucher_year", "voucher_number", "receiver_gstin", "gstin", "invoice_number")
@@ -70,19 +70,35 @@ _NON_GST_HSN = {"2203", "2204", "2205", "2206", "2207", "2208", "2709", "2710", 
 
 
 def header_row(values: Sequence[Sequence[Any]]) -> int | None:
-    """Index of the SAP heading row in the first rows of a sheet, or None when it is another kind of file."""
-    return next((index for index, row in enumerate(values[:15]) if _REQUIRED.keys() <= {_key(cell) for cell in row}), None)
+    """Index of the SAP purchase register's heading row, or None when it is another kind of file."""
+    for index, row in enumerate(values[:15]):
+        found = {_key(cell) for cell in row}
+        missing = [name for name in _REQUIRED if _key(name) not in found]
+        if not missing:
+            return index
+        # A sales register shares some of the headings, and a file with the app's own column names is read as an ordinary table.
+        if len(missing) <= 3 and len(missing) < len(_missing_sales(row)) and not {"gstin", "invoicenumber"} <= found:
+            raise ValueError(_missing_message("purchase", missing))
+    return None
+
+
+def _missing_sales(row: Sequence[Any]) -> list[str]:
+    found = {_sales_field(cell) for cell in row}
+    return [name for name, field in _SALES_REQUIRED.items() if field not in found]
+
+
+def _missing_message(register: str, missing: list[str]) -> str:
+    return f"This looks like a SAP {register} register, but has no column {', '.join(missing)}. Add the missing column(s) under these headings, or export the register again."
 
 
 def sales_header_row(values: Sequence[Sequence[Any]]) -> int | None:
     """Index of the SAP sales register's heading row, or None when it is another kind of file."""
     for index, row in enumerate(values[:15]):
-        found = {_sales_field(cell) for cell in row}
-        missing = [name for name, field in _SALES_REQUIRED.items() if field not in found]
+        missing = _missing_sales(row)
         if not missing:
             return index
         if len(missing) <= 3:  # read as an ordinary table it would compare nothing, because its own type column is blank
-            raise ValueError(f"This looks like a SAP sales register, but has no column {', '.join(missing)}. Add the missing column(s) under these headings, or export the register again.")
+            raise ValueError(_missing_message("sales", missing))
     return None
 
 
@@ -131,7 +147,7 @@ def _unnumbered_note(rows: list[int], what: str) -> list[str]:
 
 def parse_purchase_register(values: Sequence[Sequence[Any]], header: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """One row per SAP document, in 2B terms (credit notes positive)."""
-    names = {**_REQUIRED, **_OPTIONAL}
+    names = {_key(heading): field for heading, field in {**_REQUIRED, **_OPTIONAL}.items()}
     columns: dict[str, int] = {}
     for index, heading in enumerate(values[header]):
         if _key(heading) in names:

@@ -27,9 +27,9 @@ def _line(document, number, supplier, taxable, taxes=(0, 0, 0), receiver=OWN, re
             "PUR-CDN" if note else "PUR-I", note, reverse, *amounts)
 
 
-def _sheet(lines):
+def _sheet(lines, headings=HEADINGS):
     workbook = Workbook()
-    for row in ((), HEADINGS, *lines):  # SAP leaves the first row blank
+    for row in ((), headings, *lines):  # SAP leaves the first row blank
         workbook.active.append(row)
     output = io.BytesIO()
     workbook.save(output)
@@ -70,6 +70,23 @@ def test_sap_items_become_one_row_per_document():
     assert rows[0]["rounding"] == {"taxable_amount": "1", "tax_amount": "1"} and rows[1]["rounding"] == {"taxable_amount": "0.5", "tax_amount": "0.5"}
     paise, *_ = parse_reconciliation_file("sap.xlsx", _sheet([_line("1", "7", S1, 1000.5, (180, 0, 0)), _line("2", "8", S1, 2000, (100, 0, 0))]))
     assert not any("rounding" in row for row in paise)  # a register that holds paise is not rounded
+
+
+@pytest.mark.parametrize("renamed", [("TAXABLEVAL",), ("DOCUMENTDA",), ("Doc Num", "Reference", "SGSTAMOUNT")])
+def test_a_purchase_register_without_a_needed_column_names_it(renamed):
+    headings = ["Other" if name in renamed else name for name in HEADINGS]
+    with pytest.raises(ValueError, match=f"looks like a SAP purchase register, but has no column {', '.join(renamed)}\\."):
+        parse_reconciliation_file("sap.xlsx", _sheet([_line("1", "7", S1, 1000, (180, 0, 0))], headings))
+
+
+def test_an_ordinary_file_with_some_of_the_headings_is_not_taken_for_a_sap_register():
+    workbook = Workbook()
+    for row in (("invoice_number", "gstin", "Doc Num", "Reference", "GSTIN Supplier", "GSTIN Receiver", "IGST Amount", "CGST Amount", "SGST Amount"), ("7", S1, "1", "7", S1, OWN, 180, 0, 0)):
+        workbook.active.append(row)
+    output = io.BytesIO()
+    workbook.save(output)
+    rows, _, _, metadata, _ = parse_reconciliation_file("books.xlsx", output.getvalue())
+    assert rows[0]["invoice_number"] == "7" and "source_family" not in metadata
 
 
 def test_sap_register_against_the_2b_reports_the_planted_differences():
