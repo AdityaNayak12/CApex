@@ -201,6 +201,14 @@ function dateMonth(v: unknown): string | null {
   return month ? `${dmy[2].padStart(4, "20")}-${String(month).padStart(2, "0")}` : null;
 }
 
+// dd/mm/yyyy for every date dateMonth can read; any other text stays as the file has it.
+function dayMonthYear(v: unknown): string | null {
+  const text = String(v ?? "").trim();
+  const month = dateMonth(text);
+  const day = (/^\d{4}-\d{2}-(\d{2})/.exec(text) ?? /^(\d{1,2})[-/. ]/.exec(text))?.[1];
+  return month && day ? `${day.padStart(2, "0")}/${month.slice(5)}/${month.slice(0, 4)}` : text || null;
+}
+
 // Column lookup ignoring case, spaces and punctuation: "IGST Amount" and "igst_amount" are the same column.
 const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 function field(row: Record<string, unknown>, ...names: string[]): unknown {
@@ -475,9 +483,10 @@ export interface ExceptionRow {
   id: number;
   ref: string;
   month: string | null;
-  // The books ledger holding the compared figure, and the voucher in it. Null when the row is not in the books.
+  // The books ledger holding the compared figure, and the voucher in it with its posting date. Null when the row is not in the books.
   ledger: string | null;
   voucher: string | null;
+  posted: string | null;
   inBooks: boolean;
   books: number | null;
   source: number | null;
@@ -495,11 +504,6 @@ const COMPARED_FIELDS: Record<string, string> = { TAXABLE_MISMATCH: "taxable_amo
 // The invoice value sits in the party's ledger; taxable value and tax sit in their own.
 const COMPARED_LEDGERS: Record<string, string> = { TAXABLE_MISMATCH: "taxable_ledger", TAX_MISMATCH: "tax_ledger" };
 
-function rowVoucher(row: Record<string, unknown> | null): string | null {
-  const posted = /^(\d{4})-(\d{2})-(\d{2})/.exec(str(row?.posting_date) ?? "");
-  return [str(row?.voucher_number), posted && `${posted[3]}/${posted[2]}/${posted[1]}`].filter(Boolean).join(" · ") || null;
-}
-
 // One exception for all the reverse charge purchases a GSTR-2B can never list; the Excel export names each.
 function neverListedRow(r: Reconciliation, e: Reconciliation["exceptions"][number]): ExceptionRow {
   return {
@@ -508,6 +512,7 @@ function neverListedRow(r: Reconciliation, e: Reconciliation["exceptions"][numbe
     month: null,
     ledger: null,
     voucher: null,
+    posted: null,
     inBooks: true,
     books: e.book_row_ids.reduce((sum, id) => sum + (rowAmount(findRow(r, "book", [id])) ?? 0), 0),
     source: null,
@@ -536,7 +541,8 @@ export function exceptionRows(r: Reconciliation): ExceptionRow[] {
       ref: rowRef(bookRow) ?? rowRef(srcRow) ?? e.book_row_ids[0] ?? e.source_row_ids[0] ?? e.code,
       month: filingMonth(r, srcRow) ?? rowMonth(bookRow) ?? rowMonth(srcRow),
       ledger: str(bookRow?.[COMPARED_LEDGERS[e.code]]) ?? str(bookRow?.supplier) ?? str(bookRow?.customer) ?? str(bookRow?.vendor),
-      voucher: rowVoucher(bookRow),
+      voucher: str(bookRow?.voucher_number),
+      posted: dayMonthYear(bookRow?.posting_date),
       inBooks: bookRow !== null,
       books,
       source,
