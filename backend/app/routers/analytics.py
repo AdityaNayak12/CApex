@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from decimal import Decimal
 import functools
 import hashlib
@@ -42,6 +42,7 @@ from app.errors import public_detail
 from app.financials import formatpack
 from app.ingestion.datasets import dataset_summary
 from app.ingestion.limits import MAX_UPLOAD_BYTES, UploadTooLargeError, read_upload_limited
+from app.ingestion.source_common import AdapterValidationError, _date as _source_date, _header_key
 from app.rendered_json import cached_json, cached_value, encode, prepare
 from app.ingestion.trial_balance import TrialBalanceFormatError, compare_to_books, read_trial_balance_xlsx
 
@@ -133,13 +134,37 @@ def _snapshot_payload(snapshot: TrialBalanceSnapshot) -> dict[str, Any]:
     }
 
 
-def _line_due_date() -> Any:
+_DUE_DATE_HEADERS = {"duedate", "netduedate", "dueon", "invoiceduedate", "paymentduedate"}
+
+
+def _line_due_date(db: Session, batch_ids: Iterable[Any]) -> Any:
     """The line's first due date, from its dimensions then its source metadata, read in SQL.
 
     Decoding every line's JSON in Python took seconds on a full year, and the due date is all analytics reads from it.
+    A GL dump keeps each row under the file's own headers ("Net due date"), the same on every row, so one line per
+    batch tells which spellings to read.
     """
     keys = ("due_date", "invoice_due_date", "payment_due_date")
-    return func.coalesce(*(func.nullif(column[key].as_string(), "") for column in (JournalLine.dimensions, JournalLine.source_metadata) for key in keys))
+    paths = [column[key] for column in (JournalLine.dimensions, JournalLine.source_metadata) for key in keys]
+    headers: dict[str, None] = {}
+    for batch_id in batch_ids:
+        row = db.scalar(select(JournalLine.source_metadata).join(JournalEntry, JournalLine.journal_entry_id == JournalEntry.id).where(JournalEntry.import_batch_id == batch_id).limit(1))
+        headers.update(dict.fromkeys(key for key in row or () if key not in keys and _header_key(key) in _DUE_DATE_HEADERS))
+    paths += [JournalLine.source_metadata[header] for header in headers]
+    return func.coalesce(*(func.nullif(path.as_string(), "") for path in paths))
+
+
+def _due_date(value: str | None) -> date | None:
+    """A due date as the file wrote it. One that cannot be read is no due date: the voucher date is used, and the report says so."""
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value[:10])
+    except ValueError:
+        try:
+            return _source_date(value, row_number=0, label="due date", required=False)
+        except AdapterValidationError:
+            return None
 
 
 # One full-year build at a time per process: each needs ~450 MB, and two at once (the
@@ -256,7 +281,7 @@ def _load_books(db: Session, engagement: Engagement, with_lines: bool) -> dict[s
         select(
             JournalEntry.id, JournalEntry.source_document_id, JournalEntry.posting_date, JournalEntry.document_date,
             JournalLine.id, JournalLine.ledger_account_id, JournalLine.amount, JournalLine.side,
-            JournalLine.customer, JournalLine.supplier, _line_due_date(),
+            JournalLine.customer, JournalLine.supplier, _line_due_date(db, active_ids if with_lines else ()),
         )
         .outerjoin(JournalLine, JournalLine.journal_entry_id == JournalEntry.id)
         .where(JournalEntry.entity_id == engagement.entity_id, JournalEntry.import_batch_id.in_(active_ids))
@@ -284,7 +309,7 @@ def _load_books(db: Session, engagement: Engagement, with_lines: bool) -> dict[s
             "side": side,
             "customer": customer,
             "supplier": supplier,
-            "due_date": due_date,
+            "due_date": _due_date(due_date),
             "account_name": getattr(account, "name", None),
             "account_group": getattr(account, "group_name", None),
             "source_ref": {"journal_entry_id": entry_id, "journal_line_id": line_id, "source_document_id": document_id},

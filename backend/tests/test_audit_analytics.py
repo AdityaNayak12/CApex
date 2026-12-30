@@ -514,7 +514,13 @@ def test_explicit_due_dates_win_over_the_voucher_date_fallback():
     assert result["buckets"]["0-30"] == Decimal("100.00")
 
 
-def test_dataset_keeps_due_date_but_not_line_metadata(db_session_fixture):
+@pytest.mark.parametrize("metadata, expected", [
+    ({"due_date": "2025-07-01", "raw": "x" * 500}, date(2025, 7, 1)),
+    ({"Net due date": "2025-07-01T00:00:00"}, date(2025, 7, 1)),  # SAP's header, a real Excel date
+    ({"Due Date": "05/07/2025"}, date(2025, 7, 5)),  # day first
+    ({"Due Date": "on receipt"}, None),
+])
+def test_dataset_keeps_due_date_but_not_line_metadata(db_session_fixture, metadata, expected):
     from conftest import TestingSessionLocal
     from app.audit.planning import Engagement
     from app.db.models import Entity, FinancialPeriod, ImportBatch, JournalEntry, JournalLine, LedgerAccount, Organization, TrialBalanceSnapshot
@@ -537,12 +543,12 @@ def test_dataset_keeps_due_date_but_not_line_metadata(db_session_fixture):
     db.flush()
     db.add(TrialBalanceSnapshot(import_batch_id=batch.id, entity_id=entity.id, ledger_account_id=account.id, period_start=date(2025, 4, 1), period_end=date(2026, 3, 31), opening_balance=Decimal("0"), total_debits=Decimal("50"), total_credits=Decimal("0"), closing_balance=Decimal("50")))
     entry = JournalEntry(import_batch_id=batch.id, entity_id=entity.id, source_document_id="INV-1", posting_date=date(2025, 6, 1))
-    entry.lines = [JournalLine(ledger_account_id=account.id, source_row_number=1, amount=Decimal("50"), side="debit", customer="Debtor A", dimensions={"due_date": ""}, source_metadata={"due_date": "2025-07-01", "raw": "x" * 500})]
+    entry.lines = [JournalLine(ledger_account_id=account.id, source_row_number=1, amount=Decimal("50"), side="debit", customer="Debtor A", dimensions={"due_date": ""}, source_metadata=metadata)]
     db.add(entry)
     db.commit()
 
     line = _dataset_for_engagement(db, engagement)["journal_entries"][0]["lines"][0]
-    assert line["due_date"] == "2025-07-01"
+    assert line["due_date"] == expected
     assert "source_metadata" not in line and "dimensions" not in line
 
     slim = _dataset_for_engagement(db, engagement, with_lines=False)
