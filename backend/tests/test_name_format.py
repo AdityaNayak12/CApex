@@ -1,0 +1,65 @@
+"""Every check that knows a ledger or a group by its name compares it in one format (plain_name), whatever the spelling."""
+
+from itertools import combinations
+
+import pytest
+
+from app.db.models import LedgerAccount
+from app.rules.account_groups import (
+    TALLY_GROUPS_NORMAL_BALANCES, _canonical_group, account_in_group, get_normal_balance, is_deposit_paid, is_input_tax, names_input_tax, plain_name,
+)
+
+
+def _ledger(name, group="Duties & Taxes"):
+    return LedgerAccount(id=1, name=name, group_name=group, group_path=[{"name": group}])
+
+
+# What each check answers for a name, and the spellings that must give that answer.
+CHECKS = {
+    "named as input tax": names_input_tax,
+    "input tax": lambda name: is_input_tax(_ledger(name)),
+    "deposit paid": lambda name: is_deposit_paid(_ledger(name, "Deposits (Asset)")),
+    "side of a group": get_normal_balance,
+    "in Duties & Taxes": lambda group: account_in_group(_ledger("Any", group), "Duties & Taxes"),
+    "in Sundry Creditors": lambda group: account_in_group(_ledger("Any", group), "Sundry Creditors"),
+    "in Cash-in-hand": lambda group: account_in_group(_ledger("Any", group), "Cash-in-hand"),
+}
+INPUT_TAX = ("Input CGST", "INPUT_CGST", "CGST_INPUT", "ITC_IGST", "InputCGST", "CGSTInput", "Input-SGST@9%", "InPut CGST")
+SPELLINGS = [
+    ("named as input tax", True, INPUT_TAX),
+    ("named as input tax", False, ("OUTPUT_CGST", "OutputCGST", "CGST_PAYABLE", "Inputs_Used")),
+    ("input tax", True, INPUT_TAX),
+    ("input tax", False, ("OUTPUT_CGST", "OutPut CGST", "INPUT_CGST_PAYABLE", "InputCGSTPayable", "INPUT_TDS", "INPUT_TCS", "INPUT_OUTPUT_CGST", "CGST")),
+    ("deposit paid", True, ("Rent Deposit", "RENT_DEPOSIT", "ElectricityDeposit")),
+    ("deposit paid", False, ("Fixed Deposit SBI", "FIXED_DEPOSIT_SBI", "FixedDeposit SBI", "Fixed-Deposit", "FDR_SBI", "FDRs with SBI")),
+    ("side of a group", "credit", ("Duties & Taxes", "Duties and Taxes", "Duties_&_Taxes", "DUTIES&TAXES", "Sundry_Creditors", "SundryCreditors")),
+    ("side of a group", "debit", ("Cash in Hand", "CASH_IN_HAND", "SUNDRY_DEBTORS", "Loans and Advances (Asset)", "Deposits - Asset")),
+    ("in Duties & Taxes", True, ("Duties & Taxes", "Duties and Taxes", "Duties_&_Taxes", "duties  &  taxes")),
+    ("in Duties & Taxes", False, ("Duties", "Taxes", "Rates & Taxes", "Duties & Taxes Paid")),
+    ("in Sundry Creditors", True, ("Sundry_Creditors", "SUNDRY-CREDITORS", "SunDry Creditors")),
+    ("in Sundry Creditors", False, ("Sundry_Debtors", "Creditors")),
+    ("in Cash-in-hand", True, ("Cash in Hand", "CASH_IN_HAND")),
+]
+
+
+@pytest.mark.parametrize("check, expected, name", [(check, expected, name) for check, expected, names in SPELLINGS for name in names])
+def test_a_name_is_recognised_in_every_spelling(check, expected, name):
+    assert CHECKS[check](name) == expected
+
+
+def test_two_tally_groups_never_become_the_same_name():
+    aliases = {frozenset(pair) for pair in (("Suspense Account", "Suspense A/c"), ("Direct Income", "Direct Incomes"), ("Indirect Income", "Indirect Incomes"))}
+    same = {frozenset(pair) for pair in combinations(TALLY_GROUPS_NORMAL_BALANCES, 2) if _canonical_group(pair[0]) == _canonical_group(pair[1])}
+    assert same == aliases
+    assert len({plain_name(group) for group in TALLY_GROUPS_NORMAL_BALANCES}) == len(TALLY_GROUPS_NORMAL_BALANCES)
+
+
+def test_a_respelt_group_name_counts_only_without_tallys_reserved_names():
+    renamed = LedgerAccount(name="Any", group_name="Sundry_Creditors", group_path=[{"name": "Sundry_Creditors", "reserved_name": "Current Assets"}])
+    assert not account_in_group(renamed, "Sundry Creditors")
+    assert account_in_group(renamed, "Current Assets")
+    assert (renamed.group_name, renamed.group_path[0]["name"]) == ("Sundry_Creditors", "Sundry_Creditors")  # compared, never rewritten
+
+
+def test_a_group_name_in_another_script_matches_no_tally_group():
+    assert not account_in_group(_ledger("Any", "बैंक"), *TALLY_GROUPS_NORMAL_BALANCES)
