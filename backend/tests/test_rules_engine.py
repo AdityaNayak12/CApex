@@ -3,6 +3,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.audit.next_steps import next_steps
 from app.db.models import Entity, LedgerAccount, TrialBalanceSnapshot
 from app.rules import engine, rulepack
 from app.rules.compliance import tds_liability_check as compliance_tds_liability_check
@@ -168,3 +169,85 @@ def test_trial_balance_counts_other_accounts_in_a_group_named_primary_in_full():
     other = LedgerAccount(id=2, entity_id=1, name="Suspense Reserve", group_name="Primary")
     assert _tb([cash, other], [("0", "100"), ("0", "-100")]) == []  # balanced: the old Primary-only check saw 100 here
     assert len(_tb([cash, other], [("0", "100"), ("0", "-90")])) == 1
+
+
+def _scrutinise(name, path, side, closing, **ledger):
+    """The findings on one ledger with this closing balance (debit positive)."""
+    start, end = date(2025, 4, 1), date(2026, 3, 31)
+    entity = Entity(id=1, name="Example", materiality_threshold=Decimal("1000000"))
+    account = LedgerAccount(id=7, entity_id=1, name=name, group_name=path[0], group_path=[{"name": group} for group in path], normal_balance=side, **ledger)
+    snapshot = TrialBalanceSnapshot(entity_id=1, ledger_account_id=7, period_start=start, period_end=end, opening_balance=Decimal("0"),
+                                    total_debits=Decimal("0"), total_credits=Decimal("0"), closing_balance=Decimal(closing))
+    return [e for e in run_scrutiny(entity, [account], [snapshot], start, end) if e.ledger_account_id == 7]
+
+
+DUTIES = ["Duties & Taxes", "Current Liabilities"]
+
+
+@pytest.mark.parametrize("name", ["Input CGST", "ITC IGST @18%", "SGST Input"])
+def test_input_tax_under_duties_and_taxes_is_expected_in_debit(name):
+    # The stored side is the group's credit, as every ledger imported before this rule carries.
+    assert _scrutinise(name, DUTIES, "credit", "45000") == []
+
+    [finding] = _scrutinise(name, DUTIES, "credit", "-45000")
+    assert (finding.rule_name, finding.severity) == ("normal_balance_check", "error")
+    assert finding.message == f"Account '{name}' has normal balance 'debit' but has a credit closing balance of 45000."
+
+
+@pytest.mark.parametrize("name", ["Output CGST", "CGST", "TDS on Input Services", "Input/Output CGST", "Input CGST RCM Payable"])
+def test_other_tax_ledgers_stay_expected_in_credit(name):
+    assert _scrutinise(name, DUTIES, "credit", "-45000") == []
+    [finding] = _scrutinise(name, DUTIES, "credit", "45000")
+    assert finding.message == f"Account '{name}' has normal balance 'credit' but has a debit closing balance of 45000."
+
+
+def test_a_name_like_input_tax_outside_duties_and_taxes_keeps_its_group_side():
+    [finding] = _scrutinise("ITC Reversal Income", ["Indirect Incomes"], "credit", "10")
+    assert "normal balance 'credit'" in finding.message
+
+
+@pytest.mark.parametrize("name, path", [
+    ("Office Rent Deposit", ["Deposits (Asset)", "Current Assets"]),
+    ("Electricity Board", ["Deposits (Asset)", "Current Assets"]),
+    ("Security Deposit - Warehouse", ["Loans & Advances (Asset)", "Current Assets"]),
+])
+def test_a_deposit_in_credit_asks_whether_it_was_received(name, path):
+    assert _scrutinise(name, path, "debit", "75000") == []
+
+    [finding] = _scrutinise(name, path, "debit", "-75000")
+    assert (finding.rule_name, finding.severity) == ("deposit_credit_balance", "warning")
+    assert finding.message == (f"Deposit account '{name}' has a credit closing balance of 75000.00. "
+                               "Was this deposit received from the other party, or was it paid and posted to the wrong side?")
+    assert "75,000.00 in credit" in finding.explanation
+    action, documents = next_steps(finding)
+    assert "received or paid" in action
+    assert documents == ["Rent agreement or other agreement for the deposit", "Deposit receipt or bank proof", "Confirmation of the deposit from the other party"]
+
+
+@pytest.mark.parametrize("name, path", [
+    ("Fixed Deposit 101", ["Deposits (Asset)", "Current Assets"]),  # placed with a bank: nobody else paid it in
+    ("Staff Loan", ["Loans & Advances (Asset)", "Current Assets"]),
+])
+def test_other_advances_in_credit_stay_on_the_general_rule(name, path):
+    [finding] = _scrutinise(name, path, "debit", "-75000")
+    assert (finding.rule_name, finding.severity) == ("normal_balance_check", "error")
+
+
+def test_cash_in_credit_is_reported_once_by_the_cash_rule():
+    assert [e.rule_name for e in _scrutinise("Petty Cash", ["Cash-in-hand", "Current Assets"], "debit", "-100")] == ["negative_cash_balance"]
+
+
+@pytest.mark.parametrize("name, path, side, closing, rule, reason, found", [
+    ("Office Rent", ["Indirect Expenses"], "debit", "-1500", "normal_balance_check", "under 'Indirect Expenses' normally close in debit", "1,500.00 in credit"),
+    ("Input CGST", DUTIES, "credit", "-1500", "normal_balance_check", "Input tax is a credit to claim", "1,500.00 in credit"),
+    ("Petty Cash", ["Cash-in-hand"], "debit", "-1500", "negative_cash_balance", "normally closes in debit", "1,500.00 in credit"),
+    ("Suspense", ["Suspense A/c"], "any", "1500000", "suspense_account_nonzero", "should close at nil", "1,500,000.00 in debit"),
+    ("City Bank Current", ["Bank Accounts"], "debit", "-1500", "current_account_credit_balance", "under 'Bank Accounts' it normally closes in debit", "1,500.00 in credit"),
+    ("Supplier", ["Sundry Creditors"], "credit", "1500", "creditor_debit_balance", "under 'Sundry Creditors' normally close in credit", "1,500.00 in debit"),
+    ("Customer", ["Sundry Debtors"], "debit", "-1500", "debtor_credit_balance", "under 'Sundry Debtors' normally close in debit", "1,500.00 in credit"),
+])
+def test_balance_rules_explain_the_expected_side_the_balance_and_what_to_check(name, path, side, closing, rule, reason, found):
+    [finding] = _scrutinise(name, path, side, closing)
+    assert finding.rule_name == rule
+    assert reason in finding.explanation and f"'{name}' closes {found}. Check " in finding.explanation
+    assert finding.explanation != finding.message

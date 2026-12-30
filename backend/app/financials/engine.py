@@ -16,7 +16,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from app.financials import cash_flow
+from app.financials import captions, cash_flow
 from app.financials.formatpack import FormatPack, _canon, plain_group
 from app.financials.notes import build_notes
 from app.rules.account_groups import knows_reserved_names
@@ -79,7 +79,7 @@ def _group_line(chain: list[set[str]], pack: FormatPack, from_tally: bool) -> st
 
 
 def suggest_line(account: Mapping[str, Any], pack: FormatPack, prior_code: str | None = None) -> tuple[str | None, str]:
-    """Return (line code, source). Order: last year's reviewed mapping, ledger-name keyword, group."""
+    """Return (line code, source). Order: last year's reviewed mapping, ledger-name keyword, known group, group named like a caption."""
     if prior_code and prior_code in pack.line_items:
         return prior_code, "carry_forward"
     chain = _group_chain(account)
@@ -92,7 +92,7 @@ def suggest_line(account: Mapping[str, Any], pack: FormatPack, prior_code: str |
             continue
         if pattern.search(name):
             return code, "keyword"
-    code = _group_line(chain, pack, knows_reserved_names(account.get("group_path")))
+    code = _group_line(chain, pack, knows_reserved_names(account.get("group_path"))) or captions.match(pack, captions.group_path(account))
     return (code, "reserved_group") if code else (None, "none")
 
 

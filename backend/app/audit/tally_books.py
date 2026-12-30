@@ -5,13 +5,12 @@ lines: [{id, ledger_account_id, amount, meta}]}, with amount signed (debit posit
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Iterable, Mapping
 
 from app.ais.service import gst_ledger_ids, party_ledger_ids
-from app.rules.account_groups import account_in_group
+from app.rules.account_groups import account_in_group, names_input_tax
 
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
@@ -92,7 +91,7 @@ def classify(ledgers: Iterable[Any]) -> Ledgers:
     out.gst_head = {i: _head(out.name(i)) for i in gst_ledger_ids(ledgers)}
     out.party = party_ledger_ids(ledgers)
     # Input ledgers by name ("Input CGST", "ITC IGST"); without them input and output share one ledger per head.
-    out.gst_input = {i for i in out.gst_head if re.search(r"\binput\b|\bitc\b", out.name(i).lower())}
+    out.gst_input = {i for i in out.gst_head if names_input_tax(out.name(i))}
     for ledger in ledgers:
         ledger_id = _get(ledger, "id")
         if account_in_group(ledger, *CASH_BANK_GROUPS):
