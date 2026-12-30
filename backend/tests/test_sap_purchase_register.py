@@ -18,13 +18,13 @@ OWN = fx.COMPANY["gstin"]
 OTHER = fx.gstin("07", OWN[2:12])
 S1 = fx.SUPPLIERS["S1"][2]
 HEADINGS = ("DOC_YEAR", "Doc Num", "DOCUMENT_T", "GSTIN_SUPPLIER", "GSTIN_RECEIVER", "LEGALNAME", "POSTING_DA", "GL_ACCOUNT", "Reference", "DOCUMENTDA", "DOCUMENTVA", "PLACEOFSUP", "PLACEOFSUP",
-            "INVOICECAT", "DRCRNOTETY", "ISREVERSEC", "TAXABLEVAL", "IGSTAMOUNT", "CGSTAMOUNT", "SGSTAMOUNT", "UGSTAMOUNT", "CESSAMOUNT")
+            "INVOICECAT", "DRCRNOTETY", "ISREVERSEC", "TAXABLEVAL", "IGSTAMOUNT", "CGSTAMOUNT", "SGSTAMOUNT", "UGSTAMOUNT", "CESSAMOUNT", "CO_CODE", "ITCELIGIBI")
 
 
 def _line(document, number, supplier, taxable, taxes=(0, 0, 0), receiver=OWN, reverse="NO", note="", ledger="4085000"):
     amounts = [f"{value:,.2f}" for value in (taxable, *taxes, 0, 0)]
     return ("2026", document, "RE", supplier, receiver, "Supplier", "31.01.2026", ledger, number, "05.01.2026", "999,999.00", "09", "Uttar Pradesh",
-            "PUR-CDN" if note else "PUR-I", note, reverse, *amounts)
+            "PUR-CDN" if note else "PUR-I", note, reverse, *amounts, "1000", "INPUT")
 
 
 def _sheet(lines, headings=HEADINGS):
@@ -77,6 +77,24 @@ def test_a_purchase_register_without_a_needed_column_names_it(renamed):
     headings = ["Other" if name in renamed else name for name in HEADINGS]
     with pytest.raises(ValueError, match=f"looks like a SAP purchase register, but has no column {', '.join(renamed)}\\."):
         parse_reconciliation_file("sap.xlsx", _sheet([_line("1", "7", S1, 1000, (180, 0, 0))], headings))
+
+
+def test_a_purchase_register_says_what_is_lost_without_its_optional_columns():
+    gone = ("LEGALNAME", "ISREVERSEC", "DRCRNOTETY")
+    headings = ["Other" if name in gone else name for name in HEADINGS]
+    rows, _, _, metadata, _ = parse_reconciliation_file("sap.xlsx", _sheet([_line("1", "7", S1, 1000.5, (180, 0, 0), reverse="YES")], headings))
+    assert rows[0]["reverse_charge"] == "" and rows[0]["invoice_value"] == "1180.50"
+    note, = metadata["notes"]  # no count of blank names: the column is missing altogether
+    assert note.startswith("Columns missing from this register, and what follows from it: LEGALNAME (supplier names are blank")
+    assert "; DRCRNOTETY (a credit note cannot be told from a debit note); ISREVERSEC (every purchase is read as not under reverse charge" in note
+    assert "POSTING_DA" not in note
+
+
+def test_a_purchase_register_counts_the_documents_without_a_supplier():
+    nameless = list(_line("3", "9", "", 300.5))
+    nameless[HEADINGS.index("LEGALNAME")] = None
+    metadata = parse_reconciliation_file("sap.xlsx", _sheet([_line("1", "7", S1, 1000), _line("2", "8", "", 500), nameless]))[3]
+    assert metadata["notes"] == ["Of the 3 documents in the whole file, without supplier GSTIN: 2, without supplier name: 1. These are matched only by the details they do have."]
 
 
 def test_an_ordinary_file_with_some_of_the_headings_is_not_taken_for_a_sap_register():
