@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
@@ -21,7 +22,7 @@ from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
 from app.db.models import AccountMapping, AuditException, Entity, LedgerAccount, User
 from app.db.session import get_db
-from app.financials import compare, disclosures, engine, formatpack, head_model
+from app.financials import captions, compare, disclosures, engine, formatpack, head_model
 from app.financials.models import Adjustment, Disclosure, FinancialStatementDraft, HeadSuggestion, ReclassOverride
 from app.financials.pdf import to_pdf
 from app.financials.render import to_xlsx
@@ -207,13 +208,17 @@ def _books_stamp(db: Session, engagement: Engagement, pack: formatpack.FormatPac
 
 
 def _asked(account: LedgerAccount, pack: formatpack.FormatPack) -> str:
-    return engine.digest([pack.pack, account.name, account.group_name, account.group_path])
+    return engine.digest([pack.pack, account.name, account.group_name, account.group_path, head_model.QUESTION])
 
 
 def _model_heads(db: Session, engagement: Engagement, accounts: dict[int, LedgerAccount], pack: formatpack.FormatPack) -> dict[int, str | None]:
     """The model's answers for the ledgers as they are named and grouped now; None where it was not sure."""
-    rows = db.scalars(select(HeadSuggestion).join(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id))
-    return {row.ledger_account_id: row.line_code for row in rows if row.asked == _asked(accounts[row.ledger_account_id], pack)}
+    rows = db.scalars(select(HeadSuggestion).join(LedgerAccount).where(LedgerAccount.entity_id == engagement.entity_id)).all()
+    # A ledger mapped from an earlier answer keeps its mark, so the reviewer can still find it.
+    mapped = set(db.scalars(select(AccountMapping.ledger_account_id).where(
+        AccountMapping.entity_id == engagement.entity_id, AccountMapping.financial_year == _year(engagement), AccountMapping.mapping_source == "model",
+    ))) if rows else set()
+    return {row.ledger_account_id: row.line_code for row in rows if row.ledger_account_id in mapped or row.asked == _asked(accounts[row.ledger_account_id], pack)}
 
 
 def _suggestion(account: LedgerAccount, pack: formatpack.FormatPack, prior_code: str | None, modelled: dict[int, str | None]) -> tuple[str | None, str]:
@@ -380,9 +385,16 @@ def suggest_heads(db: Session, user: User, engagement_id: int) -> dict[str, int]
     engagement = _engagement(db, engagement_id, user)
     pack = _pack(db, engagement)
     accounts = _accounts(db, engagement)
+    rows = _mapping_rows(db, engagement, pack)["rows"]
+    paths = {row["ledger_account_id"]: tuple(captions.group_path(_account_payload(accounts[row["ledger_account_id"]]))) for row in rows}
+    grouped: dict[tuple[str, ...], list[int]] = defaultdict(list)
+    for ledger_id, path in paths.items():
+        if path:
+            grouped[path].append(ledger_id)
     waiting = [
-        {**_account_payload(accounts[row["ledger_account_id"]]), "closing_balance": Decimal(row["closing_balance"]), "asked": _asked(accounts[row["ledger_account_id"]], pack)}
-        for row in _mapping_rows(db, engagement, pack)["rows"] if row["suggestion_source"] == "none" and row["line_code"] is None
+        {**_account_payload(accounts[ledger_id]), "closing_balance": Decimal(row["closing_balance"]), "asked": _asked(accounts[ledger_id], pack),
+         "group_ledgers": [accounts[other].name for other in grouped[paths[ledger_id]][:head_model.GROUP_LEDGERS + 1] if other != ledger_id]}
+        for row in rows if (ledger_id := row["ledger_account_id"]) and row["suggestion_source"] == "none" and row["line_code"] is None
     ]
     waiting.sort(key=lambda ledger: -abs(ledger["closing_balance"]))  # the largest first, in case time runs out
     db.commit()  # hold no connection while the model works
