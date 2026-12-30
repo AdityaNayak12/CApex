@@ -3,8 +3,9 @@ from decimal import Decimal
 
 import pytest
 
-from app.db.models import Entity, JournalEntry, JournalLine, LedgerAccount
+from app.db.models import Entity, JournalEntry, JournalLine, LedgerAccount, TrialBalanceSnapshot
 from app.audit.findings import finding_fingerprint
+from app.rules.engine import run_scrutiny
 from app.rules.forensics import run_forensic_checks
 
 
@@ -105,36 +106,84 @@ def test_forensic_fingerprint_keeps_journal_identity(entity):
     assert finding_fingerprint(first) != finding_fingerprint(second)
 
 
+BALANCE_RULES = {"FOR-NEGATIVE-BALANCE", "FOR-ABNORMAL-BALANCE"}
+TRIAL_BALANCE_RULES = {
+    "normal_balance_check", "normal_side_unknown", "current_account_credit_balance", "creditor_debit_balance", "debtor_credit_balance",
+}
+
+
+def _balance_findings(findings):
+    return [(f.rule_name, f.message) for f in findings if f.rule_name in BALANCE_RULES]
+
+
 def test_signed_credit_line_drives_negative_debit_balance(entity):
     row = entry(1, date(2025, 5, 1), amount="200", side="credit")
     row.lines[0].amount = Decimal("-200")
-    rules = {finding.rule_name for finding in run_case(entity, [row])}
-    assert "FOR-NEGATIVE-BALANCE" in rules
+    assert _balance_findings(run_case(entity, [row])) == [
+        ("FOR-NEGATIVE-BALANCE", "Account 'Expense' has a credit balance of 200.00, but a debit balance is expected."),
+    ]
 
 
 def test_credit_balance_on_credit_normal_account_is_not_flagged(entity):
     row = entry(1, date(2025, 5, 1), amount="45000", side="credit", account_name="Sales Account")
     row.lines[0].ledger_account.normal_balance = "credit"
-    rules = {finding.rule_name for finding in run_case(entity, [row])}
-    assert not rules & {"FOR-NEGATIVE-BALANCE", "FOR-ABNORMAL-BALANCE"}
+    assert _balance_findings(run_case(entity, [row])) == []
+
+
+def test_debit_balance_on_credit_normal_account_is_flagged_once(entity):
+    row = entry(1, date(2025, 5, 1), amount="45000", account_name="Sales Account")
+    row.lines[0].ledger_account.normal_balance = "credit"
+    assert _balance_findings(run_case(entity, [row])) == [
+        ("FOR-ABNORMAL-BALANCE", "Account 'Sales Account' has a debit balance of 45000.00, but a credit balance is expected."),
+    ]
 
 
 def test_credit_balance_is_flagged_once_when_the_normal_side_is_unknown(entity):
     row = entry(1, date(2025, 5, 1), amount="2500", side="credit", account_name="Welfare fund")
     row.lines[0].ledger_account.normal_balance = None
-    flagged = [f for f in run_case(entity, [row]) if f.rule_name in {"FOR-NEGATIVE-BALANCE", "FOR-ABNORMAL-BALANCE"}]
-    assert [(f.rule_name, f.message) for f in flagged] == [
+    assert _balance_findings(run_case(entity, [row])) == [
         ("FOR-NEGATIVE-BALANCE", "Account 'Welfare fund' has a credit balance of 2500.00 and its normal side is not known."),
     ]
 
 
-def test_balance_checks_use_trial_balance_closing_over_period_movement(entity):
-    # A debtor collected more than it was billed this year but still owes money at year end.
+@pytest.mark.parametrize("name, flagged", [
+    ("Input CGST", False), ("ITC IGST", False), ("SGST Input 9%", False), ("Input Tax Credit", False),
+    ("Output CGST", True), ("GST Payable", True), ("CGST", True), ("Input Material Advance", True),
+])
+def test_an_input_gst_ledger_may_have_a_debit_balance(entity, name, flagged):
+    row = entry(1, date(2025, 5, 1), amount="1800", account_name=name, account_group="Duties & Taxes")
+    row.lines[0].ledger_account.normal_balance = "credit"
+    assert bool(_balance_findings(run_case(entity, [row]))) is flagged
+
+
+@pytest.mark.parametrize("closing", ["20000", "-5000"])
+def test_a_ledger_in_the_trial_balance_is_left_to_the_trial_balance_rules(entity, closing):
     collected = entry(1, date(2025, 5, 1), amount="80000", side="credit", account_name="Debtor")
-    clean = run_forensic_checks(entity, [collected], START, END, {}, closing_balances={1: Decimal("20000")})
-    assert not {f.rule_name for f in clean} & {"FOR-NEGATIVE-BALANCE", "FOR-ABNORMAL-BALANCE"}
-    overdrawn = run_forensic_checks(entity, [collected], START, END, {}, closing_balances={1: Decimal("-5000")})
-    assert {"FOR-NEGATIVE-BALANCE", "FOR-ABNORMAL-BALANCE"} <= {f.rule_name for f in overdrawn}
+    findings = run_forensic_checks(entity, [collected], START, END, {}, closing_balances={1: Decimal(closing)})
+    assert _balance_findings(findings) == []
+
+
+@pytest.mark.parametrize("name, group, normal, closing, expected", [
+    ("Rent", "Indirect Expenses", "debit", "-75000", "normal_balance_check"),
+    ("Consulting income", "Indirect Incomes", "credit", "75000", "normal_balance_check"),
+    ("Welfare fund", "Own group", None, "-75000", "normal_side_unknown"),
+    ("Supplier A", "Sundry Creditors", "credit", "75000", "creditor_debit_balance"),
+    ("Customer A", "Sundry Debtors", "debit", "-75000", "debtor_credit_balance"),
+    ("Bank current account", "Bank Accounts", "debit", "-75000", "current_account_credit_balance"),
+])
+def test_one_wrong_side_balance_gives_one_finding_across_both_rule_sets(entity, name, group, normal, closing, expected):
+    side = "credit" if closing.startswith("-") else "debit"
+    row = entry(1, date(2025, 5, 1), amount="75000", side=side, account_name=name, account_group=group)
+    account = row.lines[0].ledger_account
+    account.normal_balance = normal
+    snapshot = TrialBalanceSnapshot(
+        entity_id=1, ledger_account_id=1, ledger_account=account, period_start=START, period_end=END, opening_balance=Decimal("0"),
+        closing_balance=Decimal(closing), total_debits=Decimal("0"), total_credits=Decimal("0"),
+    )
+    judged = run_scrutiny(entity, [account], [snapshot], START, END, "forensic_v1", entries=[row], settings={})
+    assert [f.rule_name for f in judged if f.rule_name in BALANCE_RULES | TRIAL_BALANCE_RULES] == [expected]
+    no_row = run_scrutiny(entity, [account], [], START, END, "forensic_v1", entries=[row], settings={})
+    assert len([f for f in no_row if f.rule_name in BALANCE_RULES | TRIAL_BALANCE_RULES]) == 1
 
 
 def test_period_end_window_includes_configured_boundary(entity):
