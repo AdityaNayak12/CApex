@@ -4,6 +4,7 @@ import { compareClientTrialBalance } from "../audit-api";
 import type { ClientTbComparison, ClientTbLine } from "../audit-api";
 import { useSession } from "./session";
 import { useToast } from "./toast";
+import { LoadingScreen } from "./LoadingScreen";
 import { Card, Pill, Td, Th } from "./ui/bits";
 import { BASE_URL, requestErrorMessage } from "../utils";
 import { inr } from "../lib/format";
@@ -67,6 +68,7 @@ export default function ClientTrialBalanceCheck({ engagementId, canWrite }: { en
         )
       }
     >
+      <LoadingScreen title={busy ? "Comparing the trial balance with the books…" : null} />
       {!result ? (
         <div className="px-4 py-3 text-[12px] text-muted-foreground">
           Upload the closing trial balance the client gave you (Tally, Busy or Zoho export). Each ledger is matched by code or name and its closing balance agreed to the books; differences of more than ₹1 are raised as findings.

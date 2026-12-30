@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Avatar, Card, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat, Th, Td } from "../components/ui/bits";
@@ -61,7 +62,8 @@ export default function EvidencePage() {
   const [room, setRoom] = useState<EvidenceRoom | null>(null);
   const [loading, setLoading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [working, setWorking] = useState<string | null>(null); // what is running, for the loading screen
+  const saving = working !== null;
   const requestSequence = useRef(0);
   const [selKey, setSelKey] = useState<string | null>(null);
   const [tab, setTab] = useState<EvidenceTab>("all");
@@ -138,10 +140,10 @@ export default function EvidencePage() {
   }, [selRequestId, selFile?.id]);
 
   // Shared write wrapper: saving flag, error toast, then reload.
-  const run = async (action: () => Promise<unknown>, done?: string): Promise<boolean> => {
+  const run = async (action: () => Promise<unknown>, done?: string, title = "Working…"): Promise<boolean> => {
     if (engagementId === null) return false;
     const engagementAtStart = engagementId;
-    setSaving(true);
+    setWorking(title);
     try {
       await action();
       if (done) toast(done);
@@ -151,7 +153,7 @@ export default function EvidencePage() {
       toast("Evidence update failed", requestErrorMessage(err), "info");
       return false;
     } finally {
-      setSaving(false);
+      setWorking(null);
     }
   };
 
@@ -210,6 +212,7 @@ export default function EvidencePage() {
     const ok = await run(
       () => (requestId ? uploadEvidenceRequest(BASE_URL, authFetch, engagementId, requestId, file, fileTags, fileDescription) : uploadEvidence(BASE_URL, authFetch, engagementId, file, folderId, fileTags, fileDescription)),
       "Evidence uploaded",
+      `Uploading ${file.name}…`,
     );
     if (ok && !requestId) {
       setPanel(null);
@@ -299,13 +302,13 @@ export default function EvidencePage() {
 
   const downloadBlob = async (fetchBlob: () => Promise<Blob>, name: string) => {
     if (engagementId === null) return;
-    setSaving(true);
+    setWorking("Preparing the download…");
     try {
       saveBlob(await fetchBlob(), name);
     } catch (err: unknown) {
       toast("Download failed", requestErrorMessage(err), "info");
     } finally {
-      setSaving(false);
+      setWorking(null);
     }
   };
 
@@ -346,6 +349,7 @@ export default function EvidencePage() {
 
   return (
     <Shell>
+      <LoadingScreen title={working} />
       {!isClient && <FlowRail active="evidence" />}
       <PageHeader
         title="Evidence room"

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import { AlertTriangle, Download, Play } from "lucide-react";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, SegTabs, Stat, Th, Td } from "../components/ui/bits";
@@ -58,7 +59,8 @@ export default function PayrollPage() {
   const [schedule, setSchedule] = useState<PayrollTaxSchedule | null>(null);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [working, setWorking] = useState<string | null>(null); // what is running, for the loading screen
+  const busy = working !== null;
   const [wageMonth, setWageMonth] = useState("");
   const [mapping, setMapping] = useState<Draft | null>(null);
   const [ledgerSearch, setLedgerSearch] = useState("");
@@ -117,8 +119,8 @@ export default function PayrollPage() {
     void load();
   }, [load]);
 
-  const act = async (label: string, fn: () => Promise<unknown>) => {
-    setBusy(true);
+  const act = async (label: string, fn: () => Promise<unknown>, title = "Working…") => {
+    setWorking(title);
     try {
       await fn();
       toast(label);
@@ -128,7 +130,7 @@ export default function PayrollPage() {
       toast(`${label} failed`, requestErrorMessage(err), "info");
       return false;
     } finally {
-      setBusy(false);
+      setWorking(null);
     }
   };
 
@@ -164,7 +166,7 @@ export default function PayrollPage() {
 
   const upload = (what: string, files: File[], skipped: string[], fn: () => Promise<unknown>) => {
     if (skipped.length) toast(`${plural(skipped.length, "file")} skipped`, `Not a supported type: ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? " …" : ""}`, "info");
-    if (files.length) void act(`${plural(files.length, what)} uploaded`, fn);
+    if (files.length) void act(`${plural(files.length, what)} uploaded`, fn, `Reading ${plural(files.length, what)}…`);
   };
 
   // One request per file; reload even when a later file fails, so the ones already stored show.
@@ -199,24 +201,25 @@ export default function PayrollPage() {
   const findLedgers = async (ev: React.FormEvent) => {
     ev.preventDefault();
     if (!ledgerSearch.trim()) return setFoundLedgers(null);
-    setBusy(true);
+    setWorking("Searching the ledgers…");
     try {
       setFoundLedgers(await listPayrollLedgers(BASE_URL, authFetch, engagementId, ledgerSearch.trim()));
     } catch (err: unknown) {
       toast("Ledger search failed", requestErrorMessage(err), "info");
     } finally {
-      setBusy(false);
+      setWorking(null);
     }
   };
 
   const download = () =>
-    void act("Tax schedule downloaded", async () => saveBlob(await exportPayrollTaxSchedule(BASE_URL, authFetch, engagementId), `payroll-tax-schedule-${engagementId}.xlsx`));
+    void act("Tax schedule downloaded", async () => saveBlob(await exportPayrollTaxSchedule(BASE_URL, authFetch, engagementId), `payroll-tax-schedule-${engagementId}.xlsx`), "Preparing the tax schedule…");
 
   const sourceRows = (rows: PayrollSource[], details: (s: PayrollSource) => React.ReactNode): SourceRow[] =>
     rows.map((s) => ({ id: s.id, name: s.original_filename, details: details(s) }));
 
   return (
     <Shell>
+      <LoadingScreen title={working ?? (loading && !pack ? "Loading…" : null)} />
       <FlowRail active="analytics" />
       <PageHeader
         eyebrow="Payroll compliance"
@@ -225,7 +228,7 @@ export default function PayrollPage() {
         actions={
           (view === "pf" || view === "esi") && (
             <button
-              onClick={() => void act(`${labels.name} run complete`, () => createPayrollRun(BASE_URL, authFetch, engagementId, scheme))}
+              onClick={() => void act(`${labels.name} run complete`, () => createPayrollRun(BASE_URL, authFetch, engagementId, scheme), `Checking ${labels.name} against the books…`)}
               disabled={!canWrite || busy || !pack || !canRun}
               title={!canWrite ? `This role has read-only access to ${labels.name}` : !canRun ? `Upload the payroll register or an ${labels.returnName}, or import books with a ${labels.name} payable ledger` : undefined}
               className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50"

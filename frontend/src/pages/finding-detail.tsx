@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { useFindingsData } from "../components/use-findings";
@@ -139,6 +140,7 @@ export default function FindingDetailPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={saving ? "Working…" : null} />
       <FlowRail active="findings" />
       <div className="mb-4 flex items-center justify-between text-[12px]">
         <Link to="/app/findings" className="flex items-center gap-1 text-muted-foreground hover:text-teal">

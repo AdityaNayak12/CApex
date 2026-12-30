@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { createEntity, createEngagement, listSectors, parseGstin } from "../audit-api";
@@ -111,6 +112,7 @@ export default function SetupPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={submitting ? "Creating the engagement…" : null} />
       <PageHeader title="Client entity & financial period" desc="Add the client entity, set the financial period and review. Records are scoped to your organisation and invisible to any other firm." />
 
       <div className="grid gap-5 @3xl:grid-cols-[220px_1fr]">

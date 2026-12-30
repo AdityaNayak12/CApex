@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { exportCorrectionRequest } from "../audit-api";
@@ -45,6 +46,7 @@ export default function FindingsPage() {
   const [qDraft, setQDraft] = useState("");
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<string[]>([]);
+  const [exporting, setExporting] = useState(false);
   const [page, setPage] = useState(0);
   const { rows, total, summary: serverSummary, loading, loaded } = useFindingsPage({ sev, st, pack, q, branch }, page, PAGE_ROWS);
 
@@ -62,10 +64,13 @@ export default function FindingsPage() {
   // Selected findings if any, otherwise every unresolved one.
   const exportCorrections = async () => {
     if (!activeEngagement) return;
+    setExporting(true);
     try {
       saveBlob(await exportCorrectionRequest(BASE_URL, authFetch, activeEngagement.id, sel.map(Number)), `corrections-engagement-${activeEngagement.id}.xlsx`);
     } catch (err) {
       toast("Could not export corrections", requestErrorMessage(err), "info");
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -92,6 +97,7 @@ export default function FindingsPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={exporting ? "Preparing the Excel file…" : null} />
       <FlowRail active="findings" />
       <PageHeader
         title="Findings queue"

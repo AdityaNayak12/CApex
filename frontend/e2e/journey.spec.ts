@@ -185,3 +185,34 @@ test("a client signs in, uploads what was asked for and is never refused", async
   expect(errors).toEqual([]);
   await context.close();
 });
+
+test("a slow reconciliation shows a loading screen until it is done", async ({ page }) => {
+  const errors = watchErrors(page);
+  await registerFirm(page, `loading-${Date.now()}@e2e-firm.com`);
+  await createFirstEngagement(page, "Delta Exports LLP");
+  await page.goto("/app/reconciliations");
+
+  // Hold the import open, as a large file would.
+  let finish = () => {};
+  const held = new Promise<void>((resolve) => (finish = resolve));
+  await page.route("**/reconciliations/import*", async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.continue();
+  });
+
+  await page.getByRole("button", { name: "Upload recon input" }).click();
+  const csv = (name: string, rows: string) => ({ name, mimeType: "text/csv", buffer: Buffer.from(`invoice_number,amount\n${rows}\n`) });
+  await page.locator('form input[type="file"]').nth(0).setInputFiles(csv("portal.csv", "INV-1,100"));
+  await page.locator('form input[type="file"]').nth(1).setInputFiles(csv("books.csv", "INV-1,100\nINV-2,50"));
+  await page.getByRole("button", { name: "Import and reconcile" }).click();
+
+  const loading = page.getByRole("status").filter({ hasText: "Matching with the books…" });
+  await expect(loading).toBeVisible();
+  await expect(loading).toContainText("2 s"); // the count moves, so a long wait does not look like a hang
+  await page.getByRole("link", { name: "Import data" }).click({ trial: true }); // the sidebar is not covered
+
+  finish();
+  await expect(page.getByText("Reconciliation imported")).toBeVisible();
+  await expect(loading).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
