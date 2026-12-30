@@ -1,3 +1,4 @@
+import inspect
 import re
 from datetime import date
 from decimal import Decimal
@@ -13,6 +14,7 @@ from app.db.models import AuditException, Entity, Organization, User
 from app.routers.ais import FINDING_CODES as AIS_CODES
 from app.routers.payroll import FINDING_CODES as PAYROLL_CODES
 from app.routers.tds import FINDING_CODES as TDS_CODES
+from app.rules import forensics
 
 RULES = Path(__file__).parents[1] / "app" / "rules"
 
@@ -22,9 +24,8 @@ def test_every_rule_that_raises_a_finding_has_a_next_step():
     expected = core | {f"TDS-{code}" for code in TDS_CODES} | {f"AIS-{code}" for code in AIS_CODES} | {f"{scheme}-{code}" for scheme in ("PF", "ESI") for code in PAYROLL_CODES}
     assert len(core) >= 12
     assert sorted(expected - CATALOGUE.keys()) == []
-    # Forensic rules store their own action on every finding.
-    forensic_calls = re.findall(r'_finding\(entity, "FOR-[^"]+"[^\n]*', (RULES / "forensics.py").read_text())
-    assert forensic_calls and all("action=" in call for call in forensic_calls)
+    # Forensic rules store their own action on every finding: the helper that builds them does not accept one without it.
+    assert inspect.signature(forensics._finding).parameters["action"].default is inspect.Parameter.empty
 
 
 def _finding(engagement, rule, status="open", action=None, fingerprint=None):
