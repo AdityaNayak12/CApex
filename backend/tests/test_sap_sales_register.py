@@ -62,6 +62,7 @@ def test_sap_sales_are_placed_in_the_gstr1_sections():
         ("A9", "NIL", "800.00", "0.00", "Invoice"), ("A10", "NIL", "60.00", "0.00", "Invoice")]
     assert [(row["nil_rated"], row["non_gst"]) for row in rows if row["type"] == "NIL"] == [("70.00", "0"), ("0", "400.00"), ("800.00", "0"), ("0", "60.00")]
     assert len({row["row_id"] for row in rows}) == len(rows)
+    assert [row["sheet_rows"] for row in rows[:3]] == [[2, 3], [4], [5]]
     unnumbered, unknown, untaxed, own = metadata["notes"]
     assert unnumbered == "1 row(s) without an invoice number were not read (first: row 12)."
     assert "SEWP (1 rows)" in unknown and "by HSN" in untaxed and own.startswith(f"1 document(s) of 60.00 are billed to the company's own PAN in the same state ({OWN})")
@@ -104,3 +105,11 @@ def test_a_sales_register_without_a_needed_column_names_it():
     headings = [{"HSNCODE": "Tariff", "INVOICECATEGORY": "Kind"}.get(name, name) for name in HEADINGS]
     with pytest.raises(ValueError, match="looks like a SAP sales register, but has no column INVOICECATEGORY, HSNCODE"):
         parse_reconciliation_file("sap.xlsx", _sheet([_line("A1", C1, 1000, (50, 0, 0))], headings))
+
+
+def test_a_sales_register_says_what_is_lost_without_its_optional_columns():
+    headings = [{"ISREVERSECHORPREGST": "Other"}.get(name, name) for name in HEADINGS]
+    rows, _, _, metadata, _ = parse_reconciliation_file("sap.xlsx", _sheet([_line("A1", C1, 1000, (50, 0, 0)), _line("A2", C1, 900, reverse="Y")], headings))
+    assert [row["type"] for row in rows] == ["B2B", "NIL"]
+    assert metadata["notes"][0] == "Columns missing from this register, and what follows from it: ISREVERSECHORPREGST (every sale is read as not under reverse charge, so one without tax is counted as nil rated, not in table 4B)."
+    assert not any("Columns missing" in note for note in parse_reconciliation_file("sap.xlsx", _sheet([_line("A1", C1, 1000, (50, 0, 0))]))[3]["notes"])

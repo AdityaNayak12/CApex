@@ -835,26 +835,21 @@ def test_api_scrutiny_with_violations():
     assert run_res.status_code == 200
     summary = run_res.json()
     assert summary["status"] == "success"
-    assert summary["exceptions_count"] == 4
+    assert summary["exceptions_count"] == 3
 
     # 5. Query exceptions filterable by severity
     list_res = client.get(f"/entities/{entity_id}/exceptions", params={"severity": "error", "period_start": "2025-04-01", "period_end": "2026-03-31"}, headers=headers)
     assert list_res.status_code == 200
     exceptions = list_res.json()
-    assert len(exceptions) == 4
+    assert len(exceptions) == 3
 
     exc_accounts = {e["ledger_account_name"]: e for e in exceptions if e["ledger_account_name"]}
     assert "Cash-in-hand" in exc_accounts
     assert "Owner Capital" in exc_accounts
 
-    cash_excs = [e for e in exceptions if e["ledger_account_name"] == "Cash-in-hand"]
-    assert len(cash_excs) == 2  # normal_balance_check and negative_cash_balance
-
-    cash_normal_exc = next(e for e in cash_excs if e["rule_name"] == "normal_balance_check")
-    assert cash_normal_exc["severity"] == "error"
-    assert "credit closing balance of 70000" in cash_normal_exc["message"]
-
-    cash_neg_exc = next(e for e in cash_excs if e["rule_name"] == "negative_cash_balance")
+    # One finding for cash, from the cash rule.
+    [cash_neg_exc] = [e for e in exceptions if e["ledger_account_name"] == "Cash-in-hand"]
+    assert cash_neg_exc["rule_name"] == "negative_cash_balance"
     assert cash_neg_exc["severity"] == "error"
     assert "Cash balance cannot be negative" in cash_neg_exc["message"]
 
@@ -883,7 +878,7 @@ def test_scrutiny_findings_request_client_documents_once():
 
     requests = client.get(f"/engagements/{engagement_id}/evidence/requests", headers=headers).json()
     findings = client.get(f"/engagements/{engagement_id}/findings", headers=headers).json()
-    assert len([r for r in requests if r["source"] == "Finding"]) == run.json()["exceptions_count"] == 4
+    assert len([r for r in requests if r["source"] == "Finding"]) == run.json()["exceptions_count"] == 3
     assert all(r["published_at"] is None for r in requests)  # drafts until the firm sends them
     checklist = sorted(r["checklist_key"] for r in requests if r["checklist_key"])
     assert len(checklist) == len(set(checklist)) and "std:form_26as" in checklist  # the checklist is raised once too
@@ -893,8 +888,41 @@ def test_scrutiny_findings_request_client_documents_once():
     finding = next(f for f in findings if f["rule_name"] == "negative_cash_balance")
     detail = client.get(f"/engagements/{engagement_id}/findings/{finding['id']}", headers=headers).json()
     assert detail["suggested_action"].startswith("Cash cannot be negative")
+    assert detail["explanation"].startswith("Cash in hand is money the business holds") and detail["explanation"] in cash["description"]
     assert "Cash book for the period" in detail["documents_requested"]
     assert detail["evidence_request"] == {"id": cash["id"], "status": "requested", "title": cash["title"]}
+
+
+def test_reworded_deposit_finding_keeps_the_status_and_notes_of_the_old_one():
+    headers = get_auth_headers()
+    entity_id = client.post("/entities", json={"name": "Deposit Carry Forward Ltd", "materiality_threshold": "5000.00"}, headers=headers).json()["id"]
+    xml = VIOLATING_XML.replace("<PARENT>Cash-in-hand</PARENT>", "<PARENT>Deposits (Asset)</PARENT>").replace("Cash-in-hand", "Office Rent Deposit 2")
+    upload = client.post(f"/entities/{entity_id}/upload", headers=headers, files={"file": ("deposit.xml", _canonical_tally_xml(xml.encode("utf-8")), "text/xml")})
+    assert upload.status_code == 200, upload.text
+    params = {"period_start": "2025-04-01", "period_end": "2026-03-31"}
+
+    def scrutinise():
+        run = client.post(f"/entities/{entity_id}/scrutiny-run", params=params, headers=headers)
+        assert run.status_code == 200, run.text
+        return [e for e in client.get(f"/entities/{entity_id}/exceptions", params=params, headers=headers).json() if e["ledger_account_name"] == "Office Rent Deposit 2"]
+
+    [first] = scrutinise()
+    assert (first["rule_name"], first["severity"]) == ("deposit_credit_balance", "warning")
+
+    # Store it as a run before this rule did: the general rule's name, severity, message and identity, literal on purpose.
+    with TestingSessionLocal() as session:
+        old = session.get(AuditException, first["id"])
+        old.rule_name, old.severity, old.explanation = "normal_balance_check", "error", None
+        old.message = "Account 'Office Rent Deposit 2' has normal balance 'debit' but has a credit closing balance of 70000.00."
+        material = f"normal_balance_check|{old.ledger_account_id}|account 'office rent deposit #' has normal balance 'debit' but has a credit closing balance of #."
+        old.fingerprint = hashlib.sha256(material.encode()).hexdigest()
+        session.commit()
+    patched = client.patch(f"/entities/{entity_id}/exceptions/{first['id']}", json={"status": "CLEARED", "auditor_notes": "Received from the tenant."}, headers=headers)
+    assert patched.status_code == 200, patched.text
+
+    for _ in range(2):  # the new wording keeps them on every later run too
+        [again] = scrutinise()
+        assert (again["rule_name"], again["status"], again["auditor_notes"]) == ("deposit_credit_balance", "CLEARED", "Received from the tenant.")
 
 
 def test_api_exception_review_workflow():
@@ -966,15 +994,15 @@ def test_api_exception_review_workflow():
     # 3. Trigger Scrutiny Run
     run_res = client.post(f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31", headers=headers)
     assert run_res.status_code == 200
-    assert run_res.json()["exceptions_count"] == 4
+    assert run_res.json()["exceptions_count"] == 3
 
     # 4. List exceptions and verify default status and empty notes
     list_res = client.get(f"/entities/{entity_id}/exceptions", params={"period_start": "2025-04-01", "period_end": "2026-03-31"}, headers=headers)
     assert list_res.status_code == 200
     exceptions = list_res.json()
-    assert len(exceptions) == 4
+    assert len(exceptions) == 3
 
-    cash_exc = next(e for e in exceptions if e["ledger_account_name"] == "Cash-in-hand" and e["rule_name"] == "normal_balance_check")
+    cash_exc = next(e for e in exceptions if e["ledger_account_name"] == "Cash-in-hand")
     assert cash_exc["status"] == "PENDING"
     assert cash_exc["auditor_notes"] is None
 
@@ -1000,7 +1028,7 @@ def test_api_exception_review_workflow():
     # 6. Re-run Scrutiny Run
     run_res_2 = client.post(f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31", headers=headers)
     assert run_res_2.status_code == 200
-    assert run_res_2.json()["exceptions_count"] == 4
+    assert run_res_2.json()["exceptions_count"] == 3
 
     # 7. List exceptions and verify status/notes are preserved
     list_res_2 = client.get(f"/entities/{entity_id}/exceptions", params={"period_start": "2025-04-01", "period_end": "2026-03-31"}, headers=headers)

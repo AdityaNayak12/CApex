@@ -53,7 +53,7 @@ def test_fixture_exceptions_matching_requirements():
         assert "Sales Account" not in exc_names
         assert "Purchase Account" not in exc_names
         assert "Office Rent" not in exc_names
-        assert len(exceptions) == 4
+        assert len(exceptions) == 3
 
         # Case B: Materiality threshold at 0 (Petty Cash Variance should be included)
         entity.materiality_threshold = Decimal("0.00")
@@ -64,13 +64,13 @@ def test_fixture_exceptions_matching_requirements():
         assert "Rahul Enterprises" in exc_names_low
         assert "Verma Traders" in exc_names_low
         assert "Petty Cash Variance" in exc_names_low
-        assert len(exceptions_low_materiality) == 5
+        assert len(exceptions_low_materiality) == 4
 
         # Case C: a run-level materiality overrides the entity's without writing it
         entity.materiality_threshold = Decimal("5000.00")
         session.commit()
         overridden = run_scrutiny(entity, accounts, snapshots, parsed_data["entity"]["financial_year_start"], parsed_data["entity"]["financial_year_end"], materiality=Decimal("0.00"))
-        assert len(overridden) == 5
+        assert len(overridden) == 4
         assert entity.materiality_threshold == Decimal("5000.00")
         assert not session.dirty
 
@@ -102,7 +102,7 @@ def test_normal_balance_check_materiality_exempt():
             snapshots = session.query(TrialBalanceSnapshot).filter_by(entity_id=entity.id).all()
 
             exceptions = run_scrutiny(entity, accounts, snapshots, parsed_data["entity"]["financial_year_start"], parsed_data["entity"]["financial_year_end"])
-            normal_balance_exceptions = [e for e in exceptions if e.rule_name in {"normal_balance_check", "creditor_debit_balance", "debtor_credit_balance", "current_account_credit_balance"}]
+            normal_balance_exceptions = [e for e in exceptions if e.rule_name in {"normal_balance_check", "creditor_debit_balance", "debtor_credit_balance", "current_account_credit_balance", "negative_cash_balance"}]
             acc_name_map = {acc.id: acc.name for acc in accounts}
 
             # Gather all account names with exceptions

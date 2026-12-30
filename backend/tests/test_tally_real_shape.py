@@ -249,9 +249,9 @@ def test_rules_fire_on_real_tally_group_shapes():
     assert [e.ledger_account_id for e in negative_cash_balance(entity, accounts, snapshots, START, END)] == [2]
     assert [e.ledger_account_id for e in current_account_credit_balance(entity, accounts, snapshots, START, END)] == [3]
     assert [e.ledger_account_id for e in suspense_account_nonzero(entity, accounts, snapshots, START, END)] == [4]
-    # Debtors and current bank accounts are left to their dedicated rules
+    # Cash, debtors and current bank accounts are left to their dedicated rules
     flagged = {e.ledger_account_id for e in check_normal_balance(entity, accounts, snapshots, START, END)}
-    assert flagged == {2}
+    assert flagged == set()
 
 
 def test_tds_check_counts_creditors_and_tds_under_custom_groups():

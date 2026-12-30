@@ -839,12 +839,28 @@ export function ReconDetailPage() {
                   const d = e.delta;
                   return (
                     <tr key={e.id} className={cn("border-b last:border-0 hover:bg-elevated/60", e.explained && "opacity-50")}>
-                      <Td mono>{e.ref}</Td>
+                      {e.gst ? (
+                        <Td>
+                          {e.gst.party}
+                          {e.gst.gstin && <div className="mono text-[11px] text-muted-foreground">{e.gst.gstin}</div>}
+                          {e.gst.lines.map((l) => (
+                            <div key={l.from} className="mt-1 text-[11px] text-muted-foreground">
+                              {l.from}: {l.party && `${l.party}, `}
+                              {l.gstin && <span className="mono">{l.gstin}, </span>}
+                              {l.number ? <span className="mono text-foreground">{l.number}</span> : "no invoice number"}
+                              {l.date && <div className="whitespace-nowrap">Invoice date {l.date}</div>}
+                            </div>
+                          ))}
+                        </Td>
+                      ) : (
+                        <Td mono>{e.ref}</Td>
+                      )}
                       <Td className="whitespace-nowrap">{e.month ?? "—"}</Td>
                       {isGst && (
                         <Td>
                           {e.ledger ?? (e.inBooks ? "—" : <span className="text-muted-foreground">Not in books</span>)}
                           {e.voucher && <div className="text-[11px] text-muted-foreground">Voucher {e.voucher}</div>}
+                          {e.posted && <div className="text-[11px] text-muted-foreground">Posted {e.posted}</div>}
                         </Td>
                       )}
                       <Td right mono>

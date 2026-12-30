@@ -13,29 +13,30 @@ SOURCE_FAMILY = "sap_purchase_register"
 SALES_FAMILY = "sap_sales_register"
 # shortcut: headings are those of one client's SAP export; add another layout's names here when one is uploaded.
 _REQUIRED = {
-    "docnum": "voucher_number",
-    "gstinsupplier": "gstin",
-    "gstinreceiver": "receiver_gstin",
-    "reference": "invoice_number",
-    "documentda": "invoice_date",
-    "taxableval": "taxable_amount",
-    "igstamount": "igst",
-    "cgstamount": "cgst",
-    "sgstamount": "sgst",
+    "Doc Num": "voucher_number",
+    "GSTIN_SUPPLIER": "gstin",
+    "GSTIN_RECEIVER": "receiver_gstin",
+    "Reference": "invoice_number",
+    "DOCUMENTDA": "invoice_date",
+    "TAXABLEVAL": "taxable_amount",
+    "IGSTAMOUNT": "igst",
+    "CGSTAMOUNT": "cgst",
+    "SGSTAMOUNT": "sgst",
 }
+# heading -> (field, what is lost without it)
 _OPTIONAL = {
-    "docyear": "voucher_year",
-    "cocode": "company_code",
-    "documentt": "voucher_type",
-    "legalname": "supplier",
-    "postingda": "posting_date",
-    "invoicecat": "category",
-    "drcrnotety": "note_type",
-    "isreversec": "reverse_charge",
-    "itceligibi": "itc_eligibility",
-    "ugstamount": "utgst",
-    "cessamount": "cess",
-    "glaccount": "gl_account",
+    "DOC_YEAR": ("voucher_year", "a supplier's documents with the same number and invoice number in two years are added together"),
+    "CO_CODE": ("company_code", "a supplier's documents with the same number and invoice number in two company codes are added together"),
+    "DOCUMENT_T": ("voucher_type", "the SAP document type is not known"),
+    "LEGALNAME": ("supplier", "supplier names are blank, so a purchase without a GSTIN cannot be matched by name"),
+    "POSTING_DA": ("posting_date", "posting dates are blank, so a purchase booked in another month cannot be seen"),
+    "INVOICECAT": ("category", "credit and debit notes are read as invoices"),
+    "DRCRNOTETY": ("note_type", "a credit note cannot be told from a debit note"),
+    "ISREVERSEC": ("reverse_charge", "every purchase is read as not under reverse charge, so its total includes the tax, and purchases a GSTR-2B never lists are reported as missing from it"),
+    "ITCELIGIBI": ("itc_eligibility", "credit marked ineligible in SAP is not known"),
+    "UGSTAMOUNT": ("utgst", "union territory tax is left out of the tax"),
+    "CESSAMOUNT": ("cess", "cess is left out of the tax"),
+    "GL_ACCOUNT": ("gl_account", "the books ledger is not shown"),
 }
 ROUNDING_NOTE = "All amounts are in whole rupees, so half a rupee per rounded figure is allowed on top of what the tolerance covers: a smaller difference is not an exception."
 _DOCUMENT = ("company_code", "voucher_year", "voucher_number", "receiver_gstin", "gstin", "invoice_number")
@@ -56,33 +57,49 @@ _SALES_REQUIRED = {
     "SGST AMOUN": "sgst",
 }
 _SALES_OPTIONAL = {
-    "DOC NUM": "voucher_number",
-    "LEGALNAME": "customer",
-    "DOCTYPE": "supply_code",
-    "ISREVERSECHORPREGST": "reverse_charge",
-    "UGST AMOUN": "utgst",
-    "CESS AMOUN": "cess",
+    "DOC NUM": ("voucher_number", "SAP document numbers are blank, and a customer's documents with the same invoice number are added together"),
+    "LEGALNAME": ("customer", "customer names are blank, so a sale without a GSTIN cannot be matched by name"),
+    "DOCTYPE": ("supply_code", "supplies to SEZ and deemed exports are not pointed out"),
+    "ISREVERSECHORPREGST": ("reverse_charge", "every sale is read as not under reverse charge, so one without tax is counted as nil rated, not in table 4B"),
+    "UGST AMOUN": ("utgst", "union territory tax is left out of the tax"),
+    "CESS AMOUN": ("cess", "cess is left out of the tax"),
 }
-_SALES_COLUMNS = {**_SALES_REQUIRED, **_SALES_OPTIONAL}
+_SALES_COLUMNS = {**_SALES_REQUIRED, **{heading: field for heading, (field, _) in _SALES_OPTIONAL.items()}}
 _SALES_CODES = {"SAL-I", "SAL-BOS", "SAL-CDN", "R", "B2B", "EUB", ""}
 # Alcoholic liquor and spirit, crude, petrol, diesel, jet fuel and natural gas: sold without GST, they are non-GST supplies.
 _NON_GST_HSN = {"2203", "2204", "2205", "2206", "2207", "2208", "2709", "2710", "2711"}
 
 
 def header_row(values: Sequence[Sequence[Any]]) -> int | None:
-    """Index of the SAP heading row in the first rows of a sheet, or None when it is another kind of file."""
-    return next((index for index, row in enumerate(values[:15]) if _REQUIRED.keys() <= {_key(cell) for cell in row}), None)
+    """Index of the SAP purchase register's heading row, or None when it is another kind of file."""
+    for index, row in enumerate(values[:15]):
+        found = {_key(cell) for cell in row}
+        missing = [name for name in _REQUIRED if _key(name) not in found]
+        if not missing:
+            return index
+        # A sales register shares some of the headings, and a file with the app's own column names is read as an ordinary table.
+        if len(missing) <= 3 and len(missing) < len(_missing_sales(row)) and not {"gstin", "invoicenumber"} <= found:
+            raise ValueError(_missing_message("purchase", missing))
+    return None
+
+
+def _missing_sales(row: Sequence[Any]) -> list[str]:
+    found = {_sales_field(cell) for cell in row}
+    return [name for name, field in _SALES_REQUIRED.items() if field not in found]
+
+
+def _missing_message(register: str, missing: list[str]) -> str:
+    return f"This looks like a SAP {register} register, but has no column {', '.join(missing)}. Add the missing column(s) under these headings, or export the register again."
 
 
 def sales_header_row(values: Sequence[Sequence[Any]]) -> int | None:
     """Index of the SAP sales register's heading row, or None when it is another kind of file."""
     for index, row in enumerate(values[:15]):
-        found = {_sales_field(cell) for cell in row}
-        missing = [name for name, field in _SALES_REQUIRED.items() if field not in found]
+        missing = _missing_sales(row)
         if not missing:
             return index
         if len(missing) <= 3:  # read as an ordinary table it would compare nothing, because its own type column is blank
-            raise ValueError(f"This looks like a SAP sales register, but has no column {', '.join(missing)}. Add the missing column(s) under these headings, or export the register again.")
+            raise ValueError(_missing_message("sales", missing))
     return None
 
 
@@ -129,9 +146,21 @@ def _unnumbered_note(rows: list[int], what: str) -> list[str]:
     return [f"{len(rows)} row(s) without {what} number were not read (first: row {rows[0]})."] if rows else []
 
 
+def _lost_columns_note(optional: Mapping[str, tuple[str, str]], columns: Mapping[str, int]) -> list[str]:
+    lost = [f"{heading} ({effect})" for heading, (field, effect) in optional.items() if field not in columns]
+    return [f"Columns missing from this register, and what follows from it: {'; '.join(lost)}."] if lost else []
+
+
+def _blanks_note(documents: Sequence[Mapping[str, Any]], columns: Mapping[str, int]) -> list[str]:
+    """How many documents lack what matching goes by. A column that is missing altogether has its own note."""
+    labels = {"gstin": "supplier GSTIN", "supplier": "supplier name", "invoice_number": "invoice number"}
+    blank = [f"without {label}: {count}" for field, label in labels.items() if field in columns and (count := sum(not row[field] for row in documents))]
+    return [f"Of the {len(documents)} documents in the whole file, {', '.join(blank)}. These are matched only by the details they do have."] if blank else []
+
+
 def parse_purchase_register(values: Sequence[Sequence[Any]], header: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """One row per SAP document, in 2B terms (credit notes positive)."""
-    names = {**_REQUIRED, **_OPTIONAL}
+    """One row per SAP document, in 2B terms (credit notes positive). sheet_rows holds the rows of the sheet it adds up."""
+    names = {_key(heading): field for heading, field in (*_REQUIRED.items(), *((heading, field) for heading, (field, _) in _OPTIONAL.items()))}
     columns: dict[str, int] = {}
     for index, heading in enumerate(values[header]):
         if _key(heading) in names:
@@ -152,9 +181,11 @@ def parse_purchase_register(values: Sequence[Sequence[Any]], header: int) -> tup
                 "document_type": {"C": "Credit Note", "D": "Debit Note"}.get(text.get("note_type", "").upper(), "Credit / Debit Note") if note else "Invoice",
                 "invoice_date": _date(item["invoice_date"]),
                 "posting_date": _date(item.get("posting_date")),
+                "sheet_rows": [],
                 **dict.fromkeys(("taxable_amount", *TAX_HEADS), Decimal("0")),
             }
             ledgers[key] = []
+        document["sheet_rows"].append(number)
         for field, amount in amounts.items():
             document[field] += amount
             whole_rupees = whole_rupees and amount == amount.to_integral_value()
@@ -169,7 +200,9 @@ def parse_purchase_register(values: Sequence[Sequence[Any]], header: int) -> tup
         document["taxable_ledger"] = ", ".join(ledgers[key])
         if whole_rupees:  # each figure SAP rounded can be half a rupee off
             document["rounding"] = {field: format(Decimal(figures[key, field]) / 2, "f") for field in ("taxable_amount", "tax_amount")}
-    return list(documents.values()), {"source_family": SOURCE_FAMILY, "receiver_gstins": dict(Counter(row["receiver_gstin"] for row in documents.values())), "notes": [*_unnumbered_note(unnumbered, "a document"), *([ROUNDING_NOTE] if whole_rupees else [])]}
+    rows = list(documents.values())
+    notes = [*_lost_columns_note(_OPTIONAL, columns), *_unnumbered_note(unnumbered, "a document"), *_blanks_note(rows, columns), *([ROUNDING_NOTE] if whole_rupees else [])]
+    return rows, {"source_family": SOURCE_FAMILY, "receiver_gstins": dict(Counter(row["receiver_gstin"] for row in rows)), "notes": notes}
 
 
 def _sales_type(text: Mapping[str, str], note: bool, taxed: bool) -> str:
@@ -209,9 +242,11 @@ def parse_sales_register(values: Sequence[Sequence[Any]], header: int) -> tuple[
                 "document_type": ("Credit Note" if credit else "Debit Note") if note else "Invoice",
                 "note_type": ("C" if credit else "D") if note else "",
                 "invoice_date": _date(item["invoice_date"]),
+                "sheet_rows": [],
                 **dict.fromkeys(("taxable_amount", *TAX_HEADS), Decimal("0")),
                 **(dict.fromkeys(("nil_rated", "non_gst"), Decimal("0")) if section == "NIL" else {}),
             }
+        document["sheet_rows"].append(number)
         sign = -1 if credit and section == "B2CS" else 1  # netted into the B2C sales
         for field, amount in amounts.items():
             document[field] += sign * amount
@@ -221,7 +256,7 @@ def parse_sales_register(values: Sequence[Sequence[Any]], header: int) -> tuple[
         document["tax_amount"] = sum((document[head] for head in TAX_HEADS), Decimal("0"))
         reverse_charge = document["reverse_charge"].upper().startswith("Y")
         document["invoice_value"] = document["taxable_amount"] + (Decimal("0") if reverse_charge else document["tax_amount"])
-    notes = _unnumbered_note(unnumbered, "an invoice")
+    notes = [*_lost_columns_note(_SALES_OPTIONAL, columns), *_unnumbered_note(unnumbered, "an invoice")]
     if unknown:
         notes.append(f"Codes this reader does not know in INVOICECATEGORY or DOCTYPE: {', '.join(f'{code} ({count} rows)' for code, count in sorted(unknown.items()))}. Those rows were placed by customer GSTIN, country and tax: check them for SEZ supplies and deemed exports.")
     if any(row["type"] == "NIL" for row in documents.values()):
