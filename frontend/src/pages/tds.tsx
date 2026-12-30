@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, SegTabs, Stat, Th, Td } from "../components/ui/bits";
@@ -50,7 +51,8 @@ export default function TdsPage() {
   const [challans, setChallans] = useState<TdsChallanSource[]>([]);
   const [run, setRun] = useState<TdsRun | null>(null);
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [working, setWorking] = useState<string | null>(null); // what is running, for the loading screen
+  const busy = working !== null;
   const [mapping, setMapping] = useState<Draft | null>(null);
   const [disposition, setDisposition] = useState<Draft | null>(null);
   const [statements, setStatements] = useState<TdsSourceFile[]>([]);
@@ -101,8 +103,8 @@ export default function TdsPage() {
     void load();
   }, [load]);
 
-  const act = async (label: string, fn: () => Promise<unknown>) => {
-    setBusy(true);
+  const act = async (label: string, fn: () => Promise<unknown>, title = "Working…") => {
+    setWorking(title);
     try {
       await fn();
       toast(label);
@@ -112,7 +114,7 @@ export default function TdsPage() {
       toast(`${label} failed`, requestErrorMessage(err), "info");
       return false;
     } finally {
-      setBusy(false);
+      setWorking(null);
     }
   };
 
@@ -137,7 +139,7 @@ export default function TdsPage() {
 
   const upload = (what: string, files: File[], skipped: string[], fn: () => Promise<unknown>) => {
     if (skipped.length) toast(`${plural(skipped.length, "file")} skipped`, `Not a supported type: ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? " …" : ""}`, "info");
-    if (files.length) void act(`${plural(files.length, what)} uploaded`, fn);
+    if (files.length) void act(`${plural(files.length, what)} uploaded`, fn, `Reading ${plural(files.length, what)}…`);
   };
 
   const remove = (row: SourceRow) => {
@@ -178,6 +180,7 @@ export default function TdsPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={working ?? (loading && !pack ? "Loading…" : null)} />
       <FlowRail active="analytics" />
       <PageHeader
         eyebrow="Direct tax"
@@ -185,7 +188,7 @@ export default function TdsPage() {
         desc="Starts from the books: TDS liability per deductee and nature of payment from Tally ledgers, matched to TDS deducted, uploaded challans and 26Q statements, with 201(1A) interest, 234E fees and the five reconciliation gates. Form 26AS checks TDS deducted from this entity. Output: Form 3CD Clause 34 and 21(b)."
         actions={
           <button
-            onClick={() => void act("TDS run complete", () => createTdsRun(BASE_URL, authFetch, engagementId))}
+            onClick={() => void act("TDS run complete", () => createTdsRun(BASE_URL, authFetch, engagementId), "Matching TDS with the books…")}
             disabled={!canWrite || busy || !pack}
             title={canWrite ? undefined : "This role has read-only access to TDS"}
             className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50"
@@ -637,7 +640,7 @@ export default function TdsPage() {
               title="Form 3CD Clause 34 and 21(b)"
               action={
                 <button
-                  onClick={() => void exportTdsClause34(BASE_URL, authFetch, engagementId, run.id).then((blob) => saveBlob(blob, `clause34-run-${run.id}.xlsx`)).catch((err: unknown) => toast("Export failed", requestErrorMessage(err), "info"))}
+                  onClick={() => void act("Clause 34 downloaded", async () => saveBlob(await exportTdsClause34(BASE_URL, authFetch, engagementId, run.id), `clause34-run-${run.id}.xlsx`), "Preparing the Excel file…")}
                   className="flex items-center gap-1 text-[12px] text-teal hover:underline"
                 >
                   <Download className="size-3.5" /> Export XLSX

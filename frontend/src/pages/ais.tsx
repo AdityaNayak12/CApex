@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, SegTabs, Stat, Th, Td } from "../components/ui/bits";
@@ -72,7 +73,8 @@ export default function AisPage() {
   const [links, setLinks] = useState<AisPartyLinks | null>(null);
   const [run, setRun] = useState<AisRun | null>(null);
   const [disposition, setDisposition] = useState<{ id: number; value: string; rationale: string } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [working, setWorking] = useState<string | null>(null); // what is running, for the loading screen
+  const busy = working !== null;
   const [pan, setPan] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [password, setPassword] = useState("");
@@ -112,8 +114,8 @@ export default function AisPage() {
     void load();
   }, [load]);
 
-  const act = async (label: string, fn: () => Promise<unknown>) => {
-    setBusy(true);
+  const act = async (label: string, fn: () => Promise<unknown>, title = "Working…") => {
+    setWorking(title);
     try {
       await fn();
       toast(label);
@@ -123,7 +125,7 @@ export default function AisPage() {
       toast(`${label} failed`, requestErrorMessage(err), "info");
       return false;
     } finally {
-      setBusy(false);
+      setWorking(null);
     }
   };
 
@@ -164,7 +166,7 @@ export default function AisPage() {
     });
 
   const upload = () =>
-    file && void act("AIS uploaded", () => uploadAisSource(BASE_URL, authFetch, engagementId, file, password)).then((ok) => {
+    file && void act("AIS uploaded", () => uploadAisSource(BASE_URL, authFetch, engagementId, file, password), "Reading the AIS…").then((ok) => {
       // The password is only ever held for the upload.
       setPassword("");
       if (ok) {
@@ -198,6 +200,7 @@ export default function AisPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={working} />
       <FlowRail active="analytics" />
       <PageHeader
         eyebrow="Direct tax"
@@ -205,7 +208,7 @@ export default function AisPage() {
         desc="Upload the client's Annual Information Statement (PDF from the Compliance Portal), map each AIS category to the books ledgers once, and link every reporting party to its ledger. Mappings and links carry to the next year. The run checks every amount the AIS reports against the books, party by party at taxable value. Only an exact match passes; every other difference is listed for you to decide, with the books entries near year-end shown alongside."
         actions={
           <button
-            onClick={() => void act("AIS run complete", () => createAisRun(BASE_URL, authFetch, engagementId))}
+            onClick={() => void act("AIS run complete", () => createAisRun(BASE_URL, authFetch, engagementId), "Matching the AIS with the books…")}
             disabled={!canWrite || busy || !latest}
             title={canWrite ? undefined : "This role has read-only access to the AIS"}
             className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-2 text-sm font-semibold text-ink-900 hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50"
