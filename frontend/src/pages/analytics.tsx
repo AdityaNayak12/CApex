@@ -5,7 +5,7 @@ import { useLeaveSignal } from "../components/use-leave-signal";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Alert, Card, Chip, Empty, FlowRail, PageHeader, Pill, Progress, Stat, Th, Td } from "../components/ui/bits";
-import { acceptFsSuggestions, getAnalytics, getFsMapping, getFsStatements, listAccountMappings, listFsFormatPacks, setFsMapping, updateAccountMapping } from "../audit-api";
+import { acceptFsSuggestions, getAnalytics, getFsMapping, getFsStatements, listAccountMappings, listFsFormatPacks, updateAccountMapping } from "../audit-api";
 import { canWriteAudit } from "../permissions";
 import ClientTrialBalanceCheck from "../components/ClientTrialBalanceCheck";
 import { BASE_URL, requestErrorMessage } from "../utils";
@@ -27,7 +27,7 @@ import {
   varianceItems,
 } from "../lib/live/analytics";
 import type { ScheduleRow } from "../lib/live/analytics";
-import { mappingCounts, packForConstitution } from "../lib/live/financials";
+import { hasOpenSuggestions, packForConstitution } from "../lib/live/financials";
 import type { FsMappingRow, FsRatio } from "../lib/live/financials";
 import type { AccountMapping, AnalyticsReport } from "../types";
 import { crore, inr } from "../lib/format";
@@ -53,6 +53,7 @@ export default function AnalyticsPage() {
   const engagementRef = useRef(engagementId);
   engagementRef.current = engagementId;
   const canWrite = canWriteAudit(user?.role ?? null);
+  const canMap = canWrite && activeEngagement?.status !== "locked";
 
   const [tab, setTab] = useState<(typeof tabs)[number]>("Schedule III");
   const [report, setReport] = useState<AnalyticsReport | null>(null);
@@ -72,6 +73,7 @@ export default function AnalyticsPage() {
   const [mappingQuery, setMappingQuery] = useState("");
   const [mappingPage, setMappingPage] = useState(1);
   const [rollPage, setRollPage] = useState(1);
+  const [reloads, setReloads] = useState(0);
   const requestSequence = useRef(0);
 
   const leaveSignal = useLeaveSignal(engagementId);
@@ -113,6 +115,17 @@ export default function AnalyticsPage() {
     }
     const [suggestions, packs] = await extra;
     if (superseded()) return;
+    // Suggested heads are mapped without a click; the report above was read before them, so it is read again.
+    if (canMap && suggestions.status === "fulfilled" && hasOpenSuggestions(suggestions.value?.rows ?? [])) {
+      try {
+        const { accepted } = await acceptFsSuggestions(BASE_URL, authFetch, engagementId);
+        if (superseded()) return;
+        if (accepted.length > 0) return setReloads((n) => n + 1);
+      } catch (err: unknown) {
+        if (superseded()) return;
+        toast("Could not map the suggested heads", requestErrorMessage(err), "info");
+      }
+    }
     if (suggestions.status === "fulfilled" && packs.status === "fulfilled") {
       setFsRows(suggestions.value?.rows ?? []);
       setLineLabel(Object.fromEntries((packForConstitution(packs.value ?? [], constitution)?.line_items ?? []).map((l) => [l.code, l.label])));
@@ -123,11 +136,11 @@ export default function AnalyticsPage() {
       if (failed) toast("Could not load mapping suggestions", requestErrorMessage(failed), "info");
     }
     setLoading(false);
-  }, [authFetch, engagementId, constitution, leaveSignal, toast]);
+  }, [authFetch, engagementId, constitution, canMap, leaveSignal, toast]);
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, reloads]);
 
   useEffect(() => {
     if (tab !== "Ratios" || engagementId === null || !constitution || ratiosVersion.current === dataVersion) return;
@@ -213,18 +226,6 @@ export default function AnalyticsPage() {
   };
 
   const suggestionFor = useMemo(() => new Map(fsRows.filter((r) => !r.line_code && r.suggested_code).map((r) => [r.ledger_account_id, r])), [fsRows]);
-  const bulkReady = mappingCounts(fsRows).bulkReady;
-
-  // Accepting a suggestion approves it, exactly as on the Financials mapping tab; the click is the review.
-  const acceptSuggestion = (r: FsMappingRow) => {
-    if (engagementId === null || !r.suggested_code) return;
-    void run(r.ledger_account_id, () => setFsMapping(BASE_URL, authFetch, engagementId, { ledger_account_id: r.ledger_account_id, line_code: r.suggested_code! }), "Suggestion accepted");
-  };
-
-  const acceptAll = () => {
-    if (engagementId === null) return;
-    void run(-1, () => acceptFsSuggestions(BASE_URL, authFetch, engagementId, ["carry_forward", "reserved_group"]), "Suggestions accepted");
-  };
 
   const setReview = (m: AccountMapping, state: string) => {
     if (engagementId === null) return;
@@ -371,7 +372,7 @@ export default function AnalyticsPage() {
             )}
           </Card>
 
-          <Card className="@5xl:col-span-2" title="Mapping exceptions" action={<div className="flex items-center gap-2">{canWrite && bulkReady > 0 && <button onClick={acceptAll} disabled={saving !== null} className={btnCls}>{saving === -1 ? "Accepting…" : `Accept ${bulkReady} carry-forward / group suggestion${bulkReady === 1 ? "" : "s"}`}</button>}<Pill state={view.exceptions.length ? "warn" : "pass"}>{view.exceptions.length} account{view.exceptions.length === 1 ? "" : "s"}</Pill></div>}>
+          <Card className="@5xl:col-span-2" title="Mapping exceptions" action={<div className="flex items-center gap-2"><Pill state={view.exceptions.length ? "warn" : "pass"}>{view.exceptions.length} account{view.exceptions.length === 1 ? "" : "s"}</Pill></div>}>
             {view.exceptions.length === 0 ? (
               <div className="text-[12px] text-muted-foreground">Every account has a reviewed Schedule III mapping.</div>
             ) : (
@@ -387,11 +388,6 @@ export default function AnalyticsPage() {
                         {suggestion && (
                           <div className="mt-1 flex flex-wrap items-center gap-2">
                             <span>Suggested: <span className="font-medium">{lineLabel[suggestion.suggested_code!] ?? suggestion.suggested_code}</span> <span className="text-muted-foreground">({suggestion.suggestion_source.replace("_", " ")})</span></span>
-                            {canWrite && (
-                              <button onClick={() => acceptSuggestion(suggestion)} disabled={saving !== null} className={btnCls}>
-                                {saving === suggestion.ledger_account_id ? "Saving…" : "Accept"}
-                              </button>
-                            )}
                           </div>
                         )}
                         {canWrite && x.accountId !== null ? (

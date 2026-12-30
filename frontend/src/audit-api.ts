@@ -1078,8 +1078,9 @@ export function setFsMappings(baseUrl: string, authFetch: AuthFetch, engagementI
   return requestJson<{ saved: number }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping/bulk`), { ...json({ mappings }), method: "PUT" });
 }
 
-export function acceptFsSuggestions(baseUrl: string, authFetch: AuthFetch, engagementId: number, sources: Array<"carry_forward" | "reserved_group">) {
-  return requestJson<{ accepted: Array<{ ledger_account_id: number; line_code: string }> }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping/accept`), json({ sources }));
+/** Maps every ledger that has a suggested head and none saved, so nobody confirms them one by one. */
+export function acceptFsSuggestions(baseUrl: string, authFetch: AuthFetch, engagementId: number) {
+  return requestJson<{ accepted: Array<{ ledger_account_id: number; line_code: string }> }>(authFetch, endpoint(baseUrl, `/engagements/${engagementId}/financials/mapping/accept`), json({}));
 }
 
 export type FsSuggester = { available: boolean; status_url: string | null };

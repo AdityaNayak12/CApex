@@ -176,11 +176,9 @@ def test_draft_statements_end_to_end():
     assert draft["ready"] is False
     assert {c["code"]: c["status"] for c in draft["checks"]}["ALL_MAPPED"] == "fail"
 
-    accepted = client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["carry_forward", "reserved_group"]}).json()["accepted"]
-    assert {row["source"] for row in accepted} == {"carry_forward", "reserved_group"}
-    assert client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["keyword"]}).status_code == 422
-    for name in ("Salaries", "Profit & Loss A/c"):
-        assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": ids[name], "line_code": rows[name]["suggested_code"]}).status_code == 200
+    accepted = client.post(f"{base}/mapping/accept", headers=headers).json()["accepted"]
+    assert {row["source"] for row in accepted} == {"carry_forward", "reserved_group", "keyword"}
+    assert client.post(f"{base}/mapping/accept", headers=headers).json() == {"accepted": []}  # opening the page again changes nothing
     no_reason = client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": ids["Rent"], "line_code": "PL.EX.FIN"})
     assert no_reason.status_code == 422 and "reason" in no_reason.json()["detail"]
     assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": ids["Rent"], "line_code": "BS.XX"}).status_code == 422
@@ -416,7 +414,7 @@ def test_pack_rejects_lines_outside_notes():
         formatpack._build(json.dumps(data).encode())
 
 
-def test_bulk_mapping_saves_ledgers_the_one_click_accept_leaves_behind():
+def test_bulk_mapping_saves_the_ledgers_that_have_no_suggestion():
     headers = _register()
     engagement_id, ids = _setup(headers)
     base = f"/engagements/{engagement_id}/financials"
@@ -430,16 +428,15 @@ def test_bulk_mapping_saves_ledgers_the_one_click_accept_leaves_behind():
         batch = db.get(ImportBatch, batch_id)
         db.add_all(_snapshot(batch, entity_id, account.id, date(2025, 4, 1), date(2026, 3, 31), 0, 0) for account in extra)
         db.commit()
-    client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["carry_forward", "reserved_group"]})
+    client.post(f"{base}/mapping/accept", headers=headers)
 
     def left():
         return [row for row in client.get(f"{base}/mapping", headers=headers).json()["rows"] if not row["line_code"]]
 
     open_rows = left()
-    # The 60 salaries plus the demo's own Salaries and Profit & Loss A/c.
-    assert [row["suggestion_source"] for row in open_rows].count("keyword") == 62 and len(open_rows) == 122
+    assert {row["suggestion_source"] for row in open_rows} == {"none"} and len(open_rows) == 60
     bulk = lambda mappings, who=headers: client.put(f"{base}/mapping/bulk", headers=who, json={"mappings": mappings})
-    everything = [{"ledger_account_id": row["ledger_account_id"], "line_code": row["suggested_code"] or "PL.EX.OEX"} for row in open_rows]
+    everything = [{"ledger_account_id": row["ledger_account_id"], "line_code": "PL.EX.OEX"} for row in open_rows]
 
     # One bad row saves nothing.
     assert bulk([*everything, {"ledger_account_id": ids["Salaries"], "line_code": "BS.XX"}]).status_code == 422
@@ -447,11 +444,11 @@ def test_bulk_mapping_saves_ledgers_the_one_click_accept_leaves_behind():
     assert bulk([*everything, {"ledger_account_id": 999999, "line_code": "PL.EX.OEX"}]).status_code == 404
     assert bulk([]).status_code == 422
     assert bulk(everything, _register()).status_code == 404  # another firm
-    assert len(left()) == 122
+    assert len(left()) == 60
 
     saved = bulk(everything)
     assert saved.status_code == 200, saved.text
-    assert saved.json() == {"saved": 122} and left() == []
+    assert saved.json() == {"saved": 60} and left() == []
     _set_role(headers["X-Test-Email"], "client")
     assert bulk(everything[:1]).status_code == 403
 
@@ -477,7 +474,7 @@ def test_accepting_suggestions_does_not_query_per_ledger():
         count = lambda *args: queries.append(args[2])
         event.listen(db_engine, "before_cursor_execute", count)
         try:
-            response = client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["carry_forward", "reserved_group"]})
+            response = client.post(f"{base}/mapping/accept", headers=headers)
         finally:
             event.remove(db_engine, "before_cursor_execute", count)
         assert response.status_code == 200, response.text
@@ -507,7 +504,7 @@ def test_bulk_mapping_keeps_the_last_head_when_a_ledger_is_sent_twice():
 
 
 def _map_all(base, headers):
-    client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["carry_forward", "reserved_group"]})
+    client.post(f"{base}/mapping/accept", headers=headers)
     for row in client.get(f"{base}/mapping", headers=headers).json()["rows"]:
         if not row["line_code"] and row["suggested_code"]:
             assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": row["ledger_account_id"], "line_code": row["suggested_code"]}).status_code == 200
@@ -1289,10 +1286,11 @@ def test_the_models_heads_are_marked_and_never_replace_one_saved_by_hand(monkeyp
     assert _suggest_heads(headers, engagement_id, monkeypatch)["mapped"] == 1
     assert (_heads(engagement_id)[beta], _heads(engagement_id)[furniture]) == (("PL.EX.EMP", "model"), ("BS.CA.INV", "manual"))
 
-    # The model is no authority: another head needs no reason. The rules' one-click accept still cannot take the model's.
+    # The model is no authority: another head needs no reason, and it is not undone when the page opens again.
     assert client.put(f"{base}/mapping", headers=headers, json={"ledger_account_id": beta, "line_code": "PL.EX.OEX"}).status_code == 200
     assert _heads(engagement_id)[beta] == ("PL.EX.OEX", "manual")
-    assert client.post(f"{base}/mapping/accept", headers=headers, json={"sources": ["model"]}).status_code == 422
+    client.post(f"{base}/mapping/accept", headers=headers)
+    assert _heads(engagement_id)[beta] == ("PL.EX.OEX", "manual")
 
 
 def test_heads_the_model_gave_before_it_stopped_are_mapped(monkeypatch):
@@ -1315,14 +1313,47 @@ def test_heads_the_model_gave_before_it_stopped_are_mapped(monkeypatch):
     assert stopped.value.status_code == 503
     assert [ledger for ledger, (_code, source) in _heads(engagement_id).items() if source == "model"] == answered
 
-    # Heads left as suggestions, as runs before this did, are mapped by the next run without asking again.
+    # A head the model gave for another year of the client is mapped on opening the page, without asking again.
     with TestingSessionLocal() as db:
         db.query(AccountMapping).filter_by(engagement_id=engagement_id).delete()
-        db.query(BackgroundJob).update({"status": "failed"})
         db.commit()
-    monkeypatch.setattr(head_model, "suggest", lambda pack, ledger: None if ledger["id"] not in answered else pytest.fail("asked twice"))
-    assert _suggest_heads(headers, engagement_id, monkeypatch) == {"mapped": 1, "unsure": 1, "left": 0}
+    accepted = client.post(f"/engagements/{engagement_id}/financials/mapping/accept", headers=headers).json()["accepted"]
+    assert [row["ledger_account_id"] for row in accepted if row["source"] == "model"] == answered
 
+
+def test_the_models_heads_are_mapped_while_it_still_works(monkeypatch):
+    headers = _register()
+    engagement_id, ledgers = _setup(headers)
+    _regroup(ledgers, {"Beta Traders": ["PTEB", "Expense"], "Furniture": ["Stores Dept"]})
+    _fake_model(monkeypatch, {"Beta Traders": "Employee benefits expense", "Furniture": "Property, Plant and Equipment"})
+    monkeypatch.setattr(financials, "SUGGEST_BATCH", 1)
+    ask, mapped_before = head_model.suggest, []
+
+    def suggest(pack, ledger):
+        mapped_before.append(sum(source == "model" for _code, source in _heads(engagement_id).values()))
+        return ask(pack, ledger)
+
+    monkeypatch.setattr(head_model, "suggest", suggest)
+    assert _suggest_heads(headers, engagement_id, monkeypatch) == {"mapped": 2, "unsure": 0, "left": 0}
+    assert mapped_before == [0, 1]
+
+
+def test_a_rejected_head_is_not_mapped_again_by_itself(monkeypatch):
+    headers = _register()
+    engagement_id, ledgers = _setup(headers)
+    _regroup(ledgers, {"Customer X": ["Stores Dept"]})
+    client.put(f"/engagements/{engagement_id}/financials/mapping", headers=headers, json={"ledger_account_id": ledgers["Customer X"], "line_code": "BS.CA.INV"})
+    url = f"/engagements/{engagement_id}/financials/mapping/accept"
+    client.post(url, headers=headers)
+    with TestingSessionLocal() as db:
+        db.query(AccountMapping).filter_by(engagement_id=engagement_id, ledger_account_id=ledgers["Customer X"]).update({"review_state": "REJECTED"})
+        db.commit()
+    assert client.post(url, headers=headers).json() == {"accepted": []}
+    _fake_model(monkeypatch, {"Customer X": "Trade receivables"})
+    assert _suggest_heads(headers, engagement_id, monkeypatch) == {"mapped": 0, "unsure": 0, "left": 0}
+    assert client.post(url, headers=headers).json() == {"accepted": []}
+    with TestingSessionLocal() as db:
+        assert db.query(AccountMapping).filter_by(engagement_id=engagement_id, ledger_account_id=ledgers["Customer X"]).one().review_state == "REJECTED"
 
 def test_head_suggestions_need_the_model_a_writer_and_the_right_firm(monkeypatch):
     headers = _register()

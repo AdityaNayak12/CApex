@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
@@ -20,6 +20,7 @@ from app.audit.immutability import require_mutable_engagement
 from app.audit.planning import Engagement
 from app.auth.rate_limit import limit_heavy
 from app.auth.security import get_current_user
+from app.db.base import lock_row
 from app.db.models import AccountMapping, AuditException, Entity, LedgerAccount, User
 from app.db.session import get_db
 from app.financials import captions, compare, disclosures, engine, formatpack, head_model
@@ -39,7 +40,6 @@ router = APIRouter(tags=["financials"])
 
 APPROVER_ROLES = ("admin", "partner", "manager")
 REVIEWED_STATES = ("APPROVED", "REVIEWED")
-BULK_SOURCES = {"carry_forward", "reserved_group"}
 SUGGEST_SECONDS = 25 * 60  # one run of the model, inside the job timeout; the page then offers the ledgers left
 SUGGEST_BATCH = 10
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -54,10 +54,6 @@ class MappingInput(BaseModel):
 
 class BulkMappingInput(BaseModel):
     mappings: list[MappingInput] = Field(min_length=1, max_length=1000)
-
-
-class BulkAcceptInput(BaseModel):
-    sources: list[Literal["carry_forward", "reserved_group"]] = Field(min_length=1)
 
 
 class AdjustmentLineInput(BaseModel):
@@ -145,6 +141,11 @@ def _reviewed_codes(mappings: dict[int, AccountMapping], pack: formatpack.Format
         for ledger_id, row in mappings.items()
         if row.line_code in pack.line_items and str(row.review_state).upper() in REVIEWED_STATES
     }
+
+
+def _settled(mappings: dict[int, AccountMapping], pack: dict[str, Any]) -> set[int]:
+    """Ledgers a suggestion must not map by itself: they have a head, or a person rejected the one they had."""
+    return set(_reviewed_codes(mappings, pack)) | {ledger_id for ledger_id, row in mappings.items() if str(row.review_state).upper() == "REJECTED"}
 
 
 def _prior_codes(db: Session, engagement: Engagement, year: int) -> dict[int, str]:
@@ -315,29 +316,29 @@ def put_mappings(engagement_id: int, payload: BulkMappingInput, db: Session = De
 
 
 @router.post("/engagements/{engagement_id}/financials/mapping/accept")
-def accept_suggestions(engagement_id: int, payload: BulkAcceptInput, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Bulk-accept carry-forward and group suggestions; the reviewer picks the ledgers for the rest."""
+def accept_suggestions(engagement_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Map every ledger without a head to its suggested one, whatever gave it. The pages call this on opening: nobody
+    confirms suggestions one by one. A head already saved stays, and a ledger whose head was rejected waits for a person."""
     engagement = _engagement(db, engagement_id, current_user)
     require_role(current_user, *WRITE_ROLES)
+    lock_row(db, Engagement, engagement.id)  # two open pages must not map the same ledger twice
     require_mutable_engagement(engagement)
     year = _year(engagement)
     pack = _pack(db, engagement)
     accounts = _accounts(db, engagement)
     in_tb = {snap["ledger_account_id"] for snap in _dataset_for_engagement(db, engagement, with_lines=False)["snapshots"]}
     mappings = _mappings(db, engagement, year)
-    reviewed = _reviewed_codes(mappings, pack)
     own = {ledger_id: row for ledger_id, row in mappings.items() if row.engagement_id == engagement.id}
     prior = _prior_codes(db, engagement, year)
+    modelled = _model_heads(db, engagement, accounts, pack)
     accepted = []
-    for ledger_id in sorted(in_tb - set(reviewed)):
-        account = accounts.get(ledger_id)
-        if account is None:
-            continue
-        code, source = engine.suggest_line(_account_payload(account), pack, prior.get(ledger_id))
-        if code and source in payload.sources:
-            _set_mapping(db, engagement, year, pack, own, account, code, source, current_user, None)
+    for ledger_id in sorted((in_tb & set(accounts)) - _settled(mappings, pack)):
+        code, source = _suggestion(accounts[ledger_id], pack, prior.get(ledger_id), modelled)
+        if code:
+            _set_mapping(db, engagement, year, pack, own, accounts[ledger_id], code, source, current_user, None)
             accepted.append({"ledger_account_id": ledger_id, "line_code": code, "source": source})
-    _log(db, current_user, engagement, "financials.mapping.bulk_accepted", "engagement", engagement.id, {"sources": payload.sources, "count": len(accepted)})
+    if accepted:
+        _log(db, current_user, engagement, "financials.mapping.bulk_accepted", "engagement", engagement.id, {"automatic": True, "sources": Counter(row["source"] for row in accepted), "count": len(accepted)})
     db.commit()
     return {"accepted": accepted}
 
@@ -369,19 +370,8 @@ def start_head_suggestions(engagement_id: int, db: Session = Depends(get_db), cu
     return enqueue_job(db, kind="head_suggestions", user=current_user, entity=db.get(Entity, engagement.entity_id), params={"engagement_id": engagement.id})
 
 
-def _map_model_heads(db: Session, engagement: Engagement, user: User) -> int:
-    """Map every ledger that has only the model's head, whichever run gave it. A head saved by hand meanwhile stays."""
-    items = [
-        MappingInput(ledger_account_id=row["ledger_account_id"], line_code=row["suggested_code"])
-        for row in _mapping_rows(db, engagement, _pack(db, engagement))["rows"] if row["suggestion_source"] == "model" and row["line_code"] is None
-    ]
-    _confirm_mappings(db, engagement, items, user)
-    db.commit()
-    return len(items)
-
-
 def suggest_heads(db: Session, user: User, engagement_id: int) -> dict[str, int]:
-    """The background job. Answers are saved as they come, so a run cut short keeps what it has; the next run maps those too."""
+    """The background job. Each batch of answers is saved and mapped at once, so a run cut short keeps what it has."""
     engagement = _engagement(db, engagement_id, user)
     pack = _pack(db, engagement)
     accounts = _accounts(db, engagement)
@@ -399,7 +389,7 @@ def suggest_heads(db: Session, user: User, engagement_id: int) -> dict[str, int]
     waiting.sort(key=lambda ledger: -abs(ledger["closing_balance"]))  # the largest first, in case time runs out
     db.commit()  # hold no connection while the model works
     deadline = time.monotonic() + SUGGEST_SECONDS
-    done = unsure = 0
+    done = unsure = mapped = 0
     stopped = None
     try:
         if waiting:
@@ -409,12 +399,16 @@ def suggest_heads(db: Session, user: User, engagement_id: int) -> dict[str, int]
             codes = [head_model.suggest(pack, ledger) for ledger in batch]
             for ledger, code in zip(batch, codes):
                 db.merge(HeadSuggestion(ledger_account_id=ledger["id"], asked=ledger["asked"], line_code=code, updated_at=utcnow()))
+            db.flush()
+            settled = _settled(_mappings(db, engagement, _year(engagement)), pack)  # read again: heads are saved by hand while the model works
+            heads = [MappingInput(ledger_account_id=ledger["id"], line_code=code) for ledger, code in zip(batch, codes) if code and ledger["id"] not in settled]
+            _confirm_mappings(db, engagement, heads, user)
             db.commit()
+            mapped += len(heads)
             done += len(batch)
             unsure += codes.count(None)
     except head_model.HeadModelUnavailable as exc:
         stopped = exc
-    mapped = _map_model_heads(db, engagement, user)
     if stopped:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(stopped)) from stopped
     return {"mapped": mapped, "unsure": unsure, "left": len(waiting) - done}
