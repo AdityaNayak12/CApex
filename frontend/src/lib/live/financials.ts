@@ -217,11 +217,12 @@ export const KIND_LABELS: Record<FsAdjustmentKind, string> = {
   passed: "Passed (unadjusted)",
 };
 
-// Ledgers still needing a decision, how many the bulk accept would clear, and how many the model can be asked about.
+// Ledgers still needing a decision, how many the bulk accept would clear, how many the model can be asked about, and how
+// many have its head but are not mapped yet.
 export function mappingCounts(rows: Pick<FsMappingRow, "line_code" | "suggested_code" | "suggestion_source">[]) {
   const open = rows.filter((r) => !r.line_code);
   const bulkReady = open.filter((r) => r.suggested_code && (r.suggestion_source === "carry_forward" || r.suggestion_source === "reserved_group")).length;
-  return { unmapped: open.length, bulkReady, rowByRow: open.length - bulkReady, unasked: open.filter((r) => r.suggestion_source === "none").length };
+  return { unmapped: open.length, bulkReady, rowByRow: open.length - bulkReady, unasked: open.filter((r) => r.suggestion_source === "none").length, modelReady: open.filter((r) => r.suggestion_source === "model").length };
 }
 
 // A head other than the suggestion needs a reason, unless the suggestion was only the model's.
@@ -229,12 +230,13 @@ export function headNeedsReason(row: Pick<FsMappingRow, "suggested_code" | "sugg
   return !!code && !!row.suggested_code && row.suggestion_source !== "model" && row.suggested_code !== code;
 }
 
-/** Takes only the suggestions from newly read rows, so a head saved meanwhile is not undone. */
-export function applySuggestions<R extends Pick<FsMappingRow, "ledger_account_id" | "suggested_code" | "suggestion_source">>(rows: R[], fresh: R[]): R[] {
+/** Newly read rows while the model works. A mapped row takes only the suggestion, so a head saved meanwhile is not undone. */
+export function applySuggestions<R extends Pick<FsMappingRow, "ledger_account_id" | "line_code" | "suggested_code" | "suggestion_source">>(rows: R[], fresh: R[]): R[] {
   const byLedger = new Map(fresh.map((r) => [r.ledger_account_id, r]));
   return rows.map((r) => {
     const f = byLedger.get(r.ledger_account_id);
-    return f ? { ...r, suggested_code: f.suggested_code, suggestion_source: f.suggestion_source } : r;
+    if (!f) return r;
+    return r.line_code ? { ...r, suggested_code: f.suggested_code, suggestion_source: f.suggestion_source } : f;
   });
 }
 
