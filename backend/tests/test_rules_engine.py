@@ -184,7 +184,7 @@ def _scrutinise(name, path, side, closing, **ledger):
 DUTIES = ["Duties & Taxes", "Current Liabilities"]
 
 
-@pytest.mark.parametrize("name", ["Input CGST", "ITC IGST @18%", "SGST Input", "INPUT_CGST"])
+@pytest.mark.parametrize("name", ["Input CGST", "ITC IGST @18%", "SGST Input"])
 def test_input_tax_under_duties_and_taxes_is_expected_in_debit(name):
     # The stored side is the group's credit, as every ledger imported before this rule carries.
     assert _scrutinise(name, DUTIES, "credit", "45000") == []

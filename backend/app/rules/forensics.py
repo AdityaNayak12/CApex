@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any, Iterable
 
 from app.db.models import AuditException, Entity
-from app.rules.account_groups import account_group_text
+from app.rules.account_groups import account_group_text, is_input_tax, plain_name
 
 
 DEFAULT_FORENSIC_SETTINGS = {
@@ -79,12 +79,6 @@ def _account_group(line: Any) -> str:
     if account is not None and _value(account, "group_path", None):
         return account_group_text(account)
     return str(_value(account, "group_name", _value(line, "account_group", "")) or "")
-
-
-def _is_input_gst(name: str) -> bool:
-    """An input credit ledger sits under Duties & Taxes (credit side) but normally holds a debit balance."""
-    text = name.lower()
-    return bool(re.search(r"\bitc\b|\binput\b.*(gst|tax|cess)|(gst|tax|cess).*\binput\b", text)) and not re.search(r"output|payable", text)
 
 
 def _amount(entry: Any) -> Decimal:
@@ -430,7 +424,7 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
 
     for row in rows:
         for line in _lines(row):
-            group = _account_group(line).lower()
+            group = plain_name(_account_group(line))
             if "related party" in group or "related parties" in group:
                 line_amount = _decimal(_value(line, "amount")).copy_abs()
                 materiality = _decimal(_value(entity, "materiality_threshold"))
@@ -535,7 +529,7 @@ def run_forensic_checks(entity: Entity, entries: Iterable[Any], period_start: da
                 f"The normal side of '{name}' is not known, so its balance could not be judged. {found} "
                 "A credit balance is normal for income, a liability or capital, but not for an asset or an expense."
             ), action=f"Confirm what kind of ledger '{name}' is. If it is an asset or an expense, check its opening balance and find the entries that caused the credit.", account_id=_account_id(line), key=("negative", account_id, str(balance))))
-        elif balance > 0 and normal == "credit" and not _is_input_gst(name):
+        elif balance > 0 and normal == "credit" and not is_input_tax(account or {"name": name, "group_name": _account_group(line)}):
             findings.append(_finding(entity, "FOR-ABNORMAL-BALANCE", row, period_start, period_end, f"Account '{name}' has a debit balance of {balance:.2f}, but a credit balance is expected.", explanation=(
                 f"A credit balance is expected on '{name}' because of its group. {found} A balance on the wrong side may come from a wrong posting or a wrong group."
             ), action=f"Check the opening balance of '{name}' first. If the ledger is still in debit, find the entries that caused it and correct the posting or the group.", account_id=_account_id(line), key=("balance", account_id, str(balance))))
