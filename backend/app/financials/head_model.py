@@ -16,18 +16,12 @@ from typing import Any
 import requests
 
 from app import settings
-from app.financials.formatpack import FormatPack, plain_group
+from app.financials import captions
+from app.financials.formatpack import FormatPack
 
 REQUEST_TIMEOUT_SECONDS = 300  # the first request after a quiet spell waits for the model to load, over a minute on Railway
 WAKE_SECONDS = 180  # after a restart, the service refuses requests until the model is loaded
 NAME_LENGTH = 80
-
-ASSET, LIABILITY, INCOME, EXPENSE = ("balance_sheet", "debit"), ("balance_sheet", "credit"), ("profit_loss", "credit"), ("profit_loss", "debit")
-# Section headings of a trial balance. The format's own groups and captions are read from the pack.
-HEADING_SIDES = {
-    "asset": ASSET, "assets": ASSET, "liability": LIABILITY, "liabilities": LIABILITY, "equity": LIABILITY,
-    "income": INCOME, "revenue": INCOME, "expense": EXPENSE, "expenses": EXPENSE, "expenditure": EXPENSE,
-}
 
 # What belongs under a head, where its caption does not say.
 HINTS = {
@@ -50,35 +44,15 @@ class HeadModelUnavailable(RuntimeError):
     """The model service is not configured or does not answer."""
 
 
-def _path(ledger: Mapping[str, Any]) -> list[str]:
-    """Group names, closest first."""
-    path = ledger.get("group_path") or ([{"name": ledger["group_name"]}] if ledger.get("group_name") else [])
-    return [str(level["name"]) for level in path]
-
-
-def _side(pack: FormatPack, code: str) -> tuple[str, str]:
-    line = pack.line(code)
-    return line["statement"], line["side"]
-
-
-def _group_side(pack: FormatPack, ledger: Mapping[str, Any]) -> tuple[str, str] | None:
-    """The statement and side of the topmost group that says one: heads elsewhere are not offered to the model."""
-    for name in map(plain_group, reversed(_path(ledger))):
-        if name in HEADING_SIDES:
-            return HEADING_SIDES[name]
-        if name in pack.group_rules:
-            return _side(pack, pack.group_rules[name])
-    return None
-
-
 def _request(pack: FormatPack, ledger: Mapping[str, Any], reverse: bool) -> dict[str, Any]:
     codes = sorted(pack.line_items, reverse=reverse)
     heads = "\n".join(
         f"- {pack.line(code)['label']} ({pack.sections[pack.line(code)['section']]['label']})" + (f": {HINTS[code]}" if code in HINTS else "")
         for code in codes
     )
-    side = _group_side(pack, ledger)
-    groups = " under ".join(name[:NAME_LENGTH] for name in _path(ledger)) or "not given"
+    path = captions.group_path(ledger)
+    side = captions.group_side(pack, path)
+    groups = " under ".join(name[:NAME_LENGTH] for name in path) or "not given"
     amount = ledger["closing_balance"]
     return {
         "messages": [
@@ -89,7 +63,7 @@ def _request(pack: FormatPack, ledger: Mapping[str, Any], reverse: bool) -> dict
         ],
         "temperature": 0, "max_tokens": 40, "chat_template_kwargs": {"enable_thinking": False},
         "id_slot": int(reverse),  # one server slot per order, so each keeps its long list of heads read
-        "response_format": {"type": "json_object", "schema": {"enum": [pack.line(code)["label"] for code in codes if side in (None, _side(pack, code))]}},
+        "response_format": {"type": "json_object", "schema": {"enum": [pack.line(code)["label"] for code in codes if side in (None, captions.head_side(pack, code))]}},
     }
 
 
@@ -131,6 +105,6 @@ def suggest(pack: FormatPack, ledger: Mapping[str, Any]) -> str | None:
     if code is None or code != again:
         return None
     # With no group to go by, an answer on the other side from the balance is as likely wrong as a contra account.
-    if _group_side(pack, ledger) is None and ledger["closing_balance"] and (_side(pack, code)[1] == "debit") != (ledger["closing_balance"] > 0):
+    if captions.group_side(pack, captions.group_path(ledger)) is None and ledger["closing_balance"] and (captions.head_side(pack, code)[1] == "debit") != (ledger["closing_balance"] > 0):
         return None
     return code
