@@ -62,6 +62,7 @@ def test_sap_sales_are_placed_in_the_gstr1_sections():
         ("A9", "NIL", "800.00", "0.00", "Invoice"), ("A10", "NIL", "60.00", "0.00", "Invoice")]
     assert [(row["nil_rated"], row["non_gst"]) for row in rows if row["type"] == "NIL"] == [("70.00", "0"), ("0", "400.00"), ("800.00", "0"), ("0", "60.00")]
     assert len({row["row_id"] for row in rows}) == len(rows)
+    assert [row["sheet_rows"] for row in rows[:3]] == [[2, 3], [4], [5]]
     unnumbered, unknown, untaxed, own = metadata["notes"]
     assert unnumbered == "1 row(s) without an invoice number were not read (first: row 12)."
     assert "SEWP (1 rows)" in unknown and "by HSN" in untaxed and own.startswith(f"1 document(s) of 60.00 are billed to the company's own PAN in the same state ({OWN})")
