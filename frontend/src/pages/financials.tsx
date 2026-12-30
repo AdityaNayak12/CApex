@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useLeaveSignal } from "../components/use-leave-signal";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
@@ -47,7 +48,7 @@ import { DraftComparison } from "./financials-compare";
 import { PriorYearFigures } from "./financials-prior-year";
 import { DisclosureEditor, NotesTab } from "./financials-notes";
 import type { DisclosureActions } from "./financials-notes";
-import { AlertTriangle, Download, Plus, Send, Sparkles } from "lucide-react";
+import { AlertTriangle, Download, Loader2, Plus, Send, Sparkles } from "lucide-react";
 
 const inputCls = "rounded-md border bg-elevated px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-teal/50";
 const btnCls = "flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] hover:bg-elevated disabled:opacity-50";
@@ -117,7 +118,8 @@ export default function FinancialsPage() {
   const [includeProposed, setIncludeProposed] = useState(false);
   const [choice, setChoice] = useState<Record<number, { code: string; reason: string }>>({});
   const [form, setForm] = useState<{ kind: FsAdjustmentKind; narration: string; entries: Entry[] }>({ kind: "proposed", narration: "", entries: blankEntries() });
-  const [busy, setBusy] = useState(false);
+  const [working, setWorking] = useState<string | null>(null); // what is running, for the loading screen
+  const busy = working !== null;
   const [packs, setPacks] = useState<FsFormatPack[]>([]);
   const [mappingQuery, setMappingQuery] = useState("");
   const [mappingPage, setMappingPage] = useState(1);
@@ -166,7 +168,7 @@ export default function FinancialsPage() {
       setDisclosures(disclosureRows);
       setOverrides(overrideRows);
       if (canMap && hasOpenSuggestions(mapping.rows)) {
-        setBusy(true);
+        setWorking("Mapping the suggested heads…");
         try {
           const { accepted } = await acceptFsSuggestions(BASE_URL, authFetch, engagementId);
           if (requestId !== sequence.current) return;
@@ -175,7 +177,7 @@ export default function FinancialsPage() {
         } catch (err: unknown) {
           if (requestId === sequence.current && !signal.aborted) toast("Could not map the suggested heads", requestErrorMessage(err), "info");
         } finally {
-          setBusy(false);
+          setWorking(null);
         }
       }
     } catch (err: unknown) {
@@ -283,8 +285,8 @@ export default function FinancialsPage() {
 
   // What the action changed. "inputs": re-read the lists, and the statements are out of date. "mapping": the same, but fn
   // has already updated the rows. "none": nothing on this page (a download).
-  const act = async (label: string, fn: () => Promise<unknown>, changed: "inputs" | "mapping" | "none" = "inputs") => {
-    setBusy(true);
+  const act = async (label: string, fn: () => Promise<unknown>, changed: "inputs" | "mapping" | "none" = "inputs", title = "Working…") => {
+    setWorking(title);
     try {
       await fn();
       toast(label);
@@ -300,7 +302,7 @@ export default function FinancialsPage() {
       toast(`${label} failed`, requestErrorMessage(err), "info");
       return false;
     } finally {
-      setBusy(false);
+      setWorking(null);
     }
   };
 
@@ -395,7 +397,7 @@ export default function FinancialsPage() {
   };
 
   const download = (format: "xlsx" | "pdf", draft?: FsDraft) =>
-    void act(`${format === "pdf" ? "PDF" : "Excel"} downloaded`, async () => saveBlob(await exportFsStatements(BASE_URL, authFetch, engagementId, draft?.id, format), `financial-statements-${draft ? `v${draft.version}` : "draft"}.${format}`), "none");
+    void act(`${format === "pdf" ? "PDF" : "Excel"} downloaded`, async () => saveBlob(await exportFsStatements(BASE_URL, authFetch, engagementId, draft?.id, format), `financial-statements-${draft ? `v${draft.version}` : "draft"}.${format}`), "none", `Preparing the ${format === "pdf" ? "PDF" : "Excel file"}…`);
 
   const headOptions = (["balance_sheet", "profit_loss"] as const).map((statement) => (
     <optgroup key={statement} label={statement === "balance_sheet" ? "Balance sheet" : "Profit and loss"}>
@@ -460,6 +462,7 @@ export default function FinancialsPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={working} />
       <PageHeader
         eyebrow="Reporting"
         title="Financial statements"
@@ -507,7 +510,10 @@ export default function FinancialsPage() {
 
       {showsStatements && <PickOptions list={ledgerList} />}
       {showsStatements && (statementsLoading || !statements) && (
-        <div role="status" className="mt-4 text-[12px] text-muted-foreground">{statementsLoading ? (statements ? "Updating the statements…" : "Building the statements…") : "The statements are not loaded."}</div>
+        <div role="status" className="mt-4 flex items-center gap-2 text-[12px] text-muted-foreground">
+          {statementsLoading && <Loader2 aria-hidden className="size-4 text-teal motion-safe:animate-spin" />}
+          {statementsLoading ? (statements ? "Updating the statements…" : "Building the statements…") : "The statements are not loaded."}
+        </div>
       )}
 
       {tab === "mapping" && (
@@ -903,7 +909,7 @@ export default function FinancialsPage() {
             className="mt-4"
             title="Release checks"
             action={
-              <button onClick={() => void act("Draft released", () => releaseFsDraft(BASE_URL, authFetch, engagementId))} disabled={!canApprove || busy || statementsLoading || !statements.ready} title={canApprove ? undefined : "Only a manager, partner or admin can release a draft"} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 disabled:cursor-not-allowed disabled:opacity-50">
+              <button onClick={() => void act("Draft released", () => releaseFsDraft(BASE_URL, authFetch, engagementId), "inputs", "Releasing the draft…")} disabled={!canApprove || busy || statementsLoading || !statements.ready} title={canApprove ? undefined : "Only a manager, partner or admin can release a draft"} className="flex items-center gap-1.5 rounded-md bg-teal px-3 py-1.5 text-[12px] font-semibold text-ink-900 disabled:cursor-not-allowed disabled:opacity-50">
                 <Send className="size-3.5" /> Release draft
               </button>
             }
