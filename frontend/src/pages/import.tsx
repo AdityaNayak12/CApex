@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Empty, FlowRail, PageHeader, Pill, Progress, Td, Th, SegTabs } from "../components/ui/bits";
@@ -231,6 +232,7 @@ export default function ImportPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={phase === "uploading" ? `Importing ${fileInfo?.name ?? "the file"}…` : downloading ? "Downloading the Tally connector…" : null} />
       <FlowRail active="import" />
       <PageHeader
         title="Import accounting data"
