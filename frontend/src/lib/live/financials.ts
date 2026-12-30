@@ -205,7 +205,7 @@ export const SOURCE_LABELS: Record<FsSuggestionSource, string> = {
   carry_forward: "Last year",
   reserved_group: "Group",
   keyword: "Ledger name",
-  model: "Model, check it",
+  model: "Model",
   model_unsure: "Model not sure",
   none: "No match",
 };
@@ -217,12 +217,15 @@ export const KIND_LABELS: Record<FsAdjustmentKind, string> = {
   passed: "Passed (unadjusted)",
 };
 
-// Ledgers still needing a decision, how many the bulk accept would clear, how many the model can be asked about, and how
-// many have its head but are not mapped yet.
-export function mappingCounts(rows: Pick<FsMappingRow, "line_code" | "suggested_code" | "suggestion_source">[]) {
+// Ledgers still needing a decision, and how many of them the model can be asked about.
+export function mappingCounts(rows: Pick<FsMappingRow, "line_code" | "suggestion_source">[]) {
   const open = rows.filter((r) => !r.line_code);
-  const bulkReady = open.filter((r) => r.suggested_code && (r.suggestion_source === "carry_forward" || r.suggestion_source === "reserved_group")).length;
-  return { unmapped: open.length, bulkReady, rowByRow: open.length - bulkReady, unasked: open.filter((r) => r.suggestion_source === "none").length, modelReady: open.filter((r) => r.suggestion_source === "model").length };
+  return { unmapped: open.length, unasked: open.filter((r) => r.suggestion_source === "none").length };
+}
+
+/** Whether a page should map suggested heads on opening. A ledger whose head was rejected waits for a person. */
+export function hasOpenSuggestions(rows: Pick<FsMappingRow, "line_code" | "suggested_code" | "review_state">[]) {
+  return rows.some((r) => !r.line_code && r.suggested_code && r.review_state !== "REJECTED");
 }
 
 // A head other than the suggestion needs a reason, unless the suggestion was only the model's.
@@ -243,12 +246,9 @@ export function applySuggestions<R extends Pick<FsMappingRow, "ledger_account_id
 // The bulk endpoint's cap per request.
 export const BULK_MAPPING_LIMIT = 1000;
 
-// Payload for the ticked ledgers: one head for all, or each ledger's own suggestion when head is "".
-export function bulkMappings(rows: Pick<FsMappingRow, "ledger_account_id" | "suggested_code">[], head: string, reason: string) {
-  return rows.flatMap((r) => {
-    const code = head || r.suggested_code;
-    return code ? [{ ledger_account_id: r.ledger_account_id, line_code: code, reason: reason.trim() || undefined }] : [];
-  });
+// Payload for the ticked ledgers: one head for all.
+export function bulkMappings(rows: Pick<FsMappingRow, "ledger_account_id">[], head: string, reason: string) {
+  return rows.map((r) => ({ ledger_account_id: r.ledger_account_id, line_code: head, reason: reason.trim() || undefined }));
 }
 
 /** The rows after a save, as the server now has them, so one saved head does not re-read every ledger. */
