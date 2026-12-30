@@ -186,6 +186,53 @@ test("a GST exception names the books ledger holding the compared figure", () =>
   assert.deepEqual(rows.map((e) => e.inBooks), [true, true, true, false]);
 });
 
+const gstOf = (statutory, book, kind = "gst_2b_purchases") => exceptionRows(recon({
+  kind,
+  sources: [source("statutory", statutory ? [{ row_id: "s1", ...statutory }] : []), source("book", book ? [{ row_id: "b1", ...book }] : [])],
+  exceptions: [exception(1, { source_row_ids: ["s1"], book_row_ids: ["b1"] })],
+}))[0];
+const filed = { gstin: "27AAA", supplier_name: "Acme Traders", invoice_number: "INV/00041", invoice_date: "08/04/2026" };
+const booked = { gstin: "27AAA", supplier: "ACME TRADERS", invoice_number: "INV/00041", invoice_date: "2026-04-08", posting_date: "2026-04-11", voucher_number: "4100000007" };
+const line = (from, number, date, extra = {}) => ({ from, party: null, gstin: null, number, date, ...extra });
+
+test("a GST exception shows an invoice both files agree on once, with the posting date apart from its date", () => {
+  const row = gstOf(filed, booked);
+  assert.deepEqual(row.gst, { party: "Acme Traders", gstin: "27AAA", lines: [line("GSTR-2B and books", "INV/00041", "08/04/2026")] });
+  assert.deepEqual([row.voucher, row.posted], ["4100000007", "11/04/2026"]);
+  assert.equal(row.ref, "27AAA · INV/00041");
+});
+
+test("a GST exception shows both references where the files differ", () => {
+  assert.deepEqual(gstOf(filed, { ...booked, invoice_number: "41" }).gst.lines, [line("GSTR-2B", "INV/00041", "08/04/2026"), line("Books", "41", "08/04/2026")]);
+  assert.deepEqual(gstOf(filed, { ...booked, invoice_date: "2026-04-01" }).gst.lines, [line("GSTR-2B", "INV/00041", "08/04/2026"), line("Books", "INV/00041", "01/04/2026")]);
+  // Paired on the amount: another party's name, or the supplier's GSTIN in another state, is shown on the books line.
+  assert.deepEqual(gstOf(filed, { ...booked, supplier: "Acme Agencies", gstin: "29AAA" }).gst, {
+    party: "Acme Traders", gstin: "27AAA",
+    lines: [line("GSTR-2B", "INV/00041", "08/04/2026"), line("Books", "INV/00041", "08/04/2026", { party: "Acme Agencies", gstin: "29AAA" })],
+  });
+});
+
+test("a GST exception in one file only shows that file's reference", () => {
+  assert.deepEqual(gstOf(filed, null).gst, { party: "Acme Traders", gstin: "27AAA", lines: [line("GSTR-2B", "INV/00041", "08/04/2026")] });
+  assert.deepEqual(gstOf(null, booked).gst, { party: "ACME TRADERS", gstin: "27AAA", lines: [line("Books", "INV/00041", "08/04/2026")] });
+});
+
+test("a GST reference shows what an older or uploaded file has, and nothing for the rest", () => {
+  // A number typed as a number in Excel, a date SAP could not read, blank cells.
+  assert.deepEqual(gstOf({ invoice_number: 41 }, { invoice_number: "41", invoice_date: "", supplier: "" }).gst, { party: null, gstin: null, lines: [line("GSTR-2B and books", "41", null)] });
+  assert.deepEqual(gstOf({ gstin: "27AAA" }, { ...booked, gstin: "", invoice_date: "8.4.26" }).gst, { party: "ACME TRADERS", gstin: "27AAA", lines: [line("GSTR-2B", null, null), line("Books", "INV/00041", "08/04/2026")] });
+  assert.equal(gstOf({ invoice_number: "1", invoice_date: "in April" }, null).gst.lines[0].date, "in April");
+  assert.equal(gstOf({ taxable_amount: "5" }, null).gst, null);
+  assert.equal(gstOf(null, null).gst, null);
+});
+
+test("a GSTR-1 exception names the customer, never the company's own GSTIN, and other kinds have no GST reference", () => {
+  const sale = { supplier_gstin: "27OWN", gstin: "", customer: "Walk-in", invoice_number: "S-1", invoice_date: "2026-04-02" };
+  assert.deepEqual(gstOf(null, sale, "gstr1_sales").gst, { party: "Walk-in", gstin: null, lines: [line("Books", "S-1", "02/04/2026")] });
+  assert.equal(gstOf({ reference: "3.1(a)" }, { reference: "3.1(a)" }, "gstr3b_books").gst.lines[0].from, "GSTR-3B and books");
+  for (const kind of ["bank", "tds_26as", "pf"]) assert.equal(gstOf(filed, booked, kind).gst, null);
+});
+
 test("exceptionRows tolerate missing rows and mark non-open as explained", () => {
   const rows = exceptionRows(recon({ exceptions: [exception(1, { book_row_ids: ["zz1"] }), exception(2, { book_row_ids: ["zz2"], status: "resolved" })] }));
   assert.equal(rows[0].books, null);
