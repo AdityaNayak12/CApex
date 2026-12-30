@@ -104,3 +104,11 @@ def test_a_sales_register_without_a_needed_column_names_it():
     headings = [{"HSNCODE": "Tariff", "INVOICECATEGORY": "Kind"}.get(name, name) for name in HEADINGS]
     with pytest.raises(ValueError, match="looks like a SAP sales register, but has no column INVOICECATEGORY, HSNCODE"):
         parse_reconciliation_file("sap.xlsx", _sheet([_line("A1", C1, 1000, (50, 0, 0))], headings))
+
+
+def test_a_sales_register_says_what_is_lost_without_its_optional_columns():
+    headings = [{"ISREVERSECHORPREGST": "Other"}.get(name, name) for name in HEADINGS]
+    rows, _, _, metadata, _ = parse_reconciliation_file("sap.xlsx", _sheet([_line("A1", C1, 1000, (50, 0, 0)), _line("A2", C1, 900, reverse="Y")], headings))
+    assert [row["type"] for row in rows] == ["B2B", "NIL"]
+    assert metadata["notes"][0] == "Columns missing from this register, and what follows from it: ISREVERSECHORPREGST (every sale is read as not under reverse charge, so one without tax is counted as nil rated, not in table 4B)."
+    assert not any("Columns missing" in note for note in parse_reconciliation_file("sap.xlsx", _sheet([_line("A1", C1, 1000, (50, 0, 0))]))[3]["notes"])
