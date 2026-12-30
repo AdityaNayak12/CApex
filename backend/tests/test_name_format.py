@@ -11,6 +11,8 @@ from test_rules_engine import _scrutinise
 from app.ais.service import gst_ledger_ids, round_off_ledger_ids
 from app.audit import tally_books
 from app.db.models import Entity, LedgerAccount
+from app.financials.notes import _sub_head
+from app.ingestion.trial_balance import _heading_side
 from app.payroll.ledgers import payroll_role
 from app.rules.account_groups import (
     TALLY_GROUPS_NORMAL_BALANCES, _canonical_group, account_in_group, get_normal_balance, is_deposit_paid, is_input_tax, names_input_tax, plain_name,
@@ -28,6 +30,9 @@ def _forensics(name, group):
     return run_case(Entity(id=1, name="Example", materiality_threshold=Decimal("100")), [row])
 
 
+NOTE = {"rules": [{"head": "deposits", "contains": ["fixed deposit"]}, {"head": "taxes", "groups": ["Duties & Taxes"]}], "default": "other"}
+
+
 # What each check answers for a name, and the spellings that must give that answer.
 CHECKS = {
     "named as input tax": names_input_tax,
@@ -40,6 +45,9 @@ CHECKS = {
     "payroll, own group": lambda name: payroll_role(_ledger(name, "Staff_Costs")),
     "deposit paid": lambda name: is_deposit_paid(_ledger(name, "Deposits (Asset)")),
     "side of a group": get_normal_balance,
+    "side of a trial balance heading": _heading_side,
+    "note sub-head, by name": lambda name: _sub_head(NOTE, {"key": "ledger:1", "name": name}, set(), set()),
+    "note sub-head, by group": lambda group: _sub_head(NOTE, {"key": "ledger:1", "name": "Any"}, {group}, set()),
     "in Duties & Taxes": lambda group: account_in_group(_ledger("Any", group), "Duties & Taxes"),
     "in Sundry Creditors": lambda group: account_in_group(_ledger("Any", group), "Sundry Creditors"),
     "in Cash-in-hand": lambda group: account_in_group(_ledger("Any", group), "Cash-in-hand"),
@@ -72,6 +80,11 @@ SPELLINGS = [
     ("deposit paid", False, ("Fixed Deposit SBI", "FIXED_DEPOSIT_SBI", "FixedDeposit SBI", "Fixed-Deposit", "FDR_SBI", "FDRs with SBI")),
     ("side of a group", "credit", ("Duties & Taxes", "Duties and Taxes", "Duties_&_Taxes", "DUTIES&TAXES", "Sundry_Creditors", "SundryCreditors")),
     ("side of a group", "debit", ("Cash in Hand", "CASH_IN_HAND", "SUNDRY_DEBTORS", "Loans and Advances (Asset)", "Deposits - Asset")),
+    ("side of a trial balance heading", "credit", ("DUTIES_&_TAXES", "SUNDRY_CREDITORS")),
+    ("side of a trial balance heading", "debit", ("BANK_ACCOUNTS", "CASH IN HAND")),
+    ("note sub-head, by name", "deposits", ("Fixed Deposit SBI", "FIXED_DEPOSIT_SBI", "FixedDeposit SBI", "Fixed-Deposit")),
+    ("note sub-head, by name", "other", ("FIXED_ASSETS", "Unfixed Deposits")),
+    ("note sub-head, by group", "taxes", ("duties & taxes", "duties_&_taxes", "duties and taxes")),
     ("in Duties & Taxes", True, ("Duties & Taxes", "Duties and Taxes", "Duties_&_Taxes", "duties  &  taxes")),
     ("in Duties & Taxes", False, ("Duties", "Taxes", "Rates & Taxes", "Duties & Taxes Paid")),
     ("in Sundry Creditors", True, ("Sundry_Creditors", "SUNDRY-CREDITORS", "SunDry Creditors")),
