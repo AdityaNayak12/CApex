@@ -128,6 +128,8 @@ def _ask(pack: FormatPack, ledger: Mapping[str, Any], reverse: bool) -> str | No
 def suggest(pack: FormatPack, ledger: Mapping[str, Any]) -> str | None:
     """The head of a ledger given as name, group_path or group_name, closing_balance and group_ledgers, the names of others in
     its group. None when the model is not sure."""
+    if any("suspense" in words(name) for name in (str(ledger["name"]), *captions.group_path(ledger))):
+        return None  # nobody knows yet what it holds, so a head would be a guess: it waits for a person
     with ThreadPoolExecutor(2) as pool:
         code, again = pool.map(lambda reverse: _ask(pack, ledger, reverse), (False, True))
     if code is None or code != again:

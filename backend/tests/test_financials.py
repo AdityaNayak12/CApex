@@ -1233,6 +1233,15 @@ def test_the_model_is_told_what_the_books_say_about_a_ledger(monkeypatch):
     assert "same group" not in questions["Furniture"]  # ledgers without a group are not a group
 
 
+def test_the_model_is_not_asked_about_suspense(monkeypatch):
+    headers = _register()
+    engagement_id, ledgers = _setup(headers)
+    _regroup(ledgers, {"Beta Traders": ["SUSPENSE"], "Furniture": ["Stores Dept"]})
+    asked = _fake_model(monkeypatch, {"Furniture": "Property, Plant and Equipment"})
+    assert _suggest_heads(headers, engagement_id, monkeypatch) == {"mapped": 1, "unsure": 1, "left": 0}
+    assert {name for name, _heads in asked} == {"Furniture"}
+
+
 def test_a_new_question_asks_again_but_keeps_the_mark_on_mapped_ledgers(monkeypatch):
     headers = _register()
     engagement_id, ledgers = _setup(headers)

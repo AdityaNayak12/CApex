@@ -88,7 +88,7 @@ and the scrutiny run (`POST /entities/{id}/scrutiny-run`) can take several secon
 
 `model-server/` is an optional service: a small language model (Qwen3.5-2B, 4-bit, run by llama.cpp on the CPU) that
 picks a statement head for ledgers no rule covers. Ledger names, group names, a few names from the same group and the
-side of the balance are sent to it, amounts are not. A run maps the heads it is sure of; they stay marked as the model's, for a reviewer to check.
+side of the balance are sent to it, amounts are not. Suspense ledgers are never sent: they wait for a person. A run maps the heads it is sure of; they stay marked as the model's, for a reviewer to check.
 
 - Build it with `docker build model-server`; the 1.3 GB model is downloaded once and checked against its SHA-256.
 - It has no login. Keep it on the private network and never give it a public address.
