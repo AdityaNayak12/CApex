@@ -845,6 +845,7 @@ export function ReconDetailPage() {
                         <Td>
                           {e.ledger ?? (e.inBooks ? "—" : <span className="text-muted-foreground">Not in books</span>)}
                           {e.voucher && <div className="text-[11px] text-muted-foreground">Voucher {e.voucher}</div>}
+                          {e.posted && <div className="text-[11px] text-muted-foreground">Posted {e.posted}</div>}
                         </Td>
                       )}
                       <Td right mono>

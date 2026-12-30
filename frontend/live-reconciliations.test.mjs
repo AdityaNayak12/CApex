@@ -181,7 +181,8 @@ test("a GST exception names the books ledger holding the compared figure", () =>
   });
   const rows = exceptionRows(r);
   assert.deepEqual(rows.map((e) => e.ledger), ["Input CGST, Input SGST", "Purchase @18%", "Acme Traders", null]);
-  assert.equal(rows[0].voucher, "PUR-7 · 28/03/2026");
+  assert.deepEqual([rows[0].voucher, rows[0].posted], ["PUR-7", "28/03/2026"]);
+  assert.deepEqual([rows[3].voucher, rows[3].posted], [null, null]);
   assert.deepEqual(rows.map((e) => e.inBooks), [true, true, true, false]);
 });
 
