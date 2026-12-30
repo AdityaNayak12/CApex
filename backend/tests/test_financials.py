@@ -302,6 +302,11 @@ def test_suggestions_read_every_group_level_of_a_trial_balance(name, groups, exp
     (["TDS PAYABLE", "Liability"], None),  # not trade payables
     (["RATES & TAX", "Expense"], None),  # not the tax expense
     (["Deferred Revenue Expenditure", "Assets"], None),  # not deferred tax
+    (["Provision for Employee Benefits"], None),  # a provision, not the expense
+    (["Long Term Provision for Employee Benefits"], None),
+    (["Employee Benefits Payable"], None),
+    (["Provision for Employee Benefits", "Expenses"], "PL.EX.EMP"),  # under expenses it is the expense
+    (["Raw Material Inventory", "Current Assets", "Assets"], "BS.CA.INV"),  # materials consumed cannot be under assets
     (["SUSPENSE"], None),
 ])
 def test_a_group_worded_like_a_caption_takes_its_head(groups, code):
