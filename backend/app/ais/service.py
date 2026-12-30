@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from app.ais import parties
 from app.db.models import JournalEntry, JournalLine
 from app.ingestion.datasets import dataset_summary
-from app.rules.account_groups import account_in_group
+from app.rules.account_groups import account_in_group, plain_name
 
 CATEGORY_KEY = "*"
 UNCONFIRMED_CATEGORY = "mapping"
@@ -38,7 +38,7 @@ def gst_ledger_ids(ledgers: Iterable[Any]) -> set[int]:
     out = set()
     for ledger in ledgers:
         details = parties._get(ledger, "tax_details") or {}
-        name = parties._normalise_name(str(parties._get(ledger, "name") or ""))
+        name = plain_name(parties._get(ledger, "name"))
         if account_in_group(ledger, "Duties & Taxes") and (str(details.get("tax_type") or "").upper() == "GST" or _GST_NAME.search(name)):
             out.add(parties._get(ledger, "id"))
     return out
@@ -70,7 +70,7 @@ def income_ledger_ids(ledgers: Iterable[Any]) -> set[int]:
 
 def round_off_ledger_ids(ledgers: Iterable[Any]) -> set[int]:
     """Round off, short & excess, kasar: by name, as Tally has no reserved group for them."""
-    return {parties._get(l, "id") for l in ledgers if _ROUND_OFF_NAME.search(parties._normalise_name(str(parties._get(l, "name") or "")))}
+    return {parties._get(l, "id") for l in ledgers if _ROUND_OFF_NAME.search(plain_name(parties._get(l, "name")))}
 
 
 def book_lines(entries: Iterable[Mapping[str, Any]], *, mappings: Mapping[str, Iterable[int]], party_ids: set[int], gst_ids: set[int], tax_ids: set[int] = frozenset(),
