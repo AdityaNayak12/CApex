@@ -306,6 +306,11 @@ def test_suggestions_read_every_group_level_of_a_trial_balance(name, groups, exp
     (["Long Term Provision for Employee Benefits"], None),
     (["Employee Benefits Payable"], None),
     (["Provision for Employee Benefits", "Expenses"], "PL.EX.EMP"),  # under expenses it is the expense
+    (["Accruals & Provisions", "Current Liabilities"], None),  # accruals are other current liabilities
+    (["Accrued Salaries", "PROVISIONS AND ACCRUALS", "Current Liabilities"], None),
+    (["Bonus", "Provisions", "Provisions and Accruals", "Current Liabilities"], "BS.CL.STP"),  # a closer group settles it
+    (["LOANS & ADVANCES A/C", "Current Assets"], "BS.CA.STLA"),
+    (["Reserves & Surplus (P&L)"], "BS.SF.RS"),
     (["Raw Material Inventory", "Current Assets", "Assets"], "BS.CA.INV"),  # materials consumed cannot be under assets
     (["SUSPENSE"], None),
 ])

@@ -4,6 +4,7 @@
 names leave no doubt; `near` gives the heads worth a hint to the suggestion model.
 """
 
+import re
 from typing import Any, Mapping, Sequence
 
 from app.financials.formatpack import FormatPack, plain_group, words
@@ -53,7 +54,8 @@ def _term(levels: Sequence[frozenset[str]]) -> str | None:
 
 def match(pack: FormatPack, path: Sequence[str]) -> str | None:
     """The head whose telling words are all in the group names. None when none is, when two fit equally, or when the
-    group also has a telling word of another head: "Provision for employee benefits" is not the employee expense."""
+    group also names something else: "Provision for employee benefits" is not the employee expense, and "Accruals and
+    provisions" is not all provisions."""
     side = group_side(pack, path)
     levels = [words(name) for name in path]
     term = _term(levels)
@@ -72,6 +74,9 @@ def match(pack: FormatPack, path: Sequence[str]) -> str | None:
             continue
         depth = min(depth for depth, level in enumerate(naming) if level & telling)
         if naming[depth] & (any_telling - needed):
+            continue
+        parts = [words(part) for part in re.split(r"&|,|\band\b", path[depth].casefold())]
+        if any(max(map(len, part), default=0) > 1 and not part & needed for part in parts):  # one letter: P&L, PP&E
             continue
         found.append((depth, -len(telling), code))
     found.sort()
