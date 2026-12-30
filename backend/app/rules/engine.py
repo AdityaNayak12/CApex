@@ -5,8 +5,9 @@ from datetime import date
 from decimal import Decimal
 from typing import List
 
+from app.audit.findings import finding_fingerprint
 from app.db.models import AuditException, Entity, LedgerAccount, TrialBalanceSnapshot
-from app.rules.account_groups import TALLY_PNL_LEDGER, TALLY_ROOT_GROUP, account_in_group, is_input_tax
+from app.rules.account_groups import TALLY_PNL_LEDGER, TALLY_ROOT_GROUP, account_in_group, is_deposit_paid, is_input_tax
 from app.rules.compliance import tds_liability_check
 from app.rules.rulepack import MECHANISMS, RulePack, get_pack
 
@@ -20,6 +21,10 @@ _ROUNDING = Decimal("1.00")
 def rule_set_version(rule_pack: str | RulePack | None) -> str:
     pack = get_pack(rule_pack)
     return "+".join((CORE_RULE_SET_VERSION,) + (pack.version_tags if pack else ()))
+
+
+def _wrong_side_message(account: LedgerAccount, expected: str, closing: Decimal) -> str:
+    return f"Account '{account.name}' has normal balance '{expected}' but has a {'credit' if closing < 0 else 'debit'} closing balance of {abs(closing)}."
 
 
 def check_normal_balance(entity: Entity, accounts: List[LedgerAccount], snapshots: List[TrialBalanceSnapshot], period_start: date, period_end: date) -> List[AuditException]:
@@ -41,13 +46,14 @@ def check_normal_balance(entity: Entity, accounts: List[LedgerAccount], snapshot
             continue
         if account_in_group(account, "Bank Accounts") and "current" in account.name.lower():
             continue
-            
+        if snapshot.closing_balance < 0 and is_deposit_paid(account):
+            continue
+
         # Decided here and not only at import: ledgers already imported carry the credit side of Duties & Taxes.
         expected = "debit" if is_input_tax(account) else account.normal_balance.lower()
         if (expected == "debit" and snapshot.closing_balance < 0) or (expected == "credit" and snapshot.closing_balance > 0):
             variance = abs(snapshot.closing_balance)
-            side = "credit" if snapshot.closing_balance < 0 else "debit"
-            exception = AuditException(entity_id=entity.id, period_start=period_start, period_end=period_end, rule_name="normal_balance_check", ledger_account_id=account.id, severity="error", message=f"Account '{account.name}' has normal balance '{expected}' but has a {side} closing balance of {variance}.")
+            exception = AuditException(entity_id=entity.id, period_start=period_start, period_end=period_end, rule_name="normal_balance_check", ledger_account_id=account.id, severity="error", message=_wrong_side_message(account, expected, snapshot.closing_balance))
             exception.variance = variance
             exceptions.append(exception)
     return exceptions
@@ -203,6 +209,28 @@ def debtor_credit_balance(entity: Entity, accounts: List[LedgerAccount], snapsho
             exceptions.append(exception)
     return exceptions
 
+
+def deposit_credit_balance(entity: Entity, accounts: List[LedgerAccount], snapshots: List[TrialBalanceSnapshot], period_start: date, period_end: date) -> List[AuditException]:
+    """A deposit filed as an asset but closing in credit: the books cannot say whether it was received or posted to the wrong side, so ask."""
+    snapshots_by_account = {s.ledger_account_id: s for s in snapshots if s.entity_id == entity.id and s.period_start == period_start}
+    exceptions = []
+    for account in accounts:
+        snapshot = snapshots_by_account.get(account.id)
+        if snapshot and snapshot.closing_balance < 0 and is_deposit_paid(account):
+            variance = abs(snapshot.closing_balance)
+            # normal_balance_check raised this before, so it keeps that identity and a re-run keeps the reviewer's status and notes.
+            earlier = AuditException(rule_name="normal_balance_check", ledger_account_id=account.id, message=_wrong_side_message(account, "debit", snapshot.closing_balance))
+            exception = AuditException(
+                entity_id=entity.id, period_start=period_start, period_end=period_end, rule_name="deposit_credit_balance", ledger_account_id=account.id, severity="warning",
+                message=f"Deposit account '{account.name}' has a credit closing balance of {variance:.2f}. Was this deposit received from the other party, or was it paid and posted to the wrong side?",
+                explanation=f"A deposit filed under assets is money the business has paid, so it normally closes in debit. '{account.name}' closes {variance:,.2f} in credit. That can be right if the business received the deposit: it is then a liability. If the business paid it, the entry is on the wrong side. Check the agreement, the receipt or bank proof, and the other party's confirmation.",
+                fingerprint=finding_fingerprint(earlier),
+            )
+            exception.variance = variance
+            exceptions.append(exception)
+    return exceptions
+
+
 def filter_by_materiality(entity: Entity, exceptions: List[AuditException]) -> List[AuditException]:
     return [exception for exception in exceptions if exception.severity == "critical" or not getattr(exception, "apply_materiality", False) or getattr(exception, "variance", Decimal("0.00")) >= entity.materiality_threshold]
 
@@ -240,6 +268,7 @@ def run_scrutiny(
         + current_account_credit_balance(*tb)
         + creditor_debit_balance(*tb)
         + debtor_credit_balance(*tb)
+        + deposit_credit_balance(*tb)
         + tds_liability_check(*tb)
         + check_opening_balance_continuity(*tb)
         + trial_balance_balances(*tb)

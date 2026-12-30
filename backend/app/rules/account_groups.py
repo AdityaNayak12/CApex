@@ -198,3 +198,12 @@ def account_group_names(account) -> list[str]:
 
 def account_group_text(account) -> str:
     return " ".join(account_group_names(account))
+
+
+_BANK_DEPOSIT = re.compile(r"\b(fixed|term|recurring) deposits?\b|\bfdr?s?\b")
+
+
+def is_deposit_paid(account) -> bool:
+    """A deposit filed as an asset, such as rent or electricity. Money placed with a bank is not one: nobody else can have paid it in."""
+    text = f"{account.name} {account_group_text(account)}".lower()
+    return "deposit" in text and not _BANK_DEPOSIT.search(text) and account_in_group(account, "Deposits (Asset)", "Loans & Advances (Asset)")

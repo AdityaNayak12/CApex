@@ -897,6 +897,38 @@ def test_scrutiny_findings_request_client_documents_once():
     assert detail["evidence_request"] == {"id": cash["id"], "status": "requested", "title": cash["title"]}
 
 
+def test_reworded_deposit_finding_keeps_the_status_and_notes_of_the_old_one():
+    headers = get_auth_headers()
+    entity_id = client.post("/entities", json={"name": "Deposit Carry Forward Ltd", "materiality_threshold": "5000.00"}, headers=headers).json()["id"]
+    xml = VIOLATING_XML.replace("<PARENT>Cash-in-hand</PARENT>", "<PARENT>Deposits (Asset)</PARENT>").replace("Cash-in-hand", "Office Rent Deposit 2")
+    upload = client.post(f"/entities/{entity_id}/upload", headers=headers, files={"file": ("deposit.xml", _canonical_tally_xml(xml.encode("utf-8")), "text/xml")})
+    assert upload.status_code == 200, upload.text
+    params = {"period_start": "2025-04-01", "period_end": "2026-03-31"}
+
+    def scrutinise():
+        run = client.post(f"/entities/{entity_id}/scrutiny-run", params=params, headers=headers)
+        assert run.status_code == 200, run.text
+        return [e for e in client.get(f"/entities/{entity_id}/exceptions", params=params, headers=headers).json() if e["ledger_account_name"] == "Office Rent Deposit 2"]
+
+    [first] = scrutinise()
+    assert (first["rule_name"], first["severity"]) == ("deposit_credit_balance", "warning")
+
+    # Store it as a run before this rule did: the general rule's name, severity, message and identity, literal on purpose.
+    with TestingSessionLocal() as session:
+        old = session.get(AuditException, first["id"])
+        old.rule_name, old.severity, old.explanation = "normal_balance_check", "error", None
+        old.message = "Account 'Office Rent Deposit 2' has normal balance 'debit' but has a credit closing balance of 70000.00."
+        material = f"normal_balance_check|{old.ledger_account_id}|account 'office rent deposit #' has normal balance 'debit' but has a credit closing balance of #."
+        old.fingerprint = hashlib.sha256(material.encode()).hexdigest()
+        session.commit()
+    patched = client.patch(f"/entities/{entity_id}/exceptions/{first['id']}", json={"status": "CLEARED", "auditor_notes": "Received from the tenant."}, headers=headers)
+    assert patched.status_code == 200, patched.text
+
+    for _ in range(2):  # the new wording keeps them on every later run too
+        [again] = scrutinise()
+        assert (again["rule_name"], again["status"], again["auditor_notes"]) == ("deposit_credit_balance", "CLEARED", "Received from the tenant.")
+
+
 def test_api_exception_review_workflow():
     headers = get_auth_headers()
 
