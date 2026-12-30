@@ -835,26 +835,21 @@ def test_api_scrutiny_with_violations():
     assert run_res.status_code == 200
     summary = run_res.json()
     assert summary["status"] == "success"
-    assert summary["exceptions_count"] == 4
+    assert summary["exceptions_count"] == 3
 
     # 5. Query exceptions filterable by severity
     list_res = client.get(f"/entities/{entity_id}/exceptions", params={"severity": "error", "period_start": "2025-04-01", "period_end": "2026-03-31"}, headers=headers)
     assert list_res.status_code == 200
     exceptions = list_res.json()
-    assert len(exceptions) == 4
+    assert len(exceptions) == 3
 
     exc_accounts = {e["ledger_account_name"]: e for e in exceptions if e["ledger_account_name"]}
     assert "Cash-in-hand" in exc_accounts
     assert "Owner Capital" in exc_accounts
 
-    cash_excs = [e for e in exceptions if e["ledger_account_name"] == "Cash-in-hand"]
-    assert len(cash_excs) == 2  # normal_balance_check and negative_cash_balance
-
-    cash_normal_exc = next(e for e in cash_excs if e["rule_name"] == "normal_balance_check")
-    assert cash_normal_exc["severity"] == "error"
-    assert "credit closing balance of 70000" in cash_normal_exc["message"]
-
-    cash_neg_exc = next(e for e in cash_excs if e["rule_name"] == "negative_cash_balance")
+    # One finding for cash, from the cash rule.
+    [cash_neg_exc] = [e for e in exceptions if e["ledger_account_name"] == "Cash-in-hand"]
+    assert cash_neg_exc["rule_name"] == "negative_cash_balance"
     assert cash_neg_exc["severity"] == "error"
     assert "Cash balance cannot be negative" in cash_neg_exc["message"]
 
@@ -883,7 +878,7 @@ def test_scrutiny_findings_request_client_documents_once():
 
     requests = client.get(f"/engagements/{engagement_id}/evidence/requests", headers=headers).json()
     findings = client.get(f"/engagements/{engagement_id}/findings", headers=headers).json()
-    assert len([r for r in requests if r["source"] == "Finding"]) == run.json()["exceptions_count"] == 4
+    assert len([r for r in requests if r["source"] == "Finding"]) == run.json()["exceptions_count"] == 3
     assert all(r["published_at"] is None for r in requests)  # drafts until the firm sends them
     checklist = sorted(r["checklist_key"] for r in requests if r["checklist_key"])
     assert len(checklist) == len(set(checklist)) and "std:form_26as" in checklist  # the checklist is raised once too
@@ -893,6 +888,7 @@ def test_scrutiny_findings_request_client_documents_once():
     finding = next(f for f in findings if f["rule_name"] == "negative_cash_balance")
     detail = client.get(f"/engagements/{engagement_id}/findings/{finding['id']}", headers=headers).json()
     assert detail["suggested_action"].startswith("Cash cannot be negative")
+    assert detail["explanation"].startswith("Cash in hand is money the business holds") and detail["explanation"] in cash["description"]
     assert "Cash book for the period" in detail["documents_requested"]
     assert detail["evidence_request"] == {"id": cash["id"], "status": "requested", "title": cash["title"]}
 
@@ -998,15 +994,15 @@ def test_api_exception_review_workflow():
     # 3. Trigger Scrutiny Run
     run_res = client.post(f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31", headers=headers)
     assert run_res.status_code == 200
-    assert run_res.json()["exceptions_count"] == 4
+    assert run_res.json()["exceptions_count"] == 3
 
     # 4. List exceptions and verify default status and empty notes
     list_res = client.get(f"/entities/{entity_id}/exceptions", params={"period_start": "2025-04-01", "period_end": "2026-03-31"}, headers=headers)
     assert list_res.status_code == 200
     exceptions = list_res.json()
-    assert len(exceptions) == 4
+    assert len(exceptions) == 3
 
-    cash_exc = next(e for e in exceptions if e["ledger_account_name"] == "Cash-in-hand" and e["rule_name"] == "normal_balance_check")
+    cash_exc = next(e for e in exceptions if e["ledger_account_name"] == "Cash-in-hand")
     assert cash_exc["status"] == "PENDING"
     assert cash_exc["auditor_notes"] is None
 
@@ -1032,7 +1028,7 @@ def test_api_exception_review_workflow():
     # 6. Re-run Scrutiny Run
     run_res_2 = client.post(f"/entities/{entity_id}/scrutiny-run?period_start=2025-04-01&period_end=2026-03-31", headers=headers)
     assert run_res_2.status_code == 200
-    assert run_res_2.json()["exceptions_count"] == 4
+    assert run_res_2.json()["exceptions_count"] == 3
 
     # 7. List exceptions and verify status/notes are preserved
     list_res_2 = client.get(f"/entities/{entity_id}/exceptions", params={"period_start": "2025-04-01", "period_end": "2026-03-31"}, headers=headers)

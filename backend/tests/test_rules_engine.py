@@ -231,3 +231,23 @@ def test_a_deposit_in_credit_asks_whether_it_was_received(name, path):
 def test_other_advances_in_credit_stay_on_the_general_rule(name, path):
     [finding] = _scrutinise(name, path, "debit", "-75000")
     assert (finding.rule_name, finding.severity) == ("normal_balance_check", "error")
+
+
+def test_cash_in_credit_is_reported_once_by_the_cash_rule():
+    assert [e.rule_name for e in _scrutinise("Petty Cash", ["Cash-in-hand", "Current Assets"], "debit", "-100")] == ["negative_cash_balance"]
+
+
+@pytest.mark.parametrize("name, path, side, closing, rule, reason, found", [
+    ("Office Rent", ["Indirect Expenses"], "debit", "-1500", "normal_balance_check", "under 'Indirect Expenses' normally close in debit", "1,500.00 in credit"),
+    ("Input CGST", DUTIES, "credit", "-1500", "normal_balance_check", "Input tax is a credit to claim", "1,500.00 in credit"),
+    ("Petty Cash", ["Cash-in-hand"], "debit", "-1500", "negative_cash_balance", "normally closes in debit", "1,500.00 in credit"),
+    ("Suspense", ["Suspense A/c"], "any", "1500000", "suspense_account_nonzero", "should close at nil", "1,500,000.00 in debit"),
+    ("City Bank Current", ["Bank Accounts"], "debit", "-1500", "current_account_credit_balance", "under 'Bank Accounts' it normally closes in debit", "1,500.00 in credit"),
+    ("Supplier", ["Sundry Creditors"], "credit", "1500", "creditor_debit_balance", "under 'Sundry Creditors' normally close in credit", "1,500.00 in debit"),
+    ("Customer", ["Sundry Debtors"], "debit", "-1500", "debtor_credit_balance", "under 'Sundry Debtors' normally close in debit", "1,500.00 in credit"),
+])
+def test_balance_rules_explain_the_expected_side_the_balance_and_what_to_check(name, path, side, closing, rule, reason, found):
+    [finding] = _scrutinise(name, path, side, closing)
+    assert finding.rule_name == rule
+    assert reason in finding.explanation and f"'{name}' closes {found}. Check " in finding.explanation
+    assert finding.explanation != finding.message
