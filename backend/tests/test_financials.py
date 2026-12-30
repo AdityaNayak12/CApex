@@ -1214,6 +1214,40 @@ def test_the_model_maps_only_ledgers_no_rule_covers(monkeypatch):
     assert {name for name, _heads in asked} == {"Acme Supplies"}
 
 
+def test_the_model_is_told_what_the_books_say_about_a_ledger(monkeypatch):
+    headers = _register()
+    engagement_id, ledgers = _setup(headers)
+    _regroup(ledgers, {"Beta Traders": ["Loans & Advances", "Assets"], "Acme Supplies": ["Loans & Advances", "Assets"], "Furniture": []})
+    _fake_model(monkeypatch, {name: "Short-term loans and advances" for name in ("Beta Traders", "Acme Supplies", "Furniture")})
+    post, questions = head_model.requests.post, {}
+
+    def keep(url, json, timeout):
+        text = json["messages"][1]["content"]
+        questions[text.split("\n")[0].removeprefix("Ledger: ")] = text
+        return post(url, json=json, timeout=timeout)
+
+    monkeypatch.setattr(head_model.requests, "post", keep)
+    _suggest_heads(headers, engagement_id, monkeypatch)
+    assert "Other ledgers in the same group: Acme Supplies\n" in questions["Beta Traders"]
+    assert "close to the head Short-term loans and advances or Long-term loans and advances." in questions["Beta Traders"]
+    assert "same group" not in questions["Furniture"]  # ledgers without a group are not a group
+
+
+def test_a_new_question_asks_again_but_keeps_the_mark_on_mapped_ledgers(monkeypatch):
+    headers = _register()
+    engagement_id, ledgers = _setup(headers)
+    url = f"/engagements/{engagement_id}/financials/mapping"
+    _regroup(ledgers, {"Beta Traders": ["PTEB", "Expense"], "Acme Supplies": ["OFCD A1", "Liability"]})
+    asked = _fake_model(monkeypatch, {"Beta Traders": "Employee benefits expense", "Acme Supplies": ["Long-term borrowings", "Other current liabilities"]})
+    _suggest_heads(headers, engagement_id, monkeypatch)
+    asked.clear()
+    monkeypatch.setattr(head_model, "QUESTION", head_model.QUESTION + 1)
+    sources = {r["name"]: r["suggestion_source"] for r in client.get(url, headers=headers).json()["rows"]}
+    assert (sources["Beta Traders"], sources["Acme Supplies"]) == ("model", "none")
+    _suggest_heads(headers, engagement_id, monkeypatch)
+    assert {name for name, _heads in asked} == {"Acme Supplies"}
+
+
 def _heads(engagement_id):
     with TestingSessionLocal() as db:
         return {row.ledger_account_id: (row.line_code, row.mapping_source) for row in db.query(AccountMapping).filter_by(engagement_id=engagement_id)}

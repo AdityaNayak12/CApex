@@ -1,6 +1,7 @@
 """A client's own group names against the statement's captions.
 
-"Loans and advances" under "Current assets" is short-term loans and advances in all but name.
+"Loans and advances" under "Current assets" is short-term loans and advances in all but name. `match` gives that head when the
+names leave no doubt; `near` gives the heads worth a hint to the suggestion model.
 """
 
 from typing import Any, Mapping, Sequence
@@ -69,3 +70,19 @@ def match(pack: FormatPack, path: Sequence[str]) -> str | None:
         found.append((min(depth for depth, level in enumerate(naming) if level & telling), -len(telling), code))
     found.sort()
     return found[0][2] if found and (len(found) == 1 or found[0][:2] < found[1][:2]) else None
+
+
+def near(pack: FormatPack, path: Sequence[str], limit: int = 2) -> list[str]:
+    """Heads whose caption shares at least half its words with the group names, the closest first."""
+    side = group_side(pack, path)
+    names = frozenset().union(*map(words, path))
+    scored = []
+    for code, caption in pack.caption_words.items():
+        shared = caption & names
+        if len(shared) * 2 < len(caption) or side not in (None, head_side(pack, code)):
+            continue
+        if not shared - GENERIC - TERMS and not ("other" in shared and shared == caption):
+            continue
+        section = words(pack.sections[pack.line(code)["section"]]["label"])
+        scored.append((-len(shared) / len(caption) - len(section & names) / (4 * len(section)), code))
+    return [code for _score, code in sorted(scored)[:limit]]
