@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -95,31 +95,15 @@ def test_ageing_explicitly_reports_missing_due_date():
     assert "due_date" in result["missing_inputs"]
 
 
-def test_ageing_reads_canonical_journal_line_party_and_due_date():
-    result = build_ageing(
-        {
-            "journal_entries": [
-                {
-                    "id": 12,
-                    "lines": [
-                        {
-                            "id": 31,
-                            "customer": "Customer A",
-                            "amount": "125",
-                            "side": "debit",
-                            "dimensions": {"invoice_due_date": "2026-03-01"},
-                        }
-                    ],
-                }
-            ]
-        },
-        as_of=date(2026, 3, 31),
-        kind="receivables",
-    )
+def test_ageing_uses_the_journal_lines_due_date_over_its_voucher_date():
+    source = _journal((date(2025, 6, 1), 1, "debit", "125"))
+    source["journal_entries"][0]["lines"][0].update(customer="Customer A", due_date=date(2026, 3, 1))
 
-    assert result["status"] == "ready"
+    result = build_ageing(source, as_of=AS_OF, kind="receivables", rollforward=[_party(1, "Trade receivables", "125")])
+
+    assert result["status"] == "ready" and result["basis"] == "due_date_fifo"
     assert result["buckets"]["0-30"] == Decimal("125.00")
-    assert result["rows"][0]["source_ref"] == 31
+    assert result["rows"][0]["aged_from"] == date(2026, 3, 1)
 
 
 def test_ageing_with_empty_active_batches_does_not_use_stale_journal_lines():
@@ -471,7 +455,7 @@ def test_ageing_falls_back_to_voucher_dates_for_mapped_trade_receivables():
     assert result["buckets"]["151-365"] == Decimal("200.00")
     assert result["total"] == Decimal("300.00")
     assert [row["from_opening"] for row in result["rows"]] == [False, False, True]
-    assert all(row["due_date"] is None for row in result["rows"])
+    assert [row["aged_from"] for row in result["rows"]] == [date(2026, 3, 20), date(2025, 6, 1), date(2025, 3, 31)]
 
 
 def test_voucher_date_ageing_of_payables_uses_credit_postings_and_balances():
@@ -503,6 +487,82 @@ def test_voucher_date_ageing_needs_a_reviewed_trade_mapping_and_active_batches()
 
     assert unmapped["status"] == "unsupported"
     assert no_batches["status"] == "unsupported"
+
+
+def _control(closing, *postings):
+    """A payables control account (ledger 2) whose lines name their supplier."""
+    source = _journal(*((when, 2, side, amount) for _, when, side, amount in postings))
+    for entry, (supplier, *_) in zip(source["journal_entries"], postings):
+        entry["lines"][0]["supplier"] = supplier
+    return build_ageing(source, as_of=AS_OF, kind="payables", rollforward=[_party(2, "Trade payables", closing, "Creditors control")])
+
+
+def _aged(result):
+    return [(row["account"], row["amount"], row["aged_from"]) for row in result["rows"]]
+
+
+APRIL, MARCH, PAID = date(2025, 4, 10), date(2026, 3, 10), date(2026, 3, 28)
+
+
+def test_a_control_account_is_aged_supplier_by_supplier():
+    # A's April bill is unpaid and B's March bill is paid. Pooled, the paid March bill would make the balance look new.
+    result = _control("-100", ("Vendor A", APRIL, "credit", "100"), ("Vendor B", MARCH, "credit", "100"), ("vendor  b", PAID, "debit", "100"))
+
+    assert _aged(result) == [("Vendor A", Decimal("100.00"), APRIL)]
+    assert result["buckets"]["151-365"] == result["total"] == Decimal("100.00")
+    assert result["unidentified"] == result["opposite_side_balances"] == Decimal("0.00")
+
+
+def test_an_advance_to_one_supplier_is_not_netted_against_another():
+    result = _control("-60", ("Vendor A", APRIL, "credit", "100"), ("Vendor B", PAID, "debit", "40"))
+
+    assert _aged(result) == [("Vendor A", Decimal("100.00"), APRIL)]
+    assert result["opposite_side_balances"] == Decimal("40.00") and result["unidentified"] == Decimal("0.00")
+
+
+def test_an_opening_balance_the_books_do_not_split_by_supplier_is_shown_apart():
+    # Closing 130 = opening 80 + A's 100 - 50 paid by B. B's payment clears opening, so 30 is left that names nobody.
+    result = _control("-130", ("Vendor A", APRIL, "credit", "100"), ("Vendor B", PAID, "debit", "50"))
+
+    assert _aged(result) == [("Vendor A", Decimal("100.00"), APRIL), ("Party not identified", Decimal("30.00"), date(2025, 3, 31))]
+    assert result["unidentified"] == Decimal("30.00") and result["total"] == Decimal("130.00")
+
+
+def test_invoices_and_payments_naming_no_supplier_are_shown_apart():
+    named = (("Vendor A", APRIL, "credit", "100"), ("Vendor B", MARCH, "credit", "20"))
+    invoice = _control("-190", *named, (None, MARCH, "credit", "70"))
+    assert ("Party not identified", Decimal("70.00"), MARCH) in _aged(invoice)
+    assert invoice["unidentified"] == Decimal("70.00") and invoice["total"] == Decimal("190.00")
+
+    # The unnamed payment clears the oldest bill first and is still reported.
+    payment = _control("-50", *named, (" ", PAID, "debit", "70"))
+    assert _aged(payment) == [("Vendor A", Decimal("30.00"), APRIL), ("Vendor B", Decimal("20.00"), MARCH)]
+    assert payment["unidentified"] == Decimal("70.00") and payment["opposite_side_balances"] == Decimal("0.00")
+
+    # An unnamed invoice does not cancel out silently against another supplier's advance.
+    both = _control("-20", ("Vendor A", APRIL, "debit", "100"), ("Vendor B", MARCH, "credit", "20"), (None, MARCH, "credit", "100"))
+    assert both["unidentified"] == both["opposite_side_balances"] == Decimal("100.00")
+
+
+def test_a_ledger_naming_one_supplier_is_that_suppliers_own_account():
+    # The payment line has no name, as in many dumps, but the ledger holds a single supplier.
+    result = _control("-100", ("Vendor A", APRIL, "credit", "500"), (None, PAID, "debit", "450"))
+
+    assert _aged(result) == [("Creditors control", Decimal("100.00"), APRIL)]
+    assert result["unidentified"] == Decimal("0.00")
+
+
+def test_party_parts_always_add_up_to_the_balance():
+    import random
+    from app.financials.ageing import party_parts
+
+    rng = random.Random(7)
+    for _ in range(2000):
+        postings = [(rng.choice(["A", "a ", "B", "C", None, ""]), date(2025, 4, 1) + timedelta(days=rng.randrange(365)), Decimal(rng.randrange(-300, 301))) for _ in range(rng.randrange(8))]
+        balance = Decimal(rng.randrange(-500, 501))
+        parts, unidentified, wrong_side = party_parts(balance, postings, date(2025, 3, 31))
+        assert sum((part[2] for part in parts), Decimal("0")) - wrong_side == balance
+        assert all(part[2] > 0 for part in parts) and unidentified >= 0 and wrong_side >= 0
 
 
 def test_explicit_due_dates_win_over_the_voucher_date_fallback():

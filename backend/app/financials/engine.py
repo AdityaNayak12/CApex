@@ -17,6 +17,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from app.financials import captions, cash_flow
+from app.financials.ageing import ageing_posting
 from app.financials.formatpack import FormatPack, _canon, plain_group
 from app.financials.notes import build_notes
 from app.rules.account_groups import knows_reserved_names
@@ -332,15 +333,24 @@ def _cash_flow(pack, current, prior, opening, line_for, names, disclosures, prio
     return result
 
 
-def _ageing_inputs(journals: Iterable[Mapping[str, Any]], period: tuple[date, date]) -> dict[str, Any]:
-    """Invoice-side postings per ledger: debits for receivables, credits for payables."""
-    invoices: dict[str, dict[int, list[tuple[date, Decimal]]]] = {"receivables": defaultdict(list), "payables": defaultdict(list)}
+def _ageing_inputs(journals: Iterable[Mapping[str, Any]], period: tuple[date, date], ledgers: Mapping[str, Iterable[int]]) -> dict[str, Any]:
+    """The year's lines per ledger, dated by due date where given, and the ledgers that give due dates.
+
+    `ledgers` maps each ageing kind to the ledger ids to read: a year's lines are many and trade ledgers are few of them.
+    """
+    kinds = {ledger_id: kind for kind, ids in ledgers.items() for ledger_id in ids}
+    postings: dict[int, list[tuple[str | None, date, Decimal]]] = defaultdict(list)
+    due_dated: set[int] = set()
     seen = False
     for line in journals:
         seen = True
-        kind = "receivables" if str(line["side"]).lower() == "debit" else "payables"
-        invoices[kind][int(line["ledger_account_id"])].append((line["posting_date"], abs(_d(line["amount"]))))
-    return {"invoices": invoices, "as_of": period[1], "opening_date": period[0] - timedelta(days=1), "has_journals": seen}
+        ledger_id = int(line["ledger_account_id"])
+        if ledger_id in kinds:
+            due = line.get("due_date")
+            postings[ledger_id].append(ageing_posting(kinds[ledger_id], line, due or line["posting_date"]))
+            if due:
+                due_dated.add(ledger_id)
+    return {"postings": postings, "due_dated": due_dated, "as_of": period[1], "opening_date": period[0] - timedelta(days=1), "has_journals": seen}
 
 
 def _maturities(pack: FormatPack, disclosures: Mapping[str, Mapping[str, Any]]) -> dict[str, Decimal]:
@@ -405,8 +415,8 @@ def build(
     maps form code to its saved {"status", "payload", "reason"}.
     `reclass_overrides` switch reclassifications off per ledger ({"rule",
     "ledger_account_id", "reason"}). `journals` are the year's journal lines
-    ({"ledger_account_id", "posting_date", "side", "amount"}) for ageing as at
-    the end of `period`. `prior_release` is last year's released draft, which
+    ({"ledger_account_id", "posting_date", "side", "amount"}, and "customer",
+    "supplier" and "due_date" where known) for ageing as at the end of `period`. `prior_release` is last year's released draft, which
     the comparatives must agree with.
     """
     disclosures = disclosures or {}
@@ -499,7 +509,12 @@ def build(
         "unmapped": unmapped,
     }
     groups = {f"ledger:{i}": set().union(*_group_chain(a)) for i, a in accounts.items()}
-    notes, note_checks = build_notes(statements, pack, disclosures, _ageing_inputs(journals, period) if period and pack.data.get("ageing") else None, groups, opening)
+    # The ledgers on each line as built, after reclassification, not as mapped.
+    trade = {
+        kind: [int(row["key"].split(":")[1]) for row in current["lines"].get(setup["line"], ()) if row["key"].startswith("ledger:")]
+        for kind, setup in (pack.data.get("ageing") or {}).items()
+    }
+    notes, note_checks = build_notes(statements, pack, disclosures, _ageing_inputs(journals, period, trade) if period and trade else None, groups, opening)
     statements.update(notes)
     checks += note_checks
     statements["eps"] = _eps(pack, disclosures, current["profit"], prior["profit"] if prior else None)

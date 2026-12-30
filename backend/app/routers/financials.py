@@ -699,7 +699,10 @@ def _build(db: Session, engagement: Engagement, include_proposed: bool) -> dict[
         include_proposed=include_proposed,
         disclosures={code: {"status": row.status, "payload": row.payload, "reason": row.reason} for code, row in _saved_disclosures(db, engagement.id).items()},
         reclass_overrides=[{"rule": o.rule, "ledger_account_id": o.ledger_account_id, "reason": o.reason} for o in _overrides(db, engagement)],
-        journals=[{"ledger_account_id": line["ledger_account_id"], "posting_date": entry["posting_date"], "side": line["side"], "amount": line["amount"]} for entry in dataset["journal_entries"] for line in entry["lines"]],
+        journals=[
+            {"posting_date": entry["posting_date"], **{key: line[key] for key in ("ledger_account_id", "side", "amount", "customer", "supplier", "due_date")}}
+            for entry in dataset["journal_entries"] for line in entry["lines"]
+        ],
         period=(dataset["period_start"], dataset["period_end"]),
         prior_release={**prior_release.statements, "result_fingerprint": prior_release.result_fingerprint} if prior_release else None,
     )

@@ -210,7 +210,7 @@ def build_notes(
     """Return ({notes, note_refs, checklist}, [NOTES_TIE, CHECKLIST, AGEING_TIE checks]).
 
     `disclosures` maps form code to {"status", "payload", "reason"} for saved inputs only.
-    `ageing_inputs` carries the year's invoices per ledger and the ageing dates;
+    `ageing_inputs` carries the year's lines per trade ledger and the ageing dates;
     without it, notes carry no ageing tables. `groups` holds each ledger key's
     Tally group names and `openings` its opening balance (debit-positive), for
     the pack's sub-heads and the reserves movement.
@@ -305,8 +305,9 @@ def build_notes(
             setup = pack.data["ageing"][kind]
             ledgers = next((line["ledgers"] for line in lines if line["code"] == setup["line"]), [])
             note["ageing"] = age(
-                kind, setup["buckets"], ledgers, ageing_inputs["invoices"][kind], flags,
+                kind, setup["buckets"], ledgers, ageing_inputs["postings"], flags,
                 as_of=ageing_inputs["as_of"], opening_date=ageing_inputs["opening_date"], has_journals=ageing_inputs["has_journals"],
+                due_dated=ageing_inputs["due_dated"],
             )
         if spec.get("tie") and payload is not None:
             value = TIES[spec["tie"]](payload)
