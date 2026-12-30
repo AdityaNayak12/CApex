@@ -11,6 +11,7 @@ from test_rules_engine import _scrutinise
 from app.ais.service import gst_ledger_ids, round_off_ledger_ids
 from app.audit import tally_books
 from app.db.models import Entity, LedgerAccount
+from app.payroll.ledgers import payroll_role
 from app.rules.account_groups import (
     TALLY_GROUPS_NORMAL_BALANCES, _canonical_group, account_in_group, get_normal_balance, is_deposit_paid, is_input_tax, names_input_tax, plain_name,
 )
@@ -34,6 +35,9 @@ CHECKS = {
     "trial balance accepts a debit": lambda name: not _scrutinise(name, ["Duties & Taxes"], "credit", "45000"),
     "forensics accept a debit": lambda name: not _balance_findings(_forensics(name, "Duties & Taxes")),
     "related party": lambda group: any(f.rule_name == "SA-550-RELATED-PARTY" for f in _forensics("Any", group)),
+    "payroll, payable": lambda name: payroll_role(_ledger(name, "Current Liabilities")),
+    "payroll, expense": lambda name: payroll_role(_ledger(name, "Indirect Expenses")),
+    "payroll, own group": lambda name: payroll_role(_ledger(name, "Staff_Costs")),
     "deposit paid": lambda name: is_deposit_paid(_ledger(name, "Deposits (Asset)")),
     "side of a group": get_normal_balance,
     "in Duties & Taxes": lambda group: account_in_group(_ledger("Any", group), "Duties & Taxes"),
@@ -56,6 +60,14 @@ SPELLINGS = [
     ("forensics accept a debit", False, OWED_TAX),
     ("related party", True, ("Related Party Loans", "RELATED_PARTIES", "RelatedParty Loans", "Related-Party")),
     ("related party", False, ("Unrelated", "Parties")),
+    ("payroll, payable", "pf_payable", ("PF Payable", "PF_PAYABLE", "PFPayable", "P.F. Payable", "E.P.F._PAYABLE", "EPFO_DUES", "PROVIDENT_FUND")),
+    ("payroll, payable", "esi_payable", ("ESI Payable", "ESI_Payable", "ESIPayable", "E.S.I.C.", "Employees' State Insurance", "Employees’ State Insurance", "EMPLOYEES_STATE_INSURANCE")),
+    ("payroll, payable", None, ("PPF_ACCOUNT", "Packing & Forwarding P&F", "TDS_PAYABLE", "Design_Dues", "SALARY_PAYABLE")),
+    ("payroll, expense", "salary", ("Salary Expenses", "SALARY_EXPENSES", "SalaryExpenses", "STAFF_WAGES", "Bonus_Paid")),
+    ("payroll, expense", "pf_expense", ("PF_CONTRIBUTION", "Employer's P.F.")),
+    ("payroll, expense", None, ("CONTRACT_WAGES", "TDS_ON_SALARY", "PF_ADVANCE", "P&F Charges")),
+    ("payroll, own group", "pf_payable", ("PF_PAYABLE", "PF_DUES")),
+    ("payroll, own group", "salary", ("SALARY_EXPENSES",)),
     ("deposit paid", True, ("Rent Deposit", "RENT_DEPOSIT", "ElectricityDeposit")),
     ("deposit paid", False, ("Fixed Deposit SBI", "FIXED_DEPOSIT_SBI", "FixedDeposit SBI", "Fixed-Deposit", "FDR_SBI", "FDRs with SBI")),
     ("side of a group", "credit", ("Duties & Taxes", "Duties and Taxes", "Duties_&_Taxes", "DUTIES&TAXES", "Sundry_Creditors", "SundryCreditors")),
