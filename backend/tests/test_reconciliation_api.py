@@ -504,8 +504,9 @@ def test_export_shows_the_amounts_each_exception_compared():
     )
     assert created.status_code == 201, created.text
     response = client.get(f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/export", headers=headers)
-    first, second = _sheet_rows(load_workbook(io.BytesIO(response.content))["Exceptions"])
+    first, first_taxable, second = _sheet_rows(load_workbook(io.BytesIO(response.content))["Exceptions"])
     assert (first["Code"], first["Books tax"], first["GSTR-2B tax"], first["Tax: GSTR-2B less books"]) == ("TAX_MISMATCH", 21.6, 18, -3.6)
+    assert (first_taxable["Code"], first_taxable["Books taxable value"], first_taxable["GSTR-2B taxable value"], first_taxable["Taxable value: GSTR-2B less books"]) == ("TAXABLE_MISMATCH", 120, 100, -20)
     assert (second["Code"], second["Books taxable value"], second["GSTR-2B taxable value"], second["Taxable value: GSTR-2B less books"]) == ("TAXABLE_MISMATCH", 147, 124.58, -22.42)
     # Books that do not give the tax show none, not 0, and no difference.
     assert second["GSTR-2B tax"] == 22.42 and second["Books tax"] is None and second["Tax: GSTR-2B less books"] is None
