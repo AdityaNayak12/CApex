@@ -129,7 +129,7 @@ class Reconciliation(Base):
     entity: Mapped[Entity] = relationship("Entity")
     sources: Mapped[list["ReconciliationSource"]] = relationship("ReconciliationSource", back_populates="reconciliation", cascade="all, delete-orphan")
     matches: Mapped[list["ReconciliationMatch"]] = relationship("ReconciliationMatch", back_populates="reconciliation", cascade="all, delete-orphan")
-    exceptions: Mapped[list["ReconciliationException"]] = relationship("ReconciliationException", back_populates="reconciliation", cascade="all, delete-orphan")
+    exceptions: Mapped[list["ReconciliationException"]] = relationship("ReconciliationException", back_populates="reconciliation", cascade="all, delete-orphan", order_by="ReconciliationException.id")
 
 
 class ReconciliationSource(Base):
