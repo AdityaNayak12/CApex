@@ -3,6 +3,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.audit.next_steps import next_steps
 from app.db.models import Entity, LedgerAccount, TrialBalanceSnapshot
 from app.rules import engine, rulepack
 from app.rules.compliance import tds_liability_check as compliance_tds_liability_check
@@ -203,3 +204,30 @@ def test_other_tax_ledgers_stay_expected_in_credit(name):
 def test_a_name_like_input_tax_outside_duties_and_taxes_keeps_its_group_side():
     [finding] = _scrutinise("ITC Reversal Income", ["Indirect Incomes"], "credit", "10")
     assert "normal balance 'credit'" in finding.message
+
+
+@pytest.mark.parametrize("name, path", [
+    ("Office Rent Deposit", ["Deposits (Asset)", "Current Assets"]),
+    ("Electricity Board", ["Deposits (Asset)", "Current Assets"]),
+    ("Security Deposit - Warehouse", ["Loans & Advances (Asset)", "Current Assets"]),
+])
+def test_a_deposit_in_credit_asks_whether_it_was_received(name, path):
+    assert _scrutinise(name, path, "debit", "75000") == []
+
+    [finding] = _scrutinise(name, path, "debit", "-75000")
+    assert (finding.rule_name, finding.severity) == ("deposit_credit_balance", "warning")
+    assert finding.message == (f"Deposit account '{name}' has a credit closing balance of 75000.00. "
+                               "Was this deposit received from the other party, or was it paid and posted to the wrong side?")
+    assert "75,000.00 in credit" in finding.explanation
+    action, documents = next_steps(finding)
+    assert "received or paid" in action
+    assert documents == ["Rent agreement or other agreement for the deposit", "Deposit receipt or bank proof", "Confirmation of the deposit from the other party"]
+
+
+@pytest.mark.parametrize("name, path", [
+    ("Fixed Deposit 101", ["Deposits (Asset)", "Current Assets"]),  # placed with a bank: nobody else paid it in
+    ("Staff Loan", ["Loans & Advances (Asset)", "Current Assets"]),
+])
+def test_other_advances_in_credit_stay_on_the_general_rule(name, path):
+    [finding] = _scrutinise(name, path, "debit", "-75000")
+    assert (finding.rule_name, finding.severity) == ("normal_balance_check", "error")

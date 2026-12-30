@@ -73,6 +73,11 @@ CATALOGUE: dict[str, NextStep] = {
         "Confirm whether this is an advance from the customer; reclassify advances under current liabilities.",
         ("Balance confirmation from the customer", "Sales order or agreement supporting the advance", "Receipt proof for the advance"),
     ),
+    "deposit_credit_balance": NextStep(
+        "Deposit with a credit balance",
+        "Ask whether the deposit was received or paid. If received, reclassify it under liabilities; if paid, correct the entry.",
+        ("Rent agreement or other agreement for the deposit", "Deposit receipt or bank proof", "Confirmation of the deposit from the other party"),
+    ),
     "tds_liability_check": NextStep(
         "Creditors without TDS payable",
         "Check whether TDS applied to the payments to these creditors and whether it was deducted and deposited.",
