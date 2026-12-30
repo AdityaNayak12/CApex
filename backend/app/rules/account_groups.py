@@ -1,9 +1,22 @@
 import re
+from functools import lru_cache
 
 
 class UnrecognizedAccountGroupError(ValueError):
     """Raised when an unrecognized account group name is encountered."""
     pass
+
+
+# Where a capital starts a new word: 'InputCGST', 'CGSTInput'. Not in 'InPut', 'INPut' or 'FDRs', which are one word.
+_JOINED_WORDS = re.compile(r"(?<=[a-z]{3})(?=[A-Z][A-Za-z])|(?<=[A-Z]{2})(?=[A-Z][a-z]{3})")
+
+
+@lru_cache(maxsize=1 << 15)
+def plain_name(name: str | None) -> str:
+    """The one format in which checks compare ledger and group names: 'INPUT_CGST', 'Input-CGST' and 'InputCGST' are all
+    'input cgst'. Only for comparing: never store it, show it or put it in a fingerprint."""
+    text = _JOINED_WORDS.sub(" ", str(name or "")).casefold().replace("&", " and ")
+    return " ".join(re.sub(r"[^0-9a-z]+", " ", text).split())
 
 
 # Mapping of Tally's default chart of accounts group names to their expected normal balance side
@@ -46,22 +59,20 @@ TALLY_GROUPS_NORMAL_BALANCES = {
 TALLY_ROOT_GROUP = "Primary"
 TALLY_PNL_LEDGER = "Profit & Loss A/c"
 
+_SIDE_BY_PLAIN_NAME = {plain_name(name): side for name, side in TALLY_GROUPS_NORMAL_BALANCES.items()}
+
 
 def get_normal_balance(group_name: str) -> str:
     """
     Get the expected normal balance side ('debit' or 'credit') for a given ledger group name.
-    Supports exact Tally groups, case-insensitively.
+    Supports exact Tally groups, compared by plain_name.
     """
-    clean_group = str(group_name).strip()
-    if not clean_group:
+    if not str(group_name).strip():
         raise UnrecognizedAccountGroupError("Account group cannot be blank or empty.")
 
-    if clean_group in TALLY_GROUPS_NORMAL_BALANCES:
-        return TALLY_GROUPS_NORMAL_BALANCES[clean_group]
-
-    for k, v in TALLY_GROUPS_NORMAL_BALANCES.items():
-        if k.lower() == clean_group.lower():
-            return v
+    side = _lookup(group_name)
+    if side:
+        return side
 
     raise UnrecognizedAccountGroupError(
         f"Unrecognized ledger account group: '{group_name}'. "
@@ -70,13 +81,7 @@ def get_normal_balance(group_name: str) -> str:
 
 
 def _lookup(group_name: str | None) -> str | None:
-    clean = str(group_name or "").strip().lower()
-    if not clean:
-        return None
-    for name, side in TALLY_GROUPS_NORMAL_BALANCES.items():
-        if name.lower() == clean:
-            return side
-    return None
+    return _SIDE_BY_PLAIN_NAME.get(plain_name(group_name))
 
 
 def resolve_normal_balance(hierarchy: list[dict] | list[str], group_name: str | None = None) -> str:
@@ -111,16 +116,16 @@ def resolve_normal_balance(hierarchy: list[dict] | list[str], group_name: str | 
     return get_normal_balance(chain[0]["name"])
 
 
-# Spellings that refer to the same reserved Tally group.
+# Spellings that refer to the same reserved Tally group, by plain_name.
 _GROUP_ALIASES = {
-    "suspense a/c": "suspense account",
+    "suspense a c": "suspense account",
     "direct incomes": "direct income",
     "indirect incomes": "indirect income",
 }
 
 
 def _canonical_group(name: str | None) -> str:
-    clean = " ".join(str(name or "").split()).lower()
+    clean = plain_name(name)
     return _GROUP_ALIASES.get(clean, clean)
 
 
@@ -173,7 +178,7 @@ _TAX_OWED_NAME = re.compile(r"\b(output|payable|tds|tcs)\b")
 
 def names_input_tax(name: str | None) -> bool:
     """A ledger named for input tax: "Input CGST", "ITC IGST"."""
-    return bool(_INPUT_TAX_NAME.search(str(name or "").lower()))
+    return bool(_INPUT_TAX_NAME.search(plain_name(name)))
 
 
 def is_input_tax(account) -> bool:
@@ -183,7 +188,7 @@ def is_input_tax(account) -> bool:
     """
     getter = account.get if isinstance(account, dict) else lambda key, default=None: getattr(account, key, default)
     name = getter("name", None)
-    return names_input_tax(name) and not _TAX_OWED_NAME.search(name.lower()) and account_in_group(account, "Duties & Taxes")
+    return account_in_group(account, "Duties & Taxes") and names_input_tax(name) and not _TAX_OWED_NAME.search(plain_name(name))
 
 
 def account_group_names(account) -> list[str]:
@@ -205,5 +210,7 @@ _BANK_DEPOSIT = re.compile(r"\b(fixed|term|recurring) deposits?\b|\bfdr?s?\b")
 
 def is_deposit_paid(account) -> bool:
     """A deposit filed as an asset, such as rent or electricity. Money placed with a bank is not one: nobody else can have paid it in."""
-    text = f"{account.name} {account_group_text(account)}".lower()
-    return "deposit" in text and not _BANK_DEPOSIT.search(text) and account_in_group(account, "Deposits (Asset)", "Loans & Advances (Asset)")
+    if not account_in_group(account, "Deposits (Asset)", "Loans & Advances (Asset)"):
+        return False
+    text = plain_name(f"{account.name} {account_group_text(account)}")
+    return "deposit" in text and not _BANK_DEPOSIT.search(text)

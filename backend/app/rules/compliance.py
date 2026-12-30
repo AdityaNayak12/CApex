@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import List
 
 from app.db.models import AuditException, Entity, LedgerAccount, TrialBalanceSnapshot
-from app.rules.account_groups import account_group_names, account_in_group
+from app.rules.account_groups import account_group_names, account_in_group, plain_name
 
 
 def tds_liability_check(entity: Entity, accounts: List[LedgerAccount], snapshots: List[TrialBalanceSnapshot], period_start: date, period_end: date) -> List[AuditException]:
@@ -51,7 +51,7 @@ def sa_570_going_concern_check(entity: Entity, accounts: List[LedgerAccount], sn
             continue
         
         # "Non-Current Assets" are not current; "current" and "asset" count only within one group's name
-        groups = [re.sub(r"non[- ]?current", "", name.lower()) for name in account_group_names(account)]
+        groups = [re.sub(r"non ?current", "", plain_name(name)) for name in account_group_names(account)]
         group_lower = " ".join(groups)
         # simplified check based on common group names
         if any("asset" in name and "current" in name for name in groups):
