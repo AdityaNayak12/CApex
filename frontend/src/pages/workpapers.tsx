@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Alert, Card, Chip, Empty, FlowRail, PageHeader, Pill, StateFlow, Stat, Th, Td } from "../components/ui/bits";
@@ -54,6 +55,7 @@ export default function WorkpapersPage() {
   const [readiness, setReadiness] = useState<WorkpaperReadiness[]>([]);
   const [readinessLoading, setReadinessLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [returning, setReturning] = useState(false);
   const [note, setNote] = useState("");
   const [previewing, setPreviewing] = useState<{ engagementId: number; workpaper: Workpaper } | null>(null);
@@ -173,12 +175,15 @@ export default function WorkpapersPage() {
   const download = async (workpaper: Workpaper, kind: WorkpaperExportKind, scope?: number) => {
     const startedFor = scope ?? engagementId;
     if (startedFor === null) return;
+    setDownloading(true);
     try {
       const blob = await exportWorkpaper(BASE_URL, authFetch, startedFor, workpaper.id, kind);
       if (scope === undefined && currentEngagement.current !== startedFor) return;
       saveBlob(blob, kind === "zip" ? `workpaper-${workpaper.id}-evidence.zip` : `workpaper-${workpaper.id}.${kind}`);
     } catch (err) {
       if (scope !== undefined || currentEngagement.current === startedFor) toast("Could not export workpaper", requestErrorMessage(err), "info");
+    } finally {
+      setDownloading(false);
     }
   };
 
@@ -214,6 +219,7 @@ export default function WorkpapersPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={saving ? "Preparing the workpaper…" : downloading ? "Preparing the download…" : busy ? "Working…" : null} />
       <FlowRail active="workpapers" />
       <PageHeader
         title="Workpapers"
