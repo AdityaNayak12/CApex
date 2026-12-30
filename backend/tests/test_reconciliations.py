@@ -375,14 +375,19 @@ def _taxed(row_id, gstin, number, taxable, tax, total=None, **more):
     return {**_row(row_id, gstin, number, total or str(Decimal(taxable) + Decimal(tax))), "taxable_amount": taxable, "tax_amount": tax, **more}
 
 
-@pytest.mark.parametrize(("book", "code"), [
-    (_taxed("b1", S1, "7", "15500", "2790"), "TAX_MISMATCH"),  # a wrong value makes the tax and the total wrong too
-    (_taxed("b1", S1, "7", "15500", "2700"), "TAXABLE_MISMATCH"),
-    ({**_row("b1", S1, "7", "17900"), "taxable_amount": "15000"}, "AMOUNT_MISMATCH"),  # no tax in the books: the total still compares
+@pytest.mark.parametrize(("book", "codes"), [
+    (_taxed("b1", S1, "7", "15000", "2790"), ["TAX_MISMATCH"]),
+    (_taxed("b1", S1, "7", "15500", "2700"), ["TAXABLE_MISMATCH"]),
+    (_taxed("b1", S1, "7", "15500", "2790"), ["TAX_MISMATCH", "TAXABLE_MISMATCH"]),  # the total is wrong too, but adds no third line
+    (_taxed("b1", S1, "7", "15000", "2700", "17900"), ["AMOUNT_MISMATCH"]),
+    ({**_row("b1", S1, "7", "17900"), "taxable_amount": "15000"}, ["AMOUNT_MISMATCH"]),  # no tax in the books: the total still compares
 ])
-def test_one_invoice_is_one_difference_with_the_tax_first(book, code):
+def test_tax_and_taxable_value_are_separate_differences_and_the_total_only_without_them(book, codes):
     result = match_gst([_taxed("s1", S1, "7", "15000", "2700")], [book])
-    assert _codes(result) == {(code, ("s1",), ("b1",))}
+    assert [(item.code, item.source_row_ids, item.book_row_ids) for item in result.exceptions] == [(code, ("s1",), ("b1",)) for code in codes]
+    # The invoice's amount is on its first line only, so two lines do not count it twice.
+    assert [item.source_amount for item in result.exceptions] == [Decimal("17700"), Decimal("0")][:len(codes)]
+    assert result.exception_total == result.source_total == Decimal("17700")
 
 
 def test_an_invoice_value_that_includes_the_reverse_charge_tax_is_not_a_difference():
@@ -391,11 +396,20 @@ def test_an_invoice_value_that_includes_the_reverse_charge_tax_is_not_a_differen
     assert result.matches[0].amount_difference == Decimal("202.50")
 
 
+def test_a_reverse_charge_invoice_compares_the_tax_only_where_the_books_give_it():
+    source = [_taxed("s1", S1, "9", "4050", "202.50", "4252.50", reverse_charge="Yes")]
+    without_tax = {**_row("b1", S1, "9", "4100"), "taxable_amount": "4100"}
+    assert [item.code for item in match_gst(source, [without_tax]).exceptions] == ["TAXABLE_MISMATCH"]
+    assert [item.code for item in match_gst(source, [_taxed("b1", S1, "9", "4100", "205", "4100", reverse_charge="YES")]).exceptions] == ["TAX_MISMATCH", "TAXABLE_MISMATCH"]
+
+
 def test_books_in_whole_rupees_are_allowed_their_own_rounding_only():
     rounding = {"taxable_amount": "0.5", "tax_amount": "1"}
     source = [_taxed("s1", S1, "1", "7560.57", "1360.90")]
     assert match_gst(source, [_taxed("b1", S1, "1", "7561", "1360", rounding=rounding)]).matches
     assert _codes(match_gst(source, [_taxed("b1", S1, "1", "7561", "1359", rounding=rounding)])) == {("TAX_MISMATCH", ("s1",), ("b1",))}
+    # Each figure has its own allowance: 1 on the tax does not excuse 1 on the taxable value.
+    assert _codes(match_gst(source, [_taxed("b1", S1, "1", "7562", "1360", rounding=rounding)])) == {("TAXABLE_MISMATCH", ("s1",), ("b1",))}
 
 
 def test_the_same_supplier_and_amounts_pair_although_another_supplier_uses_the_number():

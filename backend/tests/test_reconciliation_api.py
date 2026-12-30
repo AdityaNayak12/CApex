@@ -504,8 +504,9 @@ def test_export_shows_the_amounts_each_exception_compared():
     )
     assert created.status_code == 201, created.text
     response = client.get(f"/engagements/{engagement_id}/reconciliations/{created.json()['id']}/export", headers=headers)
-    first, second = _sheet_rows(load_workbook(io.BytesIO(response.content))["Exceptions"])
+    first, first_taxable, second = _sheet_rows(load_workbook(io.BytesIO(response.content))["Exceptions"])
     assert (first["Code"], first["Books tax"], first["GSTR-2B tax"], first["Tax: GSTR-2B less books"]) == ("TAX_MISMATCH", 21.6, 18, -3.6)
+    assert (first_taxable["Code"], first_taxable["Books taxable value"], first_taxable["GSTR-2B taxable value"], first_taxable["Taxable value: GSTR-2B less books"]) == ("TAXABLE_MISMATCH", 120, 100, -20)
     assert (second["Code"], second["Books taxable value"], second["GSTR-2B taxable value"], second["Taxable value: GSTR-2B less books"]) == ("TAXABLE_MISMATCH", 147, 124.58, -22.42)
     # Books that do not give the tax show none, not 0, and no difference.
     assert second["GSTR-2B tax"] == 22.42 and second["Books tax"] is None and second["Tax: GSTR-2B less books"] is None
@@ -612,6 +613,58 @@ def test_a_gst_export_gives_the_references_and_amounts_of_both_sides():
         assert sheet.freeze_panes == frozen and sheet.auto_filter.ref == sheet.dimensions
     formats = {cell.value: book["Matched"].cell(2, cell.column).number_format for cell in book["Matched"][1]}
     assert {formats[name] for name in formats if "date" in name} == {"dd-mmm-yyyy"} and formats["Books tax"] == "#,##0.00"
+
+
+def test_a_gst_export_counts_an_invoice_with_two_lines_once():
+    source = {"gstin": "27AAAAA0000A1Z5", "taxable_amount": "1000", "tax_amount": "180", "invoice_value": "1180"}
+    books = {"gstin": "27AAAAA0000A1Z5", "taxable_amount": "1100", "tax_amount": "198", "invoice_value": "1298"}
+    rows = _sheet_rows(_exported("gst_2b_purchases", [
+        {**source, "row_id": "s1", "invoice_number": "1"},
+        {**source, "row_id": "s2", "invoice_number": "2", "tax_rate": "18"},
+        {**source, "row_id": "s3", "invoice_number": "3"},
+    ], [
+        {**books, "row_id": "b1", "invoice_number": "1", "voucher_number": "V1"},
+        {**books, "row_id": "b2", "invoice_number": "2", "tax_amount": "180", "tax_rate": "12"},
+        {"row_id": "b3", "gstin": "27AAAAA0000A1Z5", "invoice_number": "3", "taxable_amount": "1100", "invoice_value": "1298"},
+    ])["Exceptions"])
+    figures = {(row["GSTR-2B invoice number"], row["Code"]): [row[f"GSTR-2B {name}"] for name in ("taxable value", "tax", "invoice value")] for row in rows}
+    other = "See other line"
+    assert figures == {
+        ("1", "TAX_MISMATCH"): [other, 180, 1180], ("1", "TAXABLE_MISMATCH"): [1000, other, other],
+        ("2", "TAXABLE_MISMATCH"): [1000, 180, 1180], ("2", "RATE_MISMATCH"): [other, other, other],
+        ("3", "TAXABLE_MISMATCH"): [1000, 180, 1180],  # one line keeps every figure
+    }
+    assert [(row["Books taxable value"], row["Books voucher"], row["Taxable value: GSTR-2B less books"]) for row in rows if row["GSTR-2B invoice number"] == "1"] == [(other, "V1", other), (1100, "V1", -100)]
+    for name, total in (("GSTR-2B taxable value", 3000), ("GSTR-2B tax", 540), ("GSTR-2B invoice value", 3540), ("Books taxable value", 3300), ("Books tax", 378), ("Books invoice value", 3894)):
+        assert sum(row[name] for row in rows if isinstance(row[name], (int, float))) == total  # as Excel's SUM, which skips text
+
+
+def test_each_line_of_an_invoice_is_explained_apart_and_a_rematch_clears_both():
+    headers = _register()
+    engagement_id = _entity_and_engagement(headers)
+    numbers = [str(i) for i in range(1, 11)]  # enough rows, and a long enough explanation, for Postgres to move the row it updates
+    created = client.post(f"/engagements/{engagement_id}/reconciliations", headers=headers, json={
+        "kind": "gst_2b_purchases",
+        "source_rows": [{"row_id": f"s{n}", "gstin": "27AAAAA0000A1Z5", "invoice_number": n, "taxable_amount": "1000", "tax_amount": "180", "total_amount": "1180"} for n in numbers],
+        "book_rows": [{"row_id": f"b{n}", "gstin": "27AAAAA0000A1Z5", "invoice_number": n, "taxable_amount": "1100", "tax_amount": "198", "total_amount": "1298"} for n in numbers],
+    }).json()
+    url = f"/engagements/{engagement_id}/reconciliations/{created['id']}"
+    lines = [(f"s{n}", code) for n in numbers for code in ("TAX_MISMATCH", "TAXABLE_MISMATCH")]
+    assert [(item["source_row_ids"][0], item["code"]) for item in created["exceptions"]] == lines
+
+    tax, explanation = created["exceptions"][0], "The supplier will raise a credit note. " * 50
+    assert client.patch(f"{url}/exceptions/{tax['id']}", headers=headers, json={"status": "resolved", "explanation": explanation}).status_code == 200
+    after = client.get(url, headers=headers).json()
+    # The invoice's other line stays open and keeps its place under the first.
+    assert after["status"] == "exceptions"
+    assert [(item["source_row_ids"][0], item["code"]) for item in after["exceptions"]] == lines
+    assert [item["status"] for item in after["exceptions"]] == ["resolved", *["open"] * 19]
+    assert after["exceptions"][0]["explanation"] == explanation and after["exceptions"][1]["explanation"] == after["exceptions"][1]["rule_explanation"]
+
+    rerun = client.post(f"{url}/run", headers=headers).json()
+    assert [(item["source_row_ids"][0], item["code"]) for item in rerun["exceptions"]] == lines
+    assert all(item["status"] == "open" and item["explanation"] == item["rule_explanation"] for item in rerun["exceptions"])
+    assert rerun["conservation_ok"] and rerun["exception_total"] == created["exception_total"] == "11800.00"
 
 
 def test_a_gst_export_of_an_older_row_leaves_what_it_lacks_empty():
