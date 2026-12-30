@@ -1,12 +1,16 @@
 """Every check that knows a ledger or a group by its name compares it in one format (plain_name), whatever the spelling."""
 
+from datetime import date
+from decimal import Decimal
 from itertools import combinations
 
 import pytest
+from test_forensic_rules import _balance_findings, entry, run_case
+from test_rules_engine import _scrutinise
 
 from app.ais.service import gst_ledger_ids, round_off_ledger_ids
 from app.audit import tally_books
-from app.db.models import LedgerAccount
+from app.db.models import Entity, LedgerAccount
 from app.rules.account_groups import (
     TALLY_GROUPS_NORMAL_BALANCES, _canonical_group, account_in_group, get_normal_balance, is_deposit_paid, is_input_tax, names_input_tax, plain_name,
 )
@@ -16,10 +20,20 @@ def _ledger(name, group="Duties & Taxes"):
     return LedgerAccount(id=1, name=name, group_name=group, group_path=[{"name": group}])
 
 
+def _forensics(name, group):
+    """The forensic findings on one debit entry to a ledger whose group normally stands in credit."""
+    row = entry(1, date(2025, 5, 1), amount="1800", account_name=name, account_group=group)
+    row.lines[0].ledger_account.normal_balance = "credit"
+    return run_case(Entity(id=1, name="Example", materiality_threshold=Decimal("100")), [row])
+
+
 # What each check answers for a name, and the spellings that must give that answer.
 CHECKS = {
     "named as input tax": names_input_tax,
     "input tax": lambda name: is_input_tax(_ledger(name)),
+    "trial balance accepts a debit": lambda name: not _scrutinise(name, ["Duties & Taxes"], "credit", "45000"),
+    "forensics accept a debit": lambda name: not _balance_findings(_forensics(name, "Duties & Taxes")),
+    "related party": lambda group: any(f.rule_name == "SA-550-RELATED-PARTY" for f in _forensics("Any", group)),
     "deposit paid": lambda name: is_deposit_paid(_ledger(name, "Deposits (Asset)")),
     "side of a group": get_normal_balance,
     "in Duties & Taxes": lambda group: account_in_group(_ledger("Any", group), "Duties & Taxes"),
@@ -30,11 +44,18 @@ CHECKS = {
     "round-off": lambda name: bool(round_off_ledger_ids([_ledger(name, "Indirect Expenses")])),
 }
 INPUT_TAX = ("Input CGST", "INPUT_CGST", "CGST_INPUT", "ITC_IGST", "InputCGST", "CGSTInput", "Input-SGST@9%", "InPut CGST")
+OWED_TAX = ("OUTPUT_CGST", "OutPut CGST", "INPUT_CGST_PAYABLE", "InputCGSTPayable", "INPUT_TDS", "INPUT_TCS", "INPUT_OUTPUT_CGST", "CGST")
 SPELLINGS = [
     ("named as input tax", True, INPUT_TAX),
     ("named as input tax", False, ("OUTPUT_CGST", "OutputCGST", "CGST_PAYABLE", "Inputs_Used")),
     ("input tax", True, INPUT_TAX),
-    ("input tax", False, ("OUTPUT_CGST", "OutPut CGST", "INPUT_CGST_PAYABLE", "InputCGSTPayable", "INPUT_TDS", "INPUT_TCS", "INPUT_OUTPUT_CGST", "CGST")),
+    ("input tax", False, OWED_TAX),
+    ("trial balance accepts a debit", True, INPUT_TAX),
+    ("trial balance accepts a debit", False, OWED_TAX),
+    ("forensics accept a debit", True, INPUT_TAX),
+    ("forensics accept a debit", False, OWED_TAX),
+    ("related party", True, ("Related Party Loans", "RELATED_PARTIES", "RelatedParty Loans", "Related-Party")),
+    ("related party", False, ("Unrelated", "Parties")),
     ("deposit paid", True, ("Rent Deposit", "RENT_DEPOSIT", "ElectricityDeposit")),
     ("deposit paid", False, ("Fixed Deposit SBI", "FIXED_DEPOSIT_SBI", "FixedDeposit SBI", "Fixed-Deposit", "FDR_SBI", "FDRs with SBI")),
     ("side of a group", "credit", ("Duties & Taxes", "Duties and Taxes", "Duties_&_Taxes", "DUTIES&TAXES", "Sundry_Creditors", "SundryCreditors")),

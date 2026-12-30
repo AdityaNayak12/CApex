@@ -148,12 +148,22 @@ def test_credit_balance_is_flagged_once_when_the_normal_side_is_unknown(entity):
 
 @pytest.mark.parametrize("name, flagged", [
     ("Input CGST", False), ("ITC IGST", False), ("SGST Input 9%", False), ("Input Tax Credit", False),
-    ("Output CGST", True), ("GST Payable", True), ("CGST", True), ("Input Material Advance", True),
+    ("Input Material Advance", False),  # is_input_tax decides, as in the trial balance rules
+    ("Output CGST", True), ("GST Payable", True), ("CGST", True), ("Input TDS", True),
 ])
 def test_an_input_gst_ledger_may_have_a_debit_balance(entity, name, flagged):
     row = entry(1, date(2025, 5, 1), amount="1800", account_name=name, account_group="Duties & Taxes")
     row.lines[0].ledger_account.normal_balance = "credit"
     assert bool(_balance_findings(run_case(entity, [row]))) is flagged
+
+
+def test_an_input_gst_line_without_its_ledger_may_have_a_debit_balance(entity):
+    row = entry(1, date(2025, 5, 1), amount="1800")
+    [line] = row.lines
+    line.ledger_account, line.account_name, line.account_group, line.normal_balance = None, "Input CGST", "Duties & Taxes", "credit"
+    assert _balance_findings(run_case(entity, [row])) == []
+    line.account_name = "Output CGST"
+    assert len(_balance_findings(run_case(entity, [row]))) == 1
 
 
 @pytest.mark.parametrize("closing", ["20000", "-5000"])
