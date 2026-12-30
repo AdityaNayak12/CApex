@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useLeaveSignal } from "../components/use-leave-signal";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
@@ -259,6 +260,7 @@ export default function AnalyticsPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={saving !== null ? "Working…" : null} />
       <FlowRail active="analytics" />
       <PageHeader
         title="Analytics"

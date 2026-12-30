@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Empty, PageHeader, Pill } from "../components/ui/bits";
@@ -254,6 +255,7 @@ export default function PlanningPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={saving !== null ? "Working…" : null} />
       <PageHeader
         eyebrow={engagementCode(activeEngagement.id)}
         title="Engagement planning"

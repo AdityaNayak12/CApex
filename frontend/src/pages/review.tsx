@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Avatar, Card, Chip, Empty, FlowRail, PageHeader, Pill, Stat } from "../components/ui/bits";
@@ -143,6 +144,7 @@ export default function ReviewPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={busyId !== null ? "Working…" : null} />
       <FlowRail active="workpapers" />
       <PageHeader
         eyebrow="Manager & partner workspace"

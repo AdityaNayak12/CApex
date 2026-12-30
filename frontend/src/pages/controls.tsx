@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import { Shell } from "../components/shell";
+import { LoadingScreen } from "../components/LoadingScreen";
 import { useSession } from "../components/session";
 import { useToast } from "../components/toast";
 import { Card, Chip, Empty, FlowRail, PageHeader, Pill, Stat } from "../components/ui/bits";
@@ -283,6 +284,7 @@ export default function ControlsPage() {
 
   return (
     <Shell>
+      <LoadingScreen title={busy ? "Working…" : null} />
       <FlowRail active="workpapers" />
       <PageHeader eyebrow="Manager & partner workspace" title="Internal controls" desc="Control questionnaires, tests of controls and the deficiencies they find." />
 
