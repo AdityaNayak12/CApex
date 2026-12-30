@@ -88,5 +88,6 @@ def test_sa_570_reads_current_from_one_group_name_at_a_time():
         return [f for f in run_compliance_checks(entity, accounts, snapshots, START, END) if f.rule_name == "SA-570-GOING-CONCERN"]
 
     assert not findings("Stock", "Current Assets", "Assets")
-    assert len(findings("Machinery", "Non-Current Assets", "Assets")) == 1
+    for spelling in ("Non-Current Assets", "NON_CURRENT_ASSETS", "NonCurrentAssets", "Non  Current Assets"):
+        assert len(findings("Machinery", spelling, "Assets")) == 1, spelling
     assert len(findings("Current Projects", "Assets")) == 1
