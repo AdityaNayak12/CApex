@@ -52,22 +52,28 @@ def _term(levels: Sequence[frozenset[str]]) -> str | None:
 
 
 def match(pack: FormatPack, path: Sequence[str]) -> str | None:
-    """The head whose telling words are all in the group names. None when none is, or when two fit equally."""
+    """The head whose telling words are all in the group names. None when none is, when two fit equally, or when the
+    group also has a telling word of another head: "Provision for employee benefits" is not the employee expense."""
     side = group_side(pack, path)
     levels = [words(name) for name in path]
     term = _term(levels)
     # "Current liabilities and provisions" heads many captions: it gives the term, never the head.
     naming = [level if "current" not in level else frozenset() for level in levels]
     named = frozenset().union(*naming)
+    possible = {code: caption for code, caption in pack.caption_words.items() if side in (None, head_side(pack, code))}
+    any_telling = frozenset().union(*possible.values()) - GENERIC - TERMS - WEAK
     found = []
-    for code, caption in pack.caption_words.items():
+    for code, caption in possible.items():
         needed = caption - GENERIC - TERMS
         telling = needed - WEAK
-        if not telling or not needed <= named or side not in (None, head_side(pack, code)) or (caption & TERMS and term not in caption):
+        if not telling or not needed <= named or (caption & TERMS and term not in caption):
             continue
         if side is None and len(telling) < 2:  # "Vehicle finance" with nothing above it may be the lender
             continue
-        found.append((min(depth for depth, level in enumerate(naming) if level & telling), -len(telling), code))
+        depth = min(depth for depth, level in enumerate(naming) if level & telling)
+        if naming[depth] & (any_telling - needed):
+            continue
+        found.append((depth, -len(telling), code))
     found.sort()
     return found[0][2] if found and (len(found) == 1 or found[0][:2] < found[1][:2]) else None
 
