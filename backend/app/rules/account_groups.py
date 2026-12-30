@@ -1,3 +1,6 @@
+import re
+
+
 class UnrecognizedAccountGroupError(ValueError):
     """Raised when an unrecognized account group name is encountered."""
     pass
@@ -162,6 +165,25 @@ def account_in_group(account, *groups: str) -> bool:
         if knows_reserved:
             return False
     return _canonical_group(getter("group_name", None)) in wanted
+
+
+_INPUT_TAX_NAME = re.compile(r"\binput\b|\bitc\b")
+_TAX_OWED_NAME = re.compile(r"\b(output|payable|tds|tcs)\b")
+
+
+def names_input_tax(name: str | None) -> bool:
+    """A ledger named for input tax: "Input CGST", "ITC IGST"."""
+    return bool(_INPUT_TAX_NAME.search(str(name or "").lower()))
+
+
+def is_input_tax(account) -> bool:
+    """Input tax filed under Duties & Taxes: a credit to claim, so a receivable inside a payable group.
+
+    A name that also says output, payable, TDS or TCS is not clearly a receivable and stays with its group.
+    """
+    getter = account.get if isinstance(account, dict) else lambda key, default=None: getattr(account, key, default)
+    name = getter("name", None)
+    return names_input_tax(name) and not _TAX_OWED_NAME.search(name.lower()) and account_in_group(account, "Duties & Taxes")
 
 
 def account_group_names(account) -> list[str]:

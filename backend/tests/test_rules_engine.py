@@ -168,3 +168,38 @@ def test_trial_balance_counts_other_accounts_in_a_group_named_primary_in_full():
     other = LedgerAccount(id=2, entity_id=1, name="Suspense Reserve", group_name="Primary")
     assert _tb([cash, other], [("0", "100"), ("0", "-100")]) == []  # balanced: the old Primary-only check saw 100 here
     assert len(_tb([cash, other], [("0", "100"), ("0", "-90")])) == 1
+
+
+def _scrutinise(name, path, side, closing, **ledger):
+    """The findings on one ledger with this closing balance (debit positive)."""
+    start, end = date(2025, 4, 1), date(2026, 3, 31)
+    entity = Entity(id=1, name="Example", materiality_threshold=Decimal("1000000"))
+    account = LedgerAccount(id=7, entity_id=1, name=name, group_name=path[0], group_path=[{"name": group} for group in path], normal_balance=side, **ledger)
+    snapshot = TrialBalanceSnapshot(entity_id=1, ledger_account_id=7, period_start=start, period_end=end, opening_balance=Decimal("0"),
+                                    total_debits=Decimal("0"), total_credits=Decimal("0"), closing_balance=Decimal(closing))
+    return [e for e in run_scrutiny(entity, [account], [snapshot], start, end) if e.ledger_account_id == 7]
+
+
+DUTIES = ["Duties & Taxes", "Current Liabilities"]
+
+
+@pytest.mark.parametrize("name", ["Input CGST", "ITC IGST @18%", "SGST Input"])
+def test_input_tax_under_duties_and_taxes_is_expected_in_debit(name):
+    # The stored side is the group's credit, as every ledger imported before this rule carries.
+    assert _scrutinise(name, DUTIES, "credit", "45000") == []
+
+    [finding] = _scrutinise(name, DUTIES, "credit", "-45000")
+    assert (finding.rule_name, finding.severity) == ("normal_balance_check", "error")
+    assert finding.message == f"Account '{name}' has normal balance 'debit' but has a credit closing balance of 45000."
+
+
+@pytest.mark.parametrize("name", ["Output CGST", "CGST", "TDS on Input Services", "Input/Output CGST", "Input CGST RCM Payable"])
+def test_other_tax_ledgers_stay_expected_in_credit(name):
+    assert _scrutinise(name, DUTIES, "credit", "-45000") == []
+    [finding] = _scrutinise(name, DUTIES, "credit", "45000")
+    assert finding.message == f"Account '{name}' has normal balance 'credit' but has a debit closing balance of 45000."
+
+
+def test_a_name_like_input_tax_outside_duties_and_taxes_keeps_its_group_side():
+    [finding] = _scrutinise("ITC Reversal Income", ["Indirect Incomes"], "credit", "10")
+    assert "normal balance 'credit'" in finding.message

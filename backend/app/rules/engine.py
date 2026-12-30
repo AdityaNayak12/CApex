@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import List
 
 from app.db.models import AuditException, Entity, LedgerAccount, TrialBalanceSnapshot
-from app.rules.account_groups import TALLY_PNL_LEDGER, TALLY_ROOT_GROUP, account_in_group
+from app.rules.account_groups import TALLY_PNL_LEDGER, TALLY_ROOT_GROUP, account_in_group, is_input_tax
 from app.rules.compliance import tds_liability_check
 from app.rules.rulepack import MECHANISMS, RulePack, get_pack
 
@@ -42,10 +42,12 @@ def check_normal_balance(entity: Entity, accounts: List[LedgerAccount], snapshot
         if account_in_group(account, "Bank Accounts") and "current" in account.name.lower():
             continue
             
-        if (account.normal_balance.lower() == "debit" and snapshot.closing_balance < 0) or (account.normal_balance.lower() == "credit" and snapshot.closing_balance > 0):
+        # Decided here and not only at import: ledgers already imported carry the credit side of Duties & Taxes.
+        expected = "debit" if is_input_tax(account) else account.normal_balance.lower()
+        if (expected == "debit" and snapshot.closing_balance < 0) or (expected == "credit" and snapshot.closing_balance > 0):
             variance = abs(snapshot.closing_balance)
             side = "credit" if snapshot.closing_balance < 0 else "debit"
-            exception = AuditException(entity_id=entity.id, period_start=period_start, period_end=period_end, rule_name="normal_balance_check", ledger_account_id=account.id, severity="error", message=f"Account '{account.name}' has normal balance '{account.normal_balance.lower()}' but has a {side} closing balance of {variance}.")
+            exception = AuditException(entity_id=entity.id, period_start=period_start, period_end=period_end, rule_name="normal_balance_check", ledger_account_id=account.id, severity="error", message=f"Account '{account.name}' has normal balance '{expected}' but has a {side} closing balance of {variance}.")
             exception.variance = variance
             exceptions.append(exception)
     return exceptions
