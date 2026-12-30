@@ -64,6 +64,7 @@ def test_sap_items_become_one_row_per_document():
     ]))
     assert [(row["voucher_number"], row["invoice_value"], row["tax_amount"], row["document_type"]) for row in rows] == [
         ("1", "1770.00", "270.00", "Invoice"), ("2", "2000.00", "100.00", "Invoice"), ("3", "354.00", "54.00", "Debit Note")]
+    assert [row["sheet_rows"] for row in rows] == [[3, 4], [5], [6]]
     assert rows[0]["taxable_ledger"] == "4085000, 4086001" and rows[0]["invoice_date"] == "2026-01-05"
     assert metadata["notes"] == ["1 row(s) without a document number were not read (first: row 7).", ROUNDING_NOTE]
     # Half a rupee for each figure SAP rounded: two items, one tax head each.

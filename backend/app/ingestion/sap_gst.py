@@ -159,7 +159,7 @@ def _blanks_note(documents: Sequence[Mapping[str, Any]], columns: Mapping[str, i
 
 
 def parse_purchase_register(values: Sequence[Sequence[Any]], header: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """One row per SAP document, in 2B terms (credit notes positive)."""
+    """One row per SAP document, in 2B terms (credit notes positive). sheet_rows holds the rows of the sheet it adds up."""
     names = {_key(heading): field for heading, field in (*_REQUIRED.items(), *((heading, field) for heading, (field, _) in _OPTIONAL.items()))}
     columns: dict[str, int] = {}
     for index, heading in enumerate(values[header]):
@@ -181,9 +181,11 @@ def parse_purchase_register(values: Sequence[Sequence[Any]], header: int) -> tup
                 "document_type": {"C": "Credit Note", "D": "Debit Note"}.get(text.get("note_type", "").upper(), "Credit / Debit Note") if note else "Invoice",
                 "invoice_date": _date(item["invoice_date"]),
                 "posting_date": _date(item.get("posting_date")),
+                "sheet_rows": [],
                 **dict.fromkeys(("taxable_amount", *TAX_HEADS), Decimal("0")),
             }
             ledgers[key] = []
+        document["sheet_rows"].append(number)
         for field, amount in amounts.items():
             document[field] += amount
             whole_rupees = whole_rupees and amount == amount.to_integral_value()
@@ -240,9 +242,11 @@ def parse_sales_register(values: Sequence[Sequence[Any]], header: int) -> tuple[
                 "document_type": ("Credit Note" if credit else "Debit Note") if note else "Invoice",
                 "note_type": ("C" if credit else "D") if note else "",
                 "invoice_date": _date(item["invoice_date"]),
+                "sheet_rows": [],
                 **dict.fromkeys(("taxable_amount", *TAX_HEADS), Decimal("0")),
                 **(dict.fromkeys(("nil_rated", "non_gst"), Decimal("0")) if section == "NIL" else {}),
             }
+        document["sheet_rows"].append(number)
         sign = -1 if credit and section == "B2CS" else 1  # netted into the B2C sales
         for field, amount in amounts.items():
             document[field] += sign * amount
