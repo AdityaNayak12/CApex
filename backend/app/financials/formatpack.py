@@ -44,6 +44,16 @@ def plain_group(value: str | None) -> str:
     return _canon(re.sub(r"\(net\)|[-,]", " ", _canon(value).replace("&", " and ")))
 
 
+FILLERS = frozenset("a and by for from given held in net of on or s the to under year".split())
+
+
+@lru_cache(maxsize=4096)
+def words(value: str) -> frozenset[str]:
+    """The words of a name in the singular, without fillers: 'Reserves & Surplus' and 'RESERVE AND SURPLUS' are the same."""
+    singular = (re.sub(r"(?<=[a-z]{3})s$", "", re.sub(r"ies$", "y", word)) for word in re.findall(r"[a-z]+", value.casefold()))
+    return frozenset(singular) - FILLERS
+
+
 @dataclass(frozen=True)
 class FormatPack:
     pack: str
@@ -59,6 +69,10 @@ class FormatPack:
             return self.line_items[code]
         except KeyError as exc:
             raise FormatPackError(f"'{code}' is not a line item in {self.pack} {self.version}") from exc
+
+    @cached_property
+    def caption_words(self) -> dict[str, frozenset[str]]:
+        return {code: words(item["label"]) for code, item in self.line_items.items()}
 
     @cached_property
     def group_rules(self) -> dict[str, str]:

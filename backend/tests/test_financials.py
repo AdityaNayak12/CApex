@@ -289,6 +289,26 @@ def test_suggestions_read_every_group_level_of_a_trial_balance(name, groups, exp
     assert engine.suggest_line({"name": name, "group_path": [{"name": group} for group in groups]}, PACK) == expected
 
 
+@pytest.mark.parametrize("groups,code", [  # groups closest first
+    (["Staff Advances", "LOANS AND ADVANCES", "CURRENT ASSETS", "ASSETS"], "BS.CA.STLA"),
+    (["Loans & Advances", "Non Current Assets"], "BS.NCA.LTLA"),
+    (["LOANS & ADVANCES (ASSETS)", "Assets"], None),  # long or short term is not said
+    (["LONG TERM BORROWING", "Liability"], "BS.NCL.LTB"),
+    (["RESERVE AND SURPLUS"], "BS.SF.RS"),
+    (["Bank Charges", "FINANCE CHARGES", "EXPENSES"], "PL.EX.FIN"),
+    (["Vehicle Finance"], None),  # the lender or its interest: one word with no side is no proof
+    (["Vehicle Finance", "Liability"], None),
+    (["MSME", "CURRENT LIABILITES AND PROVISIONS", "LIABILITIES"], None),  # a section heading, misspelt as clients do
+    (["TDS PAYABLE", "Liability"], None),  # not trade payables
+    (["RATES & TAX", "Expense"], None),  # not the tax expense
+    (["Deferred Revenue Expenditure", "Assets"], None),  # not deferred tax
+    (["SUSPENSE"], None),
+])
+def test_a_group_worded_like_a_caption_takes_its_head(groups, code):
+    path = [{"name": group} for group in groups]
+    assert engine.suggest_line({"name": "Ledger 1", "group_path": path}, PACK) == ((code, "reserved_group") if code else (None, "none"))
+
+
 @pytest.mark.parametrize("name,account_type,expected", [
     ("Kotak 4410", "Bank", ("BS.CA.CCE", "reserved_group")),
     ("Delivery Van", "Fixed Asset", ("BS.NCA.PPE", "reserved_group")),
