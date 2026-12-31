@@ -1,0 +1,27 @@
+{
+  "pack": "commercial_bank",
+  "version": "2026-27.1",
+  "effective_from": "2026-04-01",
+  "effective_to": "2027-03-31",
+  "approved_by": null,
+  "notes": "Term loans of a commercial bank, up to the last day before the expected credit loss directions start on 1 April 2027. The 20% rate for unsecured infrastructure loans with an escrow account (para 87) is not covered; such a loan gets 25%. Extra provisions for restructured loans and for wilful defaulters (para 118) are not covered.",
+  "sources": [
+    "RBI (Commercial Banks - Income Recognition, Asset Classification and Provisioning) Directions, 2025, as updated to 1 October 2026: https://www.rbi.org.in/Scripts/BS_ViewMasDirections.aspx?id=13146",
+    "Paras 30-31: day-end count; para 42: NPA limit; para 44: borrower-wise class; paras 67-68: fall in the value of security; paras 69-71: upgrade; para 80: standard assets; paras 85-86: sub-standard; paras 90-91: doubtful; para 116: teaser-rate housing loans"
+  ],
+  "npa_days": [
+    {"from": null, "days": 90}
+  ],
+  "sma_days": [30, 60],
+  "substandard_months": 12,
+  "substandard_rate": {"secured": "0.15", "unsecured": "0.25", "unsecured_up_to": "0.10"},
+  "doubtful_rates": [
+    {"up_to_months": 12, "rate": "0.25"},
+    {"up_to_months": 36, "rate": "0.40"},
+    {"up_to_months": null, "rate": "1"}
+  ],
+  "unsecured_doubtful_rate": "1",
+  "loss_rate": "1",
+  "standard_rates": {"other": "0.0040", "farm": "0.0025", "housing": "0.0025", "small_business": "0.0025", "commercial_real_estate": "0.0100", "residential_project": "0.0075", "teaser_housing": "0.0200"},
+  "security_fall": {"doubtful_below": "0.50", "loss_below": "0.10"}
+}

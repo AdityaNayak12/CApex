@@ -1,0 +1,27 @@
+{
+  "pack": "nbfc_middle",
+  "version": "2026-27.1",
+  "effective_from": "2026-04-01",
+  "effective_to": "2027-03-31",
+  "approved_by": null,
+  "notes": "Term loans of an NBFC in the Middle Layer. The doubtful rates are read as applying to every layer: para 32 sits in the chapter for all NBFCs, but para 32(2)(i) names only the Base Layer, so a CA must confirm this. Hire purchase and leased assets have their own provisions (para 33) and are not covered.",
+  "sources": [
+    "RBI (Non-Banking Financial Companies - Income Recognition, Asset Classification and Provisioning) Directions, 2025, as updated to 1 October 2026: https://www.rbi.org.in/Scripts/BS_ViewMasDirections.aspx?id=12948",
+    "Paras 18-19: day-end count and SMA; paras 23-25: borrower-wise class and upgrade; para 32: provisions on NPAs; paras 51-53: NPA limit, sub-standard and doubtful; para 55: standard assets"
+  ],
+  "npa_days": [
+    {"from": null, "days": 90}
+  ],
+  "sma_days": [30, 60],
+  "substandard_months": 12,
+  "substandard_rate": {"secured": "0.10", "unsecured": "0.10", "unsecured_up_to": "0"},
+  "doubtful_rates": [
+    {"up_to_months": 12, "rate": "0.20"},
+    {"up_to_months": 36, "rate": "0.30"},
+    {"up_to_months": null, "rate": "0.50"}
+  ],
+  "unsecured_doubtful_rate": "1",
+  "loss_rate": "1",
+  "standard_rates": {"other": "0.0040"},
+  "security_fall": null
+}
