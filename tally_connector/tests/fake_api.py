@@ -35,6 +35,8 @@ class FakeApi:
         self.jobs: Dict[str, Dict[str, Any]] = {}  # job id -> the reply the import ends with
         self.job_script: List[Dict[str, Any]] = []
         self.org_name = "Test Firm"
+        self.web_url: Optional[str] = "https://app.example.test/app/import?sync=1"
+        self.reports: List[Dict[str, Any]] = []  # each PUT /connector/syncs/{id} body
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -87,8 +89,22 @@ class FakeApi:
                     self._bind()
                 elif self.path == "/connector/uploads":
                     self._upload()
+                elif self.path == "/connector/syncs":
+                    outer.requests[-1]["json"] = json.loads(self._read_body())
+                    self._send(201, {"id": "sync-1", "web_url": outer.web_url})
                 else:
                     self._send(404, {"detail": "Not Found"})
+
+            def do_PUT(self):
+                if not self._authorized():
+                    return
+                body = json.loads(self._read_body())
+                if self.path != "/connector/syncs/sync-1":
+                    self._send(404, {"detail": "Not Found"})
+                    return
+                outer.reports.append(body)
+                self.send_response(204)
+                self.end_headers()
 
             def _bind(self):
                 body = json.loads(self._read_body())

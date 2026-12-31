@@ -43,6 +43,8 @@ CHUNK_VOUCHERS = 8000
 # The server imports a sync set after its last part; the connector polls until it ends (job timeout is 30 min).
 IMPORT_POLL_S = 5.0
 IMPORT_WAIT_S = 40 * 60
+# Where the web page's loading bar stands when Tally has been read, and when every part is uploaded.
+READ_PERCENT, UPLOADED_PERCENT = 50, 75
 CANARY_FIX = ("Tally is not answering for '{}'. Look at the Tally window for an open message, prompt or "
               "'please wait', close it, check the company is open, then sync again.")
 
@@ -94,6 +96,14 @@ class SyncSummary:
         if statuses and not (UPLOADED in statuses or REPLAY in statuses):
             return 5
         return 0
+
+    def outcome(self) -> Tuple[bool, str]:
+        """(imported, message) for the company synced, plus any earlier queued export the server refused."""
+        if not self.items:
+            return False, "Nothing was synced."
+        *earlier, last = self.items
+        lines = ["{}: {}".format(i.company_name, i.message) for i in earlier if i.status == FAILED]
+        return last.status in (UPLOADED, REPLAY), "\n".join([last.message] + lines)
 
 
 def default_period(today: Optional[date] = None) -> Tuple[date, date]:
@@ -155,7 +165,7 @@ def inspect_reply(path: str) -> Optional[str]:
     if _STATUS_ZERO.search(head.lower().split("<body", 1)[0]):
         return "Tally reported an error (STATUS 0) and sent no data. Check the company is open in Tally."
     if not tail.rstrip().lower().endswith(_ENVELOPE_END):
-        return "Tally reply was incomplete. Try again; if it keeps happening, narrow the period."
+        return "Tally reply was incomplete. Try again; if it keeps happening, send connector.log to support."
     return None
 
 
@@ -175,15 +185,21 @@ def _remove(*paths: str) -> None:
             pass
 
 
+def _no_progress(percent: float, message: str, job_id: Optional[str] = None) -> None:
+    pass
+
+
 class _Run:
     def __init__(self, cfg: Config, token: str, log: Callable[[str], None],
-                 cancel: Optional[threading.Event], api, sleep: Callable[[float], None]):
+                 cancel: Optional[threading.Event], api, sleep: Callable[[float], None],
+                 progress: Callable[..., None] = _no_progress):
         self.cfg = cfg
         self.token = token
         self._log = log
         self.cancel = cancel
         self.api = api
         self.sleep = sleep
+        self.progress = progress
         self.spool = Spool(cfg.spool_dir)
         self.work_dir = os.path.join(cfg.config_dir, "work")
         self.summary = SyncSummary()
@@ -215,6 +231,8 @@ class _Run:
             reply = retry(lambda: self.api.upload(item.gz_path, item.metadata), self.cfg.max_retries,
                           sleep=self.sleep, on_retry=on_retry, should_stop=self.cancelled)
             if reply.get("job_id"):
+                if not label:  # the page follows this sync's own import, not one left over from an earlier sync
+                    self.progress(UPLOADED_PERCENT, "Checking and importing the vouchers", str(reply["job_id"]))
                 reply = self.await_import(name, str(reply["job_id"]))
         except TransientApiError as exc:
             self.spool.mark_failed(item, str(exc))
@@ -285,6 +303,8 @@ class _Run:
     def drain(self) -> bool:
         """Upload spooled items oldest first. Returns False when an auth failure stops the run."""
         pending = self.spool.pending()
+        if pending:
+            self.progress(1, "Sending an export saved from an earlier sync")
         for at, item in enumerate(pending):
             if self.cancelled():
                 break
@@ -367,9 +387,12 @@ class _Run:
     def pull_year(self, company: Company, request: SyncRequest, files: List[str]) -> Optional[YearPull]:
         """Canary, identity, masters, census, then AlterID chunks checked against the census. None: no vouchers."""
         name, start, end = company.name, request.period_start, request.period_end
+        self.progress(2, "Checking that Tally is answering")
         self.canary(name)
         before = self.identity(company)
+        self.progress(5, "Reading ledgers and groups from Tally")
         masters = self.fetch(masters_request(name, start, end), "masters", files)
+        self.progress(10, "Listing the year's vouchers in Tally")
         census_path = self.fetch(census_request(name, start, end), "census", files)
         census = read_census(census_path)
         os.remove(census_path)
@@ -387,6 +410,8 @@ class _Run:
         for index, (low, high, want) in enumerate(plan, 1):
             if self.cancelled():
                 raise TallyError("Cancelled.")
+            self.progress(12 + (READ_PERCENT - 12) * (index - 1) / len(plan),
+                          "Reading vouchers from Tally ({} of {})".format(index, len(plan)))
             chunks += self.chunk(company, request, low, high, want, files)
             self.log("{}: chunk {} of {} ({} vouchers, {} bytes)".format(
                 name, index, len(plan), len(want), sum(os.path.getsize(p) for p in chunks[-1:])))
@@ -436,6 +461,7 @@ class _Run:
             if pulled is None:
                 self.add(ItemResult(name, SKIPPED_EMPTY, "No vouchers in this period; nothing uploaded."))
                 return True
+            self.progress(READ_PERCENT, "Preparing the upload")
             paths = [pulled.masters] + pulled.chunks
             shas = [sha256_file(path) for path in paths]
             metadata = {
@@ -462,7 +488,9 @@ class _Run:
         finally:
             _remove(*files)
         result = None
-        for item in items:  # one line per company: the last part's reply, or the first part that did not go up
+        for sent, item in enumerate(items):  # one line per company: the last part's reply, or the first part that did not go up
+            self.progress(READ_PERCENT + (UPLOADED_PERCENT - READ_PERCENT) * sent / len(items),
+                          "Uploading ({} of {})".format(sent + 1, len(items)))
             try:
                 result = self.upload_item(item)
             except AuthError as exc:
@@ -470,7 +498,7 @@ class _Run:
                 return False
             if result.status not in (UPLOADED, REPLAY):
                 if result.status == FAILED:  # the server refused a part, so it will never import this upload
-                    for rest in items[items.index(item) + 1:]:
+                    for rest in items[sent + 1:]:
                         self.spool.mark_done(rest)
                 break
         self.add(result)
@@ -479,7 +507,8 @@ class _Run:
 
 def run_sync(cfg: Config, token: str, requests: List[SyncRequest], log: Callable[[str], None],
              cancel: Optional[threading.Event] = None, api_factory=ApiClient,
-             sleep: Callable[[float], None] = time.sleep) -> SyncSummary:
+             sleep: Callable[[float], None] = time.sleep,
+             progress: Callable[..., None] = _no_progress) -> SyncSummary:
     try:
         validate_ingest_url(cfg.ingest_base_url)
     except ConfigError as exc:
@@ -489,7 +518,7 @@ def run_sync(cfg: Config, token: str, requests: List[SyncRequest], log: Callable
                                             error_kind=KIND_OTHER))
         return summary
 
-    run = _Run(cfg, token, log, cancel, api_factory(cfg.ingest_base_url, token, cfg.api_timeout_s), sleep)
+    run = _Run(cfg, token, log, cancel, api_factory(cfg.ingest_base_url, token, cfg.api_timeout_s), sleep, progress)
     if not run.drain():
         return run.summary
 

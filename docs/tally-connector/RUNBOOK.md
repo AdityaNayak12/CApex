@@ -72,9 +72,8 @@ Add `--rebind` to `map` to replace an existing binding on the entity.
 
 In the window:
 
-1. Pick the **Period**: one of the last five financial years ("FY 2025-26" style, April to March) or **Custom**. For Custom, fill From and To as `YYYY-MM-DD`.
-2. Click **Check** if unsure. It tests Tally, the server and the token.
-3. Click **Sync**. Progress appears in the log. **Cancel** stops after the current step.
+1. Pick the **Period**: the financial year in progress or one of the five before it ("FY 2025-26" style, April to March). For an older year use the command line.
+2. Click **Sync**. The browser opens **Import data** for that client (sign in if asked), which shows a loading bar while the sync runs and the reason if it fails. Keep the connector and Tally open until the bar passes 75%; the server finishes the import on its own. **Cancel** stops after the current step.
 
 Command line:
 
@@ -146,7 +145,7 @@ Needed when the token was revoked, or the status shows "Token rejected - pair th
 | "Tally: not reachable on 127.0.0.1:9000" | Do A1, then run `check`. |
 | "no company open" | Open the company in Tally, click Refresh or run `check` again. |
 | "Company ... is not open in Tally" | The name or GUID you chose is not among the open companies. Run `companies` and use the exact value. |
-| "Tally reply was incomplete" | Try again. If it repeats, use a shorter Custom period. |
+| "Tally reply was incomplete" | Try again. If it repeats, send `connector.log` (in the config folder, A9) to support. |
 | `company_not_mapped` | Choose an entity (first sync of a company needs one). |
 | `entity_bound_to_other_company` / `guid_bound_elsewhere` | The entity or company is already bound. Pick the right entity, or use `map ... --rebind` if the binding is wrong. |
 | `invalid_tally_data` | The server could not read the export (for example it has no vouchers, or the export itself names a different company or period than the one sent). The server can only compare the company when the export names one; the ledger-and-voucher collection exports the connector pulls usually do not. For those, the check that the right company is open happens in the connector before it pulls ("Company ... is not open in Tally"). Always confirm in Tally that the company you mean to sync is open, and check the entity afterwards. |

@@ -77,10 +77,9 @@ file (`token.txt`) and a warning is printed. Tokens are never logged; output is 
 
 Both executables append to `connector.log` in the config directory
 (`%APPDATA%\TallyConnector\connector.log`), rotating at 2 MB and keeping 3 old files. The window
-shows the path as its first log line; `TallyConnectorCli.exe check` prints it too. Besides the
-lines the window shows, the file holds each failed Tally request's real cause, elapsed time and
-bytes received, and full tracebacks for unexpected errors. For a failed pull, ask the user for
-`connector.log` and the `connector.log.1`..`.3` backups.
+has no log of its own; `TallyConnectorCli.exe check` prints the path. Besides each step of a
+sync, the file holds each failed Tally request's real cause, elapsed time and bytes received, and
+full tracebacks for unexpected errors. For a failed pull, ask the user for `connector.log` and the `connector.log.1`..`.3` backups.
 
 ## CLI reference
 
