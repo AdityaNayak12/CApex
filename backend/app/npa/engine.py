@@ -1,4 +1,4 @@
-"""NPA engine for term loans: days overdue, NPA date and asset class, borrower by borrower.
+"""NPA engine for term loans: days overdue, NPA date and asset class, borrower by borrower, then the least provision RBI asks for.
 Pure functions of the loan book and the rule pack, like app/payroll/engine.py.
 """
 
@@ -6,18 +6,22 @@ from __future__ import annotations
 
 import calendar
 from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Mapping, Sequence
 
 from app.npa.rulepack import RulePack
 
 CLASSES = ("standard", "sub-standard", "doubtful", "loss")  # light to heavy
 STANDARD, SUBSTANDARD, DOUBTFUL, LOSS = range(4)
+ZERO = Decimal("0")
 # What a result could not settle from the file. The class then rests on the assumption stated here.
 NOTES = {
     "DAY_COUNT": "The file gives days overdue and no due date, and the loan is exactly on the NPA limit. Taken as an NPA; the due date settles it.",
     "CLIENT_DATE_NOT_USED": "The client's NPA date was not used: the loan is shown as standard, or the date is after the balance sheet date.",
     "NO_NPA_DATE": "The client shows an NPA but no NPA date could be found, so its age was not checked.",
     "DOUBTFUL_START_UNKNOWN": "The date the loan became doubtful is not known. Taken as doubtful for less than a year.",
+    "NO_SECURITY_VALUE": "The file gives no security value. Taken as unsecured.",
+    "CATEGORY_UNKNOWN": "The kind of loan is not known. The rate for other loans was used.",
 }
 
 
@@ -64,10 +68,37 @@ def _classify(pack: RulePack, loan: Mapping[str, Any], since: date | None, as_of
     return rank, doubtful_from
 
 
+def _provision(pack: RulePack, loan: Mapping[str, Any], rank: int, doubtful_from: date | None, as_of: date, notes: list[str]) -> dict[str, Any]:
+    """The least provision for one loan: one rate on the whole loan or, when doubtful, one rate on the part its security
+    covers and another on the rest."""
+    outstanding = max(loan["outstanding"], ZERO)  # a loan with a credit balance needs no provision
+    covered, rest_rate = outstanding, ZERO
+    if rank == STANDARD:
+        rate = pack.standard_rates.get(loan["category"], pack.standard_rates["other"])
+        if len(pack.standard_rates) > 1 and loan["category"] not in pack.standard_rates:
+            notes.append("CATEGORY_UNKNOWN")
+    elif rank == LOSS:
+        rate = pack.loss_rate
+    else:
+        security = loan["security_value"] or ZERO
+        if loan["security_value"] is None and (rank == DOUBTFUL or pack.substandard_rate != pack.substandard_rate_unsecured):
+            notes.append("NO_SECURITY_VALUE")
+        if rank == SUBSTANDARD:
+            # Unsecured means from the start, so the value when last assessed comes before today's.
+            unsecured = (loan["assessed_security_value"] or security) <= outstanding * pack.unsecured_up_to
+            rate = pack.substandard_rate_unsecured if unsecured else pack.substandard_rate
+        else:
+            covered, rest_rate = min(security, outstanding), pack.unsecured_doubtful_rate
+            rate = next(rate for months, rate in pack.doubtful_rates if months is None or as_of <= add_months(doubtful_from or as_of, months))
+    provision = covered * rate + (outstanding - covered) * rest_rate
+    return {"covered": covered, "rate": rate, "rest_rate": rest_rate, "provision": provision.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)}
+
+
 def compute(pack: RulePack, loans: Sequence[Mapping[str, Any]], as_of: date) -> list[dict[str, Any]]:
     """One result per loan, in the order given. A loan has loan_id, borrower_id, outstanding, oldest_due, days_overdue,
-    client_class (one of CLASSES), client_npa_date, security_value and assessed_security_value (its value when last
-    assessed); all but loan_id and outstanding may be None. With no due date and no days overdue, nothing is overdue."""
+    client_class (one of CLASSES), client_npa_date, security_value, assessed_security_value (its value when last assessed)
+    and category (a key of the pack's standard_rates); all but loan_id and outstanding may be None. With no due date and
+    no days overdue, nothing is overdue."""
     own, since, npa_borrowers = [], {}, set()
     for loan in loans:
         notes: list[str] = []
@@ -101,6 +132,6 @@ def compute(pack: RulePack, loans: Sequence[Mapping[str, Any]], as_of: date) -> 
             "loan_id": loan["loan_id"], "borrower_id": loan["borrower_id"], "outstanding": loan["outstanding"],
             "days_overdue": overdue, "sma": sum(overdue >= limit for limit in pack.sma_days) if rank == STANDARD and overdue is not None else None,
             "asset_class": CLASSES[rank], "npa_date": started, "doubtful_from": doubtful_from,
-            "npa_through_borrower": rank != STANDARD and not own_npa, "notes": notes,
+            "npa_through_borrower": rank != STANDARD and not own_npa, **_provision(pack, loan, rank, doubtful_from, as_of, notes), "notes": notes,
         })
     return results

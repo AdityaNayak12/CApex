@@ -108,3 +108,71 @@ def test_a_fall_in_security_makes_a_bank_npa_doubtful_or_loss(lender, security, 
     changes = {"security_value": Decimal(security), "assessed_security_value": assessed and Decimal(assessed)}
     assert one(lender, date(2026, 12, 1), **changes)["asset_class"] == asset_class
     assert one(lender, date(2027, 3, 1), **changes)["asset_class"] == "standard"  # security alone never makes an NPA
+
+
+@pytest.mark.parametrize(("lender", "due", "security", "asset_class", "provision"), [
+    ("nbfc_base", date(2027, 1, 1), 600000, "standard", "2500"),
+    ("nbfc_base", date(2026, 12, 31), 600000, "sub-standard", "100000"),
+    ("commercial_bank", date(2026, 12, 31), 600000, "sub-standard", "150000"),
+    ("commercial_bank", date(2026, 12, 31), 0, "sub-standard", "250000"),
+    ("nbfc_base", date(2025, 7, 1), 600000, "sub-standard", "100000"),
+    ("nbfc_middle", date(2025, 7, 1), 600000, "doubtful", "520000"),
+    ("commercial_bank", date(2025, 7, 1), 600000, "doubtful", "550000"),
+    ("nbfc_middle", date(2022, 7, 1), 600000, "doubtful", "700000"),
+    ("commercial_bank", date(2022, 7, 1), 600000, "doubtful", "1000000"),
+])
+def test_minimum_provision_agrees_with_the_answers_worked_out_in_the_plan(lender, due, security, asset_class, provision):
+    result = one(lender, due, security_value=Decimal(security))
+    assert (result["asset_class"], result["provision"], result["notes"]) == (asset_class, Decimal(provision), [])
+
+
+@pytest.mark.parametrize(("npa_since", "rate"), [
+    (date(2025, 3, 31), "0.25"),  # doubtful for exactly one year
+    (date(2025, 3, 30), "0.40"),
+    (date(2023, 3, 31), "0.40"),  # exactly three years
+    (date(2023, 3, 30), "1"),
+])
+def test_the_doubtful_rate_steps_up_after_one_and_three_years(npa_since, rate):
+    result = one("commercial_bank", client_class="doubtful", client_npa_date=npa_since)
+    assert (result["rate"], result["covered"], result["rest_rate"]) == (Decimal(rate), Decimal("600000"), Decimal("1"))
+
+
+def test_security_above_the_loan_covers_only_the_loan():
+    result = one("nbfc_middle", date(2025, 7, 1), security_value=Decimal("5000000"))
+    assert (result["covered"], result["provision"]) == (Decimal("1000000"), Decimal("200000"))
+
+
+def test_missing_security_is_taken_as_none_and_noted_where_it_changes_the_rate():
+    doubtful = one("nbfc_middle", date(2025, 7, 1), security_value=None)
+    assert (doubtful["provision"], doubtful["notes"]) == (Decimal("1000000"), ["NO_SECURITY_VALUE"])
+    bank = one("commercial_bank", date(2026, 12, 1), security_value=None)
+    assert (bank["provision"], bank["notes"]) == (Decimal("250000"), ["NO_SECURITY_VALUE"])
+    assert one("nbfc_middle", date(2026, 12, 1), security_value=None)["notes"] == []  # 10% either way
+
+
+def test_an_unsecured_bank_loan_is_judged_by_its_first_security():
+    def rate(security, assessed):
+        return one("commercial_bank", date(2026, 12, 1), security_value=Decimal(security), assessed_security_value=assessed and Decimal(assessed))["rate"]
+    assert rate("100000", None) == Decimal("0.25")  # ten per cent of the loan is unsecured
+    assert rate("100001", None) == Decimal("0.15")
+    assert rate("150000", "90000") == Decimal("0.25")
+
+
+def test_loss_and_credit_balances():
+    assert one(client_class="loss")["provision"] == Decimal("1000000")
+    credit = one("nbfc_middle", date(2025, 7, 1), outstanding=Decimal("-500"))
+    assert (credit["asset_class"], credit["provision"]) == ("doubtful", Decimal("0"))
+
+
+def test_a_bank_rate_follows_the_kind_of_loan():
+    def standard(lender, category):
+        result = one(lender, category=category)
+        return result["provision"], result["notes"]
+    assert standard("commercial_bank", "housing") == (Decimal("2500"), [])
+    assert standard("commercial_bank", "commercial_real_estate") == (Decimal("10000"), [])
+    assert standard("commercial_bank", None) == (Decimal("4000"), ["CATEGORY_UNKNOWN"])
+    assert standard("nbfc_middle", None) == (Decimal("4000"), [])  # one rate for every loan
+
+
+def test_provision_is_rounded_to_the_paisa():
+    assert one(outstanding=Decimal("1234.56"))["provision"] == Decimal("3.09")
